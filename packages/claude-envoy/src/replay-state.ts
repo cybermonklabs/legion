@@ -4,13 +4,12 @@ import {
   ConsumerDeliverySnapshotSchema,
 } from "@legion/envoy-client/consumer-delivery"
 import { type LedgerSnapshot, LedgerSnapshotSchema } from "@legion/envoy-client/delivery-ledger"
-import { z } from "zod"
+import type { z } from "zod"
 import { writeAtomicStateFile } from "./session-state"
 import { readStateFile } from "./state-file"
 
 export const ReplayStateFileSchema = LedgerSnapshotSchema.extend({
   consumer: ConsumerDeliverySnapshotSchema.optional(),
-  host_records: z.boolean().optional(),
 })
 
 export type ReplayStateFile = z.infer<typeof ReplayStateFileSchema>

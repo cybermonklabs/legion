@@ -270,7 +270,7 @@ original bytes. Required unknown semantics stop handling.
 At startup, takeover imports confirmed legacy cards, exact person takes, command states,
 follows and relay positions. Acceptance alone does not prove that a person had a turn.
 A detected older-writer change after rollback triggers takeover again and replaces the
-follow list. A legacy source marked `host_records: true` is excluded from takeover.
+follow list.
 
 On a Pi host without both confirmation APIs, startup selects `unconfirmed-host` once.
 That branch uses the same records and matcher, but a normal write is not a durable receipt.

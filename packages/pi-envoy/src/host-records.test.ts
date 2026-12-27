@@ -1365,6 +1365,39 @@ describe("a start keeps what the session follows", () => {
   );
 
   test(
+    "one event that reaches two sessions of one process shows once in each, and its repeat to the first shows nothing",
+    inRow(async () => {
+      const topic = "notifications.github.acme.widgets.pull_request.7";
+      const event = sessionMail("for both sessions", {
+        source: "github",
+        source_session: undefined,
+        dedupe_key: "github.delivery-7",
+        topic,
+      });
+      const first = new ConfirmedJournal(history());
+      const host = await bootRecordedHost("two-sessions", first);
+      const receive = async (sequence: number): Promise<readonly string[]> => {
+        await host.follow(topic);
+        const inbox = host.relay(sequence, event, { subject: topic });
+        await settlement(host, inbox);
+        return host.settled(inbox);
+      };
+      expect(await receive(1)).toEqual(["done"]);
+      expect(host.shown("words for both sessions")).toHaveLength(1);
+
+      const second = new ConfirmedJournal([], "ses_second");
+      await host.switchTo(second, "new");
+      expect(await receive(2)).toEqual(["done"]);
+      expect(host.shown("words for both sessions")).toHaveLength(2);
+
+      const resumed = first.reopened();
+      await host.switchTo(resumed, "resume");
+      expect(await receive(3)).toEqual(["done"]);
+      expect(host.shown("words for both sessions")).toHaveLength(2);
+    })
+  );
+
+  test(
     "a new session follows none of the topics of the one it replaces, which gets them back on its resume",
     inRow(async () => {
       const topic = "notifications.team.alpha";

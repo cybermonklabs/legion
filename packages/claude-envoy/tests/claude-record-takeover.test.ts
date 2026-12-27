@@ -107,7 +107,7 @@ test("a damaged record file stops the takeover, and only a missing one is rebuil
   expect(claudeRecordReplay(rebuilt.value).state?.topics).toEqual(topics)
 })
 
-test("marked legacy replay changes retain record follows and unmarked rollback replaces them", async () => {
+test("a rollback's replay file replaces the follows of the records", async () => {
   const f = await setup()
   await writeFile(
     replayStateFile(f.stateDirectory, sessionId),
@@ -128,23 +128,12 @@ test("marked legacy replay changes retain record follows and unmarked rollback r
   ])
   await writeFile(
     replayStateFile(f.stateDirectory, sessionId),
-    JSON.stringify({
-      host_records: true,
-      ledger: [],
-      state: { topics: ["notifications.team.stale"] },
-    }),
+    JSON.stringify({ ledger: [], state: { topics: ["notifications.team.rollback"] } }),
   )
   result = await takeOverClaudeRecords({ ...f, now: () => 102 })
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
-  expect(claudeRecordReplay(result.value).state?.topics).toEqual(["notifications.team.current"])
-  await writeFile(
-    replayStateFile(f.stateDirectory, sessionId),
-    JSON.stringify({ ledger: [], state: { topics: ["notifications.team.rollback"] } }),
-  )
-  result = await takeOverClaudeRecords({ ...f, now: () => 103 })
-  if (result.kind !== "found") throw new Error(JSON.stringify(result))
   expect(claudeRecordReplay(result.value).state?.topics).toEqual(["notifications.team.rollback"])
-  expect(result.value.initialization?.firstUpgradedAt).toBe(103)
+  expect(result.value.initialization?.firstUpgradedAt).toBe(102)
 })
 
 test("a position saved in the replay file keeps its follow times, ends and owed frames", async () => {

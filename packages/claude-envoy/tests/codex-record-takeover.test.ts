@@ -16,7 +16,6 @@ const ACCEPTED = "019c0000-0000-7000-8000-000000000003"
 const COMMAND = "019c0000-0000-7000-8000-000000000004"
 const HOUR = 3_600_000
 const OLD_TOPIC = "notifications.team.old.all"
-const STALE_TOPIC = "notifications.team.stale.all"
 const ROLLBACK_TOPIC = "notifications.team.rollback.all"
 
 const RESUME = { stream_id: "stream-1", seq: 7 }
@@ -80,38 +79,26 @@ test("Codex takes over shown legacy cards and exact takes but not an unshown att
   })
 })
 
-for (const oldList of ["is deleted", "was written by a record-capable build"] as const) {
-  test(`Codex retains its takeover's follows and relay position when the old list ${oldList}`, async () => {
-    const run = open(THREAD)
-    const journal = run.rollout({ made: 1 })
-    const file = replayStateFile(run.state, THREAD)
-    await writeReplayState(file, {
-      ledger: [],
-      state: { topics: [OLD_TOPIC] },
-      consumer: { follows: { [OLD_TOPIC]: 0 }, resume: RESUME },
-    })
-    await run.start(journal)
-    expect(run.firstRegistration()?.topics).toContain(OLD_TOPIC)
-    expect(run.firstRegistration()?.delivery.resume).toEqual(RESUME)
-    await run.kill()
-
-    if (oldList === "is deleted") rmSync(file)
-    else
-      await writeReplayState(file, {
-        host_records: true,
-        ledger: [{ event_id: "evt-never-shown", at: Date.now() }],
-        state: { topics: [STALE_TOPIC] },
-        consumer: { follows: { [STALE_TOPIC]: 0 }, resume: { stream_id: "stream-1", seq: 99 } },
-      })
-    await run.start(journal)
-    const first = run.firstRegistration()
-    expect({
-      topics: first?.topics.filter((topic) => topic === OLD_TOPIC || topic === STALE_TOPIC),
-      resume: first?.delivery.resume,
-      neverShown: await run.relay(run.mail("evt-never-shown", "never shown")),
-    }).toEqual({ topics: [OLD_TOPIC], resume: RESUME, neverShown: "queued" })
+test("Codex retains its takeover's follows and relay position when the old list is deleted", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const file = replayStateFile(run.state, THREAD)
+  await writeReplayState(file, {
+    ledger: [],
+    state: { topics: [OLD_TOPIC] },
+    consumer: { follows: { [OLD_TOPIC]: 0 }, resume: RESUME },
   })
-}
+  await run.start(journal)
+  expect(run.firstRegistration()?.topics).toContain(OLD_TOPIC)
+  expect(run.firstRegistration()?.delivery.resume).toEqual(RESUME)
+  await run.kill()
+
+  rmSync(file)
+  await run.start(journal)
+  const first = run.firstRegistration()
+  expect(first?.topics).toContain(OLD_TOPIC)
+  expect(first?.delivery.resume).toEqual(RESUME)
+})
 
 test("Codex imports an older writer's new card and replaced follows after a rollback", async () => {
   const run = open(THREAD)

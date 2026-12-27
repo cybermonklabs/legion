@@ -133,10 +133,7 @@ export async function takeOverClaudeRecords(options: {
         ? { handled: [], commands: [], rows: [] }
         : await readUserTurnState(turnsPath)
     if (replaySource !== undefined)
-      sources.push({
-        ...replaySource,
-        ...(replay.host_records === true ? { host_records: true } : {}),
-      })
+      sources.push(replaySource)
     if (turnsSource !== undefined) sources.push(turnsSource)
     const names = await readdir(takesPath).catch((error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) return []
@@ -189,7 +186,7 @@ export async function takeOverClaudeRecords(options: {
     let follows: Parameters<typeof computeLegacyTakeover>[0]["follows"] =
       replaySource === undefined
         ? { kind: "retain" }
-        : { kind: "replace", topics: rememberedTopics(replay.state?.topics), source: replayPath }
+        : { kind: "replace", topics: rememberedTopics(replay.state?.topics) }
     if (unfencedWrite !== undefined) {
       if (options.listenerTopics === undefined)
         return {
@@ -204,8 +201,8 @@ export async function takeOverClaudeRecords(options: {
     }
     const historical = await records.listLegacyRows()
     if (historical.kind === "unavailable") return historical
-    const people: { identity: HandledIdentity; evidence?: LegacyEvidence; source: string }[] = []
-    const commands: (CommandPayload & { source: string })[] = []
+    const people: { identity: HandledIdentity; evidence?: LegacyEvidence }[] = []
+    const commands: CommandPayload[] = []
     const commandStates = new Map(turns.commands)
     for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
       const match = /^(.+)#([1-9][0-9]*)$/.exec(key)
@@ -218,7 +215,7 @@ export async function takeOverClaudeRecords(options: {
         const identity = personIdentity(binding, id, attempt, mode)
         const state = commandStates.get(key)
         if (state !== undefined) {
-          const evidence = { identity, command: "!legacy-command", source: turnsPath }
+          const evidence = { identity, command: "!legacy-command" }
           commands.push(
             state === "answered"
               ? {
@@ -240,7 +237,6 @@ export async function takeOverClaudeRecords(options: {
         }
         people.push({
           identity,
-          source: turnsPath,
           ...(taken.has(id)
             ? {
                 evidence: {
@@ -326,7 +322,7 @@ export async function takeOverClaudeRecords(options: {
         return { ...record, id: randomUUID() }
       }),
     )
-    if (replay.host_records !== true && replay.consumer !== undefined) {
+    if (replay.consumer !== undefined) {
       imports.splice(Math.max(0, imports.length - 1), 0, {
         format: 1,
         required: true,

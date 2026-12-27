@@ -130,7 +130,6 @@ export type LegacySourcePosition = {
   readonly incarnation: string;
   readonly fingerprint?: string | undefined;
   readonly position?: number | undefined;
-  readonly host_records?: boolean | undefined;
 };
 export type TakeoverCheckpoint = {
   readonly sources: readonly LegacySourcePosition[];
@@ -461,7 +460,6 @@ export const LegacySourcePositionSchema = z
     incarnation: text,
     fingerprint: text.optional(),
     position: ordinal.optional(),
-    host_records: z.boolean().optional(),
   })
   .passthrough()
   .refine((source) => source.fingerprint !== undefined || source.position !== undefined);
