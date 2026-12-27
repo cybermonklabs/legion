@@ -17,17 +17,15 @@ import (
 )
 
 type messageRelay struct {
-	s               *server
-	intent          model.DeliveryIntent
-	message         model.Message
-	read            model.MessageDelivery
-	urgency         *string
-	connectedOnly   bool
-	actor           model.Actor
-	title           string
-	pending         pendingMessageDelivery
-	isConnectedOnly bool
-	claimed         relayAttemptState
+	s       *server
+	intent  model.DeliveryIntent
+	message model.Message
+	read    model.MessageDelivery
+	urgency *string
+	actor   model.Actor
+	title   string
+	pending pendingMessageDelivery
+	claimed relayAttemptState
 }
 
 func (m *messageRelay) load(ctx context.Context) (bool, error) {
@@ -55,7 +53,7 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var deleted bool
+	var deleted, connectedOnly bool
 	var heldUntil *time.Time
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		select `+messageDeliveryColumns+`,
@@ -65,7 +63,7 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		from message_deliveries d
 		where d.message_id = $1 and d.attempt = $2
 		for update
-	`, intent.PostID, intent.Attempt), &m.urgency, &m.connectedOnly, &deleted, &heldUntil)
+	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
@@ -99,9 +97,9 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	m.isConnectedOnly = m.connectedOnly || isSessionSwitch(m.message, attempt.Delivery)
 	state := relayAttemptState{
-		claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, connectedOnly: m.isConnectedOnly,
+		claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
+		connectedOnly: connectedOnly || isSessionSwitch(m.message, attempt.Delivery),
 	}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
@@ -132,7 +130,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		}, nil
 	}
 	m.title = resolved.title
-	pending, held, err := m.s.prepareMessageIntentSend(ctx, m.intent, m.message, resolved, claim, m.urgency, m.connectedOnly)
+	pending, held, err := m.s.prepareMessageIntentSend(ctx, m.intent, m.message, resolved, claim, m.urgency)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
@@ -143,7 +141,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	m.message, m.pending = pending.message, pending
 	var directSend *listenerwire.DirectSend
-	if !m.isConnectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
+	if !m.claimed.connectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
 		m.message.Author.Kind == "user" && m.message.Author.Act == nil &&
 		strings.HasPrefix(messageTarget(m.message.Target), "session:") &&
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
@@ -153,7 +151,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		target: pending.resolved, route: messageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
-		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
+		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.claimed.connectedOnly,
 		directSend: directSend,
 	}, nil, nil
 }
@@ -173,7 +171,7 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 	}
 	m.title = m.pending.resolved.title
 	answer := relayAnswer{handOn: true}
-	if m.s.mayQueueForUnknownSession(m.message, m.pending, m.isConnectedOnly, outcome.failure) {
+	if m.s.mayQueueForUnknownSession(m.message, m.pending, m.claimed.connectedOnly, outcome.failure) {
 		renewed, held, err := m.s.renewMessageIntentClaim(ctx, m.message, m.pending, m.intent.ID)
 		if err != nil {
 			return relayAnswer{}, err
@@ -252,7 +250,6 @@ func (s *server) prepareMessageIntentSend(
 	resolved ResolvedMention,
 	claim attemptClaim,
 	urgency *string,
-	connectedOnly bool,
 ) (pendingMessageDelivery, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -273,10 +270,9 @@ func (s *server) prepareMessageIntentSend(
 	}
 
 	pending := pendingMessageDelivery{
-		attemptClaim:  claim,
-		resolved:      resolved,
-		urgency:       urgency,
-		connectedOnly: connectedOnly,
+		attemptClaim: claim,
+		resolved:     resolved,
+		urgency:      urgency,
 	}
 	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intent.ID, &pending)
 	if err != nil {

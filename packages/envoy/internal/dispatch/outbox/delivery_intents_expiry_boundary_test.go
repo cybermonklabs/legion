@@ -272,8 +272,8 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 // message as old beside them is still inside its window and is sent.
 func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"event batch", "intent pass"} {
-		t.Run(path, func(t *testing.T) {
+	for _, published := range []bool{false, true} {
+		t.Run(fmt.Sprintf("events published before the outbox runs: %t", published), func(t *testing.T) {
 			t.Parallel()
 			const markedSession, switchSession, ordinarySession = "s-marked", "s-switch", "s-ordinary"
 			listener := newStandInListener(t, map[string]string{
@@ -294,10 +294,10 @@ func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 				`, intents[index].ID); err != nil {
 					t.Fatalf("age message %s's intent: %v", post, err)
 				}
-				if path == "intent pass" {
+				if published {
 					if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`,
 						eventOfPost(t, rig.database, "message.created", post)); err != nil {
-						t.Fatalf("publish message %s's event for the intent pass: %v", post, err)
+						t.Fatalf("publish message %s's event: %v", post, err)
 					}
 				}
 			}
