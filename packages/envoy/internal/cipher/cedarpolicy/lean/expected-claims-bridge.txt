@@ -72,11 +72,15 @@ Perennial.CipherBridge.credViews_step_app
 Perennial.CipherBridge.credViews_step_notApp
 Perennial.CipherBridge.wp_credential_loop_distinctNonEmptyNames
 
-# Package initialisation. The second is given fmt's initialiser, and the third is given types'.
-# Neither of those is proved.
+# Package initialisation. `types` holds its 23 variables, and the last two leave `fmt`'s initialiser as
+# their one premise. `fmt`'s is not proved.
 Perennial.CipherBridge.wp_Errorf_plain
 Perennial.CipherBridge.cedarGoInternal_wp_initialize'
 Perennial.CipherBridge.ast_wp_initialize'
+Perennial.CipherBridge.wp_map_make1_unowned
+Perennial.CipherBridge.cedarGoTypes_wp_initialize'
+Perennial.CipherBridge.cedarGoTypes_initialises
+Perennial.CipherBridge.ast_initialises
 Perennial.time.wp_initialize'
 Perennial.CipherBridge.wp_time_norm
 Perennial.CipherBridge.wp_time_dateToAbsDays

@@ -189,7 +189,13 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   theorem's premises are part of what it says: those
   about a row's scopes ask that a scope's Go type is what it says it is, which cedar-go's parser
   gives and nothing here proves.
-- That every package `compile` reaches is initialised. The initialisers of cedar-go's `internal` and
-  `x/exp/ast` are proved on the premise that the package each imports is, and those premises are not
-  discharged. The facts that `CipherProof/Proof/Bridge.lean` gives for `fmt`, `record` and `policy`
-  say nothing of those packages' variables, and the one for `regexp` leaves out its pools.
+- That every package `compile` reaches is initialised. The initialisers of cedar-go's `internal`,
+  `types` and `x/exp/ast` are proved, with `errors` and `time` from Perennial's proofs, on one premise:
+  that `fmt`'s initialiser establishes its fact. That premise is not discharged. The facts that
+  `CipherProof/Proof/Bridge.lean` gives for `fmt`, `record` and `policy` say nothing of those
+  packages' variables, and the one for `regexp` leaves out its pools. Perennial's proofs of `errors`
+  and `time` assume its models of reflection and of the clock, which these theorems name as instances.
+- That `types` initialises one variable without a name, which is `var _ EntityGetter = EntityMap{}`,
+  beyond making a map: `Entity`'s memory instances are holes, because `internal/mapset` is not
+  translated. `CipherProof/Proof/CedarTypes.lean` keeps them out of its proof, and the gate's axiom
+  readout shows they are not used.

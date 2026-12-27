@@ -16,7 +16,7 @@ import CipherProof.Proof.Scoped
 import CipherProof.Proof.Init
 import CipherProof.Proof.Keys
 import CipherProof.Proof.CredentialLoop
-import CipherProof.Proof.TimeDate
+import CipherProof.Proof.CedarTypes
 import CipherProof.Controls.SliceRange
 
 open Lean
