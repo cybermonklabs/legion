@@ -1,0 +1,19 @@
+# nats-verify-double-delivery-declared-only: double-delivery counts the declared service imports alone, not the server's own $JS.API.> import of a JetStream-enabled account.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/double-delivery-server-import
+# must fail: TestTheVerifierRefuses/same-name-reset-into-js-account
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -799,12 +799,6 @@
+ 					j.refuse(RuleDoubleDelivery, a.Name, x.LocalSubject(), "a subject reaches both it and %s", y.LocalSubject())
+ 				}
+ 			}
+-			if a.JetStream == nil {
+-				continue
+-			}
+-			if m, ok := natsgrant.SubjectsMeet(x.LocalSubject(), jsAPI+">"); ok && !subjectUnder(m, jsAPI+"DIRECT.GET.>") && !subjectUnder(m, jsAPI+"CONSUMER.MSG.NEXT.>") {
+-				j.refuse(RuleDoubleDelivery, a.Name, x.LocalSubject(), "the server's own $JS.API.> import of a store account also takes %s", m)
+-			}
+ 		}
+ 	}
+ }
