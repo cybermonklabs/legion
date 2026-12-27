@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -177,6 +179,17 @@ func successorAtTheTemplateWrite(g *rig, r *Runtime, name string, successor type
 	return &fired
 }
 
+func templateIs(s *sandbox, was podTemplate) bool {
+	strip := func(p podTemplate) podTemplate {
+		p.Metadata.Labels = maps.Clone(p.Metadata.Labels)
+		p.Metadata.Annotations = maps.Clone(p.Metadata.Annotations)
+		delete(p.Metadata.Labels, labelGatewayClass)
+		delete(p.Metadata.Annotations, gatewayClassSeqAnnotation)
+		return p
+	}
+	return equality.Semantic.DeepEqual(strip(was), strip(s.Spec.PodTemplate))
+}
+
 func templateRunsImage(s *sandbox, image string) bool {
 	_, other := imageOtherThan(&s.Spec.PodTemplate.Spec, image)
 	return !other
@@ -257,6 +270,7 @@ func TestASuccessorIsJudgedByTheDriftTheSweepReadsAgainstTheTemplateItWasBuiltFr
 			t.Parallel()
 			g, r2, loc := roundOver(t, tc.now)
 			sandboxName, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+			read := g.sandbox(sandboxName).Spec.PodTemplate
 			spec := testerResume(t)
 			successor := types.UID("uid-pod-successor")
 			if tc.arrives != beforeTheLaunch {
@@ -275,9 +289,9 @@ func TestASuccessorIsJudgedByTheDriftTheSweepReadsAgainstTheTemplateItWasBuiltFr
 				if err == nil {
 					t.Fatalf("Resume = %v, want it failed closed: the pod in place of the recorded one was built from the template the launch read", err)
 				}
-				if s := g.sandbox(sandboxName); templateRunsImage(s, nextImage) || s.mode() != modeRunning {
-					t.Fatalf("after the failed launch the Sandbox is %s and its template runs image %s; want it Running with the template the launch read restored",
-						s.mode(), s.Spec.PodTemplate.Spec.Containers[0].Image)
+				if s := g.sandbox(sandboxName); !templateIs(s, read) || s.mode() != modeRunning {
+					t.Fatalf("after the failed launch the Sandbox is %s and its template is %+v; want it Running with the template the launch read, %+v, restored",
+						s.mode(), s.Spec.PodTemplate, read)
 				}
 				if pod := g.pod(sandboxName); pod == nil || pod.UID != successor || pod.DeletionTimestamp != nil {
 					t.Fatalf("the successor is %v, want %s standing untouched", pod, successor)
@@ -306,8 +320,8 @@ func TestASuccessorIsJudgedByTheDriftTheSweepReadsAgainstTheTemplateItWasBuiltFr
 					t.Fatalf("the adopting launch asked to evict %v, want nothing", evicted)
 				}
 				s := g.sandbox(sandboxName)
-				if templateRunsImage(s, nextImage) {
-					t.Errorf("the Sandbox's template runs %s after the adoption, want the template the successor was built from kept as its record", nextImage)
+				if !templateIs(s, read) {
+					t.Errorf("the Sandbox's template after the adoption is %+v, want the template the successor was built from, %+v, kept as its record", s.Spec.PodTemplate, read)
 				}
 				if mark, marked := s.Annotations[roundDisplacedAnnotation]; marked {
 					t.Errorf("the Sandbox still carries the round's decision over %q after the adoption", mark)
@@ -370,6 +384,7 @@ func TestALaunchWritesNoTemplateOnceThePodItRecordedIsGoingOrGone(t *testing.T) 
 				}
 				return false, nil, nil
 			})
+			read := g.sandbox(sandboxName).Spec.PodTemplate
 			g.clearActions()
 			_, err := r2.Resume(g.ctx, &loc, testerResume(t))
 			if !edited.Load() {
@@ -384,8 +399,8 @@ func TestALaunchWritesNoTemplateOnceThePodItRecordedIsGoingOrGone(t *testing.T) 
 			if evicted := evictionsOf(g); len(evicted) > 0 {
 				t.Fatalf("the launch asked to evict %v, want nothing", evicted)
 			}
-			if templateRunsImage(g.sandbox(sandboxName), nextImage) {
-				t.Fatalf("the Sandbox's template runs %s, want the template the launch read kept", nextImage)
+			if s := g.sandbox(sandboxName); !templateIs(s, read) {
+				t.Fatalf("the Sandbox's template is %+v, want the template the launch read, %+v, kept", s.Spec.PodTemplate, read)
 			}
 		})
 	}
