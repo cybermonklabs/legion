@@ -13,6 +13,9 @@ go_library(
         "image_gif.go",
         "image_png.go",
         "legion.go",
+        "peer_admit_linux.go",
+        "peer_identity.go",
+        "peer_linux.go",
         "podevidence.go",
         "podwatch.go",
         "prompt.go",
@@ -44,6 +47,7 @@ go_library(
         "@io_k8s_apimachinery//pkg/watch",
         "@org_golang_x_image//riff",
         "@org_golang_x_image//webp",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -56,6 +60,9 @@ go_test(
         "identity_test.go",
         "image_test.go",
         "notices_test.go",
+        "peer_admit_linux_test.go",
+        "peer_identity_test.go",
+        "peer_linux_test.go",
         "podevidence_test.go",
         "podwatch_test.go",
         "quarantine_test.go",
@@ -92,6 +99,7 @@ go_test(
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@io_k8s_apimachinery//pkg/types",
         "@io_k8s_apimachinery//pkg/watch",
+        "@org_golang_x_sys//unix",
     ],
 )
 
