@@ -500,7 +500,6 @@ filegroup(
         "e2e/process-control.ts",
         "e2e/psql.ts",
         "e2e/reset.ts",
-        "e2e/reset-write-backs.ts",
         "e2e/run-server.sh",
         "e2e/seed.ts",
         "e2e/session-ids.ts",

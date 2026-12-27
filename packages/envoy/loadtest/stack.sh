@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # stack.sh: the load test's local stack (README.md): owned native PostgreSQL 18 with vector,
-# btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
+# btree_gin, pg_stat_statements and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
 # the Envoy listener and Dispatch, all state kept under LOADTEST_ROOT.
 #
 #   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets
@@ -128,7 +128,8 @@
 # LOADTEST_PG_BINDIR selects a native PostgreSQL 18 bin directory (default /usr/lib/postgresql/18/bin).
 # setup records pg_bindir and postgres_version in stack.json. Later commands use that installation
 # with the override unset and refuse a conflicting override. It must supply the server, clients,
-# vector, btree_gin and pg_textsearch 1.5.1. The stack installs none of those files.
+# vector, btree_gin, pg_stat_statements and pg_textsearch 1.5.1. The stack installs none of those
+# files.
 # LOADTEST_PG_LOCALE, the libc locale setup makes the cluster in (initdb --locale-provider=libc
 # --locale, encoding UTF8): C (the default of a new root), POSIX, or <language>_<territory>.UTF-8,
 # which setup compiles with localedef into $LOADTEST_ROOT/locale, the directory LOCPATH names to
