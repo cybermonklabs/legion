@@ -91,10 +91,11 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		return response
 	}
 
-	blocker := decodeBody[model.Issue](t, write("the child's distinct formatted blocker", http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": driveProject, "title": "The *separate* blocker title", "force": true}, http.StatusCreated))
-	write("the child's formatted title and blocker", http.MethodPatch, "/api/v1/issues/"+w.values["child"],
-		map[string]any{"title": "The **nested** child title", "blocked_by": []string{blocker.Key}}, http.StatusOK)
+	var component string
+	if err := w.rig.database.Pool.QueryRow(t.Context(), `select id from components where project_key = $1 order by id limit 1`, driveProject).Scan(&component); err != nil {
+		t.Fatalf("read a component of the drive project: %v", err)
+	}
+	w.values["componentRef"] = url.QueryEscape("dispatch://" + driveProject + "/component/" + component)
 
 	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "plan.md",
 		":::plan_task{#tree-task}\nRead the **stored** plan.\n:::\n\n"+

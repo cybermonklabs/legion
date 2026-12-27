@@ -619,10 +619,12 @@ var storedTextReads = map[string]storedTextRead{
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1",
-		"/api/v1/reference-targets?ref=$issueRef%2Fask%2F$ask&ref=$issueRef%2Fcomment%2F$comment&ref=$issueRef%2Fmessage%2F$message&ref=$resultRef&ref=$runRef"},
+		"/api/v1/reference-targets?ref=$issueRef%2Fask%2F$ask&ref=$issueRef%2Fcomment%2F$comment&ref=$issueRef%2Fmessage%2F$message&ref=$resultRef&ref=$runRef",
+		"/api/v1/reference-targets?ref=$issueRef&ref=$specRef&ref=$specRef%23b-r1&ref=$componentRef"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
 	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1",
-		"/api/v2/reference-targets?ref=$issueRef%2Fask%2F$ask&ref=$issueRef%2Fcomment%2F$comment&ref=$issueRef%2Fmessage%2F$message&ref=$resultRef&ref=$runRef"},
+		"/api/v2/reference-targets?ref=$issueRef%2Fask%2F$ask&ref=$issueRef%2Fcomment%2F$comment&ref=$issueRef%2Fmessage%2F$message&ref=$resultRef&ref=$runRef",
+		"/api/v2/reference-targets?ref=$issueRef&ref=$specRef&ref=$specRef%23b-r1&ref=$componentRef"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
 }
 
@@ -749,6 +751,7 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 		})
 	}
 	held := map[string]bool{}
+	namedPlain := map[string]bool{}
 	readings := 0
 	for _, target := range targets {
 		for _, variant := range variantsOf(route, cut) {
@@ -768,6 +771,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 				continue
 			}
 			readings++
+			if strings.HasSuffix(route.Pattern, "/reference-targets") {
+				readPlainTargetNames(t, name+" "+at, carried, namedPlain)
+			}
 			for _, path := range paths {
 				texts := readStoredTexts(t, carried, path)
 				if len(texts) > 0 {
@@ -783,6 +789,13 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 							name, variant.name, path.treeMember(), path.at(), bareText.tree, bareText.trees)
 					}
 				}
+			}
+		}
+	}
+	if strings.HasSuffix(route.Pattern, "/reference-targets") {
+		for kind, why := range targetNamesWithoutATree {
+			if !namedPlain[kind] {
+				t.Errorf("%s was read for no target of kind %s, whose name carries no tree (%s)", name, kind, why)
 			}
 		}
 	}
@@ -804,6 +817,29 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 		}
 	}
 	return readings
+}
+
+func referenceTargetsIn(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ReferenceTarget {
+	t.Helper()
+	answer := decodeBody[struct {
+		Targets []displaymodel.ReferenceTarget `json:"targets"`
+		Items   []displaymodel.ReferenceTarget `json:"items"`
+	}](t, response)
+	return append(answer.Targets, answer.Items...)
+}
+
+func readPlainTargetNames(t *testing.T, read string, response *httptest.ResponseRecorder, namedPlain map[string]bool) {
+	t.Helper()
+	for _, target := range referenceTargetsIn(t, response) {
+		why, plain := targetNamesWithoutATree[target.Kind]
+		if !plain || target.Gone {
+			continue
+		}
+		namedPlain[target.Kind] = true
+		if target.NameTree != nil {
+			t.Errorf("%s gives the target %s a name_tree, and %s", read, target.Ref, why)
+		}
+	}
 }
 
 func (w *driveWorld) storedTextAnswer(t *testing.T, route apiRoute, target string, body any, trees bool) *httptest.ResponseRecorder {

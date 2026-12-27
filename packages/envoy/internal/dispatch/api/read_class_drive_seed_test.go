@@ -313,10 +313,9 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.values["spec"] = issue.PrimaryArtifactID
 	w.values["specRef"] = url.QueryEscape("dispatch://" + issue.Key + "/spec")
 	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "session:" + driveSession, "assignee": ada}, http.StatusOK)
-	child := decodeBody[model.Issue](t, w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
+	w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": driveProject, "title": "A child the drive issue holds", "parent": issue.Key,
-	}, http.StatusCreated))
-	w.values["child"] = child.Key
+	}, http.StatusCreated)
 	finished := decodeBody[model.Issue](t, w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": driveProject, "title": "Finished work with a plan",
 	}, http.StatusCreated)).Key
