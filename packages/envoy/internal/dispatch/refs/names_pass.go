@@ -73,7 +73,7 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 		named := slices.Compact(slices.Sorted(slices.Values(kinds)))
 		var readable string
 		if group.placement {
-			readable = placementNameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)
+			readable = `true`
 		} else {
 			readable = nameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)
 		}
