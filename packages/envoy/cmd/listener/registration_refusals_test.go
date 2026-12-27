@@ -55,12 +55,11 @@ func docsRefusalCauses(t *testing.T, doc string) map[registrationRefusal]bool {
 }
 
 // The list docs/architecture.md's "Registration refusals" holds between its markers is
-// registrationRefusalCauses and other, the cause labels of envoy_registrations_refused_total; the
-// code rule registrationcauses (internal/lint) holds the slice to every refusal cause the
-// listener's code declares or writes as a constant, and other counts the rest. Each is marked
-// fault-only exactly where the code marks it (faultOnlyRefusals), so other is not. A cause on one
-// side alone, or one whose marks differ, fails, naming it. Control: the docs list with a cause of
-// registrationRefusalCauses left out fails, naming that cause.
+// registrationRefusalCauses and other, the cause labels of envoy_registrations_refused_total;
+// other counts each cause the slice does not hold. Each is marked fault-only exactly where the
+// code marks it (faultOnlyRefusals), so other is not. A cause on one side alone, or one whose marks
+// differ, fails, naming it. Control: the docs list with a cause of registrationRefusalCauses left
+// out fails, naming that cause.
 func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(architectureDoc)

@@ -38,7 +38,6 @@ CODE_RULES = [
     "projectionwrites",
     "querykeys",
     "regexguard",
-    "registrationcauses",
     "revieworder",
     "reviewwrite",
     "revisionfence",
