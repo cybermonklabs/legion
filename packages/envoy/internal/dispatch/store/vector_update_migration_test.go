@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const vectorUpdateVersion = 20261220063613
-
 const vectorUpdateTarget = "0.8.7"
 
 type vectorState struct {

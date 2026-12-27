@@ -464,6 +464,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		}
 		migrations = withoutTextsearchCreation(migrations)
 	}
+	migrations = withVectorUpdateWhereAllowed(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {

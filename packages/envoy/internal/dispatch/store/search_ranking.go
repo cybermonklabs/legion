@@ -16,7 +16,7 @@ import (
 type Ranker int
 
 const (
-	// RankerUndecided is the ranker of the zero SearchRanking, which no store answers.
+	// RankerUndecided is the ranker of the zero SearchRanking.
 	RankerUndecided Ranker = iota
 	// RankerBM25 ranks with the bm25 indexes of the extension pg_textsearch.
 	RankerBM25

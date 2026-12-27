@@ -1633,9 +1633,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	step := trace.start(searchStepKeys)
 	keys, _ := searchKeyForms(parameters.text)
 	step.end(searchOutcomeOK)
-	parameters.ownKeys = keys
 	if len(keys) == 0 {
-		parameters.ownKeys = searchKeysIn(parameters.queryReading().words)
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
 		step := trace.start(searchStepNumnode)
@@ -1948,11 +1946,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
-	if parameters.ownKeys, err = searchOwnIssueKeys(ctx, tx, parameters.text, parameters.numberScope(), parameters.viewer); err != nil {
+	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-	}
-	if len(parameters.ownKeys) == 0 {
-		parameters.ownKeys = searchKeysIn(parameters.queryReading().words)
 	}
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
@@ -2018,11 +2013,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
-	if parameters.ownKeys, err = searchOwnIssueKeys(ctx, tx, parameters.text, parameters.numberScope(), parameters.viewer); err != nil {
+	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-	}
-	if len(parameters.ownKeys) == 0 {
-		parameters.ownKeys = searchKeysIn(parameters.queryReading().words)
 	}
 	var statement, shape string
 	if parameters.versions != nil {

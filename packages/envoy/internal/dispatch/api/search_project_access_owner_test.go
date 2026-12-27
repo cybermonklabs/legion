@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -44,8 +46,14 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		select 'comment', c.id::text, 'HOME', e.id, 1, e.created_at, c.body, 'event', to_tsvector('english', c.body)
 		from comments c cross join comment_event e where c.id = $1::uuid
 		union all
-		select 'ask', a.id::text, 'HOME', e.id, 2, e.created_at, a.question, 'event', to_tsvector('english', a.question)
-		from asks a cross join ask_event e where a.id = $2::uuid`, comment, ask)
+		select 'ask', a.id::text, 'HOME', e.id, 2, e.created_at, body, 'event', to_tsvector('english', body)
+		from asks a cross join ask_event e cross join lateral (select a.question || ' ' || ask_search_suffix(a.options, a.answer) as body) text
+		where a.id = $2::uuid`, comment, ask)
+	const identity = "owner-rule"
+	seedExec(t, database, "the window of the conversation file's ask", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		values ('ask_part', $1, 'the spare key', md5($1), md5($1), $2, $3::vector, now(), array['b1'])`,
+		refs.ItemAsk.WindowOwnerKey(ask)+"#c1", identity, embed.Literal(queryVector()))
 	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
@@ -87,6 +95,15 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 				if found := slices.Contains(answer.items, item); found != reader.want {
 					t.Errorf("%s: %s reads %s at the cut: %t, want %t (items %v)", form.name, reader.name, item, found, reader.want, answer.items)
 				}
+			}
+			meaning, err := asof.Bind(searchAsOfMeaningQuery(versions, form.ranksFirst, 0), cut)
+			if err != nil {
+				t.Fatalf("bind the %s historical meaning statement: %v", form.name, err)
+			}
+			parameters.text = "nothing any text holds"
+			near := readStatementAnswer(t, ctx, database, meaning, searchMeaningQueryArguments(ctx, parameters, queryVector(), identity), nil)
+			if found := slices.Contains(near.items, "ask/"+ask); found != reader.want {
+				t.Errorf("%s: %s reads the ask by its meaning at the cut: %t, want %t (items %v)", form.name, reader.name, found, reader.want, near.items)
 			}
 		}
 	}

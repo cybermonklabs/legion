@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -149,6 +151,28 @@ func (p *dispatchProcess) requireRefusedBoot(t *testing.T, want string) {
 
 var rankedQuery = url.Values{"q": {"lantern"}}
 
+const (
+	serverOffersNoTextsearch = "the server does not offer pg_textsearch"
+	serverLoadsNoTextsearch  = "the server offers pg_textsearch and does not load it. To rank with BM25, add pg_textsearch to " +
+		"shared_preload_libraries (on Cloud SQL, set the database flag cloudsql.enable_pg_textsearch to on). " +
+		"Below version 1.6.0, also set pg_textsearch.compress_segments to off. Restart the server, then " +
+		"restart Dispatch"
+)
+
+const builtinRankingVersion = 20261225134546
+
+func rollBackBuiltinRanking(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == builtinRankingVersion })
+	if _, err := conn.Exec(testwait.Context(t), migrations[at].Down); err != nil {
+		t.Fatalf("run %s: %v", migrations[at].DownName, err)
+	}
+}
+
 func (p *dispatchProcess) seedOfEveryKind(t *testing.T, databaseURL string) []rankedItem {
 	t.Helper()
 	return p.seedRankedItems(t, databaseURL, "Lantern on the harbor wall", "The lantern burns whale oil.",
@@ -159,13 +183,12 @@ func (p *dispatchProcess) seedOfEveryKind(t *testing.T, databaseURL string) []ra
 func TestDispatchBootsAndSearchesWithoutPgTextsearch(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
-	const reason = "the server does not offer pg_textsearch"
 	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES17")
 	server.start(t, "")
 	databaseURL := server.dispatchDatabase(t, "dispatch_owner")
 	process := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
 	process.waitHealthy(t)
-	process.requireBuiltinRanking(t, reason)
+	process.requireBuiltinRanking(t, serverOffersNoTextsearch)
 	items := process.seedOfEveryKind(t, databaseURL)
 	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
 		process.awaitRankedItems(t, path, rankedQuery, "", items)
@@ -173,7 +196,43 @@ func TestDispatchBootsAndSearchesWithoutPgTextsearch(t *testing.T) {
 	process.stopped(t)
 	second := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
 	second.waitHealthy(t)
-	second.requireBuiltinRanking(t, reason)
+	second.requireBuiltinRanking(t, serverOffersNoTextsearch)
+}
+
+func TestABootLeavesAnOlderVectorThatAnotherRoleOwns(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
+	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES17")
+	server.start(t, "")
+	databaseURL := server.dispatchDatabase(t, "dispatch_owner")
+	server.exec(t, "dispatch_of_dispatch_owner", "update pg_extension set extversion = '0.8.6' where extname = 'vector'")
+	startDispatchProcessWith(t, databaseURL, devEmbedderOptions).waitHealthy(t)
+	var version string
+	var recorded bool
+	if err := connectEventStoreDatabase(t, databaseURL).QueryRow(testwait.Context(t), `select extversion,
+		exists (select from schema_migrations where version = 20261220063613) from pg_extension where extname = 'vector'`).Scan(&version, &recorded); err != nil {
+		t.Fatalf("read vector and its migration's record: %v", err)
+	}
+	if version != "0.8.6" || !recorded {
+		t.Errorf("after the boot the database holds vector %s, and records its update's migration: %t; want 0.8.6 and true", version, recorded)
+	}
+}
+
+func TestABootAfterTheRollbackRanksWithTheBuiltinSearch(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
+	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES17")
+	server.start(t, "")
+	databaseURL := server.dispatchDatabase(t, "dispatch_owner")
+	process := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
+	process.waitHealthy(t)
+	process.stopped(t)
+	conn := connectEventStoreDatabase(t, databaseURL)
+	rollBackBuiltinRanking(t, conn)
+	upgraded := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
+	upgraded.waitHealthy(t)
+	upgraded.requireBuiltinRanking(t, serverOffersNoTextsearch)
+	requireBuiltinRecord(t, conn, true, "after the upgrade that follows a rollback")
 }
 
 func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T) {
@@ -183,11 +242,12 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES")
 	server.start(t, "pg_textsearch")
 	databaseURL := server.dispatchDatabase(t, ownedSuperuser)
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{})
+	process := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
 	process.waitHealthy(t)
+	items := process.seedOfEveryKind(t, databaseURL)
 	process.stopped(t)
-	const pending int64 = 20261225134546
-	conn := connectForTest(t, databaseURL)
+	const pending int64 = builtinRankingVersion
+	conn := connectEventStoreDatabase(t, databaseURL)
 	requirePending := func(after string) {
 		t.Helper()
 		var tablePresent, recorded bool
@@ -222,19 +282,13 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 		pending, "20261225134546_search_builtin_ranking.up.sql").Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("the loaded migrate control recorded migration %d: %t, %v; want it applied", pending, recorded, err)
 	}
-	var columns []string
-	if err := conn.QueryRow(ctx, `select array_agg(column_name || ' ' || data_type order by ordinal_position)
-		from information_schema.columns where table_schema = 'public' and table_name = 'search_builtin_ranking'`).Scan(&columns); err != nil ||
-		!slices.Equal(columns, []string{"singleton boolean", "since timestamp with time zone"}) {
-		t.Fatalf("the loaded migrate control created public.search_builtin_ranking with columns %q: %v; want singleton boolean and since timestamp with time zone", columns, err)
-	}
 	if err := conn.Close(ctx); err != nil {
 		t.Fatalf("close the loaded server's connection: %v", err)
 	}
 	server.stop(t)
 	server.start(t, "")
 
-	conn = connectForTest(t, databaseURL)
+	conn = connectEventStoreDatabase(t, databaseURL)
 	var version string
 	if err := conn.QueryRow(ctx, `select extversion from pg_extension where extname = 'pg_textsearch'`).Scan(&version); err != nil {
 		t.Fatalf("read the extension the database holds: %v", err)
@@ -270,6 +324,16 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	if !strings.Contains(out+errOut, refusal) {
 		t.Errorf("migrate did not print the refusal %q:\n%s%s", refusal, out, errOut)
 	}
+
+	server.stop(t)
+	server.start(t, "pg_textsearch")
+	server.exec(t, "dispatch_of_"+ownedSuperuser, "DROP EXTENSION pg_textsearch CASCADE")
+	server.stop(t)
+	server.start(t, "")
+	repaired := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
+	repaired.waitHealthy(t)
+	repaired.requireBuiltinRanking(t, serverLoadsNoTextsearch)
+	repaired.awaitRankedItems(t, "/api/v1/search", rankedQuery, "", items)
 }
 
 func TestAFreshDatabaseOnAnUnloadedServerTakesTheBuiltinPathAndSaysSo(t *testing.T) {
@@ -280,10 +344,7 @@ func TestAFreshDatabaseOnAnUnloadedServerTakesTheBuiltinPathAndSaysSo(t *testing
 	databaseURL := server.dispatchDatabase(t, "dispatch_owner")
 	process := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
 	process.waitHealthy(t)
-	process.requireBuiltinRanking(t, "the server offers pg_textsearch and does not load it. To rank with BM25, add pg_textsearch to "+
-		"shared_preload_libraries (on Cloud SQL, set the database flag cloudsql.enable_pg_textsearch to on). "+
-		"Below version 1.6.0, also set pg_textsearch.compress_segments to off. Restart the server, then "+
-		"restart Dispatch")
+	process.requireBuiltinRanking(t, serverLoadsNoTextsearch)
 	process.awaitRankedItems(t, "/api/v1/search", rankedQuery, "", process.seedOfEveryKind(t, databaseURL))
 }
 

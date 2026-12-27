@@ -266,6 +266,14 @@ func searchOwnIssueKeys(ctx context.Context, q store.Queryer, text, scope string
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+func (p searchParameters) leadKeys(ctx context.Context, q store.Queryer) ([]string, error) {
+	keys, err := searchOwnIssueKeys(ctx, q, p.text, p.numberScope(), p.viewer)
+	if err != nil || len(keys) != 0 {
+		return keys, err
+	}
+	return searchKeysIn(p.queryReading().words), nil
+}
+
 func searchQueryBase(parameters searchParameters) []any {
 	return []any{parameters.text, parameters.projectArgument(), parameters.limit,
 		parameters.queryReading().firstTerm(), headlineOptions, parameters.offset,

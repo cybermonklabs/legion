@@ -52,7 +52,7 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	databaseURL := storetest.Open(t).Pool.Config().ConnString()
-	session := connectForTest(t, databaseURL)
+	session := connectEventStoreDatabase(t, databaseURL)
 	execForTest(t, session,
 		`insert into projects (key, name, default_assignee) values ('RANK', 'Ranking', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('RANK-1', 'RANK', 1, 'Lantern on the harbor wall', '{"kind":"user","id":"alice"}', 'U')`,
@@ -73,6 +73,19 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	building.requireBM25BeforeListening(t)
 	requireReadPath(t, session, building.awaitRankedItems(t, "/api/v1/search", rankedKeywords, contracts.SearchDegradedIndexesBuilding, items), "wide", "narrow")
 	building.requireNoBuiltinRanking(t)
+}
+
+func TestABootAfterTheRollbackRanksWithBM25(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
+	databaseURL := storetest.Open(t).Pool.Config().ConnString()
+	session := connectEventStoreDatabase(t, databaseURL)
+	rollBackBuiltinRanking(t, session)
+	upgraded := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey})
+	upgraded.waitHealthy(t)
+	upgraded.requireBM25BeforeListening(t)
+	upgraded.requireNoBuiltinRanking(t)
+	requireBuiltinRecord(t, session, false, "after the upgrade that follows a rollback")
 }
 
 func TestADatabaseOnBM25ThatLosesIndexesAnswersAsBefore(t *testing.T) {
@@ -98,7 +111,7 @@ func TestADatabaseOnBM25ThatLosesIndexesAnswersAsBefore(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			databaseURL := storetest.Open(t).Pool.Config().ConnString()
-			session := connectForTest(t, databaseURL)
+			session := connectEventStoreDatabase(t, databaseURL)
 			row.prepare(t, session, databaseURL)
 			process := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey})
 			process.waitHealthy(t)

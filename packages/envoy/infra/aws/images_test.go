@@ -87,6 +87,7 @@ func TestAClientImageBelowTheServersMajorIsRefused(t *testing.T) {
 		refused bool
 	}{
 		{"registry-1.docker.io:443/library/postgres:16.11-alpine", true},
+		{"registry-1.docker.io:0443/library/postgres:16.11-alpine", true},
 		{"postgres:16.11-alpine", true},
 		{"postgres:9.6-alpine", true},
 		{"docker.io/library/postgres:16", true},

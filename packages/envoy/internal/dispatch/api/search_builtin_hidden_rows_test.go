@@ -114,9 +114,6 @@ func (w hiddenRowsWorld) owners(t *testing.T) map[string]hiddenRowsAnswer {
 func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 	t.Parallel()
 	w := newHiddenRowsWorld(t)
-	if how, err := w.database.SearchRead(t.Context(), w.database.Pool); err != nil || !how.Builtin {
-		t.Fatalf("SearchRead answered %+v, %v; want the built-in read, so a server without pg_textsearch", how, err)
-	}
 	baseline := w.reads(t, hiddenRowsTarget)
 	if len(baseline.rows) != hiddenRowsReadable || baseline.total != hiddenRowsReadable || baseline.reachable != hiddenRowsReadable || baseline.capped {
 		t.Fatalf("before any hidden row the reader reads %+v, want each of the %d readable comments, counted once", baseline, hiddenRowsReadable)

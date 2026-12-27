@@ -409,15 +409,18 @@ CREATE TABLE issues (id bigserial PRIMARY KEY, title text);
 CREATE TABLE comments (id bigserial PRIMARY KEY, body text);
 INSERT INTO issues (title) SELECT 'issue ' || n FROM generate_series(1, 100) n;
 INSERT INTO comments (body) SELECT 'comment ' || n FROM generate_series(1, 100) n;
-ANALYZE issues, comments;
+CREATE TABLE vectors (id int, body text) PARTITION BY RANGE (id);
+CREATE TABLE vectors_low PARTITION OF vectors FOR VALUES FROM (0) TO (1000);
+INSERT INTO vectors SELECT n, 'vector ' || n FROM generate_series(1, 100) n;
+ANALYZE issues, comments, vectors;
 CREATE FUNCTION public.format(text, name, name) RETURNS text LANGUAGE sql AS 'SELECT ''CREATE TABLE public.planted ()''';`)
 		d.sql(t, "postgres", "CREATE FUNCTION public.format(text, text) RETURNS text LANGUAGE sql AS 'SELECT ''CREATE TABLE public.planted ()'''")
-		d.sql(t, "dispatch", olderVector+"; DELETE FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass)")
+		d.sql(t, "dispatch", olderVector+"; DELETE FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass, 'vectors_low'::regclass)")
 		code, out := d.runBootstrap(t, "dispatch")
 		require.Zero(t, code, out)
 		require.NotContains(t, out, "WARNING")
 		require.Equal(t, offered, vectorVersion(t, "dispatch"))
-		require.Equal(t, "comments,issues", d.sql(t, "dispatch",
+		require.Equal(t, "comments,issues,vectors,vectors_low", d.sql(t, "dispatch",
 			"SELECT string_agg(DISTINCT tablename::text, ',' ORDER BY tablename::text) FROM pg_stats WHERE schemaname = 'public'"))
 		for _, db := range []string{"dispatch", "postgres"} {
 			require.Equal(t, "t", d.sql(t, db, "SELECT to_regclass('public.planted') IS NULL"),
@@ -429,7 +432,7 @@ CREATE FUNCTION public.format(text, name, name) RETURNS text LANGUAGE sql AS 'SE
 SELECT concat_ws(' | ',
   (SELECT string_agg(concat_ws(' ', extname, extversion, xmin), ',' ORDER BY extname) FROM pg_extension),
   (SELECT string_agg(concat_ws(' ', starelid::regclass, staattnum, xmin), ',' ORDER BY starelid, staattnum)
-     FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass)),
+     FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass, 'vectors'::regclass, 'vectors_low'::regclass)),
   (SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace))`
 		before := d.sql(t, "dispatch", written)
 		code, out := d.runBootstrap(t, "dispatch")

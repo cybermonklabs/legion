@@ -414,7 +414,7 @@ The API test's synthetic corpus does not measure production scale.
 ### Ranking without pg_textsearch
 
 A PostgreSQL that does not offer the extension `pg_textsearch`, as Aurora PostgreSQL does not, ranks the keyword half with PostgreSQL's built-in text search.
-Each boot reads the database's state before it migrates and says which ranking it took, and there is no setting for it:
+Each boot reads the database's state and says which ranking it took, and there is no setting for it:
 
 |The database holds the extension|The server loads its library|What Dispatch does|
 |---|---|---|

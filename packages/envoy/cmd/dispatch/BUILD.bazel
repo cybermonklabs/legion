@@ -466,7 +466,11 @@ _DISPATCH_TEST_PARTS = [
             "//bazel/postgres:bin_postgres17",
             "//bazel/postgres:postgres17",
             [],
-            ["TestDispatchBootsAndSearchesWithoutPgTextsearch"],
+            [
+                "TestABootAfterTheRollbackRanksWithTheBuiltinSearch",
+                "TestABootLeavesAnOlderVectorThatAnotherRoleOwns",
+                "TestDispatchBootsAndSearchesWithoutPgTextsearch",
+            ],
         ),
         (
             "dispatch_ranker_states_test",
@@ -504,6 +508,7 @@ _DISPATCH_TEST_PARTS = [
                 "resources:memory:2500",
             ],
             [
+                "TestABootAfterTheRollbackRanksWithBM25",
                 "TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce",
                 "TestADatabaseOnBM25ThatLosesIndexesAnswersAsBefore",
             ],

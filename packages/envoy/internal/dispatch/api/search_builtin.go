@@ -36,7 +36,10 @@ func searchBuiltinScore(vector string) string {
             -ts_rank(` + vector + `, ` + searchBM25AnyWord("$1") + `)::float8 as second`
 }
 
-const searchBuiltinOrder = "order by first, second, written_at desc, id"
+const (
+	searchBuiltinOrder     = "order by first, second, written_at desc, id"
+	searchBuiltinReadOrder = "order by list, first, second, written_at desc, id, kind"
+)
 
 func searchBuiltinMatched(projects searchProjectScope, kinds searchKinds, p searchBM25Params, titled string) string {
 	return fmt.Sprintf(`matched as materialized (
@@ -104,7 +107,7 @@ func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kind
      ` + searchBuiltinMatched(projects, kinds, p, titled) + `
 select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
- ` + searchBM25ReadOrder, names
+ ` + searchBuiltinReadOrder, names
 }
 
 func (p searchParameters) builtinRead() (read string, names bool) {

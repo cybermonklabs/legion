@@ -35,10 +35,13 @@ DO $$ BEGIN
 EXCEPTION WHEN OTHERS THEN
   RAISE WARNING 'vector was not updated, so Dispatch runs on the version that is there: %', SQLERRM;
 END $$;
-SELECT format('ANALYZE %I.%I', n.nspname, c.relname)
-  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE c.relkind IN ('r', 'm', 'p') AND NOT c.relispartition AND n.nspname !~ '^(pg_|information_schema$)'
-   AND NOT EXISTS (SELECT FROM pg_stats s WHERE s.schemaname = n.nspname AND s.tablename = c.relname) \gexec
+WITH unanalyzed AS (
+  SELECT c.oid, format('ANALYZE %I.%I', n.nspname, c.relname) AS command
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE c.relkind IN ('r', 'm', 'p') AND n.nspname !~ '^(pg_|information_schema$)'
+     AND NOT EXISTS (SELECT FROM pg_stats s WHERE s.schemaname = n.nspname AND s.tablename = c.relname))
+SELECT command FROM unanalyzed u
+ WHERE NOT EXISTS (SELECT FROM pg_partition_ancestors(u.oid) JOIN unanalyzed above ON above.oid = relid WHERE relid <> u.oid) \gexec
 DO $$ BEGIN
   IF coalesce(current_setting('pg_textsearch.library_version', true), '') <> '' THEN
     CREATE EXTENSION IF NOT EXISTS pg_textsearch WITH SCHEMA public;

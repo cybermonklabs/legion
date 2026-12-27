@@ -13,8 +13,11 @@ body: |-
   `search_items_kind_written_at` is missing or invalid.
   A bare-number search resolves issue keys with its answering transaction's current grants, so
   hidden issues cannot change published ranks, including meaning, hedge and timeout-fallback answers.
-  An unfiltered search at a past time applies a conversation file's session-owner rule before its
-  candidate bound, so its comments and asks are omitted or included by that rule, not a stored project label.
+  A search at a past time shows or omits a conversation file's comments and asks by the file's
+  session-owner rule, not by a stored project label, in its keyword and its meaning half. The
+  keyword half applies the rule before its candidate bound.
+  Dispatch also starts where the database holds a `vector` below 0.8.7 that Dispatch's login may not
+  update, and runs on that version.
   A database that already ranks with BM25 changes nothing. Dispatch now refuses to start, and says
   how to repair it, where the database holds `pg_textsearch` and its server no longer loads the
   library. The ERROR line about repacking `search_items` is logged only below `pg_textsearch` 1.7.0,

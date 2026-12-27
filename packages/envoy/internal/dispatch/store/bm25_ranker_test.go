@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func dropBM25Indexes(t *testing.T, store *Store) {
@@ -76,6 +79,60 @@ func TestAMoveIsReadFromItsRecordAlone(t *testing.T) {
 			}
 			if records := builtinRankingRecords(t, store); records != 0 {
 				t.Errorf("search_builtin_ranking holds %d rows after the move, want none", records)
+			}
+		})
+	}
+}
+
+func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, row := range []struct {
+		name    string
+		commits bool
+		ranker  Ranker
+		refusal string
+		records int
+	}{
+		{name: "the other session commits before the next attempt", commits: true, ranker: RankerBM25},
+		{name: "the other session outlives every attempt", ranker: RankerBuiltin, refusal: "canceling statement due to lock timeout", records: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			store := openTestStore(t)
+			seedSearchItemsExec(t, store, "the drop of pg_textsearch", `drop extension pg_textsearch cascade`)
+			store.locking.RetryBudget = threeAttempts
+			fake := underLocking(store, shortLockTimeout)
+			holder, err := store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the other session's transaction: %v", err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if _, err := holder.Exec(ctx, `create extension pg_textsearch with schema public`); err != nil {
+				t.Fatalf("create pg_textsearch in the other session: %v", err)
+			}
+
+			migrated := make(chan error, 1)
+			go func() { migrated <- store.Migrate(ctx) }()
+			if row.commits {
+				awaitThePause(t, fake, 1)
+				if err := holder.Commit(ctx); err != nil {
+					t.Fatalf("commit the other session's creation: %v", err)
+				}
+				fake.Advance(retryPause(1))
+			} else {
+				movePastEveryPause(t, fake)
+			}
+			if err := testwait.Receive(t, "the boot's migrate run to end", migrated); err != nil {
+				t.Fatalf("migrate while another session creates pg_textsearch: %v", err)
+			}
+			ranking, err := store.SettleSearchRanking(ctx)
+			if err != nil || ranking.Ranker() != row.ranker || !strings.Contains(ranking.Reason(), row.refusal) {
+				t.Errorf("SettleSearchRanking answered ranker %v, reason %q, %v; want ranker %v and a reason with %q",
+					ranking.Ranker(), ranking.Reason(), err, row.ranker, row.refusal)
+			}
+			if records := builtinRankingRecords(t, store); records != row.records {
+				t.Errorf("search_builtin_ranking holds %d rows after the boot settled, want %d", records, row.records)
 			}
 		})
 	}

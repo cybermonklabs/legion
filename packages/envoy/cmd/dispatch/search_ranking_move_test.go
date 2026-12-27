@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -28,16 +27,6 @@ var rankedKeywords = url.Values{"q": {"lantern"}, "keywords_only": {"true"}}
 var backgroundBuild = map[string]string{
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
 	"DISPATCH_TEST_SEARCH_INDEX_RETRY":      "200ms",
-}
-
-func connectForTest(t *testing.T, databaseURL string) *pgx.Conn {
-	t.Helper()
-	conn, err := pgx.Connect(testwait.Context(t), databaseURL)
-	if err != nil {
-		t.Fatalf("connect a session of the test: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	return conn
 }
 
 func holdKey(t *testing.T, conn *pgx.Conn, key int64) {
@@ -129,7 +118,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 	first.waitHealthy(t)
 	items := first.seedMovingItems(t, databaseURL)
 	builtin := first.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items)
-	requireBuiltinRecord(t, connectForTest(t, databaseURL), true, "after a built-in boot")
+	requireBuiltinRecord(t, connectEventStoreDatabase(t, databaseURL), true, "after a built-in boot")
 	server.stop(t)
 	mayNotCreate, stepOn := server.copy(t), server.copy(t)
 
@@ -160,7 +149,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 			process.stopped(t)
 			stepOn.stop(t)
 			stepOn.start(t, "pg_textsearch")
-			holdKey(t, connectForTest(t, databaseURL), migrationLockKeyForTest)
+			holdKey(t, connectEventStoreDatabase(t, databaseURL), migrationLockKeyForTest)
 			return env
 		}, nil},
 	} {
@@ -190,7 +179,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 			}
 			requireRunningAnswersAsBefore()
 
-			session := connectForTest(t, row.server.url(t, ownedSuperuser, "dispatch_of_"+login))
+			session := connectEventStoreDatabase(t, row.server.url(t, ownedSuperuser, "dispatch_of_"+login))
 			holdKey(t, session, store.SearchIndexLockKey)
 			second := startDispatchProcessWith(t, databaseURL, moving)
 			second.waitHealthy(t)
