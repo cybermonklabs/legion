@@ -1605,6 +1605,21 @@ harness_test(
     ],
 )
 
+# keep
+tool_harness_test(
+    name = "stack_maintenance_test",
+    size = "small",
+    src = "stack-maintenance.test.sh",
+    data = [
+        ":cluster_harness_data",
+        ":common_scripts",
+        "//packages/envoy/internal/dispatch/store:all_files",
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
 # gazelle:exclude copymeta_test.go
 # keep
 go_test(

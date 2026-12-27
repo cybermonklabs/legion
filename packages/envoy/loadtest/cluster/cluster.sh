@@ -1446,6 +1446,7 @@ SSA=(apply --server-side --force-conflicts --field-manager=dispatch-loadtest -f 
 NATS_BOX_POD=""
 TRANSIENT_RE='^(Error from server: error dialing backend: |The connection to the server .* was refused|Unable to connect to the server: |error: .*(connect: connection refused|connection reset by peer))'
 TRANSIENT_RETRY_SECONDS=5
+COPY_EXEC_SECONDS=300
 
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -2512,9 +2513,13 @@ psql_at() {
 psql_write() {
   postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
+psql_maintenance() {
+  postgres_exec -t "$COPY_EXEC_SECONDS" psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At \
+    -c "set statement_timeout = '${COPY_EXEC_SECONDS}s'" -c "$2"
+}
 
 copy_exec() {
-  local pod=$1 container=$2 what=$3 seconds=300 stdin=()
+  local pod=$1 container=$2 what=$3 seconds=$COPY_EXEC_SECONDS stdin=()
   shift 3
   while :; do
     case ${1:-} in
@@ -2859,9 +2864,9 @@ wait_dispatch_healthy() {
 }
 
 wait_notification_stream() {
-  local deadline=$((EPOCHSECONDS + 180)) given=${NATS_BOX_POD:-} NATS_BOX_POD
+  local deadline=$((EPOCHSECONDS + 180)) given_pod=${NATS_BOX_POD:-} NATS_BOX_POD
   while :; do
-    NATS_BOX_POD=$given
+    NATS_BOX_POD=$given_pod
     if [ -z "$NATS_BOX_POD" ]; then
       NATS_BOX_POD=$(find_pod nats-box) || die "kubectl could not list the nats-box pod"
       [ -n "$NATS_BOX_POD" ] || die "no running nats-box pod in $NS"
@@ -3556,9 +3561,10 @@ mint_identity() {
   state_set '.oidc_key = ($key | {kid, x, y}) | .secrets.account_token = $t | .secrets.service_token = $s' \
     --argjson key "$key" --rawfile t "$token" --rawfile s "$service_token"
   rm -f -- "$token" "$service_token"
-  valid b64url256 "$(state '.oidc_key.kid // empty')" && valid b64url256 "$(state '.oidc_key.x // empty')" &&
-    valid b64url256 "$(state '.oidc_key.y // empty')" && valid jwt "$(state '.secrets.account_token // empty')" ||
+  if ! { valid b64url256 "$(state '.oidc_key.kid // empty')" && valid b64url256 "$(state '.oidc_key.x // empty')" &&
+    valid b64url256 "$(state '.oidc_key.y // empty')" && valid jwt "$(state '.secrets.account_token // empty')"; }; then
     die "up: loadgen oidc-mint answered no P-256 key id, point and token of the shapes the copy's issuer serves"
+  fi
   note "minted the copy's token issuer $(state .oidc_issuer) (key $(state .oidc_key.kid)) and Dispatch's token of it for system:serviceaccount:$NS:default, audience $ACCOUNT_TOKEN_AUDIENCE, living $ACCOUNT_TOKEN_LIFETIME"
 }
 
@@ -5328,7 +5334,7 @@ replay_prepare_run() {
   stop_copy
 
   t0=$EPOCHREALTIME
-  psql_write dispatch 'vacuum analyze' >/dev/null || die "vacuum analyze of database dispatch failed"
+  psql_maintenance dispatch 'vacuum analyze' >/dev/null || die "vacuum analyze of database dispatch failed"
   s_vacuum=$(elapsed_since "$t0")
   local after checksum
   after=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the migrated seed's migration failed"
