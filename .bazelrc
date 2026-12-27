@@ -63,3 +63,6 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+common --repo_env=LEGION_BASE_SHA=964846b6c74a8d4226fb6e7dcd21ffdd1e7ee65d
+common --repo_env=LEGION_BASE_SNAPSHOTS=/home/runner/work/legion/legion/ci_base
