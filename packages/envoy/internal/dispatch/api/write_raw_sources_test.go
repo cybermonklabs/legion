@@ -21,7 +21,7 @@ var rawSourceEndpoints = []rawSourceEndpoint{
 	{guardDispatch + "hnswfreeze.Worker.Pass", guardPGX + ".ConnectConfig", "HNSW freeze", "The pass opens and closes its work connection under the store's HNSW freeze connection budget."},
 }
 
-const rawSourceStepLimit = 4096
+const rawSourceStepLimit = 1024
 
 type rawSourceCounters struct {
 	max atomic.Int64
