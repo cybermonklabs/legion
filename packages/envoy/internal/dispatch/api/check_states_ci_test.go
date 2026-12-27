@@ -3746,6 +3746,7 @@ func rig4g(t *testing.T) *ciSettlementRig {
 	rig.runWatchOnly(t, rig.listener.uri)
 	rig.settleAttach(t)
 	rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
+	rig.awaitRecordProcessed(t, 70, settledH6)
 	rig.awaitDueMark(t, rig.issue)
 	wantCISuccess(t, "the success after the start", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 	return rig
@@ -3963,6 +3964,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		verifyRead(t, reconciler, standIn, eachHeadH1, reads)
 		rig.awaitSettlement(t, 70, 2)
 		rig.awaitSettled(t, 70, eachHeadH1)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
 			t.Fatalf("the verified failure left %d marks of %s, want 2: the rerun's and the settlement's", marks, rig.issue)
 		}

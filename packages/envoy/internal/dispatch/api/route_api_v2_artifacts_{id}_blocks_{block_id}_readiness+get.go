@@ -13,7 +13,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/blocks/{block_id}/readiness", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/blocks/{block_id}/readiness", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  readNoHistoryNoted(docsCompactionNote),
 		Description: "What a page draws of one block before it places the document, read from one tree of the live " +
@@ -59,9 +59,8 @@ type blockReadinessV2Query struct {
 }
 
 func (s *server) getArtifactBlockReadinessV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))

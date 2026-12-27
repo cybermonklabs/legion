@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `dispatch comment` and `dispatch suggest` say when the write first makes you follow its thread, so a
+  person's later replies there reach you, and give the `dispatch unfollow --comment` command that
+  leaves it. A comment that reaches you because you follow its thread says so in `why`, with the same
+  command. `dispatch comment --reply-to` a comment inside an ask's thread now says that you follow the
+  ask, as `--reply-to-ask` does.
+time: 2026-12-27T03:49:22Z
+custom:
+  Issue: INFRA-10146

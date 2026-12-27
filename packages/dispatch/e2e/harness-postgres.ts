@@ -653,8 +653,12 @@ function binariesProvider(
         } else {
           const url = socketUrl("postgres", databaseName, stackDir);
           const what = `stack ${index}'s Postgres`;
-          template ??= makeTemplate(signal);
-          await execFileAsync("cp", ["-a", await template, data]);
+          template ??= makeTemplate(signal).then((made) => {
+            console.error(`startup phase ${Date.now() / 1000} Postgres template ready`);
+            return made;
+          });
+          const prepared = await template;
+          await execFileAsync("cp", ["-a", prepared, data]);
           await startCluster(bin, data, stackDir, log, what, env, server, signal);
           const stop = async (): Promise<void> => {
             await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
