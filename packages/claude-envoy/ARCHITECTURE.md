@@ -51,6 +51,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The row must be the plugin's own note with the saved digest of the words and no card mark, no older than its own save and no newer than the save of the next note, and no other message may hold it.
   The host saves the UUID of the row that it finds, so no other message with the same words takes that row.
   The mod saves, writes and saves again for one note before it starts the next, so of equal words the first open row belongs to the first open attempt.
+  For the same reason, a row written in the millisecond of an attempt belongs to that attempt and not to the one before it.
   After a failed append or an unanswered request the row can still come, since Claude Code stores a row a moment after it makes it and the mod can still hold the request, so the host waits for the row first.
   A Stop takes back a note that is not written yet, and the mod then never writes it.
   A Stop waits for none of these saves, so the mod counts a written note as unread before the host has saved its UUID.

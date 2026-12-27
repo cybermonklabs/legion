@@ -413,13 +413,19 @@ test("equal notes take their rows in order, each row once", async () => {
   expect(await f.uuidOf("a")).toBe("row-a")
 })
 
-test("of two equal notes saved in one millisecond, only one takes the one row", async () => {
-  const both = { words: "ship it", at: SAVED_AT }
-  const f = await savedNotes({ a: both, b: both })
-  await writeFile(f.transcriptPath, note("row", "ship it", SAVED_AT))
-  expect(await f.uuidOf("a")).toBe("row")
-  expect(await f.uuidOf("b")).toBeUndefined()
-})
+test.each([10, 0])(
+  "a row of the millisecond in which the second of two equal notes was saved, %i ms after the first, is the second's",
+  async (later) => {
+    const words = "ship it"
+    const f = await savedNotes({
+      a: { words, at: SAVED_AT },
+      b: { words, at: SAVED_AT + later },
+    })
+    await writeFile(f.transcriptPath, note("row", words, SAVED_AT + later))
+    expect(await f.uuidOf("a")).toBeUndefined()
+    expect(await f.uuidOf("b")).toBe("row")
+  },
+)
 
 test("a note that a Stop withdrew takes no row, and one whose Stop left it not known still does", async () => {
   const f = await savedNotes({

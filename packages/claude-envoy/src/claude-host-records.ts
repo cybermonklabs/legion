@@ -103,7 +103,7 @@ function unnamedNoteRow(
       (each) =>
         each.noteAt !== undefined &&
         each.noteAt >= at &&
-        each.noteAt <= nextAt &&
+        each.noteAt < nextAt &&
         each.mark === undefined &&
         !held.has(each.uuid) &&
         holdsWords(each, person),
