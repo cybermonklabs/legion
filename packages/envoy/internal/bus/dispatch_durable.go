@@ -27,49 +27,37 @@ func (c *Client) DispatchDurable(name string) *DispatchDurable {
 }
 
 func (d *DispatchDurable) NewInbox() string { return d.client.NewInbox() }
+
 func (d *DispatchDurable) Info(ctx context.Context) (*DispatchConsumerInfo, error) {
-	return dispatchConsumerInfo(d.InfoTransport(ctx))
+	return dispatchConsumerInfo(RequestOnConnection(ctx, d.client, d.info))
 }
+
 func (d *DispatchDurable) InfoWhileHeld(ctx context.Context) (*DispatchConsumerInfo, error) {
-	return dispatchConsumerInfo(d.InfoWhileHeldTransport(ctx))
-}
-
-func (d *DispatchDurable) InfoTransport(ctx context.Context) (*nats.ConsumerInfo, error) {
-	return RequestOnConnection(ctx, d.client, d.info)
-}
-
-func (d *DispatchDurable) InfoWhileHeldTransport(ctx context.Context) (*nats.ConsumerInfo, error) {
-	return RequestOnConnectionWithoutWait(ctx, d.client, d.info)
+	return dispatchConsumerInfo(RequestOnConnectionWithoutWait(ctx, d.client, d.info))
 }
 
 func (d *DispatchDurable) info(ctx context.Context) (*nats.ConsumerInfo, error) {
 	return d.client.JS().ConsumerInfo(Stream, d.name, nats.Context(ctx))
 }
+
+func (d *DispatchDurable) declaration(config DispatchConsumerConfig) nats.ConsumerConfig {
+	declared := config.transport()
+	declared.Name, declared.Durable = "", d.name
+	return declared
+}
+
 func (d *DispatchDurable) Create(ctx context.Context, config DispatchConsumerConfig) (*DispatchConsumerInfo, error) {
-	return dispatchConsumerInfo(d.CreateTransport(ctx, config.transport()))
+	declared := d.declaration(config)
+	return dispatchConsumerInfo(RequestOnConnection(ctx, d.client, func(call context.Context) (*nats.ConsumerInfo, error) {
+		return d.client.JS().AddConsumer(Stream, &declared, nats.Context(call))
+	}))
 }
+
 func (d *DispatchDurable) Update(ctx context.Context, config DispatchConsumerConfig) (*DispatchConsumerInfo, error) {
-	return dispatchConsumerInfo(d.UpdateTransport(ctx, config.transport()))
-}
-
-func (d *DispatchDurable) CreateTransport(ctx context.Context, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
-	config.Name, config.Durable = "", d.name
-	return RequestOnConnection(ctx, d.client, func(call context.Context) (*nats.ConsumerInfo, error) {
-		return d.client.JS().AddConsumer(Stream, &config, nats.Context(call))
-	})
-}
-
-func (d *DispatchDurable) UpdateTransport(ctx context.Context, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
-	config.Name, config.Durable = "", d.name
-	return RequestOnConnection(ctx, d.client, func(call context.Context) (*nats.ConsumerInfo, error) {
-		return d.client.UpdateExistingConsumer(call, Stream, config)
-	})
-}
-
-func (d *DispatchDurable) StreamInfoWhileHeld(ctx context.Context) (*nats.StreamInfo, error) {
-	return RequestOnConnectionWithoutWait(ctx, d.client, func(call context.Context) (*nats.StreamInfo, error) {
-		return d.client.JS().StreamInfo(Stream, nats.Context(call))
-	})
+	declared := d.declaration(config)
+	return dispatchConsumerInfo(RequestOnConnection(ctx, d.client, func(call context.Context) (*nats.ConsumerInfo, error) {
+		return d.client.UpdateExistingConsumer(call, Stream, declared)
+	}))
 }
 
 func (d *DispatchDurable) Delete(ctx context.Context) error {
@@ -105,7 +93,9 @@ func (d *DispatchDurable) ConfirmMarkedWithin(ctx context.Context, wait time.Dur
 }
 
 func (d *DispatchDurable) StreamBoundsWhileHeld(ctx context.Context) (uint64, uint64, error) {
-	info, err := d.StreamInfoWhileHeld(ctx)
+	info, err := RequestOnConnectionWithoutWait(ctx, d.client, func(call context.Context) (*nats.StreamInfo, error) {
+		return d.client.JS().StreamInfo(Stream, nats.Context(call))
+	})
 	if err != nil {
 		return 0, 0, err
 	}
