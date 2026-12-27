@@ -1766,15 +1766,15 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person, and
-		// that no job entry and no personless account entry minted, is told it may make no write at
-		// all rather than which session the write it tried belongs to. The project check has nothing
-		// to tell it: such a token is held to no one project (broker_token.go). A job's token names a
-		// service and no person too, under the project scope named or public, and an account entry's
-		// token naming no person does under named; each passes this check to the two inside it,
-		// recorded under its service. A deploy entry's token names a service and no person as well,
-		// and a read-only token may: the limited-token gate further out has refused the first on
-		// every route that does not state DeploysScope, and has answered the second on every write
-		// but a caller-introspection route's (refuseLimitedToken).
+		// that no job entry, deploy entry or personless account entry minted, is told it may make no
+		// write at all rather than which session the write it tried belongs to. The project check has
+		// nothing to tell it: such a token is held to no one project (broker_token.go). A job's token
+		// names a service and no person too, under the project scope named or public, and an account
+		// entry's token naming no person does under named; each passes this check to the two inside it,
+		// recorded under its service. A deploy entry's token names a service and no person as well, and
+		// a read-only token may: the limited-token gate further out has refused the first on every
+		// route that does not state DeploysScope, and has answered the second on every write but a
+		// caller-introspection route's (refuseLimitedToken).
 		handler = s.writeNeedsASignedInPerson(route, handler)
 		handler = s.refuseChangedLogin(handler)
 	} else {

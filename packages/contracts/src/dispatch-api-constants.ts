@@ -461,8 +461,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * asks again after. A 5xx, 401, 408, 429, `403 ISSUE_CREATE_SCOPE_REQUIRED` or `409 STALE_EPOCH`
  * is not stored, so the next attempt runs the request again - unless the first attempt's write
  * committed before its answer was lost, which a repeat is answered `409 IDEMPOTENCY_KEY_COMMITTED`
- * for. A `POST /api/v1/definitions` that has called its model keeps its 5xx answer, so a repeat
- * receives that answer or the definition it committed, without another model call.
+ * for. A `POST /api/v1/definitions` that fails while it stores the definition keeps its 5xx answer,
+ * so a repeat receives that answer or the definition it committed.
  * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's verdict that its wait ran out,
  * from a release whose `test` handoff waits for its issue's check states. A repeat under that key
  * receives the refusal again and never writes the handoff after a later settle.
@@ -560,7 +560,7 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * since it wrote nothing and the grant it lacked can be turned on, and `409 STALE_EPOCH`, since it
  * holds for the refused write's epoch alone and a later daemon leader sends the write again under
  * its key. The page and the `dispatch` command both retry by this rule. The page first classifies a
- * Define's stored 5xx after its model call as Dispatch's refusal, before consulting this rule.
+ * Define's stored 5xx as Dispatch's refusal, before consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;

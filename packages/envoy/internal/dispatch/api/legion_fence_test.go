@@ -2178,8 +2178,12 @@ func TestARefusalAtCommitLeavesTheKeyToTheNewLeader(t *testing.T) {
 		if rows := rig.keyRows(t, key); rows != 1 {
 			t.Fatalf("the refused change left %d rows of its key, want the one that holds its committed step", rows)
 		}
-		if repeat := wantStatus(t, "the new leader's repeat", change(3), http.StatusOK); replayed(repeat) {
+		repeat := wantStatus(t, "the new leader's repeat", change(3), http.StatusOK)
+		if replayed(repeat) {
 			t.Error("the repeat that ran the owed step is marked replayed")
+		}
+		if got, want := changedOf(t, repeat), []string{child + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
+			t.Errorf("the repeat names %q as changed, want %q: the step the refused change committed, then the owed one", got, want)
 		}
 		requireEachClosedOnce(t, rig.database, child, parent)
 		if len(steps) != 2 {
