@@ -60,6 +60,16 @@ _DURABLE_PROBE_CASES = [
     "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
 ]
 
+_MIX_VERSION_CASES = [
+    "TestVersionReadsAtMultipleTenNameAsManyDocumentsAsTheDay",
+]
+
+_MIX_TARGET_CASES = [
+    "TestAPlanOrAStepIsWrittenUnderItsOwnIssue",
+    "TestSeededPlainDocumentIDsNameReadableDocuments",
+    "TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent",
+]
+
 _PART_CASES = (
     _COPY_PROTOCOL_CASES +
     _MIX_TARGET_IDENTITY_CASES +
@@ -68,7 +78,9 @@ _PART_CASES = (
     _SEED_ROUTE_CASES +
     _SEED_WRITE_CASES +
     _SEED_DOCUMENT_CASES +
-    _DURABLE_PROBE_CASES
+    _DURABLE_PROBE_CASES +
+    _MIX_VERSION_CASES +
+    _MIX_TARGET_CASES
 )
 
 # gazelle:build_tags bazel
@@ -1195,6 +1207,31 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_MIX_TARGET_IDENTITY_CASES),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_mix_versions_test",
+    size = "medium",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_MIX_VERSION_CASES),
+    ],
+    deadline = 240,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_mix_targets_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_MIX_TARGET_CASES),
     ],
     deadline = 60,
     shared = True,

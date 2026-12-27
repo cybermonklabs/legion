@@ -566,6 +566,10 @@ func TestRunRecordsTheHarnessCommitApartFromDispatch(t *testing.T) {
 			}
 			return
 		}
+		if r.URL.Path == "/api/v1/dashboard/builds" {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path != "/api/v1/projects" && r.Header.Get("Authorization") != "Bearer "+token {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
