@@ -14,10 +14,13 @@ body: |-
   handed to a fast batch by outcome (`batch`, `stopped`, `one_at_a_time`). The listener keeps
   `allow_batched` on `ENVOY_NOTIFICATIONS` from stream generation 10, and the session listener's
   retention durable takes that generation's name, `keep-to-max-age-g10`, so a start deletes the
-  one before. An event whose form an earlier pass or holder recorded goes by a single publish, in
-  no batch, since on a stream with more than one copy a fast batch counts as stored a message
-  whose earlier copy the stream has not committed yet; after a take-over of the publisher hold
-  that backlog goes one publish at a time. A denial during a batch stops it, so only the denied
+  one before. An event that may have been sent before goes by a single publish, in no batch, since on
+  a stream with more than one copy a fast batch counts as stored a message whose earlier copy the
+  stream has not committed yet: each event committed before a process took the publisher hold, so
+  the events that wait at a take go one publish at a time, and each one it sent and has not marked
+  published. A process reads events to send only while the hold's row names it and is live. An event
+  a fast batch's answer covered is marked published only while the hold is still the process's. A
+  denial during a batch stops it, so only the denied
   event backs off, and a pass that stops records every answer a batch gave before it stopped. A
   scan that stopped while a batch released its events for a new connection no longer loses the
   reconnect's wake, which had left the outbox sending nothing until the next commit.
@@ -95,41 +98,6 @@ body: |-
   would close the connection; every send whose line fits still takes a subject of up to 4,032
   bytes. An event whose subject fits a single publish but not a fast batch's longer reply goes
   alone, by a single publish.
-
-  Each topic send of an outbox event, and the stand-in of a refused one, uses the form recorded
-  at its first topic send in `event_message_ids`. Event append creates its nonnull opaque value
-  in the same statement and transaction as the event; neither commits alone. An earlier build's
-  event has no companion and keeps today's form, sent singly in its lane between its neighboring
-  windows. The outbox only records and reverts forms on existing companions, waiting for an open
-  recorder before rechecking the form and unpublished event.
-  The cutoff is the last event id when it is recorded: the pass that finds every live process serving
-  the new build records it where none stands, while the publisher hold names that build and no
-  process of an earlier build is registered, and the revert after a take-over of the publisher
-  hold records it, or clears it while a process of an earlier build is registered. A process of
-  an earlier build whose heartbeat has lapsed still counts until the prune deletes its row, which
-  it does once the row's last heartbeat is 10 minutes old, in a pass that runs every minute, so
-  the private id waits up to about 11 minutes after such a process's last heartbeat when it exits
-  without deregistering.
-  Within the 72-hour duplicate window a resend under the recorded form is a repeat the stream
-  drops, and after it the stream stores it again. No step a person runs changes the form: a
-  take-over of the publisher hold from an earlier build restores the derived form on every
-  non-pending unpublished row that holds a companion before it sends (leaving pending commands and
-  events without a companion as they are), and a rollback sends again, under the derived form, a row
-  the newer build sent under the private id and had not marked published, which arises only where the
-  earlier build's process had no registry row when the newer build recorded the row's form. The
-  outbox now gives the publisher hold up by letting it lapse, which keeps the row, rather than
-  deleting it. The read-only database logins must not read `event_message_ids.message_id_value`.
-
-  The `duty_holds` column alteration and the companion table creation run in two separate
-  migrations so neither holds `duty_holds` `ACCESS EXCLUSIVE` and `events` `SHARE ROW EXCLUSIVE`
-  together. Neither migration rewrites an event or takes `ACCESS EXCLUSIVE` on `events`. Event
-  deletion cascades to its companion. Image rollback preserves values and forms; each manual down
-  requires every process that uses the metadata it drops stopped, because removing the foreign key
-  takes `ACCESS EXCLUSIVE` on `events`, and removing `build_holder` takes it on `duty_holds`.
-
-  The application declares its required reader-preparation capability and withheld column in
-  `internal/dispatch/store/reader-preparation.json` for deployment consumers to read from the
-  selected image's verified source before admitting companion creation on the protected database.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586

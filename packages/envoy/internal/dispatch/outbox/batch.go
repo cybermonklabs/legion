@@ -174,10 +174,6 @@ type batchEvent struct {
 	// the copies of one event have no order among themselves (planChains).
 	held    []blocker
 	outcome outcome
-	// formsUnrecorded is that the batch's forms' write left a row of this event's owner unset:
-	// another process recorded it meanwhile, so none of the owner's sends goes out in this batch,
-	// and the next one reads the recorded form (recordChainForms).
-	formsUnrecorded bool
 }
 
 // skippedSubject reports whether the batch made no send at all to subject for this event
@@ -556,13 +552,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		}
 		routed := routedEnvelope(send)
-		var id string
-		if ownerTopicSend(send.dest) {
-			id = newFormID(send.event.formed, routed)
-		}
 		switch forward := send.dest.forward; {
-		case id != "":
-			send.answer = sender.PublishStoredAsync(routed.Topic, routed, id)
 		case forward == nil:
 			send.answer = sender.PublishAsync(routed)
 		case forward.err != nil:

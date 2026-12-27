@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const (
@@ -27,18 +28,22 @@ func (d Deps) laneWindow() int {
 	return d.LaneWindow
 }
 
+func ownerTopicSend(dest destination) bool {
+	return dest.key() == ownerTopicKey
+}
+
 // laneRun is the run of c's sends from its next that may go as one fast batch: up to window sends
-// of the owner's topic family, ending before the first whose event already held a recorded form
-// when the pass read it. An earlier pass or holder may have sent such an event, and on a stream
-// with more than one copy a fast batch counts as stored a message whose earlier copy the stream has
-// not committed yet, where a single publish answers that the message is still in process. Every
-// send of a chain shares its key, so the chain's next send says whether it is the topic family's.
+// of the owner's topic family, ending before the first whose event an earlier pass or holder may
+// have sent when the pass read it (priorSends). On a stream with more than one copy a fast batch
+// counts as stored a message whose earlier copy the stream has not committed yet, where a single
+// publish answers that the message is still in process. Every send of a chain shares its key, so the
+// chain's next send says whether it is the topic family's.
 func laneRun(c *chain, window int) []*chainSend {
 	if !ownerTopicSend(c.sends[c.next].dest) {
 		return nil
 	}
 	end := c.next
-	for end < len(c.sends) && end-c.next < window && !c.sends[end].event.formedAtRead {
+	for end < len(c.sends) && end-c.next < window && !c.sends[end].event.mayBeSent {
 		end++
 	}
 	return c.sends[c.next:end]
@@ -75,9 +80,9 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	if len(run) < minLaneBatch {
 		return false, nil
 	}
-	items := make([]bus.BatchItem, len(run))
+	items := make([]contracts.Envelope, len(run))
 	for i, send := range run {
-		items[i] = runItem(send)
+		items[i] = routedEnvelope(send)
 	}
 	refusals, refused := sender.BatchRefusals(items)
 	cut := len(run)
@@ -91,11 +96,11 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 			break
 		}
 		deps.replaceRefused(run[i], err)
-		items[i].Item = routedEnvelope(run[i])
+		items[i] = routedEnvelope(run[i])
 		standIns = append(standIns, i)
 	}
 	if len(standIns) > 0 {
-		checked := make([]bus.BatchItem, len(standIns))
+		checked := make([]contracts.Envelope, len(standIns))
 		for j, i := range standIns {
 			checked[j] = items[i]
 		}

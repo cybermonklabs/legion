@@ -168,14 +168,19 @@ yet read among them, settles lost and is released with no attempt counted, whate
 an acknowledgement, a refusal or a timeout alike. A relay's answer counts if it was in when the
 stop read it. A relay the stop cut counts as sent, since its answer cannot say whether it sent.
 Each released send goes again under the same message id, so the stream stores it once within its
-72-hour duplicate window (`contracts.DeliveryDuplicateWindow`), and each event in order, save two
-resends. One is a role forward whose role has a new holder by then: its id takes the new holder's subject
+72-hour duplicate window (`contracts.DeliveryDuplicateWindow`), and each event in order, save a
+role forward whose role has a new holder by then: its id takes the new holder's subject
 (`bus.ForwardMsgID`), so it is stored there too, and the earlier holder's copy, if the stream stored
 it, stays (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
-`TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`). The other is a rollback's: an
-earlier build sends again, under the derived form, a row a newer build sent under the private id
-and had not marked published, which arises only where the earlier build's process had no registry
-row when the newer build recorded the row's form (`message_ids.go`).
+`TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`).
+
+An event that may have been sent before goes alone, in no fast batch, because a batch on a stream
+with more than one copy counts as stored a message whose earlier copy the stream has not committed
+yet. It is each event committed before the take of the publisher hold, so the backlog of a take goes
+one round trip at a time, and each event sent since and not yet recorded as published. The tests of
+`prior_sends_test.go` hold this through a take that waited, a paused holder, a failed record, a
+single publish with no answer, a batch answered after a take-over and a failed read of the last
+event before the take.
 
 ## What order consumers rely on
 

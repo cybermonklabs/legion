@@ -145,11 +145,11 @@ func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
 func TestAFastBatchWhoseSendIsDeniedStops(t *testing.T) {
 	client := jetStreamGrantedClient(t, "notifications.dispatch.issue.ACME-8.>")
 	bustest.SetStreamAllowsBatches(t, client.Conn, true)
-	items := make([]bus.BatchItem, 4)
+	items := make([]contracts.Envelope, 4)
 	for i := range 3 {
-		items[i] = bus.BatchItem{Item: batchEnvelope("notifications.dispatch.issue.ACME-8.message.created", fmt.Sprint("granted-", i))}
+		items[i] = batchEnvelope("notifications.dispatch.issue.ACME-8.message.created", fmt.Sprint("granted-", i))
 	}
-	items[3] = bus.BatchItem{Item: batchEnvelope(deniedIssueTopic, "denied")}
+	items[3] = batchEnvelope(deniedIssueTopic, "denied")
 	outcome := testwait.Receive(t, "the batch whose last send is denied", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	var stopped *bus.BatchStopError
 	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, bus.ErrPublishDenied) {

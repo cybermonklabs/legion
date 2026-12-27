@@ -158,7 +158,7 @@ func TestAStoppedWindowsFastBatchIsClosedOnItsLiveConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := internalBatchItems()[:3]
-	topic := items[0].Item.Topic
+	topic := items[0].Topic
 	published := make(chan *nats.Msg, 16)
 	if _, err := w.conn.ChanSubscribe(topic, published); err != nil {
 		t.Fatal(err)

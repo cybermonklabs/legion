@@ -82,13 +82,13 @@ func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	return answer
 }
 
-func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []bus.BatchItem) <-chan bus.BatchOutcome {
+func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contracts.Envelope) <-chan bus.BatchOutcome {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	answer := make(chan bus.BatchOutcome, 1)
 	topics := make([]string, len(items))
 	for i, item := range items {
-		topics[i] = item.Item.Topic
+		topics[i] = item.Topic
 	}
 	if p.batch == 0 {
 		p.batch = window
@@ -143,7 +143,7 @@ func (w heldWindow) Request(_ string, item contracts.Envelope, _ bus.RequestOpti
 	return w.publisher.send(w.window, item)
 }
 
-func (w heldWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+func (w heldWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
 	return bustest.FanOutBatch(len(items), w.publisher.sendBatch(ctx, w.window, items))
 }
 
@@ -289,8 +289,7 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
 	})
 	publisher := &heldPublisher{}
-	leaveLapsedHoldOfThisBuild(t, database)
-	stop := run(t, database, publisher, broker)
+	stop := scanOn(t, database, outboxOn(database, publisher, broker))
 	defer stop()
 	publisher.waitFor(t, "the topic family's batch and the first event's other sends", func() bool {
 		return len(publisher.batched()) == 1 && len(publisher.sent()) == 2
@@ -592,7 +591,7 @@ func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Env
 	return s.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
 	s.publisher.once.Do(s.publisher.freeze)
 	return s.Sender.PublishBatchAsync(ctx, items)
 }
@@ -626,19 +625,21 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 			}
 			database := storetest.Open(t)
 			broker := events.NewBroker()
-			seeded := seedThroughputBacklog(t, database, broker, issues, count)
 			const wantOnDestinations, wantKept = 2*count + count/2, count
 
 			var publisher Publisher = &freezeFirstSend{Client: client, freeze: proxy.FreezeServerReplies}
 			lanes := &laneRecordingPublisher{Publisher: client}
-			firstSubject := contracts.LegacyDispatchIssueSubject(*seeded[0].IssueKey, seeded[0].Type)
 			if row.batches {
-				leaveLapsedHoldOfThisBuild(t, database)
 				publisher = lanes
 				proxy.SetLatency(100 * time.Millisecond)
 			}
-			stop := runOn(t, wiredOutbox(t, database, client, publisher, broker))
+			box := wiredOutbox(t, database, client, publisher, broker)
+			atRest := restReading(t, box)
+			stop := runOn(t, box)
 			defer stop()
+			atRest("the outbox resting under its hold before the backlog commits")
+			seeded := seedThroughputBacklog(t, database, broker, issues, count)
+			firstSubject := contracts.LegacyDispatchIssueSubject(*seeded[0].IssueKey, seeded[0].Type)
 			if row.batches {
 				testwait.UntilPolling(t, time.Millisecond, "a lane's fast batch's first message stored", func() (struct{}, bool) {
 					_, err := js.GetLastMsg(bus.Stream, firstSubject)
@@ -677,7 +678,7 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 			}
 			calls, _ := lanes.snapshot()
 			cut := slices.IndexFunc(calls, func(call laneBatchCall) bool {
-				return call.items[0].Item.Topic == firstSubject && call.items[0].Item.SourceEventID == fmt.Sprint(seeded[0].ID)
+				return call.items[0].Topic == firstSubject && call.items[0].SourceEventID == fmt.Sprint(seeded[0].ID)
 			})
 			if cut < 0 || calls[cut].outcome.Sent < 1 || calls[cut].outcome.Err == nil {
 				t.Fatalf("batches %+v, want the one whose first message was withheld sent and then cut off before its commit", calls)
@@ -725,8 +726,8 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	}
 	dead := uuid.New()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now() + make_interval(secs => $3), $2)
-		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at, build_holder = excluded.build_holder
+		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + make_interval(secs => $3))
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
 	`, publisherHold, dead, stagedAhead.Seconds()); err != nil {
 		t.Fatalf("leave the dead holder's row: %v", err)
 	}

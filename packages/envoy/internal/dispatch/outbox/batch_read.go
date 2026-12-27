@@ -31,10 +31,7 @@ type pendingEvent struct {
 	failure      error
 	failureLog   string
 	record       *recordIssue
-	// formed is the row's recorded form and stored value, which no field of event carries, so
-	// the value reaches no envelope and no JSON of the event.
-	formed       formedRow
-	formedAtRead bool
+	mayBeSent    bool
 }
 
 type recordIssue struct {
@@ -53,11 +50,15 @@ type routing struct {
 	claimant string
 }
 
-var readBatchSQL = `
-	with fresh as (
+const readBatchSQL = `
+	with held as materialized (
+		select exists (
+			select from duty_holds where name = $6 and holder = $7 and expires_at > clock_timestamp()
+		) as mine
+	), fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
 		from events
-		where published_at is null and next_attempt_at is null
+		where (select mine from held) and published_at is null and next_attempt_at is null
 		  and (payload ->> 'pending') is distinct from 'true'
 		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
@@ -66,7 +67,7 @@ var readBatchSQL = `
 	), retried as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
 		from events
-		where published_at is null and next_attempt_at is not null
+		where (select mine from held) and published_at is null and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
 		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
@@ -115,12 +116,9 @@ var readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key,
-	       case when m.event_id is null then ` + idFormToday.sql() + `
-	            else coalesce(m.message_id_form, ` + idFormUnset.sql() + `) end, m.message_id_value
+	       r.window_size, ri.key, ri.project_key
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
-	left join event_message_ids m on m.event_id = e.id
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
@@ -131,16 +129,17 @@ var readBatchSQL = `
 	order by r.first, r.id
 `
 
-func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped, excluded bool, err error) {
+func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pendingEvent, stopped, excluded bool, err error) {
 	return deps.lanes.reserve(func(inFlight []string) ([]pendingEvent, bool, error) {
-		return readRows(ctx, deps, inFlight)
+		return readRows(ctx, deps, holder, inFlight)
 	})
 }
 
-func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
+func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix)
+	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
+		publisherHold, holder)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -150,8 +149,6 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		var actor, payload, refused []byte
 		var destinations []pgtype.Text
 		var owner, recordKey, recordProject *string
-		var form int16
-		var value uuid.NullUUID
 		if err := rows.Scan(
 			&item.event.ID,
 			&item.ownerSeq,
@@ -177,8 +174,6 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
-			&form,
-			&value,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
@@ -187,8 +182,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			stopped = true
 			continue
 		}
-		item.formed = formedRow{form: idForm(form), value: value.UUID}
-		item.formedAtRead = item.formed.form != idFormUnset
+		item.mayBeSent = deps.prior.mayInclude(item.event.ID)
 		if owner != nil {
 			item.owner = *owner
 			if item.event.Type == model.ControllerFeedEventType {

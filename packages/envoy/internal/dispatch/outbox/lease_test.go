@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -250,25 +251,15 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts bu
 	return s.Sender.Request(subject, item, opts)
 }
 
-// PublishStoredAsync counts a topic send the outbox makes under its row's new-form id as
-// PublishAsync counts the rest; a kept copy goes uncounted.
-func (s countingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	if destinationKey(subject) == ownerTopicKey {
-		item.Topic = subject
-		s.counter.add(item)
-	}
-	return s.Sender.PublishStoredAsync(subject, item, msgID)
-}
-
 // A batch's outcome says how many of its envelopes went to NATS: a batch the stream refuses sends
 // none, and the outbox then sends them one at a time. An outcome answered as the call returns is
 // counted and passed on as such, since the outbox reads that stop at once; a later one is counted
 // before the outbox reads the batch's outcome, while each of its answers passes on as it comes.
-func (s countingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+func (s countingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
 	sends := s.Sender.PublishBatchAsync(ctx, items)
 	count := func(answered bus.BatchOutcome) {
 		for _, item := range items[:min(answered.Sent, len(items))] {
-			s.counter.add(item.Item)
+			s.counter.add(item)
 		}
 	}
 	select {
@@ -607,17 +598,15 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	start := func(name string, database *store.Store, tracer *statementTracer) (*process, func() int64) {
 		var rests func() int64
 		p := startProcessWith(t, name, database, url, counter, func(_ *bus.Client, deps *Deps) {
-			if tracer != nil {
-				deps.Store = tracedStore(t, deps.Store, tracer)
-			}
+			deps.Store = tracedStore(t, deps.Store, tracer)
 		}, func(o *Outbox) {
 			o.holdClock, o.clock = fake, fake
 			rests = standbyWaits(o)
 		}, bus.WithWindowClock(fake))
 		return p, rests
 	}
-	secondSQL := &statementTracer{}
-	first, _ := start("first", database, nil)
+	firstSQL, secondSQL := &statementTracer{}, &statementTracer{}
+	first, _ := start("first", database, firstSQL)
 	waitFor(t, "the first process holding the publisher hold", first.outbox.Publishing)
 	second, standbyRest := start("second", storetest.SecondProcess(t, database), secondSQL)
 	hold := first.outbox.hold.Load()
@@ -660,13 +649,8 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 		}
 		requireExclusive()
 	}
-	var holder uuid.UUID
-	var expires time.Time
-	if err := database.Pool.QueryRow(t.Context(), `select holder, expires_at from duty_holds where name = $1`, publisherHold).Scan(&holder, &expires); err != nil {
-		t.Fatal(err)
-	}
-	if want := fake.Now().Add(publisherHoldOptions.TTL); holder != first.outbox.instance || !expires.Equal(want) {
-		t.Fatalf("the hold's row names %s until %s, want the first outbox %s renewed at the tenth tick to %s", holder, expires, first.outbox.instance, want)
+	if got := len(firstSQL.matching("update duty_holds set expires_at")); got != 10 {
+		t.Fatalf("the holder sent %d renewals, want 10", got)
 	}
 }
 
@@ -1222,6 +1206,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
+	tracer := &statementTracer{}
 	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
@@ -1231,28 +1216,28 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	outbox := New(Deps{Store: database, Publisher: client})
+	other := uuid.New()
+	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: takenOverPublisher{client, sync.OnceFunc(func() { holdRow(t, database, other) })}})
 	outbox.holdClock = renewals
-	holdRow(t, database, outbox.instance)
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
 		t.Fatal("the outbox did not take the publisher hold")
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	deadline := hold.Deadline()
-	event := appendEvent(t, database, broker, model.Event{
+	appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "recorded under another's hold"},
 	})
-	recordFormsAs(t, outbox.deps, outbox.instance, database, event)
-	other := uuid.New()
-	holdRow(t, database, other)
 
 	began := renewals.Now()
 	if end := outbox.publish(ctx, hold); end != holdLost {
 		t.Fatalf("publish ended %s, want %s", end, holdLost)
 	}
 	returned := renewals.Now()
+	if got := len(tracer.matching("update duty_holds set expires_at")); got != 0 {
+		t.Fatalf("%d renewals ran before the record found the hold another's, want none", got)
+	}
 	select {
 	case <-hold.Lost():
 	default:
@@ -1310,6 +1295,35 @@ func (c steppingClock) Now() time.Time {
 	return c.Fake.Now()
 }
 
+// heldRelease is a pgx tracer that holds the hold's release statement until the test lets it go,
+// so a row can read the log while the release is still running. Every other statement passes.
+// A row defers let: without it a t.Fatalf in the middle would leave the statement blocked, and
+// the pool's own close - a cleanup, which runs after every defer - would wait on it until the
+// package's timeout instead of the row failing.
+type heldRelease struct {
+	started   chan struct{}
+	goAhead   chan struct{}
+	onceStart sync.Once
+	onceGo    sync.Once
+}
+
+func newHeldRelease() *heldRelease {
+	return &heldRelease{started: make(chan struct{}), goAhead: make(chan struct{})}
+}
+
+// let lets the release run, whether or not it has reached the tracer yet.
+func (h *heldRelease) let() { h.onceGo.Do(func() { close(h.goAhead) }) }
+
+func (h *heldRelease) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "delete from duty_holds") {
+		h.onceStart.Do(func() { close(h.started) })
+		<-h.goAhead
+	}
+	return ctx
+}
+
+func (h *heldRelease) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // timeIn is the key attribute, read as the RFC3339Nano string the code logs, of the first record
 // the recorder kept whose message holds message, and false when no record says it yet, so a row
 // can both wait for the line and read a moment it carries. It reads the records the code wrote
@@ -1358,14 +1372,12 @@ func loggedMessages(recorder *logtest.Recorder) []string {
 	return messages
 }
 
-// A holder whose row is no longer live for it loses the hold at its next renewal: the deadline is
-// pulled back to that moment, and the line that ends the turn says so. The line is written before
-// the lapse, which is a database round trip the job this came from took a second over, so it is
-// already in the log while the lapse's own statement is still running, and its stopped
+// A holder whose row is taken from under it loses the hold at once: the deadline is pulled back
+// to that moment, and the line that ends the turn says so. The line is written before the
+// release, which is a database round trip the job this came from took a second over, so it is
+// already in the log while the release's own statement is still running, and its stopped
 // attribute names the moment the process stopped publishing rather than the moment it was
-// written. The test lapses the row, which still names the holder, and then holds the row's lock
-// from another backend: the renewal skips a lapsed row and never meets the lock, and the lapse
-// waits on it.
+// written.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
@@ -1374,11 +1386,12 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 
 	ctx := context.Background()
 	database := storetest.Open(t)
-	outbox := New(Deps{Store: database, Publisher: &recordingPublisher{}})
+	held := newHeldRelease()
+	defer held.let()
+	outbox := New(Deps{Store: tracedStore(t, database, held), Publisher: &recordingPublisher{}})
 	fake := clocktest.New(time.Time{})
 	outbox.holdClock = fake
 	firstTick := fake.Now().Add(publisherHoldOptions.Renew)
-	holdRow(t, database, outbox.instance)
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
 		t.Fatal("the outbox did not take the publisher hold")
@@ -1386,38 +1399,20 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	ended := make(chan holdEnd, 1)
 	go func() { ended <- outbox.publish(ctx, hold) }()
 
-	if _, err := database.Pool.Exec(ctx, `
-		update duty_holds set expires_at = clock_timestamp() - interval '1 second' where name = $1
-	`, publisherHold); err != nil {
-		t.Fatalf("lapse the hold's row: %v", err)
-	}
-	locked, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer locked.Rollback(context.Background())
-	var lockPID uint32
-	if err := locked.QueryRow(ctx, `select pg_backend_pid() from duty_holds where name = $1 for update`, publisherHold).Scan(&lockPID); err != nil {
-		t.Fatalf("lock the hold's row: %v", err)
+	// The row goes, so the next renewal affects no row and the hold is lost there and then.
+	if _, err := database.Pool.Exec(ctx, `delete from duty_holds where name = $1`, publisherHold); err != nil {
+		t.Fatalf("take the hold's row away: %v", err)
 	}
 	fake.AwaitArmedAt(t, "the first renewal after taking the publisher hold", firstTick)
 	crossDeadline(fake, firstTick, func() { requireHoldLive(t, hold, "before its first renewal") })
-	testwait.Receive(t, "the hold lost at its first renewal after its row lapsed", hold.Lost())
+	testwait.Receive(t, "the hold lost at its first renewal after its row went", hold.Lost())
 
-	waitFor(t, "the holder's lapse waiting on the hold's row", func() bool {
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, lockPID).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting
-	})
+	testwait.Receive(t, "the holder running the release", held.started)
 	if _, ok := timeIn(t, recorder, "lost the publisher hold", "stopped"); !ok {
-		t.Fatalf("the holder's lapse is running and it has not logged that it lost the hold yet; it logged %q", loggedMessages(recorder))
+		t.Fatalf("the holder's release is running and it has not logged that it lost the hold yet; it logged %q", loggedMessages(recorder))
 	}
-	if err := locked.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if end := testwait.Receive(t, "publish to end once the lapse was let go", ended); end != holdLost {
+	held.let()
+	if end := testwait.Receive(t, "publish to end once the release was let go", ended); end != holdLost {
 		t.Fatalf("publish ended %s, want %s", end, holdLost)
 	}
 

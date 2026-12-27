@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,18 +15,19 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/synadia-io/orbit.go/jetstreamext"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func internalBatchItems() []BatchItem {
-	items := make([]BatchItem, 20)
+func internalBatchItems() []contracts.Envelope {
+	items := make([]contracts.Envelope, 20)
 	for i := range items {
 		item := sizeEnvelope("notifications.dispatch.issue.T-1.message.created", "p")
 		item.EventID = fmt.Sprintf("batch-%d", i)
 		item.DedupeKey = item.EventID
-		items[i] = BatchItem{Item: item}
+		items[i] = item
 	}
 	return items
 }
@@ -95,7 +97,7 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	setStreamAllowsBatches(t, client.Conn, true)
 	w := client.WindowUntil(nil).(*window)
 	items := internalBatchItems()
-	if err := testwait.Receive(t, "first window send", w.PublishAsync(items[0].Item)); err != nil {
+	if err := testwait.Receive(t, "first window send", w.PublishAsync(items[0])); err != nil {
 		t.Fatal(err)
 	}
 	server.Restart(t, "max_payload: 16384\njetstream {}\n")
@@ -103,17 +105,17 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 		limit := client.Conn.MaxPayload()
 		return limit, client.Connected() && limit == 16384
 	})
-	if err := testwait.Receive(t, "old window send", w.PublishAsync(items[1].Item)); !errors.Is(err, ErrUnavailable) {
+	if err := testwait.Receive(t, "old window send", w.PublishAsync(items[1])); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("old window = %v, want unavailable", err)
 	}
-	big := items[1].Item
+	big := items[1]
 	big.Payload = strings.Repeat("p", 20000)
 	fresh := client.WindowUntil(nil).(*window)
 	if err := testwait.Receive(t, "new window oversized send", fresh.PublishAsync(big)); !errors.Is(err, ErrTooLarge) || fresh.lifeEnded() != nil {
 		t.Fatalf("new window = %v, pinned %t, want unpinned too large", err, fresh.lifeEnded() != nil)
 	}
 	third := client.WindowUntil(nil).(*window)
-	items[5].Item.Payload = strings.Repeat("p", 20000)
+	items[5].Payload = strings.Repeat("p", 20000)
 	if refused, whole := third.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || third.lifeEnded() == nil {
 		t.Fatalf("batch preflight under 16384 = %v (the window's %v), pinned %t, want only the 20000-byte item too large on the window's pinned connection", refused, whole, third.lifeEnded() != nil)
 	}
@@ -134,8 +136,8 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	}
 	more := internalBatchItems()
 	for i := range more {
-		more[i].Item.EventID += "-more"
-		more[i].Item.DedupeKey = more[i].Item.EventID
+		more[i].EventID += "-more"
+		more[i].DedupeKey = more[i].EventID
 	}
 	client.maxPayloadCap = 1
 	defer func() { client.maxPayloadCap = 0 }()
@@ -150,8 +152,8 @@ type sizedSend struct {
 	start   func(t *testing.T, w *window) (answer func() error)
 }
 
-func sizedSends(items []BatchItem) []sizedSend {
-	big := items[5].Item
+func sizedSends(items []contracts.Envelope) []sizedSend {
+	big := items[5]
 	return []sizedSend{
 		{"a single publish", ErrTooLarge, func(t *testing.T, w *window) func() error {
 			answer := w.PublishAsync(big)
@@ -187,8 +189,8 @@ func TestAWindowWhoseConnectionWasLostHoldsNoMessageToItsOldMaxPayload(t *testin
 	t.Cleanup(client.Close)
 	setStreamAllowsBatches(t, client.Conn, true)
 	items := internalBatchItems()
-	items[5].Item.Payload = strings.Repeat("p", 20000)
-	big := items[5].Item
+	items[5].Payload = strings.Repeat("p", 20000)
+	big := items[5]
 	sends := sizedSends(items)
 	w := client.WindowUntil(nil).(*window)
 	if err := w.pinToSend(); err != nil {
@@ -223,7 +225,7 @@ func TestAWindowWhoseConnectionWasLostHoldsNoMessageToItsOldMaxPayload(t *testin
 func TestASendRefusedForSizeOnceItsConnectionEndedAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 	items := internalBatchItems()
-	items[5].Item.Payload = strings.Repeat("p", 20000)
+	items[5].Payload = strings.Repeat("p", 20000)
 	for _, row := range sizedSends(items) {
 		t.Run(row.kind, func(t *testing.T) {
 			t.Parallel()
@@ -273,14 +275,14 @@ func TestAFastBatchChecksItsSizesAgainstTheConnectionItPins(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
-		check func(t *testing.T, client *Client, w *window, items []BatchItem)
+		check func(t *testing.T, client *Client, w *window, items []contracts.Envelope)
 	}{
-		{"its refusals", func(t *testing.T, _ *Client, w *window, items []BatchItem) {
+		{"its refusals", func(t *testing.T, _ *Client, w *window, items []contracts.Envelope) {
 			if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || w.lifeEnded() == nil {
 				t.Fatalf("refusals whose pin met a reconnect to max_payload 16384 = %v (the window's %v), pinned %t, want the 20000-byte item too large on the pinned connection", refused, whole, w.lifeEnded() != nil)
 			}
 		}},
-		{"its batch", func(t *testing.T, client *Client, w *window, items []BatchItem) {
+		{"its batch", func(t *testing.T, client *Client, w *window, items []contracts.Envelope) {
 			outcome := testwait.Receive(t, "batch pinned to the smaller limit", w.PublishBatchAsync(t.Context(), items).Outcome)
 			var stopped *BatchStopError
 			if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 || w.lifeEnded() == nil {
@@ -302,7 +304,7 @@ func TestAFastBatchChecksItsSizesAgainstTheConnectionItPins(t *testing.T) {
 			t.Cleanup(client.Close)
 			setStreamAllowsBatches(t, client.Conn, true)
 			items := internalBatchItems()
-			items[5].Item.Payload = strings.Repeat("p", 20000)
+			items[5].Payload = strings.Repeat("p", 20000)
 			if limit := client.payloadLimit(); limit != 65536 {
 				t.Fatalf("control: the client reads a max payload of %d before the pin, want 65536", limit)
 			}
@@ -329,7 +331,14 @@ func TestAFastBatchRefusesItsActualMessageIDBeforePinning(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	items := internalBatchItems()
-	items[4].MsgID = strings.Repeat("i", 2048)
+	items[4].EventID, items[4].DedupeKey = strings.Repeat("i", 900), ""
+	body, err := json.Marshal(items[4])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := StoredMsgID(items[4]); len(body) >= 2048 || len(body)+len(id) <= 2048 {
+		t.Fatalf("setup: a body of %d bytes and an id of %d, want the body alone under the cap of 2048 and both past it", len(body), len(id))
+	}
 	if refused, whole := client.WindowUntil(nil).BatchRefusals(items); whole != nil || !errors.Is(refused[4], ErrTooLarge) {
 		t.Fatalf("actual-id preflight = %v (the window's %v), want too large", refused, whole)
 	}
@@ -491,8 +500,8 @@ func TestAFastBatchCarriesAnOrderOfItsOwnForTheServersAnswer(t *testing.T) {
 	batch := func(what, suffix string) BatchOutcome {
 		items := internalBatchItems()
 		for i := range items {
-			items[i].Item.EventID += suffix
-			items[i].Item.DedupeKey = items[i].Item.EventID
+			items[i].EventID += suffix
+			items[i].DedupeKey = items[i].EventID
 		}
 		return testwait.Receive(t, what, w.PublishBatchAsync(t.Context(), items).Outcome)
 	}
@@ -620,8 +629,8 @@ func TestAFastBatchTakesItsRefusalsOrderAsTheRefusalArrives(t *testing.T) {
 	setStreamAllowsBatches(t, client.Conn, true)
 	items := internalBatchItems()[:3]
 	for i := range items {
-		items[i].Item.EventID += "-newer"
-		items[i].Item.DedupeKey = items[i].Item.EventID
+		items[i].EventID += "-newer"
+		items[i].DedupeKey = items[i].EventID
 	}
 	committed := testwait.Receive(t, "the newer window's committed batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	if committed.Err != nil || committed.Stored != len(items) || committed.Gate == 0 {
@@ -650,7 +659,7 @@ func TestAFastBatchCountsAMessageNatsGoRefusesAsUnsent(t *testing.T) {
 			t.Cleanup(client.Close)
 			setStreamAllowsBatches(t, client.Conn, true)
 			items := internalBatchItems()
-			items[oversized].Item.Payload = strings.Repeat("p", 20000)
+			items[oversized].Payload = strings.Repeat("p", 20000)
 			w := client.WindowUntil(nil).(*window)
 			if err := w.pinToSend(); err != nil {
 				t.Fatal(err)
@@ -805,7 +814,7 @@ func TestASendWhoseSubscriptionIsRefusedSendsNothing(t *testing.T) {
 	if outcome.Sent != 0 || outcome.Stored != 0 {
 		t.Errorf("outcome = %+v, want no messages handed off or covered", outcome)
 	}
-	single := answeredAtOnce(t, "the first single publish on the draining connection", w.PublishAsync(items[0].Item))
+	single := answeredAtOnce(t, "the first single publish on the draining connection", w.PublishAsync(items[0]))
 	if !errors.Is(single, ErrUnsent) {
 		t.Fatalf("the first single publish on a connection in subscription drain answered %v, want ErrUnsent", single)
 	}
@@ -889,7 +898,7 @@ func TestAFastBatchWhoseFirstAnswerFailsCountsItsHandOff(t *testing.T) {
 			items := internalBatchItems()
 			want := ErrBatchStopped
 			if unanswered {
-				held := proxy.Withhold(items[0].Item.Topic, "")
+				held := proxy.Withhold(items[0].Topic, "")
 				defer held.Release()
 				want = ErrNotAcknowledged
 			} else {

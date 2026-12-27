@@ -25,7 +25,7 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 	items := batchItems(10)
 	w := client.WindowUntil(nil)
 	for _, item := range items[:3] {
-		if err := testwait.Receive(t, "single send", w.PublishAsync(item.Item)); err != nil {
+		if err := testwait.Receive(t, "single send", w.PublishAsync(item)); err != nil {
 			t.Fatal(err)
 		}
 	}

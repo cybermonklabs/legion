@@ -55,13 +55,13 @@ func holdRow(t *testing.T, database *store.Store, holder uuid.UUID) {
 }
 
 // writePublisherHold writes the publisher hold's row naming holder, lapsing an hour from now on the
-// database's clock, as this build's take writes it - the row names the build (build_holder =
-// holder) - and answers the write's error: a test makes its own outbox the holder with it
-// (holdRow), and another process of this build the holder - a takeover - with a fresh holder.
+// database's clock, as duty's takeHold writes it, and answers the write's error: a test makes its
+// own outbox the holder with it (holdRow), and another process the holder - a takeover - with a
+// fresh holder.
 func writePublisherHold(ctx context.Context, database *store.Store, holder uuid.UUID) error {
 	_, err := database.Pool.Exec(ctx, `
-		insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now() + interval '1 hour', $2)
-		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at, build_holder = excluded.build_holder
+		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + interval '1 hour')
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
 	`, publisherHold, holder)
 	return err
 }
@@ -116,8 +116,7 @@ func (s *statementTracer) matching(fragments ...string) []tracedStatement {
 }
 
 // tracedStore opens a store on database's database whose every statement tracer sees: one that
-// records them (statementTracer), or one that records the backend running a matching statement
-// (backendPIDTrace).
+// records them (statementTracer), or one that holds one of them up (heldRelease).
 func tracedStore(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
 	config := database.Pool.Config().Copy()
@@ -808,8 +807,7 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	first := write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent")
 	second := write(model.Actor{Kind: "user", ID: "alice"}, "second, by a person")
 	publisher := &heldPublisher{}
-	leaveLapsedHoldOfThisBuild(t, database)
-	stop := run(t, database, publisher, broker)
+	stop := scanOn(t, database, outboxOn(database, publisher, broker))
 	defer stop()
 
 	topic := "notifications.dispatch.issue.T-1.message.created"
@@ -1150,7 +1148,7 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	ctx := context.Background()
 	reading := Deps{Store: database}
 	reading.lanes = newLanes(func() {})
-	pending, stopped, _, err := readBatch(ctx, reading)
+	pending, stopped, _, err := readBatch(ctx, reading, holding(t, reading).instance)
 	if err != nil || stopped {
 		t.Fatalf("read the batch: stopped %v, %v", stopped, err)
 	}
@@ -1284,14 +1282,17 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	t.Logf("the batch ran %d document credit reads for %d documents, one broken", reads, n)
 }
 
-// A backend's pending statistics are local to its connection, so each idle connection must
-// flush its own counters before the table's update count is read.
+// eventUpdates is how many rows of events the test's database has updated, as its statistics count
+// them. A backend's pending counters are local to that connection, so it has each idle connection
+// flush its own first. A caller reads it once the writes it counts have returned, so every
+// connection that could have written is idle.
 func eventUpdates(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	ctx := context.Background()
 	func() {
 		for _, conn := range database.Pool.AcquireAllIdle(ctx) {
 			defer conn.Release()
+			// Force a flush when this statement's transaction ends.
 			if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
 				t.Fatalf("flush this session's statistics: %v", err)
 			}
@@ -1305,6 +1306,9 @@ func eventUpdates(t *testing.T, database *store.Store) int64 {
 	return count
 }
 
+// An event is written once, when its batch records it: reading the batch writes nothing, so however
+// many destinations it has, a published event costs its row exactly one update. Each event goes to
+// both of T-1's issue subjects first, then to its routes.
 func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1845,10 +1849,9 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	}
 	done, failing, behind := message("T-1"), message("T-2"), message("T-2")
 	publisher := &recordingPublisher{failTopic: roleTopic}
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher}))
-	holdRow(t, database, outbox.instance)
-	recordFormsAs(t, outbox.deps, outbox.instance, database, done, failing, behind)
-	holdRow(t, database, uuid.New())
+	outbox := holding(t, withHeldRoles(Deps{
+		Store: database, Publisher: takenOverPublisher{publisher, func() { holdRow(t, database, uuid.New()) }},
+	}))
 
 	end := outbox.scan(ctx, unfenced{})
 	if !end.fenced {

@@ -285,10 +285,9 @@ NATS outage fails the check for the previous image too, so its rollback then
 reports that it did not become healthy. `/healthz` answers `503` while the
 NATS server refuses the outbox's inbox, which Dispatch's grant for
 `ENVOY_MACHINE_ID` must hold, so an image whose outbox would send nothing fails
-the check. The deployer then stops it, and rolls back only an image that left
-the applied migrations as they were (below); a release that adds a migration,
-as the one that brought the outbox's inbox does, stays stopped. So grant the
-row on the NATS hub before such a release reaches this deployment, as for
+the check. The deployer then stops it and restores the previous image, unless
+the failed image changed the applied migrations (below). So grant the row on the
+NATS hub before a release that takes the inbox reaches this deployment, as for
 `gcp:Dispatch` at one replica and `aws:Dispatch` on a tailnet. After health succeeds, the deployer
 reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new

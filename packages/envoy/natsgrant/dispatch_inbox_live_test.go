@@ -81,13 +81,13 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 
-	items := make([]bus.BatchItem, 20)
+	items := make([]contracts.Envelope, 20)
 	for i := range items {
 		id := fmt.Sprintf("outbox-inbox-%02d", i)
-		items[i] = bus.BatchItem{MsgID: id, Item: contracts.Envelope{
+		items[i] = contracts.Envelope{
 			EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id,
 			Topic: contracts.LegacyDispatchIssueSubject("T-1", "comment.created"), Payload: `{"marker":"` + id + `"}`,
-		}}
+		}
 	}
 	held := proxy.WithholdPublishAck(bus.Stream, uint64(len(items)))
 	defer held.Drop()
@@ -148,20 +148,20 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	for i, item := range items {
 		msg, err := adminJS.GetMsg(bus.Stream, info.State.FirstSeq+uint64(i))
 		require.NoError(t, err)
-		require.Equal(t, item.MsgID, msg.Header.Get(natsgo.MsgIdHdr), "message %d of the stream", i)
+		require.Equal(t, bus.StoredMsgID(item), msg.Header.Get(natsgo.MsgIdHdr), "message %d of the stream", i)
 	}
 
 	t.Run("control: a session grant holding Dispatch's reply prefix has the same forged commit taken", func(t *testing.T) {
 		controlWindow, err := admin.SubscribeSync(contracts.LegacyDispatchIssueSubject("T-2", ">"))
 		require.NoError(t, err)
 		require.NoError(t, admin.Flush())
-		controlItems := make([]bus.BatchItem, len(items))
+		controlItems := make([]contracts.Envelope, len(items))
 		for i := range controlItems {
 			id := fmt.Sprintf("outbox-control-%02d", i)
-			controlItems[i] = bus.BatchItem{MsgID: id, Item: contracts.Envelope{
+			controlItems[i] = contracts.Envelope{
 				EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id,
 				Topic: contracts.LegacyDispatchIssueSubject("T-2", "comment.created"), Payload: `{"marker":"` + id + `"}`,
-			}}
+			}
 		}
 		controlHeld := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+uint64(len(controlItems)))
 		defer controlHeld.Drop()
@@ -193,7 +193,7 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 		require.Equal(t, id, stored.Header.Get(natsgo.MsgIdHdr))
 
 		ctx := testnats.Context(t)
-		next, err := client.NextStoredMessage(ctx, items[0].Item.Topic, info.State.FirstSeq)
+		next, err := client.NextStoredMessage(ctx, items[0].Topic, info.State.FirstSeq)
 		require.NoError(t, err, "the kept-lane read of a stored message")
 		require.Equal(t, info.State.FirstSeq, next.Sequence)
 		_, err = client.ReadKeptRoleCursor(ctx, "reviewer")

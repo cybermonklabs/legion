@@ -83,7 +83,7 @@ func TestTheFenceIsAskedBeforeEverySend(t *testing.T) {
 			client := fenceClient(t)
 			w, turn := row.open(client)
 			items := internalBatchItems()
-			if err := testwait.Receive(t, "the send before the turn", w.PublishAsync(items[0].Item)); err != nil {
+			if err := testwait.Receive(t, "the send before the turn", w.PublishAsync(items[0])); err != nil {
 				t.Fatalf("the send before the turn = %v, want it stored", err)
 			}
 			turn()
@@ -94,9 +94,9 @@ func TestTheFenceIsAskedBeforeEverySend(t *testing.T) {
 				kind   string
 				answer <-chan error
 			}{
-				{"a single publish", w.PublishAsync(items[4].Item)},
-				{"a stored publish", w.PublishStoredAsync(items[5].Item.Topic, items[5].Item, StoredMsgID(items[5].Item))},
-				{"a request", w.Request(items[6].Item.Topic, items[6].Item, RequestOptions{MsgID: StoredMsgID(items[6].Item)})},
+				{"a single publish", w.PublishAsync(items[4])},
+				{"a stored publish", w.PublishStoredAsync(items[5].Topic, items[5], StoredMsgID(items[5]))},
+				{"a request", w.Request(items[6].Topic, items[6], RequestOptions{MsgID: StoredMsgID(items[6])})},
 			} {
 				if err := answeredAtOnce(t, send.kind+" after the turn", send.answer); !errors.Is(err, row.want) {
 					t.Fatalf("%s after the turn = %v, want %v", send.kind, err, row.want)
@@ -137,7 +137,7 @@ func TestStopWaitsForASendPastItsStopCheck(t *testing.T) {
 		return true
 	})
 	sent := make(chan (<-chan error), 1)
-	go func() { sent <- w.PublishAsync(internalBatchItems()[0].Item) }()
+	go func() { sent <- w.PublishAsync(internalBatchItems()[0]) }()
 	testwait.Receive(t, "the send to ask its fence, past its stop check", asked)
 
 	ids := make(chan uint64, 1)
@@ -200,7 +200,7 @@ func TestASendHeldAtItsFencePastTheDeadlineWritesNothing(t *testing.T) {
 				return true
 			})
 			sent := make(chan (<-chan error), 1)
-			go func() { sent <- row.send(w, internalBatchItems()[0].Item) }()
+			go func() { sent <- row.send(w, internalBatchItems()[0]) }()
 			testwait.Receive(t, "the send to ask its fence, past its deadline checks", asked)
 			windowClock.Advance(time.Minute)
 			letSend()
@@ -454,9 +454,9 @@ func TestASendTheWindowRefusesBeforeItsWriteAnswersErrUnsent(t *testing.T) {
 				kind   string
 				answer <-chan error
 			}{
-				{"a single publish", w.PublishAsync(items[0].Item)},
-				{"a stored publish", w.PublishStoredAsync(items[1].Item.Topic, items[1].Item, StoredMsgID(items[1].Item))},
-				{"a request", w.Request(items[2].Item.Topic, items[2].Item, RequestOptions{MsgID: StoredMsgID(items[2].Item)})},
+				{"a single publish", w.PublishAsync(items[0])},
+				{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]))},
+				{"a request", w.Request(items[2].Topic, items[2], RequestOptions{MsgID: StoredMsgID(items[2])})},
 			} {
 				if err := answeredAtOnce(t, send.kind, send.answer); !errors.Is(err, ErrUnsent) || !errors.Is(err, row.cause) {
 					t.Fatalf("%s of a window refused by %s answered %v, want ErrUnsent wrapping %v", send.kind, row.name, err, row.cause)
@@ -487,9 +487,9 @@ func TestASendToAServerThatTakesNoHeadersAnswersErrUnsent(t *testing.T) {
 		kind   string
 		answer <-chan error
 	}{
-		{"a single publish", w.PublishAsync(items[0].Item)},
-		{"a stored publish", w.PublishStoredAsync(items[1].Item.Topic, items[1].Item, StoredMsgID(items[1].Item))},
-		{"a request", w.Request(items[2].Item.Topic, items[2].Item, RequestOptions{MsgID: StoredMsgID(items[2].Item)})},
+		{"a single publish", w.PublishAsync(items[0])},
+		{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]))},
+		{"a request", w.Request(items[2].Topic, items[2], RequestOptions{MsgID: StoredMsgID(items[2])})},
 	} {
 		if err := answeredAtOnce(t, send.kind, send.answer); !errors.Is(err, ErrUnsent) || !errors.Is(err, nats.ErrHeadersNotSupported) {
 			t.Fatalf("%s to a server that takes no headers answered %v, want ErrUnsent wrapping %v", send.kind, err, nats.ErrHeadersNotSupported)
@@ -556,7 +556,7 @@ func TestARefusalTheStopOvertakesAnswersTheStop(t *testing.T) {
 						} else {
 							w.beforeRefusal.Store(&stop)
 						}
-						answer := kind.send(w, internalBatchItems()[0].Item)
+						answer := kind.send(w, internalBatchItems()[0])
 						testwait.Receive(t, "Stop to finish before reading the refusal's answer", stopped)
 						err := answeredAtOnce(t, kind.name, answer)
 						want, absent := row.late, ErrWindowStopped
@@ -579,7 +579,7 @@ func TestARefusalTheStopOvertakesAnswersTheStop(t *testing.T) {
 func TestARequestLostAfterItsWriteIsNotUnsent(t *testing.T) {
 	t.Parallel()
 	w, proxy := pinnedThroughProxy(t)
-	item := internalBatchItems()[0].Item
+	item := internalBatchItems()[0]
 	held := proxy.WithholdPublishAck(Stream, 1)
 	defer held.Release()
 	answer := w.Request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item)})
@@ -608,15 +608,15 @@ func TestASendWhoseWriteFailedIsNotUnsent(t *testing.T) {
 	setStreamAllowsBatches(t, owner.Conn, true)
 	for _, row := range []struct {
 		name string
-		send func(t *testing.T, w *window, items []BatchItem) error
+		send func(t *testing.T, w *window, items []contracts.Envelope) error
 	}{
-		{"a single publish", func(t *testing.T, w *window, items []BatchItem) error {
-			return testwait.Receive(t, "the single publish's answer", w.PublishAsync(items[0].Item))
+		{"a single publish", func(t *testing.T, w *window, items []contracts.Envelope) error {
+			return testwait.Receive(t, "the single publish's answer", w.PublishAsync(items[0]))
 		}},
-		{"a request", func(t *testing.T, w *window, items []BatchItem) error {
-			return testwait.Receive(t, "the request's answer", w.Request(items[0].Item.Topic, items[0].Item, RequestOptions{MsgID: StoredMsgID(items[0].Item)}))
+		{"a request", func(t *testing.T, w *window, items []contracts.Envelope) error {
+			return testwait.Receive(t, "the request's answer", w.Request(items[0].Topic, items[0], RequestOptions{MsgID: StoredMsgID(items[0])}))
 		}},
-		{"the first message of a fast batch", func(t *testing.T, w *window, items []BatchItem) error {
+		{"the first message of a fast batch", func(t *testing.T, w *window, items []contracts.Envelope) error {
 			sends := w.PublishBatchAsync(t.Context(), items[:2])
 			outcome := testwait.Receive(t, "the batch's outcome", sends.Outcome)
 			if outcome.Sent != 1 {
@@ -647,7 +647,7 @@ func TestASendWhoseWriteFailedIsNotUnsent(t *testing.T) {
 			smallSendBuffer(t, client)
 			proxy.Freeze()
 			items := internalBatchItems()
-			items[0].Item.Payload = strings.Repeat("p", 900<<10)
+			items[0].Payload = strings.Repeat("p", 900<<10)
 			if err := row.send(t, w, items); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnsent) {
 				t.Fatalf("%s whose write failed answered %v, want ErrUnavailable without ErrUnsent", row.name, err)
 			}

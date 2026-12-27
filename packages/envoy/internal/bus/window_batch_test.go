@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,15 +36,15 @@ func batchClient(t *testing.T, url string, options ...bus.ConnectOption) *bus.Cl
 	return client
 }
 
-func batchItems(count int) []bus.BatchItem {
-	items := make([]bus.BatchItem, count)
+func batchItems(count int) []contracts.Envelope {
+	items := make([]contracts.Envelope, count)
 	for i := range items {
 		item := numberedEnvelope(orderedStreamTopic, i)
 		if i%2 != 0 {
 			item.Topic = "notifications.dispatch.issue.T-1.comment.created"
 		}
 		item.Payload = fmt.Sprintf("batch-marker-%03d", i)
-		items[i] = bus.BatchItem{Item: item}
+		items[i] = item
 	}
 	return items
 }
@@ -55,7 +56,7 @@ func requireBatchCovered(t *testing.T, outcome bus.BatchOutcome, count int) {
 	}
 }
 
-func requireBatchPrefix(t *testing.T, client *bus.Client, items []bus.BatchItem, count int) {
+func requireBatchPrefix(t *testing.T, client *bus.Client, items []contracts.Envelope, count int) {
 	t.Helper()
 	info, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {
@@ -69,15 +70,11 @@ func requireBatchPrefix(t *testing.T, client *bus.Client, items []bus.BatchItem,
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := sourceEventID(t, msg.Data); got != items[i].Item.SourceEventID || msg.Subject != items[i].Item.Topic {
-			t.Fatalf("message %d is %s on %s, want %s on %s", i, got, msg.Subject, items[i].Item.SourceEventID, items[i].Item.Topic)
+		if got := sourceEventID(t, msg.Data); got != items[i].SourceEventID || msg.Subject != items[i].Topic {
+			t.Fatalf("message %d is %s on %s, want %s on %s", i, got, msg.Subject, items[i].SourceEventID, items[i].Topic)
 		}
-		id := items[i].MsgID
-		if id == "" {
-			id = bus.StoredMsgID(items[i].Item)
-		}
-		if got := msg.Header.Get(nats.MsgIdHdr); got != id {
-			t.Fatalf("message %d id = %q, want %q", i, got, id)
+		if got, want := msg.Header.Get(nats.MsgIdHdr), bus.StoredMsgID(items[i]); got != want {
+			t.Fatalf("message %d id = %q, want %q", i, got, want)
 		}
 	}
 }
@@ -87,7 +84,6 @@ func TestAFastBatchStoresItsEnvelopesInOrderWithOneCommit(t *testing.T) {
 	_, url := testnats.Start(t)
 	client := batchClient(t, url)
 	items := batchItems(40)
-	items[7].MsgID = "a-caller-supplied-id"
 	requireBatchCovered(t, testwait.Receive(t, "batch commit", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome), 40)
 	requireBatchPrefix(t, client, items, 40)
 }
@@ -98,7 +94,7 @@ func TestAFastBatchThatLosesAMessageStoresNothingPastIt(t *testing.T) {
 	proxy := testnats.StartProxy(t, url)
 	client := batchClient(t, proxy.URL())
 	items := batchItems(20)
-	held := proxy.Withhold(items[4].Item.Topic, items[4].Item.Payload)
+	held := proxy.Withhold(items[4].Topic, items[4].Payload)
 	defer held.Release()
 	outcome := testwait.Receive(t, "lost batch outcome", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	t.Logf("lost fifth outcome: %+v", outcome)
@@ -114,7 +110,7 @@ func TestAFastBatchTheStreamRefusesMidwayStopsWithItsStoredPrefix(t *testing.T) 
 	_, url := testnats.Start(t)
 	client := batchClient(t, url)
 	items := batchItems(20)
-	items[4].Item.Payload = strings.Repeat("p", 4096)
+	items[4].Payload = strings.Repeat("p", 4096)
 	bustest.SetStreamMaxMsgSize(t, client.Conn, 2048)
 	outcome := testwait.Receive(t, "refused batch outcome", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || outcome.Stored > 4 {
@@ -129,7 +125,7 @@ func TestAFastBatchWhoseFirstEnvelopeTheStreamHoldsGoesOn(t *testing.T) {
 	client := batchClient(t, url)
 	items := batchItems(20)
 	w := client.WindowUntil(nil)
-	if err := testwait.Receive(t, "first envelope", w.PublishAsync(items[0].Item)); err != nil {
+	if err := testwait.Receive(t, "first envelope", w.PublishAsync(items[0])); err != nil {
 		t.Fatal(err)
 	}
 	requireBatchCovered(t, testwait.Receive(t, "duplicate first batch", w.PublishBatchAsync(t.Context(), items).Outcome), 20)
@@ -236,7 +232,7 @@ func TestAFastBatchWhoseConnectionIsCutAnswersUnavailable(t *testing.T) {
 	proxy := testnats.StartProxy(t, url)
 	client := batchClient(t, proxy.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	items := batchItems(20)
-	held := proxy.Withhold(items[19].Item.Topic, items[19].Item.Payload)
+	held := proxy.Withhold(items[19].Topic, items[19].Payload)
 	defer held.Release()
 	answer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome
 	testwait.Receive(t, "commit withheld", held.Held())
@@ -266,9 +262,9 @@ func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
 	items := batchItems(300)
 	other := batchItems(300)
 	for i := range other {
-		other[i].Item.Topic = "notifications.dispatch.issue.T-2.message.created"
-		other[i].Item.EventID += "-other"
-		other[i].Item.DedupeKey += "-other"
+		other[i].Topic = "notifications.dispatch.issue.T-2.message.created"
+		other[i].EventID += "-other"
+		other[i].DedupeKey += "-other"
 	}
 	before := client.Conn.NumSubscriptions()
 	var starts atomic.Int32
@@ -278,7 +274,7 @@ func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
 			secondStarted.Store(time.Now().Add(-elapsed).UnixNano())
 		}
 	})
-	held := proxy.Withhold(items[299].Item.Topic, items[299].Item.Payload)
+	held := proxy.Withhold(items[299].Topic, items[299].Payload)
 	defer held.Release()
 	first := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome
 	testwait.Receive(t, "first commit held open", held.Held())
@@ -309,7 +305,7 @@ func TestAFastBatchThatStopsLeavesNoSubscription(t *testing.T) {
 			var cut func()
 			switch stop {
 			case "refused midway":
-				items[4].Item.Payload = strings.Repeat("p", 4096)
+				items[4].Payload = strings.Repeat("p", 4096)
 				bustest.SetStreamMaxMsgSize(t, client.Conn, 2048)
 			case "deadline":
 				until = stopAfterThird(t, client, nil)

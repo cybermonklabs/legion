@@ -18,7 +18,7 @@ import (
 )
 
 type laneStateBatch struct {
-	items  []bus.BatchItem
+	items  []contracts.Envelope
 	answer chan bus.BatchOutcome
 	slots  []*laneStateAnswer
 }
@@ -92,7 +92,7 @@ func (s *laneStateSender) Stop() {
 	}
 }
 
-func (s *laneStateSender) BatchRefusals(items []bus.BatchItem) ([]error, error) {
+func (s *laneStateSender) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	if s.itemRefusals != nil {
 		refusals := s.itemRefusals
 		s.itemRefusals = nil
@@ -104,7 +104,7 @@ func (s *laneStateSender) BatchRefusals(items []bus.BatchItem) ([]error, error) 
 	return s.publishOnly.BatchRefusals(items)
 }
 
-func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []bus.BatchItem) bus.BatchSends {
+func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []contracts.Envelope) bus.BatchSends {
 	batch := laneStateBatch{items: slices.Clone(items), answer: make(chan bus.BatchOutcome, 1), slots: make([]*laneStateAnswer, len(items))}
 	sends := bus.BatchSends{Answers: make([]<-chan error, len(items))}
 	for i := range batch.slots {

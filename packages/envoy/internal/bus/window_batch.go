@@ -20,12 +20,6 @@ import (
 // answered with a *BatchStopError before anything is sent.
 const MaxBatchMessages = 1000
 
-// BatchItem is one message of a fast batch.
-type BatchItem struct {
-	Item  contracts.Envelope
-	MsgID string // its Nats-Msg-Id; "" is StoredMsgID(Item)
-}
-
 // BatchOutcome is what one fast batch came to.
 type BatchOutcome struct {
 	Sent   int    // messages handed to NATS; 0 where the bus sent none of the batch
@@ -140,22 +134,18 @@ func (w *window) checkSend(msg *nats.Msg) error {
 	return refused
 }
 
-func batchMessage(item BatchItem) (*nats.Msg, error) {
-	if err := checkSubject(item.Item.Topic); err != nil {
+func batchMessage(item contracts.Envelope) (*nats.Msg, error) {
+	if err := checkSubject(item.Topic); err != nil {
 		return nil, err
 	}
-	if !StreamCaptures(item.Item.Topic) {
-		return nil, fmt.Errorf("bus: %w: %q", ErrNotCaptured, item.Item.Topic)
+	if !StreamCaptures(item.Topic) {
+		return nil, fmt.Errorf("bus: %w: %q", ErrNotCaptured, item.Topic)
 	}
-	body, err := json.Marshal(item.Item)
+	body, err := json.Marshal(item)
 	if err != nil {
 		return nil, err
 	}
-	id := item.MsgID
-	if id == "" {
-		id = StoredMsgID(item.Item)
-	}
-	return &nats.Msg{Subject: item.Item.Topic, Data: body, Header: windowHeader(id)}, nil
+	return &nats.Msg{Subject: item.Topic, Data: body, Header: windowHeader(StoredMsgID(item))}, nil
 }
 
 func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
@@ -178,10 +168,10 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 // loss of the pinned connection (window.pinLost). While the window is open, it
 // answers for each item the refusal a window send of it would meet there before anything is sent
 // (its subject, the topic the stream captures, its protocol line with a send's reply, its size
-// with its headers under its own MsgID); else ErrBatchSubjectTooLong where a batch message's
+// with its headers under its StoredMsgID); else ErrBatchSubjectTooLong where a batch message's
 // longer reply would take its protocol line past the server's limit, which is no refusal of the
 // item but of its place in a batch: it goes alone; else nil. It sends nothing.
-func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
+func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	refuse := func(err error) ([]error, error) {
 		if w.answers.isStopped() {
 			err = ErrWindowStopped
@@ -232,7 +222,7 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 // for each item as the call returns, with nothing sent, and one asked of a window whose pinned
 // connection was lost, before any item is checked or by the time one is refused, answers ErrUnsent
 // wrapping ErrUnavailable so.
-func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends {
+func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends {
 	sends, answers, give := w.batchAnswers(len(items))
 	refuse := func(err error) BatchSends {
 		give(BatchOutcome{Err: err})

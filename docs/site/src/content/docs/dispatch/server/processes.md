@@ -84,14 +84,13 @@ What the two processes share, and what each keeps to itself:
 - One process publishes the events outbox at a time.
   Each process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while the other holds it;
   `/healthz` says which (`outbox_publisher`).
-  A holder that stops sends nothing more, records what NATS already answered, releases the rest of each batch in flight and then lets the hold lapse, which wakes the standby at once.
+  A holder that stops sends nothing more, records what NATS already answered, releases the rest of each batch in flight and then the hold, which wakes the standby at once.
   Before closing the database pool, a graceful stop waits for the outbox until the serving exit deadline (25 seconds after shutdown starts).
   If the outbox is still stopping when Dispatch gives up waiting, the warning includes that deadline.
   One that is killed is replaced once its hold lapses, six seconds after its last renewal;
-  one whose NATS stays down for three seconds, or whose failed sends meet a connection that does not answer a probe, or whose expiry pass finds by a probe a connection that does not answer (a probe made two seconds after the last one that answered, or as the pass ends when the pass reports a failure or ran two seconds or longer), or whose handover of a kept copy, in a scan batch or the fallback pass, fails a read or its forward and finds by a probe a connection that does not answer, with no failed send needed for either, gives the hold up too.
-  One that finds its hold lost lets it lapse as well, which stops its renewal and ends the row only while the row still names it.
-  The lapse keeps the row and the build it names (`duty_holds.build_holder`), so the next take by a process of the same build knows the hold's last holder was one of its own.
-  One that is alive but whose renewal is not confirmed within four seconds of the last one that was stops publishing at that moment, and no standby may take the name while its row stands live: until its lapse, right after the line that ends the turn, ends the row, or until the row lapses two seconds later when that lapse cannot reach the database first;
+  one whose NATS stays down for three seconds, or whose failed sends meet a connection that does not answer a probe, or whose expiry pass finds by a probe a connection that does not answer (a probe made two seconds after the last one that answered, or as the pass ends when the pass reports a failure or ran two seconds or longer), or whose handover of a kept copy, in a scan batch or the fallback pass, fails a read or its forward and finds by a probe a connection that does not answer, with no failed send needed for either, releases the hold too.
+  One that finds its hold lost releases it as well, which stops its renewal and deletes the row only while the row still names it.
+  One that is alive but whose renewal is not confirmed within four seconds of the last one that was stops publishing at that moment, and no standby may take the name while its row stands: until its release, right after the line that ends the turn, deletes the row, or until the row lapses two seconds later when that release cannot reach the database first;
   the line that ends the turn carries `stopped` and `stopped_by`, the moment it stopped bounded from below and from above rather than dated by the moment the line was written, and one value, the hold's deadline, whenever the turn ended there;
   the line that begins it (`took the publisher hold`) carries `started`, read before the process began publishing.
   A holder sends nothing once its hold's deadline has passed, a send already waiting for a connection included (`bus.Client.WindowUntil`), so one that freezes and resumes publishes nothing beside the new holder.
@@ -734,35 +733,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A member or a kind is removed only after no running build reads it.
   A new envelope `source`, `urgency` or `expects_reply` value is reader-first:
   the listener drops an envelope that holds a value it does not know and delivers it to no session (`listenerwire/envelope_generated.go`, `Envelope.Validate`).
-
-- **Message ids of the outbox's topic sends.**
-  Each send of an outbox event to its owner's topic family, and the stand-in sent in place of a refused one, uses the form recorded at its first topic send in `event_message_ids.message_id_form`, so every resend by a process that reads that companion uses the same id within the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`).
-  After that window the stream can store the event again.
-  The append creates the event and its companion's opaque `message_id_value` in one statement and caller transaction, so they commit together or neither commits.
-  An event written by an earlier build has no companion: it remains in its lane under today's form, goes by a single publish and ends the preceding window before the next window starts.
-  Only append creates companions; the outbox records and reverts forms on existing companions without changing their values.
-  Revert waits for an open recorder and rechecks the form and unpublished event after that transaction ends.
-  A failed recorder sends nothing, and a holder whose revert failed retries it before sending.
-  The value is in no envelope, header, `model.Event` JSON or API read of events; the envelope's `event_id` and `dedupe_key` keep their form.
-  A row takes the new form only when it holds a value, its id is above the cutoff (`outbox_message_id_state`) and the registry holds no row of a process of an earlier build, one with no `server_process_message_id_forms` row, whether its heartbeat is live or has lapsed; every other row takes today's form.
-  A process whose heartbeat has lapsed can still serve and take the publisher hold, so its row counts until it deregisters or the prune deletes it: after a process of an earlier build exits without deregistering, the new form waits until the prune, which runs every minute (`processes.PruneInterval`), finds its last heartbeat older than ten minutes (`processes.PruneAge`), so up to about eleven minutes.
-  The form changes with no step a person runs.
-  A take of the publisher hold that does not name this build is a take-over from an earlier build: before anything is sent under it, the new holder records today's form on every unpublished row whose form is new or not yet recorded, pending commands aside, since they are never published; it clears the cutoff while the registry holds a row of an earlier build or records one otherwise, and only then names its build on the hold.
-  A fresh database's first take records the cutoff at once.
-  A row above the cutoff stands in for a row committed after the take, which errs only toward today's form, since ids commit out of order.
-  An agreement pass of a stamped fleet records the cutoff in its announcing transaction (`startup.Deps.Agreed`) only where none stands, while the hold names this build and the registry holds no row of an earlier build; an unstamped fleet never agrees, so there only the take-over records one.
-  Once a cutoff stands, no agreement moves it, so a row above it takes the new form at its first send however many agreements come first, as a backlog does through a NATS outage across a restart of a process of this build.
-  During a rollback, this build sends under today's form every row it first sends while an earlier build is registered.
-  One repeat no build can prevent: a row this build sent under the new form and did not mark published before an earlier build took the hold is sent again under today's form, so the stream holds it twice.
-  It arises only where that process had no row in the registry when this build recorded the row's form: one started after it, as in a rollback, or one whose heartbeat stopped for longer than the prune age, so that the prune deleted its row;
-  the Legion daemon drops the repeat by its owner's sequence, and a session's host by the envelope's unchanged dedupe key.
-  Deleting an event deletes its companion through the cascading foreign key; unrestricted recovery backups retain both.
-  The migration changes no existing event row.
-  `20261223233629_duty_holds_build_holder` takes `ACCESS EXCLUSIVE` on `duty_holds` alone, then `20261223233630_message_id_values` takes `SHARE ROW EXCLUSIVE` on `events` alone, each in its own migration transaction under the runner's existing bounds.
-  Neither holds both relation locks, so a relay that appends an event and then locks the publisher hold cannot deadlock with them.
-  Reads continue during the companion migration's brief exclusion of event writers.
-  An image rollback leaves values, forms and the hold column intact.
-  Each paired down script is an offline operation after every process that uses what it removes stops: removing the companion takes `ACCESS EXCLUSIVE` on `events`, and removing `build_holder` takes it on `duty_holds`.
 
 - **Settings.**
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;

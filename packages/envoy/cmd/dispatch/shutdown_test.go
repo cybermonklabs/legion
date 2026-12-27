@@ -638,10 +638,6 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 		box.Run(lifetime)
 	}()
 	testwait.Eventually(t, "the outbox to take the publisher hold", box.Publishing)
-	var holder string
-	if err := observer.Pool.QueryRow(context.Background(), `select holder::text from duty_holds where name = 'dispatch-outbox'`).Scan(&holder); err != nil {
-		t.Fatalf("read the publisher hold's holder: %v", err)
-	}
 
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
@@ -688,14 +684,12 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	}
 	released()
 	testwait.Receive(t, "shutdown to return once the outbox stopped", done)
-	var lapsedKeepingItsBuild bool
-	if err := observer.Pool.QueryRow(ctx, `
-		select expires_at <= now() and coalesce(build_holder = holder, false) from duty_holds where name = 'dispatch-outbox' and holder::text = $1
-	`, holder).Scan(&lapsedKeepingItsBuild); err != nil {
-		t.Fatalf("read the stopped outbox's publisher hold row: %v", err)
+	var holds int
+	if err := observer.Pool.QueryRow(ctx, `select count(*) from duty_holds where name = 'dispatch-outbox'`).Scan(&holds); err != nil {
+		t.Fatalf("read the publisher hold: %v", err)
 	}
-	if !lapsedKeepingItsBuild {
-		t.Fatal("the publisher hold's row outlived the shutdown live: the outbox did not let it lapse, keeping the build it names, before the pool closed")
+	if holds != 0 {
+		t.Fatal("the publisher hold's row outlived the shutdown: the outbox did not release it before the pool closed")
 	}
 	if _, err := database.Pool.Exec(ctx, "select 1"); err == nil {
 		t.Fatal("shutdown left the pool open")

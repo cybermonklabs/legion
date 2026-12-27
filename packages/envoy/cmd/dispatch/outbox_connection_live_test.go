@@ -265,15 +265,6 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 	}
 	held := proxy.Withhold("", fmt.Sprintf("%s-forged-%02d-only", issue, len(written)))
 	t.Cleanup(held.Drop)
-	testwait.Until(t, "the publisher hold naming its build before the lane's events are appended", func() (bool, bool) {
-		var named bool
-		if err := database.Pool.QueryRow(t.Context(), `
-			select exists (select from duty_holds where name = 'dispatch-outbox' and build_holder = holder)
-		`).Scan(&named); err != nil {
-			t.Fatal(err)
-		}
-		return named, named
-	})
 	appendEvents(t, database, broker, written)
 	testwait.Until(t, issue+": both sends of the lane's last event, the batch's commit among them, held at the proxy", func() (int, bool) {
 		count := held.Count()
@@ -387,6 +378,13 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			path := dialOutboxAs(t, proxy.URL(), dispatchSeed, machine)
 			awaitReplyPath(t, path, "the outbox's reply path confirmed", confirmedAndOpen)
 			runOutboxOn(t, path, sharedClientAs(t, server.URL(), dispatchSeed), database, broker, 200)
+			earlier := []model.Event{{IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
+				Payload: model.Message{ID: "T-2-earlier", IssueKey: new("T-2"), Body: "sent before the lanes commit"}}}
+			appendEvents(t, database, broker, earlier)
+			testwait.Until(t, "the outbox publishing under its take, so the lanes' events commit after it", func() (int, bool) {
+				published := len(publishedOf(t, database, earlier))
+				return published, published == 1
+			})
 
 			window := forgeOnALaneWindow(t, server.AdminURL, proxy, database, broker, row.forging(server.URL(), server.AdminURL, sessionSeed, forging), "T-1", 9)
 			if len(window.counted) != 0 {
@@ -408,7 +406,12 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			if routed := fmt.Sprint(window.written[9].ID); !slices.Equal(stored[agent], []string{routed}) {
 				t.Fatalf("%s holds %v, want event %s's role forward once", agent, stored[agent], routed)
 			}
-			if len(stored) != 3 {
+			for _, subject := range issueSubjectsOf("T-2") {
+				if !slices.Equal(stored[subject], []string{fmt.Sprint(earlier[0].ID)}) {
+					t.Fatalf("%s holds %v, want the earlier event %d alone", subject, stored[subject], earlier[0].ID)
+				}
+			}
+			if len(stored) != 5 {
 				t.Fatalf("the stream holds other subjects too: %v", stored)
 			}
 			forward, err := forwards.NextMsgWithContext(testnats.Context(t))

@@ -79,8 +79,8 @@ const (
 // It is not what makes a stalled holder keep the hold: the job this was measured from stalled for
 // about 3.1 s (run 42346322118, attempt 1), which neither setting survives from every offset. A
 // holder whose renewal is late must stop at its deadline, and the row it still holds keeps every
-// standby out until its lapse ends the row, or for Margin after the deadline when that lapse
-// cannot reach the database first. That gap is the product's, and the two-process row
+// standby out until its release deletes the row, or for Margin after the deadline when that
+// release cannot reach the database first. That gap is the product's, and the two-process row
 // holds it to the take-over bound rather than to nothing.
 var publisherHoldOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Second, Margin: 2 * time.Second}
 
@@ -94,17 +94,17 @@ type timerClock interface {
 type holdEnd string
 
 const (
-	// stopping: ctx ended; the hold lapses.
+	// stopping: ctx ended; the hold is released.
 	stopping holdEnd = "stopping"
 	natsLost holdEnd = "NATS lost"
 	// holdLost: the hold reported itself lost, its deadline had passed when a scan was to start
 	// a batch or when a send of one was to be written, or a record found it another's; its
-	// lapse stops its renewal and ends the row only while it still names this process, since the
-	// name may already be another's.
+	// release stops its renewal and deletes the row only while it still names this process,
+	// since the name may already be another's.
 	holdLost holdEnd = "lost"
-	// revertFailed: the revert after a take that named no build did not commit, so nothing was
-	// sent under the hold; Run waits holdRetry before the next take, which reverts again.
-	revertFailed holdEnd = "revert failed"
+	// priorSendsUnread: the read of the last event an earlier holder may have sent failed, so
+	// nothing was sent under the hold; Run waits holdRetry before the next take, which reads again.
+	priorSendsUnread holdEnd = "prior sends unread"
 )
 
 // Outbox publishes durable Dispatch events to NATS, one process at a time. Every process runs one;
@@ -132,7 +132,7 @@ type Outbox struct {
 	// own batch's to send, or the pass's once that batch has recorded it (intentPasses,
 	// relayDueIntents).
 	intentWake chan struct{}
-	// standbyWake is the standby's one-slot wake channel (signalStandby): the lapse or release of the
+	// standbyWake is the standby's one-slot wake channel (signalStandby): the release of the
 	// publisher hold, a new LISTEN connection and the NATS connection changing, and nothing the
 	// holder's events cause, so a standby tries the hold only when it may be free.
 	standbyWake chan struct{}
@@ -177,11 +177,9 @@ type Outbox struct {
 	afterServeWait func()
 	// afterStandbyWait runs just before the standby waits, after any try of the hold.
 	// afterGateWait runs when a scan statement has to wait for another batch's statement.
-	// beforeRevert runs in publish after a take that named no build, before revertAfterTake
-	// begins. All three are nil in production and can be set only before Run starts.
+	// Both are nil in production and can be set only before Run starts.
 	afterStandbyWait func()
 	afterGateWait    func()
-	beforeRevert     func()
 	// probeBeforeHold is set when this process gave the publisher hold up for NATS lost, and
 	// cleared once a probe of its connection is answered (answering). Only Run's goroutine reads
 	// and writes it.
@@ -215,6 +213,7 @@ func New(deps Deps) *Outbox {
 	if deps.batches == nil {
 		deps.batches = &batchCapability{}
 	}
+	deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
 	o := &Outbox{
 		deps:        deps,
 		instance:    uuid.New(),
@@ -262,7 +261,7 @@ func (o *Outbox) Publishing() bool {
 // A standby with a NATS client tries the hold only while that client is connected - and, once it
 // gave the hold up
 // for NATS lost, only after a probe of its connection is answered (answering) - and only when
-// woken (standbyWake): by the hold's lapse or release (duty.HoldReleasedChannel), by a timer armed to
+// woken (standbyWake): by the release of the hold (duty.HoldReleasedChannel), by a timer armed to
 // the moment the current hold lapses on the database's clock (duty.Expiry, read again after every
 // wake), by a new LISTEN connection (a release sent while it had none is not reported), or by its
 // own NATS connection changing; a standby probing a connection that does not answer probes it
@@ -284,19 +283,16 @@ func (o *Outbox) Publishing() bool {
 // acknowledgement, and releases unsent each send a lane batch never handed to NATS (sendChains,
 // scanBatch). Each such send goes again under the same message id, so the stream stores it once
 // within its 72-hour duplicate window (contracts.DeliveryDuplicateWindow), and each event in order,
-// save two resends. One is a role forward whose role has a new holder by then: its id takes the new
-// holder's subject (bus.ForwardMsgID), so the stream stores it there too. The other is a
-// rollback's: an earlier build sends again, under the derived form (idFormToday), a row this build
-// sent under the private id (idFormNew) and had not marked published, which arises only where the
-// earlier build's process had no registry row when this build recorded the row's form. Then the
-// holder lets the hold lapse (publish), which wakes a standby at once. Run returns once that is
-// done and every wake source has stopped; a graceful stop of Dispatch waits for that until the
-// serving exit deadline before closing the pool.
+// save a role forward whose role has a new holder by then: its id takes the new holder's subject
+// (bus.ForwardMsgID), so the stream stores it there too. Then the holder releases the hold
+// (publish), which wakes a standby at once. Run returns once that is done and every wake source has
+// stopped; a graceful stop of Dispatch waits for that until the serving exit deadline before
+// closing the pool.
 //
-// A turn whose revert did not commit (revertFailed) is followed by a wait of holdRetry on o.clock
-// or until ctx ends, and by no standby wake: the turn's own lapse notifies this process's listener
-// too, so a revert that keeps failing would otherwise take, revert and lapse at once again, each
-// lapse waking every standby.
+// A turn that could not read what an earlier holder may have sent (priorSendsUnread) is followed by
+// a wait of holdRetry on o.clock or until ctx ends, and by no standby wake: the turn's own release
+// notifies this process's listener too, so a read that keeps failing would otherwise take, read and
+// release at once again, each release waking every standby.
 func (o *Outbox) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -318,7 +314,7 @@ func (o *Outbox) Run(ctx context.Context) {
 		}
 		end := o.publish(publishing, hold)
 		o.probeBeforeHold = end == natsLost
-		if end == revertFailed {
+		if end == priorSendsUnread {
 			retry := o.clock.NewTimer(holdRetry)
 			select {
 			case <-publishing.Done():
@@ -344,7 +340,7 @@ func (o *Outbox) signalStandby() {
 }
 
 // listen holds the outbox's LISTEN connection until ctx ends: an insert of events by any process
-// wakes the holder, an insert of delivery intents its intent pass, and the lapse or release of the
+// wakes the holder, an insert of delivery intents its intent pass, and the release of the
 // publisher hold the standby. Every new connection wakes all three, since a notification sent
 // while it had none is not reported.
 func (o *Outbox) listen(ctx context.Context) {
@@ -496,23 +492,23 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	return nil, max(remaining, 0)
 }
 
-// publish runs this process as the holder of hold until it stops (serve), then lets the hold
-// lapse and returns why it stopped. The lapse comes on every end, a lost hold's too: serve also
-// ends lost when a record found the hold another's with the loss deadline still ahead, and the
-// lapse is what stops that hold's renewal before the next take starts another. Its update and
-// notify are guarded on this holder, so a hold another process has taken is left alone. The
-// lapse keeps the row and the build it names (duty.Hold.Lapse), so the next take by a process of
-// this build names the build and reverts nothing.
+// publish runs this process as the holder of hold until it stops (serve), then releases the hold
+// and returns why it stopped. The release comes on every end, a lost hold's too: serve also ends
+// lost when a record found the hold another's with the loss deadline still ahead, and the release
+// is what stops that hold's renewal before the next take starts another. Its delete and notify are
+// guarded on this holder, so a hold another process has taken is left alone.
 //
-// Before the intent pass or a scan sends anything under a take that named no build, publish runs
-// the take-over's revert (revertTakeOver), and a revert that does not commit ends the turn as
-// revertFailed with nothing sent.
+// Before it sends anything, publish reads the last event an earlier holder may have sent
+// (readPriorSends), at every take, one of a row that still names this process among them. The read
+// is a statement of its own, made once the take has committed: the take can wait on the hold's row
+// under a snapshot older than the last events its holder read and sent. A read that fails ends the
+// turn as priorSendsUnread with nothing sent.
 //
-// The line that ends the turn is written before the lapse, and carries two bounds on the moment
+// The line that ends the turn is written before the release, and carries two bounds on the moment
 // this process stopped publishing, stopped and stopped_by. The order matters to a reader of the
 // log, and so does there being two of them.
 //
-// The order does, because the lapse is a database round trip: a line written after it dates the
+// The order does, because the release is a database round trip: a line written after it dates the
 // loss by however long the database took, and a database that is slow is exactly the case this
 // line is read in. One job (run 42346322118, attempt 1, 2026-11-07) logged the lost line 1.09 s
 // after the process had stopped publishing, with a write of 3.1 s beside it.
@@ -579,8 +575,8 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
-	end := o.revertTakeOver(ctx, hold)
-	if end != revertFailed {
+	end := o.readPriorSends(ctx)
+	if end == "" {
 		// The intent pass and the renewal of the claims it holds run beside the loop below, under
 		// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
 		// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.
@@ -612,11 +608,11 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 			"reason", string(end), "stopped", stopped.Format(time.RFC3339Nano),
 			"stopped_by", stoppedBy.Format(time.RFC3339Nano))
 	}
-	lapse, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
-	if err := hold.Lapse(lapse); err != nil {
+	if err := hold.Release(release); err != nil {
 		// The renewal has stopped, and the row lapses on its own, TTL after the last renewal.
-		slog.Error("dispatch outbox: lapse the publisher hold", "instance", o.instance, "error", err)
+		slog.Error("dispatch outbox: release the publisher hold", "instance", o.instance, "error", err)
 	}
 	return end
 }

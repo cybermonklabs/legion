@@ -416,7 +416,7 @@ func TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch(t *testing.T) {
 	holder := holding(t, deps).instance
 	stage := func() []pendingEvent {
 		t.Helper()
-		pending, stopped, _, err := readBatch(ctx, deps)
+		pending, stopped, _, err := readBatch(ctx, deps, holder)
 		if err != nil {
 			t.Fatalf("read the batch: %v", err)
 		}

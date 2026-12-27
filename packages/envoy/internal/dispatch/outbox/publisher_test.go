@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -62,7 +61,7 @@ type deadlineWindow struct {
 	deadline func() time.Time
 }
 
-func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
 	if w.passed() {
 		answer := make(chan bus.BatchOutcome, 1)
 		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", bus.ErrWindowDeadline)}
@@ -91,16 +90,9 @@ func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts bu
 	return w.Sender.Request(subject, item, opts)
 }
 
-// PublishStoredAsync hands a topic send the outbox makes under its row's new-form id to the
-// wrapped fake's PublishAsync, which records it as it records every other topic send: these fakes
-// keep no Nats-Msg-Id, and the tests on a real stream read the id.
 func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	if w.passed() {
 		return answered(fmt.Errorf("test window: %w", bus.ErrWindowDeadline))
-	}
-	if destinationKey(subject) == ownerTopicKey {
-		item.Topic = subject
-		return w.Sender.PublishAsync(item)
 	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
@@ -2019,17 +2011,26 @@ func run(t *testing.T, database *store.Store, publisher Publisher, broker *event
 	return runOn(t, outboxOn(database, publisher, broker))
 }
 
-// leaveLapsedHoldOfThisBuild leaves the publisher hold's row lapsed and naming its holder's build,
-// as a stopped process of this build leaves it, so the outbox's first take names the build and
-// reverts no form. Without it that take is a take-over, whose revert records today's form on every
-// unsent row, and each of those rows then goes by a single publish, in no fast batch.
-func leaveLapsedHoldOfThisBuild(t *testing.T, database *store.Store) {
+func scanOn(t *testing.T, database *store.Store, outbox *Outbox) func() {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now(), $2)
-	`, publisherHold, uuid.New()); err != nil {
-		t.Fatalf("leave a lapsed hold of this build, whose take reverts no form: %v", err)
+	holdRow(t, database, outbox.instance)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { outbox.scan(ctx, unfenced{}); close(done) }()
+	return func() {
+		cancel()
+		testwait.Receive(t, "the outbox's scan to return once its context ended", done)
 	}
+}
+
+type takenOverPublisher struct {
+	Publisher
+	takeOver func()
+}
+
+func (p takenOverPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+	p.takeOver()
+	return p.Publisher.WindowUntil(deadline)
 }
 
 func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {

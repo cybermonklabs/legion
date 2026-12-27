@@ -26,14 +26,14 @@ import (
 )
 
 type laneBatchCall struct {
-	items      []bus.BatchItem
+	items      []contracts.Envelope
 	outcome    bus.BatchOutcome
 	answered   bool
 	overlapped bool
 }
 
 type lanePreflight struct {
-	items    []bus.BatchItem
+	items    []contracts.Envelope
 	refusals []error
 }
 
@@ -98,7 +98,7 @@ func (s laneRecordingSender) Stop() {
 	})
 }
 
-func (s laneRecordingSender) BatchRefusals(items []bus.BatchItem) ([]error, error) {
+func (s laneRecordingSender) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	refusals, window := s.Sender.BatchRefusals(items)
 	s.publisher.mu.Lock()
 	s.publisher.preflightOverlap = s.publisher.preflightOverlap || s.publisher.batchActive != 0
@@ -107,7 +107,7 @@ func (s laneRecordingSender) BatchRefusals(items []bus.BatchItem) ([]error, erro
 	return refusals, window
 }
 
-func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
 	p := s.publisher
 	copied := slices.Clone(items)
 	p.mu.Lock()
@@ -126,7 +126,7 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.
 		p.mu.Lock()
 		p.calls[index].outcome, p.calls[index].answered = outcome, true
 		for _, item := range copied[:min(max(outcome.Stored, 0), len(copied))] {
-			p.accepted(item.Item, at)
+			p.accepted(item, at)
 		}
 		p.mu.Unlock()
 		if gated {
@@ -365,8 +365,8 @@ func (s *laneScene) requireCovered(t *testing.T, sizes ...int) {
 				index, len(call.items), call.outcome, call.overlapped, sizes[index])
 		}
 		for _, item := range call.items {
-			if item.MsgID != "" || destinationKey(item.Item.Topic) != ownerTopicKey {
-				t.Fatalf("batch %d holds %+v, want the owner's topic family alone under today's id", index, item)
+			if destinationKey(item.Topic) != ownerTopicKey {
+				t.Fatalf("batch %d holds %+v, want the owner's topic family alone", index, item)
 			}
 		}
 	}

@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // CutoverTestHooks reports whether this build can hold a cutover before it commits.
@@ -23,10 +21,7 @@ func announcementTimeout(dir string) time.Duration {
 	return statementTimeout
 }
 
-func holdRankCutover(ctx context.Context, tx pgx.Tx, dir string) error {
-	if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
-		return fmt.Errorf("lift the announcing transaction's idle bound for the delivery rank cutover hold: %w", err)
-	}
+func holdRankCutover(ctx context.Context, dir string) error {
 	if err := os.WriteFile(filepath.Join(dir, "arrived"), nil, 0o600); err != nil {
 		return fmt.Errorf("signal the delivery rank cutover hold: %w", err)
 	}
