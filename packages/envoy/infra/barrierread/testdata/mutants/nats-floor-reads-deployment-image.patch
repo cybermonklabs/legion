@@ -1,0 +1,46 @@
+# nats-floor-reads-deployment-image: the floor rule judges the Deployment's image reference in place of the image each running auth pod runs.
+# package: ./infra/barrierread/
+# must fail: TestTheReadsResolveTheRunningPodsImage/barrier-read
+# must fail: TestTheReadsResolveTheRunningPodsImage/step-read
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -81,6 +81,7 @@
+ 		if pod.Phase != "Running" {
+ 			continue
+ 		}
++		pod.ImageIDs = auth.deployment.Images
+ 		got, err := podRevision(ctx, rel, pod)
+ 		if err != nil {
+ 			return time.Time{}, err
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -132,6 +132,7 @@
+ 	Selector           map[string]string
+ 	Progressing        Condition
+ 	GracePeriod        time.Duration
++	Images             []string
+ }
+ 
+ // Condition is a Deployment's condition: its status and reason, and when it last changed.
+--- a/packages/envoy/infra/barrierread/source.go
++++ b/packages/envoy/infra/barrierread/source.go
+@@ -80,6 +80,9 @@
+ 	Metadata kubeMeta `json:"metadata"`
+ 	Spec     struct {
+ 		TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds"`
++		Containers                    []struct {
++			Image string `json:"image"`
++		} `json:"containers"`
+ 	} `json:"spec"`
+ }
+ 
+@@ -207,6 +210,9 @@
+ 	}
+ 	deployment := Deployment{Generation: d.Metadata.Generation, ObservedGeneration: d.Status.ObservedGeneration, Revision: d.Metadata.Annotations[revisionAnnotation],
+ 		Selector: d.Spec.Selector.MatchLabels, GracePeriod: d.Spec.Template.gracePeriod()}
++	for _, c := range d.Spec.Template.Spec.Containers {
++		deployment.Images = append(deployment.Images, c.Image)
++	}
+ 	for _, c := range d.Status.Conditions {
+ 		if c.Type == "Progressing" {
+ 			deployment.Progressing = Condition{Status: c.Status, Reason: c.Reason, LastUpdateTime: c.LastUpdateTime}
