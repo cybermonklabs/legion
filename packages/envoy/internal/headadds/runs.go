@@ -248,6 +248,7 @@ type observation struct {
 	made, held               []string
 	requests                 map[string]int
 	sequenceGets, directGets int
+	gets                     []string
 	censusKeys               []string
 	madeAfterExit            []string
 	heldAfterExit            []string
@@ -277,6 +278,10 @@ func (r *run) observe(t *testing.T, p program, process *process, metrics string,
 			o.requests = map[string]int{}
 		}
 		o.requests[r.names.subject(request.Subject)]++
+		if request.Get != nil {
+			o.gets = append(o.gets, fmt.Sprintf("  %s seq=%d next_by_subj=%q last_by_subj=%q",
+				r.names.subject(request.Subject), request.Get.Seq, request.Get.NextBySubject, request.Get.LastBySubject))
+		}
 		switch {
 		case request.Subject == "$JS.API.DIRECT.GET."+bus.Stream || strings.HasPrefix(request.Subject, "$JS.API.DIRECT.GET."+bus.Stream+"."):
 			o.directGets++

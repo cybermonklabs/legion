@@ -182,6 +182,7 @@ func (p program) observe(t *testing.T, kind runKind, binary string) observation 
 	t.Logf("%s, %s: after exit, made %q; held %q; census keys %q",
 		p.name, kind.label, o.madeAfterExit, o.heldAfterExit, o.censusKeysAfterExit)
 	t.Logf("%s, %s: the requests it sent:\n%s", p.name, kind.label, counted(o.requests))
+	t.Logf("%s, %s: its %d stored-message gets, each with the fields its body names:\n%s", p.name, kind.label, len(o.gets), strings.Join(o.gets, "\n"))
 	return o
 }
 

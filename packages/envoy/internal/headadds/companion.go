@@ -51,7 +51,14 @@ func (b *companionBuild) start(t *testing.T, r *run) {
 		"ENVOY_API_TOKEN=" + listenerToken,
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	p := startProcess(t, "the companion listener", cmd)
+	var p *process
+	t.Cleanup(func() {
+		if p != nil {
+			t.Logf("%s: the companion listener, which was still running at the end of the program's traffic, ended with %s once the run stopped it; its own output, which the compared program's log and /metrics hold none of:\nstandard output:\n%s\nstandard error:\n%s",
+				r.kind.label, p.cmd.ProcessState, p.stdout.String(), p.stderr.String())
+		}
+	})
+	p = startProcess(t, "the companion listener", cmd)
 	p.awaitHealthy(t, url+"/healthz", "healthy")
 	conn := testnats.Connect(t, r.uri)
 	t.Cleanup(conn.Close)
