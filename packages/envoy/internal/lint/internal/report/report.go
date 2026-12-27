@@ -26,7 +26,16 @@ func (s Site) String() string {
 	return fmt.Sprintf("%s:%d:%d", s.Path, s.Line, s.Column)
 }
 
+// Reportf reports at pos in the file and at the line that hold it on disk, whatever a //line
+// directive calls them: nogo keeps a rule to its files by the name its report gives. A position
+// outside the module's files, such as one of a file cgo generates, keeps the name its directive
+// gives.
 func Reportf(pass *analysis.Pass, pos token.Pos, format string, args ...any) {
+	if onDisk := pass.Fset.PositionFor(pos, false); onDisk != pass.Fset.Position(pos) {
+		if _, inModule := SiteOf(pass, pos); inModule {
+			pos = place(pass.Fset, onDisk.Filename, onDisk.Line, onDisk.Column)
+		}
+	}
 	pass.Report(analysis.Diagnostic{Pos: pos, Message: pass.Analyzer.Name + ": " + fmt.Sprintf(format, args...)})
 }
 
