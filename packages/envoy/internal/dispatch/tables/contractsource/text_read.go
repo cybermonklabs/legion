@@ -37,7 +37,6 @@ type TextPart struct {
 // and each rule is any one of its choices.
 type Composition [][][]TextPart
 
-// textFrame is the call whose activation a value belongs to. A nil frame is any call.
 type textFrame struct {
 	call  *ssa.Call
 	outer *textFrame
@@ -119,8 +118,6 @@ func (r *textReader) rule() int {
 	return len(r.rules)
 }
 
-// enter is the frame of a call of an application function, or nil where the call repeats a
-// function that is already open or the frames are too many: any call includes that one.
 func (r *textReader) enter(call *ssa.Call, frame *textFrame) *textFrame {
 	key := frameKey{call, frame}
 	target := call.Common().StaticCallee()
@@ -140,7 +137,6 @@ func (r *textReader) enter(call *ssa.Call, frame *textFrame) *textFrame {
 	return r.t.frames[key]
 }
 
-// framed keeps a frame only for a value of the function that the frame calls.
 func framed(value ssa.Value, frame *textFrame) *textFrame {
 	if frame != nil && value.Parent() == frame.call.Common().StaticCallee() {
 		return frame
@@ -282,7 +278,35 @@ func (r *textReader) choices(value ssa.Value, frame *textFrame) [][]TextPart {
 	return nil
 }
 
-// floatChoices spells what strconv writes for a number that the program computes.
+var (
+	numericTime = regexp.MustCompile(`^2006-01-02[T ]15:04:05(\.0+|\.9+)?(Z07:00)?$`)
+	timeDigits  = regexp.MustCompile(`[0-9]+`)
+)
+
+func timeTexts(layout string) []string {
+	if !numericTime.MatchString(layout) {
+		return []string{TextQuoted}
+	}
+	local, zoned := strings.CutSuffix(layout, "Z07:00")
+	forms := []string{local}
+	if whole, _, optional := strings.Cut(local, ".9"); optional {
+		forms = append(forms, whole)
+	}
+	zones := []string{""}
+	if zoned {
+		zones = []string{"Z", "+07:00", "-07:00"}
+	}
+	var texts []string
+	for _, form := range forms {
+		for _, sign := range []string{"", "-"} {
+			for _, zone := range zones {
+				texts = append(texts, timeDigits.ReplaceAllString(sign+form+zone, TextNumber))
+			}
+		}
+	}
+	return texts
+}
+
 func floatChoices(verb byte) [][]TextPart {
 	texts := []string{"NaN", "+Inf", "-Inf"}
 	for _, number := range []string{TextNumber, TextNumber + "." + TextNumber} {
@@ -296,8 +320,6 @@ func floatChoices(verb byte) [][]TextPart {
 	return constantChoices(texts...)
 }
 
-// ungiven names the parameter that can be the storage around a field or an element, where no call
-// gives it a value.
 func (t *textFlow) ungiven(address ssa.Value) string {
 	for {
 		switch inside := address.(type) {
@@ -311,7 +333,6 @@ func (t *textFlow) ungiven(address ssa.Value) string {
 	}
 }
 
-// holdsText reports a load that never finds the zero value of a place that nothing wrote.
 func (t *textFlow) holdsText(load *ssa.UnOp) bool {
 	if _, element := load.X.(*ssa.IndexAddr); element {
 		content := t.node(load.X).element()
@@ -320,7 +341,6 @@ func (t *textFlow) holdsText(load *ssa.UnOp) bool {
 	return t.flow.initialized(load)
 }
 
-// framedValue is a value of the function that its frame calls.
 type framedValue struct {
 	value ssa.Value
 	frame *textFrame
@@ -334,8 +354,6 @@ func (r *textReader) returned(call *ssa.Call, index int, frame *textFrame) [][]T
 	return choices
 }
 
-// results lists what one result of a call of an application function can be, in the frame of the
-// call. It lists nothing where no frame can hold the call.
 func (r *textReader) results(call *ssa.Call, index int, frame *textFrame) []framedValue {
 	target := call.Common().StaticCallee()
 	if target == nil || !r.t.flow.isApplication(target) || len(target.Blocks) == 0 {
@@ -379,7 +397,6 @@ func addText(parts []TextPart, text string) []TextPart {
 	return append(parts, TextPart{Text: text})
 }
 
-// foldText evaluates the text operations of the standard library on constants, exactly.
 func foldText(value ssa.Value, depth int) (string, bool) {
 	if text, ok := constantSQL(value); ok {
 		return text, true
@@ -495,7 +512,6 @@ func (r *textReader) node(node *textNode, at ssa.Value, frame *textFrame) int {
 	return rule
 }
 
-// called reports whether some call of the parameter's function is known without this link.
 func (r *textReader) called(parameter *ssa.Parameter, node *textNode) bool {
 	if len(node.from) != 0 {
 		return true
@@ -521,7 +537,6 @@ func (r *textReader) boxed(value ssa.Value, frame *textFrame) [][]TextPart {
 	return nil
 }
 
-// constantOperand is the value that fmt gets for a constant of a type with no method of its own.
 func constantOperand(value ssa.Value) (any, bool) {
 	if box, ok := value.(*ssa.MakeInterface); ok {
 		value = box.X
@@ -548,7 +563,6 @@ func constantOperand(value ssa.Value) (any, bool) {
 	return nil, false
 }
 
-// printed joins operands as fmt.Sprint does, which puts a space between two that are not strings.
 func (r *textReader) printed(call *ssa.Call, frame *textFrame) ([]TextPart, bool) {
 	operands, ordered := r.t.flow.elements(call.Common().Args[0], call)
 	if !ordered {
@@ -575,10 +589,8 @@ func (r *textReader) printed(call *ssa.Call, frame *textFrame) ([]TextPart, bool
 	return parts, true
 }
 
-// formatVerb captures a verb's flags, argument number, width with precision, and letter.
 var formatVerb = regexp.MustCompile(`%([-+# 0]*)(?:\[(\d+)\])?(\d*(?:\.\d*)?)([a-zA-Z%])`)
 
-// format reads a call of fmt whose arguments from the first on are a format and its operands.
 func (r *textReader) format(call *ssa.Call, first int, at ssa.Value, frame *textFrame) [][]TextPart {
 	if text, ok := foldText(call.Common().Args[first], 0); ok {
 		return r.formatted(text, call, first, at, frame)
@@ -694,7 +706,7 @@ func (r *textReader) library(call *ssa.Call, id PrimitiveFunction, frame *textFr
 		return constantChoices(TextQuoted)
 	case "time.Format":
 		if layout, constant := foldText(arguments[1], 0); constant && !strings.Contains(layout, "'") {
-			return constantChoices(TextQuoted)
+			return constantChoices(timeTexts(layout)...)
 		}
 	case "strconv.FormatBool":
 		return constantChoices("true", "false")
@@ -725,8 +737,6 @@ func (r *textReader) library(call *ssa.Call, id PrimitiveFunction, frame *textFr
 	return nil
 }
 
-// finish copies the rules under each replaced text, now that they are complete, and refuses a rule
-// that no finite text satisfies: its flow has no source.
 func (r *textReader) finish() {
 	r.copyReplaced()
 	for _, matched := range r.matches {
@@ -738,9 +748,6 @@ func (r *textReader) finish() {
 	}
 }
 
-// prune drops each choice that needs a text which nothing in the program gives. Such a text is a rule
-// with no choice, and a rule that loses every choice is one too. It also drops each part that is always
-// empty.
 func (rules Composition) prune() {
 	for changed := true; changed; {
 		changed = false
@@ -766,7 +773,6 @@ func (rules Composition) prune() {
 	}
 }
 
-// finite reports whether each rule holds at least one text.
 func (rules Composition) finite() bool {
 	done := make([]bool, len(rules))
 	for changed := true; changed; {
@@ -785,7 +791,6 @@ func (rules Composition) finite() bool {
 	return !slices.Contains(done, false)
 }
 
-// compact drops the rules that the statement does not reach and those that only name another.
 func (rules Composition) compact() Composition {
 	target := func(rule int) int {
 		for range rules {
@@ -832,11 +837,8 @@ func (rules Composition) compact() Composition {
 	return result
 }
 
-// textsLimit bounds the statements that a composition is spelled out as.
 const textsLimit = 64
 
-// texts spells out a composition that holds few texts. A computed number that is no part of a name
-// is written as 1, which PostgreSQL reads as it reads each other number.
 func (rules Composition) texts() ([]string, bool) {
 	spelled, few := rules.spell(textsLimit)
 	if !few || slices.ContainsFunc(spelled, func(text string) bool {
@@ -851,7 +853,6 @@ func (rules Composition) texts() ([]string, bool) {
 	return result, true
 }
 
-// spell lists the texts of a composition that holds no more than the limit.
 func (rules Composition) spell(limit int) ([]string, bool) {
 	if len(rules) == 0 {
 		return nil, true
@@ -906,11 +907,8 @@ func (rules Composition) spell(limit int) ([]string, bool) {
 	return spelled[0], true
 }
 
-// namedNumber finds a computed number that is part of a name, or beside other digits.
 var namedNumber = regexp.MustCompile(`[\pL_0-9\x01]\x01|\$[\pL_0-9]+\$\x01|\x01[\pL_$0-9]`)
 
-// statements lists the separate texts that value can be. A copy of a whole text keeps its
-// sources apart, so that the callers of one execution helper are not read as one statement.
 func (t *textFlow) statements(value ssa.Value) ([]framedValue, []string) {
 	w := &statementWalk{textReader: &textReader{t: t, unknown: map[string]bool{}}, seen: map[insideKey]bool{}, nodes: map[nodeKey]bool{}}
 	w.visit(framedValue{value: value}, nil)
@@ -929,7 +927,6 @@ type statementWalk struct {
 	nodes map[nodeKey]bool
 }
 
-// visit follows the text that path leads to inside a value, or the value itself.
 func (w *statementWalk) visit(at framedValue, path []int) {
 	if at.value == nil {
 		w.roots = append(w.roots, framedValue{value: ssa.NewConst(constant.MakeString(""), types.Typ[types.String])})
@@ -980,7 +977,6 @@ func (w *statementWalk) visit(at framedValue, path []int) {
 	w.follow(node, at)
 }
 
-// copies reports a value that only passes on a text that another value holds.
 func (w *statementWalk) copies(at framedValue) bool {
 	switch value := at.value.(type) {
 	case *ssa.ChangeType, *ssa.UnOp, *ssa.Phi, *ssa.Parameter, *ssa.FreeVar, *ssa.Field, *ssa.Lookup, *ssa.Index, *ssa.Extract, *ssa.TypeAssert:

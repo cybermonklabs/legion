@@ -11,9 +11,6 @@ import (
 
 type parseFile func(set *token.FileSet, name string, source []byte) (*ast.File, error)
 
-// withoutBodies parses the functions of a library that does not import the driver without their
-// bodies. Such a library can run no statement, and the analysis reads no body of one, while the
-// standard library and the cloud clients are most of what a program loads.
 func withoutBodies(selected []*packages.Package) parseFile {
 	bare := map[string]*packages.Package{}
 	packages.Visit(selected, nil, func(pkg *packages.Package) {
@@ -76,7 +73,6 @@ func withoutBodies(selected []*packages.Package) parseFile {
 	}
 }
 
-// generic reports a function whose type has parameters: the type checker refuses one with no body.
 func generic(function *ast.FuncDecl) bool {
 	if function.Type.TypeParams != nil {
 		return true

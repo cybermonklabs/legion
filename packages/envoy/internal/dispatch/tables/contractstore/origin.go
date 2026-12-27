@@ -11,18 +11,15 @@ import (
 )
 
 type origins struct {
-	files   map[string]*sourceFile
-	bases   map[string][]string
-	scripts map[string][]*shellScript
-	seen    map[string]bool
-	// searched is what the search covers, and called the files of it that call each function.
+	files    map[string]*sourceFile
+	bases    map[string][]string
+	scripts  map[string][]*shellScript
+	seen     map[string]bool
 	searched []*sourceFile
 	called   map[string][]*sourceFile
-	// inputs says why the standard input of each call is not known, "" where it is.
-	inputs map[*shellCall]string
-	calls  map[string][]scopedCall
-	// spelled holds the names that each variable can be.
-	spelled map[string][]string
+	inputs   map[*shellCall]string
+	calls    map[string][]scopedCall
+	spelled  map[string][]string
 }
 
 type scopedCall struct {
@@ -30,7 +27,6 @@ type scopedCall struct {
 	call   *shellCall
 }
 
-// invoked lists the calls of a function in the scripts that share it.
 func (o *origins) invoked(script *shellScript, function string) []scopedCall {
 	scope := o.scope(script)
 	if len(scope) == 1 {
@@ -57,8 +53,6 @@ func callsOf(scope []*shellScript, function string) []scopedCall {
 	return calls
 }
 
-// share gives each script the scripts whose variables and functions it can use: those that it sources,
-// and for a library, those of each script that sources it.
 func (o *origins) share(sourced map[string][]string) {
 	reached, users := map[string][]string{}, map[string][]string{}
 	for name := range sourced {
@@ -103,8 +97,6 @@ func (o *origins) enter(kind string, script *shellScript, function, name string)
 	return func() { delete(o.seen, key) }, true
 }
 
-// scope lists the scripts that share their variables and functions with one, because one sources
-// another.
 func (o *origins) scope(script *shellScript) []*shellScript {
 	if scope := o.scripts[script.source]; len(scope) != 0 && slices.Contains(scope, script) {
 		return scope
@@ -112,8 +104,6 @@ func (o *origins) scope(script *shellScript) []*shellScript {
 	return []*shellScript{script}
 }
 
-// bindings lists the values of a variable that a function reads. A variable that the function
-// declares its own takes no value of another function.
 func (o *origins) bindings(script *shellScript, function, name string) []shellBinding {
 	if script.locals[localName(function, name)] {
 		return slices.DeleteFunc(slices.Clone(script.values[name]), func(binding shellBinding) bool { return binding.function != function })
@@ -125,7 +115,6 @@ func (o *origins) bindings(script *shellScript, function, name string) []shellBi
 	return bindings
 }
 
-// operands lists what each call of a function gives for one of its parameters.
 func (o *origins) operands(script *shellScript, function, parameter string) []sourceText {
 	var given []sourceText
 	for _, caller := range o.invoked(script, function) {
@@ -148,10 +137,8 @@ func positional(name string) bool {
 	return name == "@" || name == "*" || len(name) == 1 && name[0] >= '0' && name[0] <= '9'
 }
 
-// besideGap joins what a gap is to the text around it.
 const besideGap = " in "
 
-// statementGap says why a text that a client runs as SQL is not known, or answers "".
 func (o *origins) statementGap(text sourceText) string {
 	quoted, at := false, 0
 	whole := text.alone()
@@ -182,14 +169,10 @@ var (
 	afterValue  = regexp.MustCompile(`^["\\]*(?:\s|[),;:]|$)`)
 )
 
-// printedLine is a command of psql that only prints its text.
 var printedLine = regexp.MustCompile(`^\s*\\(?:warn|echo|qecho)\s`)
 
-// rolePlace is where a statement names a role.
 var rolePlace = regexp.MustCompile(`(?i)^\s*(?:(?:grant|revoke)\b.*\b(?:to|from)|set\s+(?:local\s+|session\s+)?role)\s+["\\]*$`)
 
-// valuePlace reports a gap where a statement takes a value, or the name of a database or a role. What
-// comes from elsewhere there is no SQL and names no relation.
 func valuePlace(text string, at int) bool {
 	start := strings.LastIndexAny(text[:at], ";\n") + 1
 	if printedLine.MatchString(text[start:at]) || rolePlace.MatchString(text[start:at]) {
@@ -209,7 +192,6 @@ func isNamePart(char byte) bool {
 	return char == hole || char == '_' || char == '-' || char >= '0' && char <= '9' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
 }
 
-// relationGaps finds the gaps where a relation's name goes, which openPlaces judges.
 func relationGaps(text string) map[int]bool {
 	found := map[int]bool{}
 	for _, match := range openRelation.FindAllStringSubmatchIndex(strings.ToLower(text), -1) {
@@ -290,7 +272,6 @@ var quietCommands = map[string]bool{
 	"shift": true, "trap": true, "mkdir": true, "rm": true, "chmod": true, "wait": true, "kill": true, "sleep": true, "break": true, "continue": true, "unset": true, "shopt": true, "umask": true,
 }
 
-// plainCommands print a path, a time, a number or a digest, and never SQL.
 var plainCommands = map[string]bool{
 	"pwd": true, "date": true, "mktemp": true, "openssl": true, "od": true, "basename": true, "dirname": true, "hostname": true, "id": true, "uname": true, "wc": true, "nproc": true,
 	"sha256sum": true, "realpath": true, "readlink": true, "seq": true, "uuidgen": true, "stat": true, "du": true,
@@ -300,9 +281,6 @@ var textFilters = map[string]bool{
 	"cat": true, "sed": true, "tr": true, "grep": true, "sort": true, "uniq": true, "head": true, "tail": true, "cut": true, "tee": true, "envsubst": true, "awk": true, "paste": true,
 }
 
-// outputGap says why the text that a command writes is not known. A program of the tree writes what
-// its own source says, which the search reads. An archive holds its own schema, and a dump holds the
-// schema that it finds, so neither names what a migration took away.
 func (o *origins) outputGap(script *shellScript, call *shellCall) string {
 	name := call.name()
 	switch {
@@ -358,7 +336,6 @@ func (o *origins) outputGap(script *shellScript, call *shellCall) string {
 
 var digits = regexp.MustCompile(`^[0-9]+$`)
 
-// program reports a word that names a program or a script of the tree.
 func (o *origins) program(word sourceText) bool {
 	name := o.find(word)
 	if name == "" && word.alone() && word.holes[0].script != nil {
@@ -370,7 +347,6 @@ func (o *origins) program(word sourceText) bool {
 	return name != "" && o.files[name].language != "sql" && o.files[name].language != "document"
 }
 
-// find is the file of the tree that a path names, or "".
 func (o *origins) find(word sourceText) string {
 	text := word.text[strings.LastIndexByte(word.text, hole)+1:]
 	text = strings.TrimPrefix(strings.TrimPrefix(text, "./"), "/")
@@ -405,7 +381,6 @@ func (o *origins) inputGap(script *shellScript, input *shellInput) string {
 
 var placeholderPath = regexp.MustCompile(`<[^<>]+>`)
 
-// fileGap says why the content of a file that a client reads as SQL is not known.
 func (o *origins) fileGap(script *shellScript, word sourceText) string {
 	text := word.text
 	if len(word.holes) == 0 && (text == "-" || text == "/dev/stdin" || text == "/dev/null" || placeholderPath.MatchString(text)) || o.find(word) != "" {
@@ -448,7 +423,6 @@ var readOnlyCommands = map[string]bool{
 	"sha256sum": true, "cmp": true, "diff": true, "jq": true, "echo": true, "printf": true, "touch": true, "psql": true, "mktemp": true, "trap": true, "du": true, "awk": true, "sort": true,
 }
 
-// writtenGap follows each writer of a file that the script made.
 func (o *origins) writtenGap(script *shellScript, file sourceText) string {
 	leave, entered := o.enter("written", script, spelled(file), "")
 	if !entered {
@@ -518,7 +492,6 @@ func (o *origins) function(script *shellScript, name string) bool {
 	return slices.ContainsFunc(o.scope(script), func(other *shellScript) bool { _, ok := other.functions[name]; return ok })
 }
 
-// spelled writes a text with the name of each variable in it.
 func spelled(text sourceText) string {
 	var written strings.Builder
 	at := 0
@@ -538,7 +511,6 @@ func spelled(text sourceText) string {
 	return written.String()
 }
 
-// nameGap says why a gap where a relation's name goes can be a name that the search does not read.
 func (o *origins) nameGap(computed sourceHole, column bool) string {
 	script := computed.script
 	switch {
@@ -599,8 +571,6 @@ func (o *origins) nameGap(computed sourceHole, column bool) string {
 	return ""
 }
 
-// readNames lists the names that a read can take from its input: each part of a text that the script
-// writes, or none where the names are the catalog's own.
 func (o *origins) readNames(input *shellInput) []string {
 	switch {
 	case input == nil:

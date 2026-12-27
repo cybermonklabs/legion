@@ -8,9 +8,6 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// driverEffects proves one registration: no callback it reaches runs SQL outside the execution
-// inventory, or changes or gives away the statement, arguments, batch, handle or configuration
-// that the driver passes to it.
 type driverEffects struct {
 	p        *driverProof
 	name     string
@@ -57,8 +54,6 @@ func (e *driverEffects) callback(target callable, name string) {
 	}
 }
 
-// connections refuses an application network connection: the driver writes each statement
-// through it.
 func (e *driverEffects) connections() {
 	for fn := range e.bodies {
 		for _, block := range fn.Blocks {
@@ -167,8 +162,6 @@ func addressRoot(address ssa.Value) ssa.Value {
 	}
 }
 
-// driverMemory reports an address in memory that the driver reads again: through a pointer to a
-// driver structure, or an element of a slice the driver passed.
 func (e *driverEffects) driverMemory(address ssa.Value) bool {
 	root := addressRoot(address)
 	switch root.(type) {
@@ -266,8 +259,6 @@ func (e *driverEffects) enter(caller *ssa.Function, target callable, arguments [
 	}
 }
 
-// holds reports whether code that receives value could change or use what the driver passed to
-// the callback.
 func (e *driverEffects) holds(value ssa.Value) bool {
 	return e.reaches(value, map[ssa.Value]bool{})
 }
@@ -352,8 +343,6 @@ func (e *driverEffects) contains(address ssa.Value, seen map[ssa.Value]bool) boo
 	return false
 }
 
-// sharesMemory excludes what a holder cannot use to change its origin: plain values, an error,
-// and the context, which the driver passes on without reading SQL from it.
 func sharesMemory(typ types.Type) bool {
 	if pkg, name := typeIdentity(typ); pkg == "context" && name == "Context" || types.Identical(typ, types.Universe.Lookup("error").Type()) {
 		return false
@@ -369,8 +358,6 @@ func sharesMemory(typ types.Type) bool {
 	return false
 }
 
-// driverStateType reports a type through which code can reach memory of the driver. A driver
-// structure of plain fields alone, such as a command tag or a server error, is a copy.
 func driverStateType(typ types.Type, seen map[types.Type]bool) bool {
 	typ = types.Unalias(typ)
 	if seen[typ] {
@@ -424,8 +411,6 @@ func plainType(typ types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-// ignoredByDriver proves that a map belongs to the application: a driver accessor returns it, and
-// no driver function reads or changes an entry of the field that holds it.
 func (p *driverProof) ignoredByDriver(value ssa.Value) bool {
 	call, ok := value.(*ssa.Call)
 	if !ok {

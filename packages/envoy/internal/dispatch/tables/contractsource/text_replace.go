@@ -8,10 +8,6 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// textCopy is a rule whose text is another rule's with a constant text replaced as strings.Replace
-// does: from the left, and as many times as it says, or each time where that is negative.
-//
-// Where more is set, the old text goes on with one or more of its characters, and as many as follow.
 type textCopy struct {
 	rule, source int
 	old          string
@@ -20,11 +16,8 @@ type textCopy struct {
 	times        int
 }
 
-// replaceState is where a replacement stands between two parts of a text: how much of the old text
-// the parts before end with, and how many replacements are left.
 type replaceState struct{ held, left int }
 
-// replacePass is one reading of a rule, from the state that the text before it leaves.
 type replacePass struct {
 	rule int
 	from replaceState
@@ -35,20 +28,14 @@ type replaceSpan struct {
 	to replaceState
 }
 
-// textReplacer copies the rules under one replaced text. An occurrence of the old text can start in
-// one part and end in another, so it copies a rule once for each state that it is read from and each
-// that it ends in.
 type textReplacer struct {
-	reader *textReader
-	copied textCopy
-	// borders holds, for each start of the old text, the longest shorter start that it ends with.
+	reader  *textReader
+	copied  textCopy
 	borders []int
 	ends    map[replacePass][]replaceState
 	spans   map[replaceSpan]int
 }
 
-// replaceText reads a call of strings.Replace or strings.ReplaceAll. The rules of its source can still
-// be incomplete, so finish makes the copy.
 func (r *textReader) replaceText(call *ssa.Call, id PrimitiveFunction, frame *textFrame) ([][]TextPart, bool) {
 	arguments, times := call.Common().Args, -1
 	if id.Name == "Replace" {
@@ -78,8 +65,6 @@ func (r *textReader) replaceText(call *ssa.Call, id PrimitiveFunction, frame *te
 	return choices, true
 }
 
-// copyReplaced fills the rule of each replaced text. A source can hold another replaced text, which
-// goes first, and one that holds itself is not read.
 func (r *textReader) copyReplaced() {
 	const open, done = 1, 2
 	waiting, states := map[int]int{}, make([]int, len(r.copies))
@@ -147,7 +132,6 @@ func (p *textReplacer) copy() {
 	p.reader.rules[p.copied.rule-1] = choices
 }
 
-// settle finds the states that each reading of a rule can end in.
 func (p *textReplacer) settle(start replacePass) {
 	passes := []replacePass{start}
 	p.ends[start] = nil
@@ -189,7 +173,6 @@ func distinctStates(states []replaceState) []replaceState {
 	return slices.Compact(states)
 }
 
-// span is the rule that holds the replaced texts of one reading that ends in one state.
 func (p *textReplacer) span(pass replacePass, to replaceState) int {
 	key := replaceSpan{pass, to}
 	if rule, ok := p.spans[key]; ok {
@@ -247,7 +230,6 @@ func addParts(parts, more []TextPart) []TextPart {
 	return parts
 }
 
-// held is what the text so far ends with, where the old text goes no further.
 func (p *textReplacer) held(held int) []TextPart {
 	if held > len(p.copied.old) {
 		return p.copied.put
@@ -255,7 +237,6 @@ func (p *textReplacer) held(held int) []TextPart {
 	return addText(nil, p.copied.old[:held])
 }
 
-// text replaces in one constant part. What it holds of the old text at the end goes to the next part.
 func (p *textReplacer) text(text string, at replaceState) ([]TextPart, replaceState) {
 	old, more := p.copied.old, p.copied.more
 	var parts []TextPart
@@ -306,8 +287,6 @@ func (p *textReplacer) text(text string, at replaceState) ([]TextPart, replaceSt
 	return addText(parts, string(kept)), at
 }
 
-// pairsQuotes reports a text whose quotes all stand in pairs. Inside quoted text such a pair is one
-// quote of the value, and does not end it.
 func (p *textReplacer) pairsQuotes(parts []TextPart, seen map[int]bool) bool {
 	for _, part := range parts {
 		if part.Rule == 0 {
@@ -329,8 +308,6 @@ func (p *textReplacer) pairsQuotes(parts []TextPart, seen map[int]bool) bool {
 	return true
 }
 
-// unread refuses a replacement that text which is not known can take part in. Quoted text that is not
-// known stays inside its quotes unless the replacement writes one.
 func (p *textReplacer) unread(char byte, held int) {
 	old, unknown := p.copied.old, p.reader.unknown
 	switch string(char) {

@@ -8,14 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
-// sqlList is the list of tables that one select, insert, update or delete names.
 type sqlList struct {
 	tables map[string]bool
 	shown  bool
 }
 
-// sqlColumn is a name that an expression uses. An unqualified one belongs to the query of the list
-// or to a query around it.
 type sqlColumn struct {
 	path, name string
 	list       *sqlList
@@ -60,8 +57,6 @@ const (
 	atGroup
 )
 
-// sqlState is what the text before a token decides about that token. Its outer state goes on once
-// the parenthesis that is open closes.
 type sqlState struct {
 	mode                                     sqlMode
 	begin                                    sqlBegin
@@ -71,11 +66,8 @@ type sqlState struct {
 	word, path, last, literal, target        string
 	query, cast, call, tables, from, operand bool
 	meets                                    bool
-	// tables is a parenthesis that stands where a table does, and joined one that holds a list of
-	// joined tables and not one query.
-	joined bool
-	// spliced is a place inside a statement that is read elsewhere, whose rest is still to come.
-	spliced bool
+	joined                                   bool
+	spliced                                  bool
 }
 
 type sqlStates map[sqlState]bool
@@ -85,8 +77,6 @@ type sqlRuleState struct {
 	state sqlState
 }
 
-// composedReader collects the names of every text that a composition can hold, each in the place
-// where the grammar of a statement puts it. It joins all branches, so it can only name too much.
 type composedReader struct {
 	sql     *composedSQL
 	reached map[sqlRuleState]sqlStates
@@ -146,7 +136,6 @@ func (r *composedReader) refuse(format string, arguments ...any) {
 	}
 }
 
-// list is the list of the query that the token starts inside another query's list.
 func (r *composedReader) list(item *sqlItem, around *sqlList) *sqlList {
 	list := r.lists[item]
 	if list == nil {
@@ -159,11 +148,8 @@ func (r *composedReader) list(item *sqlItem, around *sqlList) *sqlList {
 	return list
 }
 
-// surrounded stands for whatever parenthesis is open around a balanced rule.
 var surrounded = &sqlState{}
 
-// rule reads a rule after a state. The text of a balanced rule reads the same in each parenthesis,
-// so it is read once for all of them, and a rule that nests in itself has a finite reading.
 func (r *composedReader) rule(rule int, state sqlState) sqlStates {
 	if state.outer == nil || state.outer == surrounded || !r.sql.balanced[rule-1] {
 		return r.read(rule, state)
@@ -204,8 +190,6 @@ func (r *composedReader) walk(items []*sqlItem, state sqlState) sqlStates {
 	return states
 }
 
-// step reads one token after each state. A state that PostgreSQL would answer with a syntax error
-// has no successor, because no statement with that text runs.
 func (r *composedReader) step(item *sqlItem, states sqlStates) sqlStates {
 	next := sqlStates{}
 	for state := range states {
@@ -252,11 +236,8 @@ func (r *composedReader) step(item *sqlItem, states sqlStates) sqlStates {
 	return next
 }
 
-// unshown is the list of a query that is read elsewhere.
 var unshown = &sqlList{}
 
-// elsewhere reads a statement that this check reads at another place. Text can be put inside it where
-// it starts, or in the list of queries that it defines, and there can name what the statement does.
 func (r *composedReader) elsewhere(state sqlState) []sqlState {
 	done := sqlState{mode: afterStatement, outer: state.outer, depth: state.depth, tables: state.tables}
 	switch {
@@ -273,8 +254,6 @@ func (r *composedReader) elsewhere(state sqlState) []sqlState {
 	return nil
 }
 
-// extend reads text after a statement that is read elsewhere. It can only stand between two parts of
-// that statement, which another state reads, so the text must not end here.
 func (r *composedReader) extend(state sqlState) sqlState {
 	if state.outer != nil && state.mode == afterStatement {
 		r.refuse(textGoesOn)
@@ -285,8 +264,6 @@ func (r *composedReader) extend(state sqlState) sqlState {
 
 const textGoesOn = "composed SQL goes on after a statement that this check reads elsewhere"
 
-// joined reads a parameter right after a name, as in id$1, which PostgreSQL reads as one name. The
-// name is kept without its end, so any table or column whose name holds a $ can be it.
 func (r *composedReader) joined(state sqlState) {
 	if sqlKeywords[state.last] {
 		r.refuse("composed SQL joins %q to a parameter", state.last)
@@ -294,28 +271,18 @@ func (r *composedReader) joined(state sqlState) {
 	r.dollar = true
 }
 
-// unplaced stands for a qualifier with more parts than PostgreSQL reads. No alias has its name, so
-// it can be any table.
 const unplaced = " "
 
-// composedStepLimit bounds the reading of one composition, which refuses past it.
 const composedStepLimit = 4000000
 
-// joinedTables stands for each table that the statement names, as what an alias of a list of
-// joined tables is bound to.
 const joinedTables = "*"
 
 var sqlQueryWords = map[string]bool{"select": true, "with": true, "insert": true, "update": true, "delete": true, "values": true}
 
-// sqlStatements are the words, besides those of a query, with which PostgreSQL lets a statement start.
-// A plain one names no table. A definition uses each table that it names, as a whole.
 var sqlStatements, sqlPlainStatements, sqlDefinitions = map[string]bool{}, map[string]bool{}, map[string]bool{}
 
-// sqlKeywords are the words that PostgreSQL lets no unquoted column, table or alias have, with the
-// five others that decide the place of what follows them.
 var sqlKeywords = map[string]bool{}
 
-// sqlNeverTable are the words with which PostgreSQL lets nothing in a list of tables start.
 var sqlNeverTable = map[string]bool{}
 
 func init() {
@@ -343,7 +310,6 @@ func init() {
 	}
 }
 
-// settle finishes the name that the text before the next token left open.
 func (r *composedReader) settle(state sqlState) sqlState {
 	switch state.mode {
 	case afterWord:
@@ -386,7 +352,6 @@ func (r *composedReader) table(state *sqlState) {
 	}
 }
 
-// start decides what a statement or a group is, by its first word.
 func (r *composedReader) start(state sqlState, query bool, found string) sqlState {
 	if !query && state.begin == atStatement {
 		r.unplaced("composed SQL starts a statement with %q, which this check does not read", found)
@@ -646,7 +611,6 @@ func (r *composedReader) keyword(item *sqlItem, text, last string, state sqlStat
 	return state
 }
 
-// other reads a token that is no word. It answers false for a certain syntax error.
 func (r *composedReader) other(item *sqlItem, state sqlState) (sqlState, bool) {
 	switch item.kind {
 	case sqlOpen:
@@ -759,7 +723,6 @@ func (r *composedReader) other(item *sqlItem, state sqlState) (sqlState, bool) {
 	return state, true
 }
 
-// unfinished reports a state in which PostgreSQL reads only a name or a parenthesis next.
 func unfinished(state sqlState) bool {
 	switch state.mode {
 	case afterDot, afterTableDot, expectInto, expectType, afterAs, expectDefinition, afterDefinition, expectBody, afterBody, afterExplain:
@@ -780,7 +743,6 @@ func (r *composedReader) end(state sqlState) (sqlState, bool) {
 	return r.settle(state), true
 }
 
-// composedDepthLimit bounds the parentheses that one form of the text opens.
 const composedDepthLimit = 64
 
 func (r *composedReader) open(state sqlState) (sqlState, bool) {
@@ -873,7 +835,6 @@ func (r *composedReader) close(state sqlState) (sqlState, bool) {
 	return outer, true
 }
 
-// function reads the arguments of a call by what the function does with them.
 func (r *composedReader) function(arguments *sqlState, name string) {
 	if sqltree.ReadsText(name) {
 		r.refuse("SQL function %s has unresolved query-text dependencies", name)
@@ -926,8 +887,6 @@ func (r *composedReader) uses(table, column string) bool {
 	return false
 }
 
-// reaches reports whether an unqualified name in the query of the list can be a column of the table:
-// the query names it, or a query around that one does, or the text does not show what it names.
 func (r *composedReader) reaches(list *sqlList, table string, seen map[*sqlList]bool) bool {
 	if list == nil || !list.shown || holds(list.tables, table) {
 		return true
@@ -953,8 +912,6 @@ func (r *composedReader) bound(alias, table string) bool {
 	return false
 }
 
-// qualifies reports whether a qualifier can be the table. One that the text binds to nothing can
-// be each table that the text names.
 func (r *composedReader) qualifies(path, table string) bool {
 	path = strings.TrimPrefix(path, "public.")
 	if sameSpelling(path, table) || r.bound(path, table) {
@@ -977,7 +934,6 @@ func holds(names map[string]bool, name string) bool {
 	return false
 }
 
-// sameSpelling compares two names, one of which can hold computed numbers.
 func sameSpelling(left, right string) bool {
 	if left == right {
 		return true

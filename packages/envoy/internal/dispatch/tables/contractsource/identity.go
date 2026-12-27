@@ -17,12 +17,9 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// toolchainKeys are the go env values that decide what a build compiles.
 var toolchainKeys = []string{"GOVERSION", "GOROOT", "GOTOOLDIR", "GOOS", "GOARCH", "CGO_ENABLED",
 	"GOAMD64", "GOARM64", "GOEXPERIMENT", "GOFLAGS", "GOWORK", "GOTOOLCHAIN", "CC", "CXX"}
 
-// buildEnv is the environment of the earlier build. A go.work above the root would resolve the
-// tree's dependencies by the checkout's versions, and a newer toolchain would compile another build.
 func buildEnv(build BuildSelection) []string {
 	cgo := "0"
 	if build.CGO {
@@ -32,8 +29,6 @@ func buildEnv(build BuildSelection) []string {
 		"GOOS="+build.GOOS, "GOARCH="+build.GOARCH, "CGO_ENABLED="+cgo)
 }
 
-// readToolchain reports the go env of the build and the digest of the tools and headers that
-// compile it.
 func readToolchain(ctx context.Context, root string, build BuildSelection) (map[string]string, string, error) {
 	command := exec.CommandContext(ctx, "go", append([]string{"env", "-json"}, toolchainKeys...)...)
 	command.Dir = ModuleRoot(root)
@@ -115,12 +110,9 @@ func loadPackages(ctx context.Context, root string, build BuildSelection, mode p
 	return loaded, nil
 }
 
-// closureMode is what closure reads of each package.
 const closureMode = packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 	packages.NeedEmbedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule
 
-// closure reads every file the selected packages and their dependencies build from, keyed by an
-// identity that does not depend on where the trees are checked out.
 func closure(root, goroot string, loaded []*packages.Package) (map[string]string, string, error) {
 	files := map[string]string{}
 	var metadata []string
@@ -174,8 +166,6 @@ func closure(root, goroot string, loaded []*packages.Package) (map[string]string
 	return files, hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-// sourceIdentity names a file under the toolchain, the tree, or the module that supplies it. A
-// local replacement outside the tree has no version, so its module path names it.
 func sourceIdentity(root, goroot string, pkg *packages.Package, file string) (string, bool) {
 	within := func(dir, prefix string) (string, bool) {
 		relative, err := filepath.Rel(dir, file)

@@ -10,14 +10,12 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// insideKey is one text inside a struct value, which path leads to from the value.
 type insideKey struct {
 	value ssa.Value
 	path  string
 	frame *textFrame
 }
 
-// inside is the rule of the text that path leads to inside a struct value.
 func (r *textReader) inside(value ssa.Value, path []int, frame *textFrame) int {
 	if value == nil {
 		return r.fixed("")
@@ -41,14 +39,11 @@ func (r *textReader) fixed(text string) int {
 	return rule
 }
 
-// pathValue is a value with the fields that lead from it to a text.
 type pathValue struct {
 	framedValue
 	path []int
 }
 
-// step answers what a value, or the text that path leads to inside it, is a copy of. It answers
-// false where only the places that the value can come from are known, in no exact order.
 func (r *textReader) step(at framedValue, path []int) ([]pathValue, bool) {
 	one := func(value ssa.Value, frame *textFrame, path []int) ([]pathValue, bool) {
 		return []pathValue{{framedValue{value, frame}, path}}, true
@@ -124,7 +119,6 @@ func (r *textReader) insideChoices(value ssa.Value, path []int, frame *textFrame
 	return append(constantChoices(""), refer(r.node(r.t.inner(value.Type(), path), value, frame)))
 }
 
-// inner is the field at the end of the path inside a struct type.
 func (t *textFlow) inner(structure types.Type, path []int) *textNode {
 	for _, step := range path[:len(path)-1] {
 		structure = structure.Underlying().(*types.Struct).Field(step).Type()

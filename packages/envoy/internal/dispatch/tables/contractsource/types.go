@@ -92,7 +92,6 @@ type Program struct {
 	ToolchainRoot  string
 }
 
-// complete reports that the packages selected are whole programs, which nothing outside them calls.
 func (program *Program) complete() bool {
 	return len(program.SourcePackages) != 0 && !slices.ContainsFunc(program.SourcePackages, func(pkg *packages.Package) bool { return pkg.Name != "main" })
 }

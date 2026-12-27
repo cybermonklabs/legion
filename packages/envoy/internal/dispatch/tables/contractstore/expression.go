@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-// elsewhere finds a call or a value that brings a text from outside the program.
 var elsewhere = regexp.MustCompile(`^(os\.environ|os\.getenv|sys\.stdin|input|open|json\.loads?|requests|urllib|urlopen|subprocess|process\.env|fetch|Bun\.file|readFile(Sync)?|fs\.readFile(Sync)?)\b|\.(read|read_text|read_bytes|text|json|stdout|environ|fetchone|fetchall)$`)
 
 func (o *origins) expressionTokens(computed sourceHole) []sourceToken {
@@ -17,7 +16,6 @@ func (o *origins) expressionTokens(computed sourceHole) []sourceToken {
 	return programTexts(computed.name, 1, computed.program.language == "python").tokens
 }
 
-// expressionGap says why a statement, or a part of one, that an expression gives is not known.
 func (o *origins) expressionGap(computed sourceHole, whole bool) string {
 	if computed.program == nil {
 		return ""
@@ -41,8 +39,6 @@ func (o *origins) expressionGap(computed sourceHole, whole bool) string {
 	return "a statement that " + shortened(computed.name) + " gives"
 }
 
-// namedStatement judges each text that the program gives a name, and answers false for a name that can
-// hold anything else.
 func (o *origins) namedStatement(file *sourceFile, tokens []sourceToken) (string, bool) {
 	tokens = trimmed(tokens)
 	if len(tokens) != 1 || !nameStart(tokens[0].value) || file.language == "document" {
@@ -85,7 +81,6 @@ func (o *origins) enterExpression(kind string, file *sourceFile, name string) (f
 	return func() { delete(o.seen, key) }, true
 }
 
-// outside says which text from outside the program can be in the value of an expression.
 func (o *origins) outside(file *sourceFile, tokens []sourceToken) string {
 	for index, part := range tokens {
 		if part.string || !nameStart(part.value) {
@@ -116,7 +111,6 @@ func nameStart(text string) bool {
 	return text != "" && (text[0] == '_' || text[0] >= 'a' && text[0] <= 'z' || text[0] >= 'A' && text[0] <= 'Z')
 }
 
-// known reports an expression whose text starts with a string of the program.
 func (o *origins) known(file *sourceFile, tokens []sourceToken) bool {
 	tokens = trimmed(tokens)
 	if len(tokens) == 0 {
@@ -177,8 +171,6 @@ func statementEnd(tokens []sourceToken, start int) int {
 	return len(tokens)
 }
 
-// expressionBindings lists what a program gives a name: each value it assigns, each list that a loop
-// takes it from, and each argument of a function whose parameter it is.
 func (o *origins) expressionBindings(file *sourceFile, name string) []expressionBinding {
 	var found []expressionBinding
 	tokens := file.tokens
@@ -219,7 +211,6 @@ func (o *origins) expressionBindings(file *sourceFile, name string) []expression
 	return found
 }
 
-// imported finds the source of the tree that an import takes a name from.
 func (o *origins) imported(file *sourceFile, name string) *sourceFile {
 	for index, part := range file.tokens {
 		if part.string || part.value != name {
@@ -245,9 +236,6 @@ func (o *origins) imported(file *sourceFile, name string) *sourceFile {
 	return nil
 }
 
-// loopList is the list that a loop takes a name from.
-// nearestLoop finds the list of the loop that gives a variable its value at a place, where nothing
-// between them sets the variable again.
 func nearestLoop(tokens []sourceToken, at int, name string) []sourceToken {
 	for index := at - 1; index > 0; index-- {
 		if tokens[index].string || tokens[index].value != name {
@@ -302,7 +290,6 @@ func loopList(tokens []sourceToken, index int) []sourceToken {
 	return nil
 }
 
-// parameterOf answers the function whose parameter a name is, and its place.
 func parameterOf(tokens []sourceToken, index int) (string, int) {
 	position, depth := 0, 0
 	for at := index - 1; at >= 0 && index-at < 400; at-- {
@@ -343,7 +330,6 @@ func parameterOf(tokens []sourceToken, index int) (string, int) {
 	return "", 0
 }
 
-// arguments lists what each call of a function gives for one parameter.
 func (o *origins) arguments(file *sourceFile, function, parameter string, position int) []expressionBinding {
 	var given []expressionBinding
 	for _, other := range o.callers(file, function) {
@@ -369,7 +355,6 @@ func (o *origins) arguments(file *sourceFile, function, parameter string, positi
 	return given
 }
 
-// callers lists the files of the same language that call a function by its name.
 func (o *origins) callers(file *sourceFile, function string) []*sourceFile {
 	if o.called == nil {
 		o.called = map[string][]*sourceFile{}
@@ -393,7 +378,6 @@ func (o *origins) callers(file *sourceFile, function string) []*sourceFile {
 	return callers
 }
 
-// returns lists what a function of the program answers.
 func (o *origins) returns(file *sourceFile, function string) []expressionBinding {
 	var found []expressionBinding
 	tokens := file.tokens
@@ -415,10 +399,8 @@ func (o *origins) returns(file *sourceFile, function string) []expressionBinding
 
 var listFunctions = []string{"sorted", "list", "tuple", "set", "reversed", "Object.keys", "Object.values", "Object.entries"}
 
-// listAdditions put their arguments into their list.
 var listAdditions = []string{"push", "unshift", "append", "extend", "add", "insert", "update"}
 
-// expressionName says why an expression can give a name that the program does not write.
 func (o *origins) expressionName(computed sourceHole) string {
 	if computed.program == nil {
 		return "a name that a person gives"
@@ -489,7 +471,6 @@ func cutLast(name string) (string, string, bool) {
 	return name[:at], name[at+1:], true
 }
 
-// expressionFile says why the content of a file that an expression names is not known.
 func (o *origins) expressionFile(computed sourceHole) string {
 	if computed.program == nil || computed.program.language == "document" {
 		return ""
@@ -497,7 +478,6 @@ func (o *origins) expressionFile(computed sourceHole) string {
 	return "a file that " + shortened(computed.name) + " names"
 }
 
-// argumentsEnd is the parenthesis that ends the arguments of a call.
 func argumentsEnd(tokens []sourceToken, start int) int {
 	end := start
 	for end < len(tokens) && (tokens[end].string || tokens[end].value != ")") {

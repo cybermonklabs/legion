@@ -170,8 +170,6 @@ func SiteUses(site contractsource.Site, change Change) (bool, error) {
 	return len(uses) != 0, err
 }
 
-// composedTexts holds each composed text that was read. Many sites run one text, and each change asks
-// for all of them.
 type composedTexts map[*[][]contractsource.TextPart]composedText
 
 type composedText struct {
@@ -267,7 +265,6 @@ func sortUses(uses []Use) {
 	})
 }
 
-// judged is what an artifact says the Go reader read.
 func judged(artifact contractsource.Artifact) Judged {
 	var programs []string
 	for _, pattern := range artifact.Summary.Inputs.Build.Patterns {

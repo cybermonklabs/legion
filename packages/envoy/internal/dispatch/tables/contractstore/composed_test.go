@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
 )
 
-// composition is a statement of constant parts and, for each []string, a part that is any one of
-// those texts.
 func composition(parts ...any) contractsource.Composition {
 	rules := contractsource.Composition{nil}
 	var statement []contractsource.TextPart

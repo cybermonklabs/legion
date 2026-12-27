@@ -9,12 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
 )
 
-// unplacedError says that known text has no place in the grammar that this check reads. An unlexed one
-// left the rest of the text without tokens.
 type unplacedError struct {
 	message string
 	unlexed bool
-	// partial marks text of which no form starts as a statement does, so its start is missing.
 	partial bool
 }
 
@@ -24,17 +21,12 @@ func unlexed(format string, arguments ...any) error {
 	return unplacedError{message: fmt.Sprintf(format, arguments...), unlexed: true}
 }
 
-// hiddenNames are what lets PostgreSQL read a table that the text does not name: an escaped name, and
-// what makes a table or a statement of a value.
 var hiddenNames = []string{
 	`u&"`, `u&\'`, `\x`, `\u`, "regclass", "execute", "call ", "call\n", "call\t", "_to_xml", "ts_stat", "ts_rewrite", "dblink", "nextval", "setval", "currval",
 	"do '", "do $", "do\n'", "do\n$", "do language",
 	contractsource.TextStatement,
 }
 
-// cannotSpell answers a composition that this check does not read as SQL. A statement uses a table
-// only by its name, so one whose whole text is known and cannot hold the name does not use it. A name
-// inside a longer one counts, as that of a partition does. A quoted value that is not known is data.
 func cannotSpell(rules contractsource.Composition, table string, err error) bool {
 	var unplaced unplacedError
 	if !errors.As(err, &unplaced) || unplaced.partial || oneWord(rules) {
@@ -47,8 +39,6 @@ func cannotSpell(rules contractsource.Composition, table string, err error) bool
 	return !slices.ContainsFunc(names, func(name string) bool { return newSpeller(rules, name).finds() })
 }
 
-// oneWord reports whether a text of the composition can be a single word. The driver takes one as the
-// name of a statement that it prepared.
 func oneWord(rules contractsource.Composition) bool {
 	words := make([]bool, len(rules))
 	for changed := true; changed; {
@@ -66,8 +56,6 @@ func oneWord(rules contractsource.Composition) bool {
 	return words[0]
 }
 
-// speller reads each rule once from each number of characters of the name that the text before it can
-// end with, so a name that starts in one part and ends in another is found.
 type speller struct {
 	rules   contractsource.Composition
 	name    string
@@ -131,8 +119,6 @@ func (s *speller) finds() bool {
 	return false
 }
 
-// read answers how much of the name each reading of the text can end with. A computed number is one
-// or more digits.
 func (s *speller) read(text string, at int) []int {
 	held := []int{at}
 	for index := range len(text) {

@@ -7,7 +7,6 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// tracer proves every implementation that a tracer value can hold. A value met before adds none.
 func (e *driverEffects) tracer(value ssa.Value) {
 	if value == nil || e.values[value] {
 		return
@@ -70,8 +69,6 @@ func (e *driverEffects) sources(value ssa.Value, follow func(ssa.Value)) {
 	e.refuse("has an unresolved tracer implementation", valuePlaces(value)...)
 }
 
-// arguments lists what application source passes to a driver function that builds a tracer. Code
-// with no application source cannot return one to the application unresolved.
 func (e *driverEffects) arguments(parameter *ssa.Parameter) ([]ssa.Value, bool) {
 	fn := parameter.Parent()
 	if !apiPackage(functionPackage(fn)) || e.p.a.flow.escaped[fn] {
@@ -92,8 +89,6 @@ func (e *driverEffects) arguments(parameter *ssa.Parameter) ([]ssa.Value, bool) 
 	return arguments, true
 }
 
-// members proves each tracer that source stores in an element of any slice of the same type, so
-// that no alias of the slice can hide one, and that the slice itself comes from that source.
 func (e *driverEffects) members(slice ssa.Value) {
 	e.slice(slice)
 	under, ok := slice.Type().Underlying().(*types.Slice)
@@ -148,8 +143,6 @@ func (e *driverEffects) slice(value ssa.Value) {
 	e.sources(value, e.slice)
 }
 
-// implementation proves the driver's contracts on a concrete tracer type. Its elements and fields
-// are proved for every object of the type, so the type is proved once.
 func (e *driverEffects) implementation(value ssa.Value) {
 	at := valuePlaces(value)
 	if !e.constructed(value, map[ssa.Value]bool{}) {
@@ -191,8 +184,6 @@ func (e *driverEffects) implementation(value ssa.Value) {
 	}
 }
 
-// constructed reports that application source builds the tracer, itself or through a driver
-// function, so that the stores the proof follows are all that its fields can hold.
 func (e *driverEffects) constructed(value ssa.Value, seen map[ssa.Value]bool) bool {
 	pkg, _ := typeIdentity(value.Type())
 	if e.p.a.flow.application[pkg] || seen[value] {

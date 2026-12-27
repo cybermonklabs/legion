@@ -38,7 +38,6 @@ type analyzer struct {
 	sent                map[ssa.Value]bool
 }
 
-// queuedCall is an execution that a local batch is given, with the instruction that gives it.
 type queuedCall struct {
 	executionCall
 	instruction ssa.CallInstruction
@@ -171,8 +170,6 @@ func (a *analyzer) location(entry InventoryEntry) Location {
 	return Location{File: strings.TrimPrefix(entry.Key.Source, "root/"), Line: line, Function: function}
 }
 
-// executions resolves a call to the typed database operations it can perform, including
-// operations reached through method values.
 func (a *analyzer) executions(source ssa.CallInstruction) []executionCall {
 	common := source.Common()
 	if common.IsInvoke() {
@@ -223,8 +220,6 @@ func (a *analyzer) functionValueCalled(entry InventoryEntry) bool {
 	return false
 }
 
-// delegates reports an application method or function that is itself a typed execution: each of
-// its callers is a site of its own.
 func (a *analyzer) delegates(obj *types.Func) bool {
 	if obj == nil || obj.Pkg() == nil || !a.flow.application[obj.Pkg().Path()] {
 		return false
@@ -236,7 +231,6 @@ func (a *analyzer) delegates(obj *types.Func) bool {
 	return fn != nil && len(fn.Blocks) != 0
 }
 
-// forwarded reports an argument a delegating wrapper passes through unchanged.
 func (a *analyzer) forwarded(value ssa.Value) bool {
 	parameter, ok := value.(*ssa.Parameter)
 	if !ok {
@@ -254,8 +248,6 @@ func (a *analyzer) forwarded(value ssa.Value) bool {
 	return index == argument.Index
 }
 
-// driverReceiver establishes positive provenance for an interface receiver: every value it can
-// hold is a driver handle or a delegating wrapper.
 func (a *analyzer) driverReceiver(value ssa.Value, method string, seen map[ssa.Value]bool) bool {
 	if value == nil || seen[value] {
 		return false
@@ -423,8 +415,6 @@ func (a *analyzer) batch(site *Site, session, value ssa.Value) {
 	}
 }
 
-// passedBatch reports a batch that only the application made. Each statement that it can hold is read
-// where the application queues it, unless something changes a queued statement.
 func (a *analyzer) passedBatch(value ssa.Value) bool {
 	node := a.textFlow().node(value)
 	return node.outside == "" && node.ungiven == "" && node.made && !slices.ContainsFunc(a.flow.stores, func(store *ssa.Store) bool {
@@ -461,7 +451,6 @@ func (a *analyzer) copyTarget(site *Site, call executionCall, value ssa.Value) {
 	}
 }
 
-// copied reads the table and the columns of one copy. Columns that it cannot read count as all.
 func (a *analyzer) copied(table, columns ssa.Value, consumer ssa.Instruction) (Dependency, bool) {
 	parts, known := a.strings(table, consumer)
 	if !known || len(parts) < 1 || len(parts) > 2 {
@@ -476,7 +465,6 @@ func (a *analyzer) copied(table, columns ssa.Value, consumer ssa.Instruction) (D
 	return dependency, true
 }
 
-// copiedBy reads a copy whose function takes the table or the columns, for one of its callers.
 func (a *analyzer) copiedBy(caller *ssa.CallCommon, fn *ssa.Function, table, columns ssa.Value, consumer ssa.Instruction) (Dependency, bool) {
 	if len(caller.Args) != len(fn.Params) {
 		return Dependency{}, false
@@ -521,8 +509,6 @@ func (a *analyzer) strings(value ssa.Value, consumer ssa.Instruction) ([]string,
 	return result, true
 }
 
-// sqlText separates statements from names: a single word is a prepared name unless it is a
-// statement PostgreSQL accepts on its own.
 func sqlText(text string) bool {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n();") || strings.HasPrefix(trimmed, "--") {
@@ -564,9 +550,6 @@ func (a *analyzer) addPrepared(site *Site, receiver ssa.Value, name string) {
 	}
 }
 
-// options checks pgx variadic option arguments for QueryRewriter implementations. Known
-// application rewriters are resolved from their RewriteQuery returns; unresolved or third-party
-// rewriters refuse.
 func (a *analyzer) options(site *Site, call executionCall, sqlArg ssa.Value) ([]string, bool) {
 	id := functionIdentity(call.object)
 	if !apiPackage(id.Package) || id.Package == driverPath+"/pgconn" || !call.object.Signature().Variadic() || len(call.args) == 0 {
@@ -658,7 +641,6 @@ func (a *analyzer) rewrite(methodObj *types.Func, receiver, sqlArg ssa.Value) ([
 	return sortedUnique(result), len(result) != 0
 }
 
-// rawBoundary reports protocol escapes past the typed API.
 func (a *analyzer) rawBoundary(entry InventoryEntry) string {
 	id := entry.Key.Target
 	if !apiPackage(id.Package) {
@@ -695,8 +677,6 @@ func (a *analyzer) sessions(config ssa.Value) []ssa.Value {
 	return result
 }
 
-// field names the configuration value and driver field that a field store writes. It refuses a
-// field of any other type before it traces the value, which can read every call and store.
 func (a *analyzer) field(field *ssa.FieldAddr) (ssa.Value, string, bool) {
 	pointer, ok := field.X.Type().Underlying().(*types.Pointer)
 	if !ok {

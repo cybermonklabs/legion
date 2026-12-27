@@ -199,18 +199,18 @@ go_tagged_test(
 # keep
 tree_files(
     name = "dispatch_archive_postgres_source",
-    paths = ["bazel/postgres/extensions.bzl"],
     srcs = ["//bazel/postgres:all_files"],
+    paths = ["bazel/postgres/extensions.bzl"],
 )
 
 # keep
 tree_files(
     name = "dispatch_archive_startup_sources",
+    srcs = ["//packages/envoy/cmd/dispatch:all_files"],
     paths = [
         "packages/envoy/cmd/dispatch/startup_database.go",
         "packages/envoy/cmd/dispatch/startup_search_indexes.go",
     ],
-    srcs = ["//packages/envoy/cmd/dispatch:all_files"],
 )
 
 # keep

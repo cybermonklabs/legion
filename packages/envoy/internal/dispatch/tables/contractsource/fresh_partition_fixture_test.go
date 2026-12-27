@@ -126,8 +126,6 @@ func loadPartitionFixture(t *testing.T, selected ...string) partitionFixture {
 	return fixture
 }
 
-// artifact analyzes, seals and reads back one variant alone, so no other variant's unresolved
-// execution can cause or hide its verdict.
 func (fixture partitionFixture) artifact(t *testing.T, variant string) (contractsource.Artifact, string) {
 	t.Helper()
 	source, declared := fixture.sources[variant]

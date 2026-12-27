@@ -77,7 +77,6 @@ func composedRefuses(t *testing.T, result actualBuilderAnalysis, name, table, co
 	})
 }
 
-// composedReading shows what the reader made of each site.
 func composedReading(sites []contractsource.Site) string {
 	var text strings.Builder
 	for _, site := range sites {
@@ -1346,6 +1345,54 @@ func read(ctx context.Context, conn *pgx.Conn, count int, name string) {
 	}
 	conn.QueryRow(ctx, bind(fragment, "lower($1)", "'||label||'", "null"))
 }`, "entries", "label", true},
+		{"placeholdertime", `var placeholderTime = regexp.MustCompile("\\$([0-9]+)")
+
+func bind(fragment string, values ...string) string {
+	return placeholderTime.ReplaceAllStringFunc(fragment, func(found string) string {
+		position, _ := strconv.Atoi(found[1:])
+		return values[position-1]
+	})
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, at time.Time) {
+	fragment := "select id from entries where at < '" + at.Format("2006-01-02T15:04:05.999999Z07:00") + "'"
+	for index := range count {
+		fragment += " or name = $" + strconv.Itoa(index)
+	}
+	conn.QueryRow(ctx, bind(fragment, "coalesce($1, 'id')", "name || 'x'"))
+}`, "entries", "label", false},
+		{"placeholdertimeused", `var placeholderTimeUsed = regexp.MustCompile("\\$([0-9]+)")
+
+func bind(fragment string, values ...string) string {
+	return placeholderTimeUsed.ReplaceAllStringFunc(fragment, func(found string) string {
+		position, _ := strconv.Atoi(found[1:])
+		return values[position-1]
+	})
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, at time.Time) {
+	fragment := "select id from entries where at < '" + at.Format("2006-01-02T15:04:05.999999Z07:00") + "'"
+	for index := range count {
+		fragment += " or name = $" + strconv.Itoa(index)
+	}
+	conn.QueryRow(ctx, bind(fragment, "coalesce($1, 'id')", "label || 'x'"))
+}`, "entries", "label", true},
+		{"placeholdertimenamed", `var placeholderTimeNamed = regexp.MustCompile("\\$([0-9]+)")
+
+func bind(fragment string, values ...string) string {
+	return placeholderTimeNamed.ReplaceAllStringFunc(fragment, func(found string) string {
+		position, _ := strconv.Atoi(found[1:])
+		return values[position-1]
+	})
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, at time.Time) {
+	fragment := "select id from entries where at < '" + at.Format("2 $1 Jan 2006 MST") + "'"
+	for index := range count {
+		fragment += " or name = $" + strconv.Itoa(index)
+	}
+	conn.QueryRow(ctx, bind(fragment, "coalesce($1, 'id')", "name || 'x'"))
+}`, "entries", "label", true},
 		{"placeholderopen", `var placeholderOpen = regexp.MustCompile("\\$([0-9]+)")
 
 func bind(fragment string, value string) string {
@@ -1961,8 +2008,6 @@ type uncalledRow struct {
 	refuse            bool
 }
 
-// uncalled reads a program or a library of each row, in a module of its own: only a complete program
-// shows each type that a connection can have.
 func uncalled(t *testing.T, rows map[string]uncalledRow) {
 	for name, row := range rows {
 		t.Run(name, func(t *testing.T) {

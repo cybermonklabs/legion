@@ -8,11 +8,8 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// liveEdges are the edges between blocks of a function that one call of it can take.
 type liveEdges map[[2]*ssa.BasicBlock]bool
 
-// live follows the function that a frame calls from its first block. It leaves out the side of a
-// condition that the call's own arguments decide. It answers nil for no one call.
 func (r *textReader) live(frame *textFrame) liveEdges {
 	if frame == nil {
 		return nil
@@ -55,7 +52,6 @@ func (r *textReader) live(frame *textFrame) liveEdges {
 	return edges
 }
 
-// runs reports whether the call can reach the block.
 func (edges liveEdges) runs(block *ssa.BasicBlock) bool {
 	return edges == nil || edges[[2]*ssa.BasicBlock{nil, block}]
 }
@@ -96,10 +92,8 @@ func (r *textReader) decide(condition ssa.Value, frame *textFrame) (holds, decid
 	return constant.BoolVal(fixed), true
 }
 
-// settledDepth bounds the copies between a condition and the constant that decides it.
 const settledDepth = 12
 
-// settled is the one constant that a value of the call can be. The zero value is nil.
 func (r *textReader) settled(at framedValue, path []int, depth int) (constant.Value, bool) {
 	if at.value == nil {
 		return nil, true

@@ -121,7 +121,6 @@ func CheckReport(report Report, pinned Snapshot, base, previous *Source) ([]stri
 	return refused, nil
 }
 
-// treeRefusals lists what one revision's programs and sources still use of the changes.
 func treeRefusals(label string, source Source, changes []Change) ([]string, error) {
 	uses, err := ArtifactUses(source.Artifact, changes)
 	if err != nil {

@@ -24,9 +24,6 @@ const (
 	sqlStatement
 )
 
-// sqlItem is one token of composed SQL. A word holds each spelling that it can have, and a rule
-// stands for any one of that rule's choices. A word that meets ends where its text does, and a
-// parameter that meets starts there, so the two can be one name.
 type sqlItem struct {
 	kind  sqlKind
 	texts []string
@@ -35,8 +32,6 @@ type sqlItem struct {
 	meets bool
 }
 
-// sqlRuleFacts is how the texts of a rule can meet the text beside them. First holds each mark that
-// one of them can start with and that joins the text before it.
 type sqlRuleFacts struct {
 	empty, startsName, endsName, quoteSafe, named bool
 	startsParameter, breaksLine, endsComment      bool
@@ -44,14 +39,12 @@ type sqlRuleFacts struct {
 	names                                         []string
 }
 
-// joiningMarks start a token together with the character before them, as in --, /*, :: and e'.
 const joiningMarks = "-*:'"
 
 type composedSQL struct {
-	rules   contractsource.Composition
-	facts   []sqlRuleFacts
-	choices [][][]*sqlItem
-	// balanced names the rules whose every text closes what it opens and nothing else.
+	rules    contractsource.Composition
+	facts    []sqlRuleFacts
+	choices  [][][]*sqlItem
 	balanced []bool
 }
 
@@ -65,8 +58,6 @@ func nameChar(char rune) bool {
 	return char == '_' || char == '$' || char == 1 || char >= 0x80 || char >= '0' && char <= '9' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
 }
 
-// lexComposed reads as tokens each choice of the rules that stand outside a quote, a comment or a
-// name. It refuses a choice that cuts one of these, because such text has no meaning of its own.
 func lexComposed(rules contractsource.Composition) (*composedSQL, error) {
 	sql := &composedSQL{rules: rules, facts: make([]sqlRuleFacts, len(rules)), choices: make([][][]*sqlItem, len(rules))}
 	sql.judge()
@@ -92,7 +83,6 @@ func lexComposed(rules contractsource.Composition) (*composedSQL, error) {
 	return sql, nil
 }
 
-// balance starts from every rule and takes out each that has a text which is not balanced.
 func (sql *composedSQL) balance() {
 	sql.balanced = slices.Repeat([]bool{true}, len(sql.rules))
 	for changed := true; changed; {
@@ -124,7 +114,6 @@ func (sql *composedSQL) closes(items []*sqlItem) bool {
 	return depth == 0
 }
 
-// judge reads how each rule can meet the text beside it.
 func (sql *composedSQL) judge() {
 	for index := range sql.facts {
 		sql.facts[index].quoteSafe = true
@@ -186,7 +175,6 @@ func (sql *composedSQL) judge() {
 	}
 }
 
-// startsParameter reports text that starts with $ and a number, which a rule can hold.
 func startsParameter(parts []contractsource.TextPart) bool {
 	text := []rune(parts[0].Text)
 	if len(text) == 0 || text[0] != '$' {
@@ -209,8 +197,6 @@ func joinMarks(marks, more string) string {
 	return marks
 }
 
-// names lists the texts of a rule that can only be one name or number. It answers false while a
-// rule that it needs is not read, which a rule that repeats itself never is.
 func (sql *composedSQL) names(rule int, read []bool) bool {
 	var names []string
 	ready := true
@@ -301,7 +287,6 @@ func (sql *composedSQL) lex(parts []contractsource.TextPart, root bool) ([]*sqlI
 
 func (l *sqlLexer) add(item *sqlItem) { l.items = append(l.items, item) }
 
-// mayMeet reports whether the text after the current part can start with the mark.
 func (l *sqlLexer) mayMeet(mark rune) bool {
 	for _, part := range l.parts[l.part:] {
 		if part.Rule == 0 {
@@ -373,7 +358,6 @@ func (l *sqlLexer) reference(rule int) error {
 	return nil
 }
 
-// shown is the start of what a rule can hold, for a person who reads a refusal.
 func shown(rules contractsource.Composition, rule int) string {
 	var texts []string
 	for _, choice := range rules[rule-1] {
@@ -394,17 +378,12 @@ func shown(rules contractsource.Composition, rule int) string {
 	return strings.Join(texts, " or ")
 }
 
-// unknownText stands for text with each single quote doubled, of which nothing else is known.
 const unknownText = '\x02'
 
-// wholeStatement stands for a statement that is read elsewhere, or for a part of one.
 const wholeStatement = '\x03'
 
-// catalogName stands for the name of a relation or a schema that PostgreSQL's catalogs list. The name
-// of a table that a change takes away is not among them.
 const catalogName = '\x04'
 
-// noText are the marks of text that no comment, quote or name can hold a known part of.
 const noText = string(unknownText) + string(wholeStatement) + string(catalogName)
 
 func (l *sqlLexer) next() error {

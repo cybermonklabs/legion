@@ -27,6 +27,7 @@ go_library(
     srcs = [
         "analyze.go",
         "api_state.go",
+        "bodies.go",
         "coverage.go",
         "driver_state.go",
         "driver_state_effects.go",
@@ -67,12 +68,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/contractsource",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/internal/dispatch/tables/sqlsites",
         "//packages/envoy/internal/dispatch/tables/sqltree",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
-        "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/ssa",
@@ -113,8 +112,8 @@ go_test(
     embed = [":contractsource"],
     tools = ["go_stdlib"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/tables/contractstore",
         "//packages/envoy/internal/dispatch/tables/sqlsites",
-        "//packages/envoy/internal/dispatch/tables/sqltree",
         "//packages/envoy/testwait",
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/ssa",

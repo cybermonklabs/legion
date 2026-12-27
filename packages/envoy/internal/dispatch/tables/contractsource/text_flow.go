@@ -14,18 +14,6 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 )
 
-// textNode is one place that text can be in: a value, the elements or keys of containers that can
-// share storage, a struct field, or what a builder has collected. A node that is not mixed holds
-// only what one call of its home function puts there. Storage holds the zero value until something
-// writes to it, where a parameter or a result that nothing gives has no value to read. An exposed
-// node is one that code outside the application can fill, with all that it leads to. The elements of
-// a container are sparse where one of them can still hold the zero value that it was made with.
-//
-// The slots of a function value are its parameters, from 0, and its results, from ^0 down. Only the
-// calls and the functions that one value can join meet in them. A container is made where some
-// value of it is not only a copy that a parameter, a load or a call gives, and only a container
-// that is made keeps its content. An ungiven node names a parameter that no call gives a value. What
-// an interface holds stays apart from its other values, and joins only what takes it back out.
 type textNode struct {
 	parent    *textNode
 	elem, key *textNode
@@ -49,7 +37,6 @@ type textNode struct {
 	asserted  []assertion
 }
 
-// assertion is a value that code takes out of an interface as one type that can share storage.
 type assertion struct {
 	typ   types.Type
 	value ssa.Value
@@ -66,15 +53,11 @@ type textSlot struct {
 	index     int
 }
 
-// openNode is storage that code outside the application holds.
 type openNode struct {
-	node *textNode
-	// typ is the type by which the code holds the storage. An interface holds only what has its methods.
+	node   *textNode
 	typ    types.Type
 	reason string
-	// reads marks a holder that gives values and writes nothing to what they name.
-	reads bool
-	// driver marks a holder that knows the driver, and so can call what runs a statement.
+	reads  bool
 	driver bool
 }
 
@@ -84,58 +67,43 @@ type outsideType struct {
 	driver bool
 }
 
-// textFlow is one pass over the application. It groups the containers that can share storage and
-// keeps the direction of text between them, without regard to branches.
 type textFlow struct {
 	flow                           *valueFlow
 	judged                         func(ssa.Value) bool
 	catalogName, catalogDefinition func(scannedColumn) bool
-	// splitting holds the calls whose text is being read, so one that cuts its own result ends.
-	splitting   map[*ssa.Call]bool
-	values      map[ssa.Value]*textNode
-	results     map[*ssa.Call]map[int]*textNode
-	structs     typeutil.Map
-	fields      map[textField]*textNode
-	signatures  typeutil.Map
-	parameters  map[textSlot]*textNode
-	returned    map[textSlot]*textNode
-	application []*ssa.Function
-	// containers names each method that the application declares on a type whose values share
-	// storage but have no fields, and outsideMethods the methods that other modules can call
-	// through an interface.
-	containers     map[string]bool
-	outsideMethods map[string][]outsideMethod
-	// drivers names the packages of other modules that use the driver.
-	drivers    map[string]bool
-	open       []openNode
-	outside    []outsideType
-	unanswered []unansweredCall
-	read       map[valueKey]readText
-	frames     map[frameKey]*textFrame
-	live       map[*textFrame]liveEdges
-	reads      map[ssa.Value]bool
-	wrapped    map[*ssa.Function]bool
-	copies     []listCopy
-	asserting  []*textNode
-	// forwarded says for each name of a query whether all its rows are the driver's.
-	forwarded map[string]bool
-	// boxes lists the functions that an interface gets, by type.
-	boxes typeutil.Map
-	// generic names the functions with type parameters of which some call is known.
-	generic map[*ssa.Function]bool
-	// dead names the functions that nothing in a complete program runs.
-	dead map[*ssa.Function]bool
+	splitting                      map[*ssa.Call]bool
+	values                         map[ssa.Value]*textNode
+	results                        map[*ssa.Call]map[int]*textNode
+	structs                        typeutil.Map
+	fields                         map[textField]*textNode
+	signatures                     typeutil.Map
+	parameters                     map[textSlot]*textNode
+	returned                       map[textSlot]*textNode
+	application                    []*ssa.Function
+	containers                     map[string]bool
+	outsideMethods                 map[string][]outsideMethod
+	drivers                        map[string]bool
+	open                           []openNode
+	outside                        []outsideType
+	unanswered                     []unansweredCall
+	read                           map[valueKey]readText
+	frames                         map[frameKey]*textFrame
+	live                           map[*textFrame]liveEdges
+	reads                          map[ssa.Value]bool
+	wrapped                        map[*ssa.Function]bool
+	copies                         []listCopy
+	asserting                      []*textNode
+	forwarded                      map[string]bool
+	boxes                          typeutil.Map
+	generic                        map[*ssa.Function]bool
+	dead                           map[*ssa.Function]bool
 }
 
-// readText is what one value can hold, kept because many executions share a statement's builder.
 type readText struct {
 	composed Composition
 	unknown  []string
 }
 
-// unansweredCall is a call through a value that gives storage or a struct. Where no function is
-// known for a value that a caller must give, the call can give anything. A value that nothing sets
-// is nil, and a call of it gives nothing.
 type unansweredCall struct {
 	target, result *textNode
 	typ            types.Type
@@ -167,7 +135,6 @@ func (node *textNode) keys() *textNode {
 	return node.key.find()
 }
 
-// slot is a parameter or a result of the functions that a value can be.
 func (node *textNode) slot(index int) *textNode {
 	node = node.find()
 	if node.slots == nil {
@@ -257,7 +224,6 @@ func textType(typ types.Type) bool {
 	return ok && basic.Info()&types.IsString != 0
 }
 
-// sharedType reports a type whose values can name the same storage. An array counts as its elements.
 func sharedType(typ types.Type) bool {
 	switch typ.Underlying().(type) {
 	case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Interface, *types.Signature, *types.Array:
@@ -291,7 +257,6 @@ func (t *textFlow) node(value ssa.Value) *textNode {
 	return node.find()
 }
 
-// makes reports whether the value is more than a copy of what another value holds.
 func makes(value ssa.Value) bool {
 	switch value := value.(type) {
 	case *ssa.Parameter, *ssa.FreeVar, *ssa.Phi, *ssa.Extract, *ssa.Field, *ssa.Lookup, *ssa.Index, *ssa.TypeAssert, *ssa.ChangeType, *ssa.ChangeInterface, *ssa.Slice:
@@ -305,9 +270,6 @@ func makes(value ssa.Value) bool {
 	return true
 }
 
-// define joins the parameters and results of a function that is used as a value to the slots of
-// that value. The value of a method is a wrapper around it, and the value of an interface's method
-// can be any method of that name.
 func (t *textFlow) define(fn *ssa.Function, node *textNode) {
 	if t.flow.isApplication(fn) && fn.Synthetic == "" || fn.Object() == nil {
 		t.join(fn, node, 0)
@@ -334,8 +296,6 @@ func (t *textFlow) define(fn *ssa.Function, node *textNode) {
 	}
 }
 
-// join gives the slots of a function value to the function's parameters from the first on, and its
-// results to the slots.
 func (t *textFlow) join(fn *ssa.Function, node *textNode, first int) {
 	if len(fn.Blocks) == 0 {
 		return
@@ -372,14 +332,11 @@ func (t *textFlow) field(structure types.Type, index int) *textNode {
 	return node
 }
 
-// queuedSQL reports the text of a queued statement, which only the driver's Queue and the
-// application write.
 func queuedSQL(structure types.Type, index int) bool {
 	pkg, name := typeIdentity(structure)
 	return pkg == driverPath && name == "QueuedQuery" && structure.Underlying().(*types.Struct).Field(index).Name() == "SQL"
 }
 
-// uncalled marks the storage that a function gets from its caller where no call of it is known.
 func (t *textFlow) uncalled() {
 	for _, fn := range t.application {
 		if len(t.flow.staticCalls[fn]) != 0 || t.values[fn] != nil || t.flow.escaped[fn] || t.flow.invoked(fn) || fn.Parent() != nil || t.wrapped[fn] || t.generic[fn] || instantiated(fn) {
@@ -397,7 +354,6 @@ func (t *textFlow) uncalled() {
 	}
 }
 
-// kept reports a parameter that its function stores.
 func kept(parameter *ssa.Parameter) bool {
 	return slices.ContainsFunc(*parameter.Referrers(), func(use ssa.Instruction) bool {
 		store, ok := use.(*ssa.Store)
@@ -410,16 +366,11 @@ func kept(parameter *ssa.Parameter) bool {
 	})
 }
 
-// neverGiven reports a parameter of a function that nothing in a complete program calls. No run of
-// the program gives it a value.
 func (t *textFlow) neverGiven(value ssa.Value) bool {
 	parameter, ok := value.(*ssa.Parameter)
 	return ok && t.dead[topLevel(parameter.Parent())] && t.node(parameter).empty()
 }
 
-// neverReturned reports what a call of a function value gives where nothing in a complete program
-// makes a function that can be the value: the value is nil. One that code takes from an interface of
-// another package can be each function of its type that the program gives to an interface.
 func (t *textFlow) neverReturned(value ssa.Value) bool {
 	if extract, ok := value.(*ssa.Extract); ok {
 		value = extract.Tuple
@@ -439,10 +390,8 @@ func (t *textFlow) neverReturned(value ssa.Value) bool {
 	})
 }
 
-// receiverSlot is the position of the receiver among what the calls of an interface method pass.
 const receiverSlot = -1
 
-// shared is what every call of an interface's method passes or gets at one position.
 func (t *textFlow) shared(table map[textSlot]*textNode, name string, signature *types.Signature, index int) *textNode {
 	plain := types.NewSignatureType(nil, nil, nil, signature.Params(), signature.Results(), signature.Variadic())
 	owner, ok := t.signatures.At(plain).(*textNode)
@@ -470,7 +419,6 @@ func (t *textFlow) result(call *ssa.Call, index int) *textNode {
 	return t.results[call][index].find()
 }
 
-// assign records that value can become what node holds.
 func (t *textFlow) assign(node *textNode, value ssa.Value) {
 	switch {
 	case sharedType(value.Type()):
@@ -481,7 +429,6 @@ func (t *textFlow) assign(node *textNode, value ssa.Value) {
 	}
 }
 
-// fielded reports a struct or a pointer to one, whose text this pass follows by field.
 func fielded(typ types.Type) bool {
 	if pointer, ok := typ.Underlying().(*types.Pointer); ok {
 		typ = pointer.Elem()
@@ -650,7 +597,6 @@ func (t *textFlow) instruction(fn *ssa.Function, instruction ssa.Instruction) {
 	}
 }
 
-// fills reports whether the function writes each element of an array that it makes, as a literal does.
 func fills(made *ssa.Alloc, length int64) bool {
 	written := map[int64]bool{}
 	for _, use := range *made.Referrers() {
@@ -668,7 +614,6 @@ func fills(made *ssa.Alloc, length int64) bool {
 	return int64(len(written)) == length
 }
 
-// convert joins the fields of two struct types that a conversion makes one.
 func (t *textFlow) convert(from, to types.Type) {
 	if pointer, ok := from.Underlying().(*types.Pointer); ok {
 		if target, ok := to.Underlying().(*types.Pointer); ok {
@@ -726,8 +671,6 @@ func (t *textFlow) extract(instruction *ssa.Extract) {
 	}
 }
 
-// receive joins what a channel gives to the storage of what is sent. Text itself is not followed
-// through a channel.
 func (t *textFlow) receive(node *textNode, typ types.Type, channel ssa.Value) {
 	if textType(typ) {
 		node.refuse("a channel")
@@ -736,7 +679,6 @@ func (t *textFlow) receive(node *textNode, typ types.Type, channel ssa.Value) {
 	t.load(node, typ, t.node(channel).element())
 }
 
-// unread marks a value whose origin this pass does not follow, with the storage that it names.
 func (t *textFlow) unread(node *textNode, typ types.Type, reason string) {
 	t.unreadFrom(openNode{node: node, typ: typ, reason: reason, driver: true})
 }
@@ -842,7 +784,6 @@ func (t *textFlow) invoke(common *ssa.CallCommon, call *ssa.Call) {
 	}
 }
 
-// answer gives a call through a value what its target returns.
 func (t *textFlow) answer(call *ssa.Call, index int, signature *types.Signature, target, slot *textNode) {
 	typ := signature.Results().At(index).Type()
 	t.load(t.result(call, index), typ, slot)
@@ -851,7 +792,6 @@ func (t *textFlow) answer(call *ssa.Call, index int, signature *types.Signature,
 	}
 }
 
-// iterate gives the body of a range over a library iterator the elements that it walks.
 func (t *textFlow) iterate(iterator, body ssa.Value, yield *types.Signature) {
 	call, ok := iterator.(*ssa.Call)
 	if !ok || call.Common().StaticCallee() == nil || t.flow.isApplication(call.Common().StaticCallee()) {
@@ -903,8 +843,6 @@ func libraryIdentity(target *ssa.Function) PrimitiveFunction {
 	return functionIdentity(object)
 }
 
-// keepsNothing names the functions of other modules that write through no argument and give no
-// shared storage that this pass must follow.
 func keepsNothing(id PrimitiveFunction) bool {
 	switch id.Package {
 	case "fmt":
@@ -919,8 +857,6 @@ func keepsNothing(id PrimitiveFunction) bool {
 	return false
 }
 
-// writesArguments reports whether a function of another package can write what its arguments name.
-// The driver only reads the arguments of a statement, and writes where Scan points it.
 func writesArguments(pkg, name string) bool { return !apiPackage(pkg) || name == "Scan" }
 
 func (t *textFlow) library(target *ssa.Function, common *ssa.CallCommon, call *ssa.Call) {
@@ -967,7 +903,6 @@ func (t *textFlow) library(target *ssa.Function, common *ssa.CallCommon, call *s
 	}
 }
 
-// collection follows the library functions that move elements between containers.
 func (t *textFlow) collection(id PrimitiveFunction, common *ssa.CallCommon, call *ssa.Call) bool {
 	if call == nil || id.Package != "slices" && id.Package != "maps" {
 		return false
@@ -1001,10 +936,8 @@ func builderReceiver(id PrimitiveFunction) bool {
 	return id.Package == "strings" && strings.HasSuffix(id.Receiver, "Builder")
 }
 
-// collected is what the strings.Builder that a pointer names has been given.
 func (t *textFlow) collected(builder ssa.Value) *textNode { return t.node(builder).element().keys() }
 
-// written records what goes into a strings.Builder.
 func (t *textFlow) written(id PrimitiveFunction, common *ssa.CallCommon, call *ssa.Call) bool {
 	if builderReceiver(id) {
 		text := t.collected(common.Args[0])
@@ -1042,7 +975,6 @@ func (t *textFlow) written(id PrimitiveFunction, common *ssa.CallCommon, call *s
 	return true
 }
 
-// held follows a value through a library type that only keeps it for a later read.
 func (t *textFlow) held(id PrimitiveFunction, common *ssa.CallCommon, call *ssa.Call) bool {
 	if id.Receiver == "" || id.Package != "sync" && id.Package != "sync/atomic" || len(common.Args) == 0 {
 		return false
@@ -1063,8 +995,6 @@ func (t *textFlow) held(id PrimitiveFunction, common *ssa.CallCommon, call *ssa.
 	return true
 }
 
-// began follows the driver's functions that give their last argument the transaction that the
-// database begins, and return what that function does.
 func (t *textFlow) began(id PrimitiveFunction, common *ssa.CallCommon, call *ssa.Call) bool {
 	if id.Package != driverPath || id.Receiver != "" || id.Name != "BeginFunc" && id.Name != "BeginTxFunc" {
 		return false
@@ -1090,7 +1020,6 @@ func (t *textFlow) began(id PrimitiveFunction, common *ssa.CallCommon, call *ssa
 	return true
 }
 
-// give marks storage that code outside the application receives and can write or call.
 func (t *textFlow) give(arguments []ssa.Value, reason string, driver bool) {
 	for _, argument := range arguments {
 		if sharedType(argument.Type()) {
@@ -1099,8 +1028,6 @@ func (t *textFlow) give(arguments []ssa.Value, reason string, driver bool) {
 	}
 }
 
-// take marks what a function of another package gives. That gives the other package nothing new to
-// write to, but one that writes can have filled a struct that it gives.
 func (t *textFlow) take(call *ssa.Call, common *ssa.CallCommon, reason string, reads, driver bool) {
 	results := common.Signature().Results()
 	for index := range results.Len() {
@@ -1112,30 +1039,21 @@ func (t *textFlow) take(call *ssa.Call, common *ssa.CallCommon, reason string, r
 	}
 }
 
-// outsideUse is how code outside the application meets a value: it holds it, it can be the one that
-// made it, and it can call the methods of what it holds by their names.
 type outsideUse uint8
 
 const (
 	heldOutside outsideUse = 1 << iota
 	fromOutside
 	namedOutside
-	// unansweredInside is a value of a function that this pass cannot name, which can be one of the
-	// application and so can write each field.
 	unansweredInside
-	// readOutside is storage of a holder that only gives values.
 	readOutside
-	// driverOutside is a holder that knows the driver.
 	driverOutside
 )
 
-// namesMethods reports a call that hands a value to a package that calls methods by their names.
 func namesMethods(reason string) bool {
 	return slices.ContainsFunc([]string{"text/template.", "html/template.", "net/rpc."}, func(name string) bool { return strings.Contains(reason, name) })
 }
 
-// expose marks what code outside the application can fill or call through a value that it holds:
-// the contents of the storage, the fields of each struct, and the parameters of each function.
 func (t *textFlow) expose() {
 	reached := typeutil.Map{}
 	type held struct {
@@ -1286,8 +1204,6 @@ func (t *textFlow) expose() {
 	openAll()
 }
 
-// methodView is the interface that limits what a type can hold, one for all identical types, or nil
-// where every value fits.
 func methodView(views *typeutil.Map, typ types.Type) *types.Interface {
 	if typ == nil {
 		return nil
@@ -1303,7 +1219,6 @@ func methodView(views *typeutil.Map, typ types.Type) *types.Interface {
 	return iface
 }
 
-// contentTypes gives the types of the keys and the elements of a container.
 func contentTypes(typ types.Type) (key, elem types.Type) {
 	if typ == nil {
 		return nil, nil
@@ -1323,7 +1238,6 @@ func contentTypes(typ types.Type) (key, elem types.Type) {
 	return nil, nil
 }
 
-// slotType is the type of a parameter, from 0, or a result, from ^0 down, of a function type.
 func slotType(typ types.Type, index int) types.Type {
 	if typ == nil {
 		return nil
@@ -1342,7 +1256,6 @@ func slotType(typ types.Type, index int) types.Type {
 	return tuple.At(index).Type()
 }
 
-// mix marks the content of each container that more than one function or call can share.
 func (t *textFlow) mix() {
 	seen := map[*textNode]bool{}
 	var visit func(*textNode, bool)
@@ -1381,8 +1294,6 @@ func (t *textFlow) mix() {
 	}
 }
 
-// outsideInterfaces reads the methods of each interface that another module declares. Code outside
-// the application calls a method of an application's type only through one of them.
 func (t *textFlow) outsideInterfaces() {
 	packages.Visit(t.flow.program.SourcePackages, nil, func(pkg *packages.Package) {
 		if t.flow.application[pkg.PkgPath] {
@@ -1409,14 +1320,11 @@ func (t *textFlow) outsideInterfaces() {
 	})
 }
 
-// outsideMethod is a method of an interface that another module declares.
 type outsideMethod struct {
 	signature *types.Signature
 	driver    bool
 }
 
-// calledOutside reports whether another module that holds a value can call its method. A module that
-// does not use the driver knows none of the interfaces of those that do.
 func (t *textFlow) calledOutside(method *types.Func, named, driver bool) bool {
 	if !method.Exported() {
 		return false
@@ -1430,7 +1338,6 @@ func (t *textFlow) calledOutside(method *types.Func, named, driver bool) bool {
 	})
 }
 
-// parameterized reports a signature that depends on the type arguments of its interface.
 func parameterized(signature *types.Signature) bool {
 	return slices.ContainsFunc([]*types.Tuple{signature.Params(), signature.Results()}, func(tuple *types.Tuple) bool {
 		for index := range tuple.Len() {
@@ -1442,8 +1349,6 @@ func parameterized(signature *types.Signature) bool {
 	})
 }
 
-// declared reports a type of the application, which only the application makes a value of. What
-// another module writes to such a value shows where the module gets it.
 func (t *textFlow) declared(typ types.Type) bool {
 	pkg, _ := typeIdentity(typ)
 	return t.flow.application[pkg]

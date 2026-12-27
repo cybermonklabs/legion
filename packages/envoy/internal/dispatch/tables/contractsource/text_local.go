@@ -8,25 +8,18 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// localWrite is a value that a load of a local variable can read, with the fields that lead from the
-// value to what is read. A nil value is the zero value of the variable. An outer one was written by
-// the function around the closure that reads it.
 type localWrite struct {
 	value ssa.Value
 	path  []int
 	outer bool
 }
 
-// localVariable is a variable of a function whose address only that function and its closures use, to
-// read it or to write it. Only the function itself writes it.
 type localVariable struct {
 	address *ssa.Alloc
 	path    []int
-	// capture is the closure that reads the variable, where the function does not read it itself.
 	capture *ssa.MakeClosure
 }
 
-// reaching lists the values that a load of a local variable, or of a part of it, can read.
 func (t *textFlow) reaching(load *ssa.UnOp, path []int) ([]localWrite, bool) {
 	local, known := t.localVariable(load.X)
 	if !known {
@@ -52,7 +45,6 @@ func (t *textFlow) reaching(load *ssa.UnOp, path []int) ([]localWrite, bool) {
 	return reached, true
 }
 
-// localVariable finds the variable that an address is inside. A closure names it by what it captured.
 func (t *textFlow) localVariable(address ssa.Value) (localVariable, bool) {
 	var local localVariable
 	for {
@@ -78,8 +70,6 @@ func (t *textFlow) localVariable(address ssa.Value) (localVariable, bool) {
 	}
 }
 
-// localWrites lists the writes to the part of the variable, or around it. It answers false where
-// anything but a load, or a closure that only loads, uses the address in another way.
 func localWrites(variable ssa.Value, path []int) ([]*ssa.Store, bool) {
 	var writes []*ssa.Store
 	var uses func(ssa.Value, []int, bool) bool
@@ -125,8 +115,6 @@ func written(path []int, write *ssa.Store) localWrite {
 	return localWrite{value: write.Val, path: path[depth:]}
 }
 
-// writesBefore follows each path back from an instruction to the last write on it, or to the place
-// that makes the variable, which holds the zero value.
 func writesBefore(local localVariable, writes []*ssa.Store, before ssa.Instruction) []localWrite {
 	var reached []localWrite
 	found, seen := map[ssa.Instruction]bool{}, map[*ssa.BasicBlock]bool{}
@@ -159,8 +147,6 @@ func writesBefore(local localVariable, writes []*ssa.Store, before ssa.Instructi
 	return reached
 }
 
-// listed lists what a load of an element of a package's list, or of a part of it, can read, where
-// only the package's initializer fills the list.
 func (t *textFlow) listed(address ssa.Value, path []int) ([]localWrite, bool) {
 	for {
 		field, inside := address.(*ssa.FieldAddr)
@@ -215,7 +201,6 @@ func (t *textFlow) listed(address ssa.Value, path []int) ([]localWrite, bool) {
 	return reached, true
 }
 
-// initialList is the array of a package's list that nothing changes after its initializer made it.
 func (t *textFlow) initialList(global *ssa.Global) (*ssa.Alloc, int64) {
 	var made *ssa.Slice
 	for _, use := range t.flow.globalRefs[global] {

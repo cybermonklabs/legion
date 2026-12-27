@@ -12,9 +12,6 @@ import (
 	"unicode"
 )
 
-// The kinds of a source. A supported build, operator command or deployment reaches an operational
-// one. A test-only one is reached by none of these, and the tree shows that it serves tests. Every
-// other source is unknown, and is judged as an operational one is.
 const (
 	operationalScope = "operational"
 	testScope        = "test-only"
@@ -26,7 +23,6 @@ type sourceScope struct {
 	evidence []string
 }
 
-// sourceEvidence is a line of a source, and what it does with a word.
 type sourceEvidence struct {
 	source, does, word string
 	line               int
@@ -36,8 +32,6 @@ func (e sourceEvidence) String() string {
 	return fmt.Sprintf("%s:%d: %s %s", e.source, e.line, e.does, e.word)
 }
 
-// sourceEdge is a source that another one names, starts, sources or embeds. A possible edge comes
-// from a name that the source computes.
 type sourceEdge struct {
 	from, to         string
 	evidence         sourceEvidence
@@ -48,14 +42,10 @@ type sourceGraph struct {
 	files   map[string]*sourceFile
 	bases   map[string][]string
 	out, in map[string][]sourceEdge
-	// tests says why a build target is a native test, and scripts which files such a test runs.
 	tests   map[string]string
 	scripts map[string]bool
-	// tasks names the package scripts that a word can start.
-	tasks map[string][]string
-	// globs holds the files that each computed path can name.
-	globs map[string][]string
-	// origins spells the paths that a script joins from its own constants.
+	tasks   map[string][]string
+	globs   map[string][]string
 	origins *origins
 }
 
@@ -88,7 +78,6 @@ func newSourceGraph(files map[string]*sourceFile) *sourceGraph {
 	return graph
 }
 
-// membership says for each source whether supported use reaches it.
 func (graph *sourceGraph) membership() map[string]sourceScope {
 	names := slices.Sorted(maps.Keys(graph.files))
 	scopes := map[string]sourceScope{}
@@ -107,7 +96,6 @@ func (graph *sourceGraph) add(edge sourceEdge) {
 	graph.in[edge.to] = append(graph.in[edge.to], edge)
 }
 
-// reach marks everything that a supported start names, starts, sources or embeds.
 func (graph *sourceGraph) reach(scopes map[string]sourceScope, names []string) {
 	var pending []string
 	for _, name := range names {
@@ -128,21 +116,15 @@ func (graph *sourceGraph) reach(scopes map[string]sourceScope, names []string) {
 	}
 }
 
-// mentions reports a document that names a source and gives no command that runs it. A document that
-// stands with tests is for whoever works on them.
 func (graph *sourceGraph) mentions(edge sourceEdge) bool {
 	file := graph.files[edge.from]
 	return file != nil && file.language == "document" && (!edge.starts || testPlace(edge.from))
 }
 
-// runsTests reports a file that a native test runs and that nothing but tests names, which can stand
-// beside a deployment.
 func (graph *sourceGraph) runsTests(name string) bool {
 	return graph.scripts[name] && !slices.ContainsFunc(graph.in[name], func(edge sourceEdge) bool { return graph.tests[edge.from] == "" })
 }
 
-// isolate marks the sources that only serve tests. Such a source stands in a tree of tests, or tests
-// start it and nothing else does, and no unknown script starts it.
 func (graph *sourceGraph) isolate(scopes map[string]sourceScope, names []string) {
 	serves := map[string]string{}
 	for target, why := range graph.tests {
@@ -195,8 +177,6 @@ func (graph *sourceGraph) isolate(scopes map[string]sourceScope, names []string)
 	}
 }
 
-// supportedStart says why a source is a supported path itself: a document that gives commands, or a
-// file of a build, an image or a deployment, wherever it stands.
 func supportedStart(file *sourceFile) string {
 	if file.exclusion != "" || testPlace(file.name) {
 		return ""
@@ -229,8 +209,6 @@ var (
 	clusterManifest    = regexp.MustCompile(`(?m)^apiVersion:`)
 )
 
-// recordOfPast reports a document that tells what was done, or how to test, and gives no command that
-// an operator runs today.
 func recordOfPast(name string) bool {
 	for _, directory := range []string{"docs/plans/", "docs/solutions/", "docs/superpowers/", "docs/testing/"} {
 		if strings.HasPrefix(name, directory) {
@@ -240,8 +218,6 @@ func recordOfPast(name string) bool {
 	return name == "docs/testing.md" || path.Base(name) == "CHANGELOG.md" || strings.Contains(name, "/.changes/") || strings.HasPrefix(name, ".changes/")
 }
 
-// testPlace reports a source that stands with tests: in a directory that holds nothing else, or in a
-// file that only a test runner reads.
 func testPlace(name string) bool {
 	for _, segment := range strings.Split(path.Dir(name), "/") {
 		switch segment {
@@ -257,7 +233,6 @@ func testPlace(name string) bool {
 
 var testFile = regexp.MustCompile(`_test\.(go|sh|py)$|\.(test|e2e)\.([cm]?[jt]sx?|sh)$`)
 
-// read records what a source names.
 func (graph *sourceGraph) read(file *sourceFile) {
 	if file.target != "" && file.target != file.name {
 		graph.add(sourceEdge{from: file.name, to: file.target, evidence: sourceEvidence{source: file.name, does: "links to", word: file.target, line: 1}, starts: true})
@@ -323,10 +298,8 @@ func (graph *sourceGraph) read(file *sourceFile) {
 	}
 }
 
-// spelledPaths is the number of paths beyond which a word counts as the pattern that it writes.
 const spelledPaths = 8
 
-// spelled lists the paths that a word of a script can be, by the constants that the script joins.
 func (graph *sourceGraph) spelled(text sourceText) []string {
 	if len(text.holes) == 0 || text.holes[0].script == nil || !strings.Contains(text.text, "/") || strings.ContainsAny(text.text, " \t\n") {
 		return []string{text.text}
@@ -341,11 +314,8 @@ func (graph *sourceGraph) spelled(text sourceText) []string {
 	return names
 }
 
-// openLast is a path whose last part a script computes whole.
 var openLast = regexp.MustCompile(`[^\s"'` + "`" + `]*/\x00(?:[\s"'` + "`" + `;)]|$)`)
 
-// given finds the texts of a script that a command gets, itself or by a variable, where the command
-// can start what they name. A path whose last part the script computes is a directory elsewhere.
 func (f *sourceFile) given() map[string]bool {
 	found, names := map[string]bool{}, []string{}
 	hand := func(word sourceText) {
@@ -395,7 +365,6 @@ func (graph *sourceGraph) words(from, text string, line int) {
 	}
 }
 
-// module follows a Python import to a file beside the importer.
 func (graph *sourceGraph) module(from string, tokens []sourceToken, line int) {
 	for _, part := range tokens {
 		if part.value == "\n" || part.string {
@@ -424,8 +393,6 @@ func assignedParts(value string) iter.Seq[string] {
 
 var documentCode = regexp.MustCompile("`[^`]+`")
 
-// mention records each source that a word can name: a path from the root or from the source's own
-// directory, the end of a path, or a build label. A word of a command starts what it names.
 func (graph *sourceGraph) mention(from, beside, word string, line int, starts bool) {
 	evidence := sourceEvidence{from, "names", word, line}
 	for _, task := range graph.tasks[word] {
@@ -484,8 +451,6 @@ func (graph *sourceGraph) path(from, beside, word string, evidence sourceEvidenc
 	return found
 }
 
-// pattern follows a path that the source computes in part. A path of which only the end is known names
-// each file that ends so, and one of which nothing is known names none.
 func (graph *sourceGraph) pattern(from, word string, evidence sourceEvidence, starts bool) {
 	last := word[strings.LastIndexByte(word, hole)+1:]
 	if strings.HasPrefix(last, "/") && len(last) > 1 {
@@ -550,8 +515,6 @@ func (graph *sourceGraph) embeds(file *sourceFile) {
 	}
 }
 
-// build records the sources of each target. Only a native test rule shows that a target is a test:
-// a loaded rule can do anything with its inputs.
 func (graph *sourceGraph) build(file *sourceFile) {
 	directory := path.Dir(file.name)
 	if directory == "." {
@@ -628,7 +591,6 @@ func (graph *sourceGraph) input(from, directory, value string, evidence sourceEv
 	}
 }
 
-// targetName reads the name of a target, also where the other attributes are not finite.
 func targetName(tokens []sourceToken) string {
 	for i := 0; i+2 < len(tokens); i++ {
 		if tokens[i].value == "name" && !tokens[i].string && tokens[i+1].value == "=" && tokens[i+2].string {

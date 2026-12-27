@@ -2,8 +2,6 @@ package contractstore
 
 import "strings"
 
-// jqTexts reads the strings of a jq program. The program runs no SQL, but what it prints can be a
-// statement, and \(…) puts any value into a string.
 func jqTexts(text string) []sourceText {
 	lexer := &jqLexer{text: text, line: 1}
 	for lexer.at < len(text) {

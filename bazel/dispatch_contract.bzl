@@ -9,10 +9,10 @@ def _repository_path(file):
 def _resources(_os, _inputs_size):
     return {"cpu": 2, "memory": 7168}
 
-def _generate(ctx, mode, archive, proxy, state, revision, inputs):
+def _generate(ctx, mode, archive, proxy, state, revision, migrations, inputs):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     output = ctx.actions.declare_directory(ctx.label.name)
-    args = [mode, sdk.go.path, ctx.executable.generator.path, archive, proxy, output.path, state, revision]
+    args = [mode, sdk.go.path, ctx.executable.generator.path, archive, proxy, output.path, state, revision, migrations]
     for tag in ctx.attr.gotags:
         args += ["--tag", tag]
     ctx.actions.run_shell(
@@ -41,12 +41,14 @@ def _base_impl(ctx):
     if revision == None:
         fail("%s: base requires change_base(include_revision = True)" % ctx.label)
     archive = files.get("files.tar")
-    inputs = [state[0], revision]
+    migrations = ctx.actions.declare_file(ctx.label.name + ".migrations")
+    ctx.actions.write(migrations, "".join([_repository_path(file) + "\n" for file in ctx.files.migrations if file.basename.endswith(".up.sql")]))
+    inputs = [state[0], revision, migrations]
     proxy = "-"
     if archive != None:
         proxy = ctx.file.proxy.path
         inputs += [archive, ctx.file.proxy]
-    return _generate(ctx, "base", archive.path if archive else "-", proxy, state[0].path, revision.path, inputs)
+    return _generate(ctx, "base", archive.path if archive else "-", proxy, state[0].path, revision.path, migrations.path, inputs)
 
 def _release_impl(ctx):
     source = ctx.attr.source[DispatchReleaseSourceInfo]
@@ -59,6 +61,7 @@ def _release_impl(ctx):
         source.archive.dirname + "/goproxy",
         "-",
         source.commit,
+        "-",
         [file for file in source.files.to_list() if file != source.install],
     )
 
@@ -72,6 +75,7 @@ dispatch_contract_base_summary = rule(
     implementation = _base_impl,
     attrs = dict(_COMMON, **{
         "base": attr.label(mandatory = True, doc = "Revision-bound change_base archive of all protected source inputs."),
+        "migrations": attr.label_list(mandatory = True, allow_files = True, doc = "The head's migrations. Where the base holds each of them, there is no contraction and the summary is not built."),
         "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "Verified Go module proxy for the base's module files."),
     }),
     toolchains = ["@rules_go//go:toolchain"],

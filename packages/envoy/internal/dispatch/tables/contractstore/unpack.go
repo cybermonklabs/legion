@@ -13,10 +13,8 @@ const (
 	unpackLimit = 256 << 20
 )
 
-// packedMarks are the first bytes of the formats that the search does not unpack.
 var packedMarks = []string{"PK\x03\x04", "\x28\xb5\x2f\xfd", "\xfd7zXZ\x00", "BZh", "7z\xbc\xaf\x27\x1c"}
 
-// unpack reads the text that the bytes of a file hold, through gzip and tar.
 func (f *sourceFile) unpack(data []byte, depth int) {
 	for _, mark := range packedMarks {
 		if bytes.HasPrefix(data, []byte(mark)) {

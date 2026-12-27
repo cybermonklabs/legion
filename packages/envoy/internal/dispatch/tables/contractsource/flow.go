@@ -26,8 +26,6 @@ type slotResult struct {
 	known bool
 }
 
-// valueFlow answers SQL argument questions from declarations and callers, never from the absence
-// of other literals. Anything it cannot enumerate is unknown.
 type valueFlow struct {
 	program           *Program
 	functions         []*ssa.Function
@@ -57,8 +55,6 @@ type valueFlow struct {
 	identities        map[ssa.Value]storedValue
 }
 
-// storedValue is one answer that no later question changes: what an address holds, or what a handle
-// was created as.
 type storedValue struct {
 	values []ssa.Value
 	known  bool
@@ -269,8 +265,6 @@ func (flow *valueFlow) addressEscapes(address ssa.Value, seen map[ssa.Value]bool
 	return false
 }
 
-// valueOnlyCalled reports whether every flow of a function value ends in direct calls we can
-// analyze, without escaping to unknown callers or storage.
 func (flow *valueFlow) valueOnlyCalled(value ssa.Value, seen map[ssa.Value]bool) (called bool, ok bool) {
 	if value == nil || seen[value] {
 		return false, true
@@ -346,9 +340,6 @@ func (flow *valueFlow) valueOnlyCalled(value ssa.Value, seen map[ssa.Value]bool)
 	return called, true
 }
 
-// addressLoadsOnlyCalled follows every load of a non-escaping local or captured variable slot,
-// including loads through closure free variables. Other address forms stay unknown so a second
-// FieldAddr or IndexAddr on the same aggregate cannot hide an escape.
 func (flow *valueFlow) addressLoadsOnlyCalled(address ssa.Value, seen, addrSeen map[ssa.Value]bool) (called bool, ok bool) {
 	if address == nil || addrSeen[address] {
 		return false, true
@@ -419,8 +410,6 @@ func (flow *valueFlow) addressLoadsOnlyCalled(address ssa.Value, seen, addrSeen 
 	return called, true
 }
 
-// instances lists the application's functions, with each one that it makes from a function with type
-// parameters or from a method used as a value. The inventory holds only the source of such a one.
 func (flow *valueFlow) instances(functions []*ssa.Function) []*ssa.Function {
 	var result []*ssa.Function
 	seen := map[*ssa.Function]bool{}
@@ -454,8 +443,6 @@ func topLevel(fn *ssa.Function) *ssa.Function {
 	return fn
 }
 
-// dead lists the functions of a complete program that nothing runs: only functions of the list, or
-// nothing at all, call one, and nothing uses it as a value. A method can be called by its name.
 func (flow *valueFlow) dead() map[*ssa.Function]bool {
 	dead := map[*ssa.Function]bool{}
 	if !flow.program.complete() {
@@ -485,7 +472,6 @@ func (flow *valueFlow) dead() map[*ssa.Function]bool {
 	return dead
 }
 
-// boundMethod reports the function that the compiler makes for a method used as a value.
 func boundMethod(fn *ssa.Function) bool {
 	return fn.Synthetic != "" && fn.Object() != nil && fn.Object().Pkg() != nil && (strings.HasSuffix(fn.Name(), "$bound") || strings.HasSuffix(fn.Name(), "$thunk"))
 }
@@ -527,8 +513,6 @@ func (flow *valueFlow) captures(value *ssa.FreeVar) []ssa.Value {
 	return values
 }
 
-// parameters is the union over every caller, unknown once the function can be reached by a call
-// that this scan cannot see.
 func (flow *valueFlow) parameters(value *ssa.Parameter) ([]ssa.Value, bool) {
 	if bound, ok := flow.bindings[value]; ok {
 		return bound, true
@@ -567,7 +551,6 @@ func callArguments(instruction ssa.Instruction) []ssa.Value {
 	return nil
 }
 
-// invoked reports whether an interface call in the application can reach fn.
 func (flow *valueFlow) invoked(fn *ssa.Function) bool {
 	if fn.Signature.Recv() == nil || len(fn.Params) == 0 {
 		return false
@@ -580,7 +563,6 @@ func (flow *valueFlow) invoked(fn *ssa.Function) bool {
 	return false
 }
 
-// slot names the storage an address denotes, so a load can find the stores that reach it.
 func (flow *valueFlow) slot(address ssa.Value) (string, bool) {
 	if result, ok := flow.slots[address]; ok {
 		return result.key, result.known
@@ -618,9 +600,6 @@ func (flow *valueFlow) slot(address ssa.Value) (string, bool) {
 	return result.key, result.known
 }
 
-// storesTo lists the stores to the place that an address of known slot names, or reports that one of
-// the address's type can be to any place. The index waits until no slot is being resolved, because a
-// slot that is has no key yet.
 func (flow *valueFlow) storesTo(address ssa.Value, key string) ([]*ssa.Store, bool) {
 	candidates, anywhere := flow.candidateStores, flow.storesAnywhere
 	if flow.storesAt == nil && flow.resolving == 0 {
@@ -701,8 +680,6 @@ func (flow *valueFlow) readStored(address ssa.Value) ([]ssa.Value, bool) {
 	return values, len(values) != 0
 }
 
-// privateStores lists the stores to a package's variable that has no parts, and whose address nothing
-// takes. No store through another address can write it.
 func (flow *valueFlow) privateStores(address ssa.Value) ([]*ssa.Store, bool) {
 	global, ok := address.(*ssa.Global)
 	if !ok || flow.escapedAddr[global] {
@@ -715,8 +692,6 @@ func (flow *valueFlow) privateStores(address ssa.Value) ([]*ssa.Store, bool) {
 	return flow.writes(global), true
 }
 
-// storedAround reports a store of a whole struct or array that the address is inside, which writes
-// the address without naming it.
 func (flow *valueFlow) storedAround(address ssa.Value) bool {
 	for {
 		switch inside := address.(type) {
@@ -775,8 +750,6 @@ func (flow *valueFlow) sources(value ssa.Value) ([]ssa.Value, bool) {
 	return nil, false
 }
 
-// initialized reports whether a store always runs before the load, so that the load never reads the
-// zero value.
 func (flow *valueFlow) initialized(load *ssa.UnOp) bool {
 	if slices.ContainsFunc(flow.writes(load.X), func(store *ssa.Store) bool { return runsBefore(store, load) }) {
 		return true
@@ -792,7 +765,6 @@ func (flow *valueFlow) initialized(load *ssa.UnOp) bool {
 	return slices.ContainsFunc(stores, func(store *ssa.Store) bool { return runsBefore(store, load) })
 }
 
-// writes lists the stores whose address is this very value.
 func (flow *valueFlow) writes(address ssa.Value) []*ssa.Store {
 	if flow.storesOf == nil {
 		flow.storesOf = map[ssa.Value][]*ssa.Store{}
@@ -803,8 +775,6 @@ func (flow *valueFlow) writes(address ssa.Value) []*ssa.Store {
 	return flow.storesOf[address]
 }
 
-// runsBefore reports a store that each run of the program makes before the load. Go sets a package
-// variable that has an initializer before anything reads it.
 func runsBefore(store *ssa.Store, load *ssa.UnOp) bool {
 	if store.Parent() != load.Parent() {
 		return store.Parent().Synthetic == "package initializer"
@@ -834,7 +804,6 @@ func (flow *valueFlow) returns(common *ssa.CallCommon, index int) ([]ssa.Value, 
 	return values, len(values) != 0
 }
 
-// texts is the finite set of strings value can hold, including concatenations of finite parts.
 func (flow *valueFlow) texts(value ssa.Value, seen map[ssa.Value]bool) ([]string, bool) {
 	if value == nil || seen[value] {
 		return nil, false
@@ -924,8 +893,6 @@ func (flow *valueFlow) callees(value ssa.Value, seen map[ssa.Value]bool) ([]call
 	return result, true
 }
 
-// identity names the value a handle was created as; a driver constructor's result is its own
-// identity, and PgConn() keeps its connection's.
 func (flow *valueFlow) identity(value ssa.Value, seen map[ssa.Value]bool) (ssa.Value, bool) {
 	if value == nil || seen[value] {
 		return nil, false
@@ -985,8 +952,6 @@ func driverCallee(common *ssa.CallCommon) (PrimitiveFunction, bool) {
 	return inventoryFunction(obj), true
 }
 
-// elements reads, in order, a slice literal or variadic argument list built at one place. Besides
-// the consumer that it is read for, each use of the slice must only read it.
 func (flow *valueFlow) elements(value ssa.Value, consumer ssa.Instruction) ([]ssa.Value, bool) {
 	for {
 		change, ok := value.(*ssa.ChangeType)
@@ -1041,8 +1006,6 @@ func (flow *valueFlow) keepsElements(slice ssa.Value, consumer ssa.Instruction) 
 	return true
 }
 
-// readsElements reports a use of a list, or of a map, that neither writes its elements nor keeps
-// the list where something else can.
 func (flow *valueFlow) readsElements(use ssa.Instruction, list ssa.Value, open map[ssa.Value]bool) bool {
 	each := func(value ssa.Value) bool {
 		if open[value] {
@@ -1088,7 +1051,6 @@ func (flow *valueFlow) readsElements(use ssa.Instruction, list ssa.Value, open m
 	return false
 }
 
-// onlyReads names the library functions that write no element of a list that they are given.
 func onlyReads(id PrimitiveFunction) bool {
 	switch id.Package {
 	case "strings":

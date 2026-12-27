@@ -11,8 +11,6 @@ var (
 	yamlExpression = regexp.MustCompile(`\$\{\{.*?\}\}`)
 )
 
-// blocks reads the shell scripts of a workflow or a manifest: each step that runs, and each other
-// block of text that names a database client. The rest of the source stays one text.
 func (f *sourceFile) blocks() {
 	lines := strings.Split(f.text, "\n")
 	for index := 0; index < len(lines); index++ {
@@ -52,7 +50,6 @@ func (f *sourceFile) blocks() {
 	f.texts = append(f.texts, plainText(strings.Join(lines, "\n"), 1))
 }
 
-// yamlText reads each expression of a workflow as a gap.
 func yamlText(body string, line int) sourceText {
 	text := sourceText{line: line}
 	text.text = yamlExpression.ReplaceAllStringFunc(body, func(found string) string {

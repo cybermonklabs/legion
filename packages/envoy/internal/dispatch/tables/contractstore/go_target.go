@@ -14,30 +14,20 @@ import (
 	"strings"
 )
 
-// dispatchStore is the package that opens Dispatch's database, below the root of its module.
 const dispatchStore = "/internal/dispatch/store"
 
-// dispatchSetting is a setting that names Dispatch's own database.
 var dispatchSetting = regexp.MustCompile(`^(DISPATCH_([A-Z]+_)*)?DATABASE_URL$`)
 
-// testDatabase is the package that makes the database which a test tool works on.
 const testDatabase = "/testpg/testdb"
 
 type goPackage struct {
-	files   []*sourceFile
-	imports []string
-	main    bool
-	// opens marks a package that can open Dispatch's database, and makes one that makes its own.
-	opens, makes bool
-	// client marks a package that names a database client, and hands one that can hand a text on: it
-	// names a client, starts a command or writes a file.
+	files         []*sourceFile
+	imports       []string
+	main          bool
+	opens, makes  bool
 	client, hands bool
 }
 
-// foreign marks the Go sources whose statements the search leaves out. The Go reader judges each
-// statement that its programs run, so what is left there matters only where the package can hand a
-// text on. No other statement counts unless a program holds it together with a package that opens
-// Dispatch's database, and that program makes no database of its own.
 func (t *sourceTree) foreign(judged Judged) {
 	packages := t.goPackages()
 	served, near, apart := map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -115,7 +105,6 @@ func Programs(module fs.FS) ([]string, error) {
 	return programs, nil
 }
 
-// nested reports a directory of another module below the root.
 func (t *sourceTree) nested(directory string) bool {
 	for ; directory != "."; directory = path.Dir(directory) {
 		if t.files[path.Join(directory, "go.mod")] != nil {
@@ -125,7 +114,6 @@ func (t *sourceTree) nested(directory string) bool {
 	return false
 }
 
-// buildsAlone reports a file that the server's build holds without a build tag of its own.
 func buildsAlone(text string) bool {
 	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
@@ -161,8 +149,6 @@ func reachedPackages(packages map[string]*goPackage, main string) (reached []str
 	return reached, opens, makes
 }
 
-// goPackages reads each Go package by its directory. Files of several packages in one directory are
-// no package together, so each is one alone.
 func (t *sourceTree) goPackages() map[string]*goPackage {
 	modules, names := map[string]string{}, map[string]map[string]bool{}
 	parsed := map[string]*ast.File{}
@@ -226,10 +212,8 @@ func (t *sourceTree) goPackages() map[string]*goPackage {
 	return packages
 }
 
-// clientLine is a command that starts a client with an argument, and not a sentence that names one.
 var clientLine = regexp.MustCompile(`(?m)(?:^|[;&|(]|\b(?:exec|env|sudo)\s)\s*(?:[A-Za-z_]+=\S*\s+)*(?:psql|pg_dump|pg_dumpall|pg_restore|pgbench)\s+["'$\x00-]`)
 
-// fileWriters are the functions of os that open a file to write.
 var fileWriters = map[string]bool{"WriteFile": true, "Create": true, "CreateTemp": true, "OpenFile": true}
 
 // Judged is what the Go reader read of a revision: each text of a statement, and the programs that
@@ -237,8 +221,7 @@ var fileWriters = map[string]bool{"WriteFile": true, "Create": true, "CreateTemp
 type Judged struct {
 	Texts    string
 	Programs []string
-	// Sites holds the place of each execution that the reader judged whole, as file:line.
-	Sites map[string]bool
+	Sites    map[string]bool
 }
 
 func (j Judged) program(directory string) bool {
@@ -250,7 +233,6 @@ func (j Judged) program(directory string) bool {
 
 var goModule = regexp.MustCompile(`(?m)^module\s+(\S+)`)
 
-// localPackage finds the directory of an imported package that the tree holds.
 func localPackage(modules map[string]string, name string) string {
 	for module := name; module != "." && module != "/"; module = path.Dir(module) {
 		if directory, ok := modules[module]; ok {

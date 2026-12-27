@@ -6,8 +6,6 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// builderWrites reads what a strings.Builder holds at a place in the function that writes it, in
-// the order of the function's blocks.
 type builderWrites struct {
 	reader         *textReader
 	builder        ssa.Value
@@ -15,8 +13,6 @@ type builderWrites struct {
 	entries, exits map[*ssa.BasicBlock]int
 }
 
-// ordered reports whether each write to the builder is an instruction of the function that holds
-// it, or of a function that it calls with the builder.
 func (r *textReader) ordered(builder ssa.Value, open []*ssa.Function) bool {
 	if slices.Contains(open, builder.Parent()) || builder.Referrers() == nil {
 		return false
@@ -51,7 +47,6 @@ func (r *textReader) ordered(builder ssa.Value, open []*ssa.Function) bool {
 	return true
 }
 
-// formats reports a fmt.Fprintf that writes to the boxed builder.
 func formats(use ssa.Instruction, box *ssa.MakeInterface) bool {
 	call, ok := use.(*ssa.Call)
 	if !ok || call.Common().StaticCallee() == nil || len(call.Common().Args) != 3 || call.Common().Args[0] != box {
@@ -95,7 +90,6 @@ func (w *builderWrites) entry(block *ssa.BasicBlock) int {
 	return rule
 }
 
-// until is what the builder holds before the instruction, or at the block's end where it is nil.
 func (w *builderWrites) until(block *ssa.BasicBlock, last ssa.Instruction) []TextPart {
 	end := len(block.Instrs)
 	if last != nil {
@@ -153,7 +147,6 @@ func (w *builderWrites) format(call *ssa.Call) int {
 	return rule
 }
 
-// called is what a function writes to the builder that it is given.
 func (w *builderWrites) called(call *ssa.Call, index int) int {
 	target := call.Common().StaticCallee()
 	inner := &builderWrites{

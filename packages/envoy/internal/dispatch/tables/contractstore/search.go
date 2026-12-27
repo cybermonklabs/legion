@@ -21,19 +21,13 @@ type sourceFile struct {
 	tokens                          []sourceToken
 	scripts                         []*shellScript
 	independent                     bool
-	// foreign marks Go whose statements the search leaves out.
-	foreign bool
-	// sql says whether the source holds a statement, once that is read.
-	sql *bool
-	// reader is a source that reads this one, where its bytes are not text, and sealed says that a part
-	// of them is packed in a way that the search does not read.
-	reader string
-	sealed bool
-	// other holds the places of the texts that go to another product's database.
-	other map[string]bool
+	foreign                         bool
+	sql                             *bool
+	reader                          string
+	sealed                          bool
+	other                           map[string]bool
 }
 
-// sourceTree is every source of one revision.
 type sourceTree struct {
 	files    map[string]*sourceFile
 	names    []string
@@ -106,8 +100,6 @@ func generatedDirectory(name string) bool {
 	return name == ".git" || name == ".codegraph" || name == "node_modules" || strings.HasPrefix(name, "bazel-")
 }
 
-// sourceExclusion says why a source can hold a name that nothing runs: the schema and its records,
-// history, and what only a Go test reads.
 func sourceExclusion(name string) string {
 	switch {
 	case schemaInput(name), strings.Contains(name, "/dispatch/tables/records/"), strings.Contains(name, "/dispatch/tables/owners/"), strings.Contains(name, "/dispatch/tables/baseline/"):
@@ -189,10 +181,8 @@ func documentBlocks(text string) []documentBlock {
 	return blocks
 }
 
-// imageCopies are the lines of an image that name another image or a file.
 var imageCopies = regexp.MustCompile(`(?m)^(?:FROM|COPY|ADD)\s.*$`)
 
-// clientCommand finds a database client where a text can start it as a command.
 var clientCommand = regexp.MustCompile(`(^|[\s;&|("'/` + "`" + `])(psql|pg_dump|pg_dumpall|pg_restore|pgbench)(\s|$)`)
 
 func (f *sourceFile) read() {
@@ -276,8 +266,6 @@ func (f *sourceFile) read() {
 	}
 }
 
-// script reads a text as a shell script, and answers whether all of it is one. What the parser read
-// before it stopped stays, since the rest of the text is searched as plain text.
 func (f *sourceFile) script(text sourceText) bool {
 	script := readShell(f.name, text)
 	whole := len(script.broken) == 0
@@ -335,8 +323,6 @@ func (t *sourceTree) classify(judged Judged) {
 	}
 }
 
-// evaluations are the sources that serve tests and measurements although a document starts them, with
-// the reason. The rule covers what they start, and not their own statements.
 var evaluations = map[string]string{
 	"packages/dispatch/e2e/reset.ts":                   "empties its whole database, and has to name every table",
 	"packages/envoy/scripts/capture-stored-formats.sh": "works on a database that it makes",
@@ -348,10 +334,8 @@ var evaluations = map[string]string{
 	"scripts/search-measure/copy_run_job.py":           "works on a copy that it makes",
 }
 
-// pictures are the files that no program reads a name from.
 var pictures = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".ico": true, ".icns": true, ".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".pdf": true, ".mp4": true, ".webm": true, ".mp3": true}
 
-// read lists the sources that the search covers.
 func (t *sourceTree) searched() []*sourceFile {
 	var files []*sourceFile
 	for _, name := range t.names {
@@ -362,7 +346,6 @@ func (t *sourceTree) searched() []*sourceFile {
 	return files
 }
 
-// uses lists where a source writes what a change takes away.
 func (t *sourceTree) uses(judged string, changes []Change) []Use {
 	var uses []Use
 	names := make([]writtenName, len(changes))
@@ -405,11 +388,8 @@ func (t *sourceTree) uses(judged string, changes []Change) []Use {
 	return uses
 }
 
-// writtenName is how a source writes what a change takes away.
 type writtenName struct {
-	text string
-	// table finds a statement that reads the table of a column, and whole one that takes its rows by
-	// the table's name alone.
+	text         string
 	table, whole *regexp.Regexp
 	relation     string
 }
@@ -427,10 +407,8 @@ func nameOf(change Change) writtenName {
 	}
 }
 
-// wholeRow finds a statement that takes each column of a row without naming it.
 var wholeRow = regexp.MustCompile(`\bselect\s+(?:all\s+|distinct\s+(?:on\s*\([^)]*\)\s*)?)?\*|[a-z0-9_"]\.\*\s*(?:[,)\x00]|::|\bfrom\b|\binto\b|$)|,\s*\*\s*(?:,|\bfrom\b)|\breturning\s+\*|\b(?:to_jsonb?|row_to_json|jsonb?_agg|array_agg|hstore)\(\s*(?:distinct\s+)?[a-z_"]+\s*(?:[,)]|\border\b)|\bnatural\s+(?:[a-z]+\s+)*join\b`)
 
-// takesRow reports a text with a statement that takes whole rows of the table.
 func (n writtenName) takesRow(lower string) bool {
 	if n.table == nil || !strings.Contains(lower, n.relation) {
 		return false
@@ -443,9 +421,6 @@ func (n writtenName) takesRow(lower string) bool {
 	return false
 }
 
-// key answers the line of an object of JavaScript that has the name as a bare key, or 0. Any program
-// can list the keys of an object of tables. A column is a key of most records, so there the source
-// itself has to list keys.
 func (f *sourceFile) key(lower, name string, column bool) int {
 	if !strings.Contains(lower, name) || column && !listsKeys.MatchString(f.text) {
 		return 0
@@ -461,8 +436,6 @@ func (f *sourceFile) key(lower, name string, column bool) int {
 
 var listsKeys = regexp.MustCompile(`\bObject\s*\.\s*(?:keys|entries)\s*\(|\bfor\s*\(\s*(?:const|let|var)\s+\w+\s+in\b`)
 
-// reads reports a text whose every statement that writes the name reads exactly, and uses nothing
-// that the change takes away.
 func (text sourceText) reads(change Change) bool {
 	name := strings.ToLower(change.Table)
 	if change.Column != "" {
@@ -480,7 +453,6 @@ func (text sourceText) reads(change Change) bool {
 	return !text.open
 }
 
-// filled puts a value in each gap: a gap in quotes is a part of a value, and any other is a parameter.
 func filled(statement string) string {
 	var written strings.Builder
 	quoted := false
@@ -500,7 +472,6 @@ func filled(statement string) string {
 	return written.String()
 }
 
-// statements cuts a text at each semicolon that no quote holds, and drops the commands of psql.
 func statements(text string) []string {
 	var parts []string
 	var written strings.Builder

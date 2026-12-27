@@ -8,13 +8,11 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// textSplit is a call that cuts a text at each separator.
 type textSplit struct {
 	call      *ssa.Call
 	separator string
 }
 
-// cuts reads a library function that cuts text at a constant separator.
 func cuts(id PrimitiveFunction, common *ssa.CallCommon) (string, bool) {
 	if id.Package != "strings" || id.Receiver != "" {
 		return "", false
@@ -40,7 +38,6 @@ func cutText(text, separator, name string) []string {
 	return parts
 }
 
-// split lists the parts of a cut text, where each text that is cut is known.
 func (r *textReader) split(cut textSplit) [][]TextPart {
 	name := libraryIdentity(cut.call.Common().StaticCallee()).Name
 	if !r.t.splitting[cut.call] {
@@ -67,8 +64,6 @@ func partsText(parts []TextPart) string {
 	return text.String()
 }
 
-// textMatch is a rule whose text is another rule's with each match of an expression replaced. Where
-// kept is set, a match can also stay as it is.
 type textMatch struct {
 	rule, source int
 	expression   *regexp.Regexp
@@ -76,8 +71,6 @@ type textMatch struct {
 	kept         bool
 }
 
-// copyMatches replaces the matches in each constant part. It refuses a part at whose end a match can
-// start, since the match can go on in the next part.
 func (r *textReader) copyMatches(matched textMatch) {
 	first, _ := matched.expression.LiteralPrefix()
 	lined := first != "" && !matchesLine(matched.expression)
@@ -124,7 +117,6 @@ func (r *textReader) copyMatches(matched textMatch) {
 	r.rules[matched.rule-1] = [][]TextPart{refer(duplicate(matched.source))}
 }
 
-// matchesLine reports an expression that can match the end of a line.
 func matchesLine(expression *regexp.Regexp) bool {
 	parsed, err := syntax.Parse(expression.String(), syntax.Perl)
 	if err != nil {

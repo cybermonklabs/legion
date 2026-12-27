@@ -9,7 +9,8 @@ proxy=$5
 output=$PWD/$6
 state=$7
 revision=$8
-shift 8
+migrations=$9
+shift 9
 mkdir -p "$output"
 if [ "$mode" = base ]; then
   read -r kind < "$state"
@@ -37,8 +38,23 @@ if [[ ! $revision =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || [ "$archive" = - ] || [
 fi
 archive=$(readlink -f "$archive")
 proxy=$(readlink -f "$proxy")
+if [ "$mode" = base ]; then migrations=$(readlink -f "$migrations"); fi
 work=$(mktemp -d "$PWD/dispatch-contract.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+if [ "$mode" = base ]; then
+  tar -tf "$archive" > "$work/base-files"
+  if [ ! -s "$migrations" ]; then
+    echo "dispatch-contract: the head's list of migrations is empty" >&2
+    exit 1
+  fi
+  grep -Fxv -f "$work/base-files" "$migrations" > "$work/added" || [ "$?" -eq 1 ]
+  if [ ! -s "$work/added" ]; then
+    printf 'unchanged\n' > "$output/state"
+    printf '%s\n' "$revision" > "$output/revision"
+    echo "dispatch-contract: the change adds no migration, so nothing reads the base's summary"
+    exit 0
+  fi
+fi
 mkdir -p "$work/root" "$work/home" "$work/tmp" "$work/bin"
 tar -xf "$archive" -C "$work/root"
 ln -s "$go" "$work/bin/go"

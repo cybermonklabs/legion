@@ -11,30 +11,24 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// hole stands in a text for a part that the source computes.
 const hole = '\x00'
 
 type sourceHole struct {
 	name     string
 	function string
-	// also lists the texts that take the place of an empty variable.
-	also   []sourceText
-	output []*shellCall
-	number bool
-	path   bool
-	// script or program is where the variable or the expression is written.
-	script  *shellScript
-	program *sourceFile
-	// at is the place of the string that holds the expression among the program's tokens.
-	at int
+	also     []sourceText
+	output   []*shellCall
+	number   bool
+	path     bool
+	script   *shellScript
+	program  *sourceFile
+	at       int
 }
 
-// sourceText is one text of a source: a word, a string, a here-document, a statement or a code block.
 type sourceText struct {
-	text  string
-	holes []sourceHole
-	line  int
-	// open marks a text that the source joins more text to, and part one that is in another's text.
+	text       string
+	holes      []sourceHole
+	line       int
 	open, part bool
 }
 
@@ -57,8 +51,7 @@ type shellCall struct {
 	env      []string
 	input    *shellInput
 	files    []sourceText
-	// message marks an echo or a printf that writes to the standard error.
-	message bool
+	message  bool
 }
 
 func (c *shellCall) name() string {
@@ -77,11 +70,9 @@ func commandName(word sourceText) string {
 }
 
 type shellBinding struct {
-	text    sourceText
-	unknown string
-	// input is what a read takes the value from.
-	input *shellInput
-	// function is where the value is given, "" outside every function.
+	text     sourceText
+	unknown  string
+	input    *shellInput
 	function string
 }
 
@@ -93,10 +84,8 @@ type shellScript struct {
 	values    map[string][]shellBinding
 	functions map[string][]*shellCall
 	broken    []string
-	// locals marks each variable that a function declares its own.
-	locals map[string]bool
-	// outer holds the gaps of the text that this script is.
-	outer []sourceHole
+	locals    map[string]bool
+	outer     []sourceHole
 }
 
 func readShell(source string, text sourceText) *shellScript {
@@ -121,12 +110,10 @@ func readShell(source string, text sourceText) *shellScript {
 	return script
 }
 
-// outerGap names a gap of the text that a script is, while the parser reads it.
 const outerGap = "contract_gap_"
 
 var outerGaps = regexp.MustCompile(`\$\{` + outerGap + `([0-9]+)\}`)
 
-// literal writes a text that the shell does not read, with the gaps that the text around it has.
 func (s *shellScript) literal(text *sourceText, written *strings.Builder, value string) {
 	last := 0
 	for _, match := range outerGaps.FindAllStringSubmatchIndex(value, -1) {
@@ -153,7 +140,6 @@ func (s *shellScript) statements(list []*syntax.Stmt, function string, input *sh
 	return written
 }
 
-// statement records a statement, and lists the calls that write to its standard output.
 func (s *shellScript) statement(statement *syntax.Stmt, function string, input *shellInput) []*shellCall {
 	var files []sourceText
 	silent := false

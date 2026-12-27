@@ -454,6 +454,7 @@ dispatch_contract_base_summary(
     testonly = True,
     base = "@dispatch_contract_base//:base",
     generator = "//packages/envoy/internal/dispatch/tables/cmd/contractcheck",
+    migrations = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     proxy = "@pmdoc_base_proxy//:proxy",
 )
 
@@ -657,7 +658,6 @@ go_srcs(
     ],
 )
 
-# The imports of the overlaid dispatch-blocks and ask-oracle programs, not the server's main package.
 # keep
 go_srcs(
     name = "pi_legion_parser_go_srcs",

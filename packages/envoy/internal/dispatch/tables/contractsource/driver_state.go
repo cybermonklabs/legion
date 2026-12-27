@@ -25,8 +25,6 @@ var driverContracts = []struct{ pkg, name string }{
 
 type positioned interface{ Pos() token.Pos }
 
-// unresolved records a reason that the whole summary is incomplete, at the first node that the
-// selected source tree holds.
 func (a *analyzer) unresolved(reason string, nodes ...positioned) {
 	a.manifest.Unknown = append(a.manifest.Unknown, a.place(nodes)+": "+reason)
 }
@@ -45,8 +43,6 @@ func (a *analyzer) place(nodes []positioned) string {
 	return "position unknown"
 }
 
-// valuePlaces lists the source constructs nearest to a value: itself, what consumes it, and the
-// function that holds it.
 func valuePlaces(value ssa.Value) []positioned {
 	nodes := []positioned{value}
 	if boxed, ok := value.(*ssa.MakeInterface); ok {
@@ -173,8 +169,6 @@ type foreignFunction struct {
 	at        ssa.Instruction
 }
 
-// functionUse is a function that a call can reach, with the place that takes it as a value when
-// the call does not name it.
 type functionUse struct {
 	callable
 	taken ssa.Instruction
@@ -187,8 +181,6 @@ func (u functionUse) places(call []positioned) []positioned {
 	return append([]positioned{u.taken, u.taken.Parent()}, call...)
 }
 
-// driverProof indexes what the application and the driver can store in driver configuration and
-// in tracer values, so that a callback's effects follow from source rather than from its name.
 type driverProof struct {
 	a         *analyzer
 	functions []*ssa.Function
@@ -199,10 +191,7 @@ type driverProof struct {
 	spreads   []*ssa.Call
 	ignored   map[fieldKey]bool
 	called    map[*ssa.Function]bool
-	// library is set where a package outside the application imports the driver. With none, code
-	// outside the application cannot name a driver type, so a handle it returns is one that the
-	// application gave it.
-	library bool
+	library   bool
 }
 
 func newDriverProof(a *analyzer, functions []*ssa.Function) *driverProof {
@@ -286,8 +275,6 @@ func (p *driverProof) imports(instruction ssa.Instruction) {
 	}
 }
 
-// libraryMemory reports a load from a variable or structure that neither the application nor the
-// driver declares.
 func (p *driverProof) libraryMemory(load *ssa.UnOp) bool {
 	if load.Op != token.MUL {
 		return false
@@ -338,8 +325,6 @@ func addressedField(address *ssa.FieldAddr) (fieldKey, bool) {
 	return structField(pointer.Elem(), address.Field)
 }
 
-// stored lists every value that source stores in a struct field, or reports that the field's
-// address is used in a way that can store another.
 func (p *driverProof) stored(address *ssa.FieldAddr) ([]*ssa.Store, bool) {
 	key, known := addressedField(address)
 	if !known {
@@ -363,9 +348,6 @@ func (p *driverProof) stored(address *ssa.FieldAddr) ([]*ssa.Store, bool) {
 	return stores, true
 }
 
-// dynamic lists the functions a call can reach. For an unresolved function value these are the
-// functions of its signature that source takes as a value, with the places that bring in one
-// from outside the application.
 func (p *driverProof) dynamic(common *ssa.CallCommon) (targets []functionUse, foreign []ssa.Instruction, resolved bool) {
 	if callees, known := p.a.flow.callees(common.Value, map[ssa.Value]bool{}); known {
 		for _, callee := range callees {
@@ -394,7 +376,6 @@ func (p *driverProof) dynamic(common *ssa.CallCommon) (targets []functionUse, fo
 	return targets, foreign, false
 }
 
-// declared returns the source function behind a compiler wrapper of a method value.
 func (p *driverProof) declared(fn *ssa.Function) *ssa.Function {
 	if fn != nil && fn.Syntax() == nil && len(fn.Blocks) != 0 {
 		if method, ok := fn.Object().(*types.Func); ok && method.Signature().Recv() != nil {

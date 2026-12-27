@@ -5,11 +5,8 @@ import (
 	"fmt"
 )
 
-// manifestFields has the fields of a Manifest without its methods.
 type manifestFields Manifest
 
-// storedManifest is a Manifest as its file holds it. Many sites run the same composed text, so the
-// file holds each text once, and a site names its texts by their places in Texts.
 type storedManifest struct {
 	manifestFields
 	Sites []storedSite `json:"sites"`

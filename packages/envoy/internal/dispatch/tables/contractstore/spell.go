@@ -6,13 +6,11 @@ import (
 	"strings"
 )
 
-// spellLimit is the number of names beyond which a gap counts as any name.
 const (
 	spellLimit = 64
 	spellDepth = 8
 )
 
-// spell lists the names that a text with gaps can be, with a star for each part that is not known.
 func (o *origins) spell(text sourceText, depth int) []string {
 	names := []string{""}
 	at := 0
@@ -79,8 +77,6 @@ func (o *origins) spellHole(computed sourceHole, depth int) []string {
 	return names
 }
 
-// spellShell lists the names that the values of a shell variable or an argument can be. A variable
-// that its own values name is open.
 func (o *origins) spellShell(computed sourceHole, depth int) []string {
 	var given []sourceText
 	if positional(computed.name) {
@@ -105,7 +101,6 @@ func (o *origins) spellShell(computed sourceHole, depth int) []string {
 	return names
 }
 
-// spellTokens lists the names that an expression gives: a string, a list of them, or a variable.
 func (o *origins) spellTokens(file *sourceFile, tokens []sourceToken, depth int) []string {
 	open := []string{"*"}
 	if depth >= spellDepth {

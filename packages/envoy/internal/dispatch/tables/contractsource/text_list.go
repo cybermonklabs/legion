@@ -8,8 +8,6 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 )
 
-// onlyRead reports a list of texts, or a map of them, that a function gets and never writes, keeps
-// or gives back. The lists that it can be stay apart, because nothing the function does joins them.
 func (t *textFlow) onlyRead(value ssa.Value) bool {
 	only, known := t.reads[value]
 	if !known {
@@ -21,7 +19,6 @@ func (t *textFlow) onlyRead(value ssa.Value) bool {
 	return only
 }
 
-// assert records that code takes a value out of an interface.
 func (t *textFlow) assert(value ssa.Value, typ types.Type, held *textNode) {
 	if !sharedType(typ) || types.IsInterface(typ) {
 		t.load(t.node(value), typ, held)
@@ -32,8 +29,6 @@ func (t *textFlow) assert(value ssa.Value, typ types.Type, held *textNode) {
 	t.asserting = append(t.asserting, held)
 }
 
-// settleAssertions gives each value that code takes out of an interface what the interface holds of
-// that type. A join can make two interfaces one, so it goes on until none does.
 func (t *textFlow) settleAssertions() {
 	type pair struct{ taken, held ssa.Value }
 	given := map[pair]bool{}
@@ -80,7 +75,6 @@ func textList(typ types.Type) bool {
 	return false
 }
 
-// listCopy is content that one container gets from another, which keeps its own.
 type listCopy struct{ to, from *textNode }
 
 func (t *textFlow) copyContent(to, from *textNode) {
@@ -89,7 +83,6 @@ func (t *textFlow) copyContent(to, from *textNode) {
 	t.copies = append(t.copies, listCopy{to, from})
 }
 
-// given copies a list to a value that a function only reads.
 func (t *textFlow) given(value, list ssa.Value) {
 	t.node(value).made = true
 	t.copyContent(t.node(value).element(), t.node(list).element())
@@ -98,7 +91,6 @@ func (t *textFlow) given(value, list ssa.Value) {
 	}
 }
 
-// settleCopies tells each copy whether the content it was made from can hold a zero value.
 func (t *textFlow) settleCopies() {
 	for changed := true; changed; {
 		changed = false
@@ -110,7 +102,6 @@ func (t *textFlow) settleCopies() {
 	}
 }
 
-// elements is the rule of any one text in a list. A list that one call gives is read from the call.
 func (r *textReader) elements(list, at ssa.Value, frame *textFrame) int {
 	key := valueKey{list, framed(list, frame)}
 	if rule, ok := r.lists[key]; ok {
@@ -139,7 +130,6 @@ func (r *textReader) elements(list, at ssa.Value, frame *textFrame) int {
 	return rule
 }
 
-// sparse reports a list with a place that can still hold the zero value it was made with.
 func (r *textReader) sparse(list ssa.Value) bool {
 	content := r.t.node(list).element()
 	return content.empty() || content.sparse

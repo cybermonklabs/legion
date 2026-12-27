@@ -7,8 +7,6 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// usedOnly reports that only the application holds a value, wherever it passes it, and that each
-// other use is a call that the caller of usedOnly allows. A call can give the value on again.
 func (flow *valueFlow) usedOnly(value ssa.Value, allows func(*ssa.Call) (allowed, again bool)) bool {
 	seen := map[ssa.Value]bool{}
 	var only func(ssa.Value) bool
@@ -54,7 +52,6 @@ func (flow *valueFlow) usedOnly(value ssa.Value, allows func(*ssa.Call) (allowed
 	return only(value)
 }
 
-// onlyMeasured reports a call of reflect.ValueOf whose result, and each part of it, is only read.
 func (flow *valueFlow) onlyMeasured(call *ssa.Call) bool {
 	return flow.usedOnly(call, func(use *ssa.Call) (bool, bool) {
 		target := use.Common().StaticCallee()
@@ -67,12 +64,9 @@ func (flow *valueFlow) onlyMeasured(call *ssa.Call) bool {
 	})
 }
 
-// reflectReads are the methods of reflect.Value that change nothing and that give the value or its
-// parts only as another reflect.Value.
 var reflectReads = strings.Fields(`Bool Bytes CanAddr CanInterface CanSet Cap Comparable Elem Equal Field FieldByName Float Index Int IsNil IsValid IsZero
 	Kind Len MapIndex NumField NumMethod Pointer String Type Uint`)
 
-// onlyClosed reports a network connection that is only closed.
 func (flow *valueFlow) onlyClosed(call *ssa.Call) bool {
 	return flow.usedOnly(call, func(use *ssa.Call) (bool, bool) {
 		common := use.Common()

@@ -232,7 +232,6 @@ func sourceDigests(files map[string]string) (string, string) {
 	return hex.EncodeToString(source.Sum(nil)), hex.EncodeToString(dependencies.Sum(nil))
 }
 
-// operationalPackages is every package of the repository that the selected programs are built from.
 func operationalPackages(program *Program) (map[string]bool, error) {
 	pkgs, err := inventoryPackages(program)
 	if err != nil {

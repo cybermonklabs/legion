@@ -97,7 +97,6 @@ func (a *analyzer) transactionSQLState() {
 	}
 }
 
-// optionTexts spells out each text of a driver option.
 func (a *analyzer) optionTexts(value ssa.Value) ([]string, bool) {
 	if texts, known := a.flow.texts(value, map[ssa.Value]bool{}); known {
 		return texts, true
@@ -115,7 +114,6 @@ func (a *analyzer) optionTexts(value ssa.Value) ([]string, bool) {
 	return texts, len(unread) == 0
 }
 
-// readsRelation reports a text that PostgreSQL does not parse, or whose statements name a table.
 func (a *analyzer) readsRelation(text string) bool {
 	if strings.TrimSpace(text) == "" {
 		return false
@@ -130,8 +128,6 @@ func (a *analyzer) readsRelation(text string) bool {
 	})
 }
 
-// optionValues lists the arguments of an execution that can hold a driver option. A slice that
-// source makes and fills by index holds nil in every other place, which is no option.
 func (a *analyzer) optionValues(value ssa.Value, call ssa.CallInstruction) ([]ssa.Value, bool) {
 	if values, known := a.flow.elements(value, call); known {
 		return values, true

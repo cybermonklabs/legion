@@ -145,8 +145,6 @@ func VerifySummary(summary Manifest, coverage InventoryCoverage) error {
 	return nil
 }
 
-// judged selects every operational package, plus each other package's initializers, which run at
-// start whether or not the application calls them. The driver's own bodies are its API boundary.
 func judged(key InventoryKey, operational map[string]bool) bool {
 	if operational[key.Package] {
 		return true

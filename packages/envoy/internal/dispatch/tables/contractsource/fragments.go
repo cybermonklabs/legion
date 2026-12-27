@@ -286,13 +286,10 @@ func referencesOnly(value ssa.Value, allowed ...ssa.Instruction) bool {
 	return true
 }
 
-// statementsParse reports whether PostgreSQL reads each text that is not a prepared name. A text
-// with an absent part does not, and the grammar of its parts still holds what the others can be.
 func (a *analyzer) statementsParse(texts []string) bool {
 	return !slices.ContainsFunc(texts, func(text string) bool { return sqlText(text) && !a.parses(text) })
 }
 
-// parses reads each distinct text once, because many executions share a statement.
 func (a *analyzer) parses(text string) bool {
 	parsed, known := a.parsed[text]
 	if !known {
@@ -306,9 +303,6 @@ func (a *analyzer) parses(text string) bool {
 	return parsed
 }
 
-// runnable lists the statements of a composition that holds few texts. It leaves out a text that
-// PostgreSQL does not parse, because no such statement runs, and answers none for a text that can
-// be the name of a prepared statement.
 func (a *analyzer) runnable(composed Composition) []string {
 	texts, few := composed.texts()
 	if !few || slices.ContainsFunc(texts, func(text string) bool { return !sqlText(text) }) {
@@ -317,8 +311,6 @@ func (a *analyzer) runnable(composed Composition) []string {
 	return slices.DeleteFunc(texts, func(text string) bool { return !a.parses(text) })
 }
 
-// composedText records SQL that is not a finite set of statements: its exact dependencies where its
-// parts are one parsed statement, else the grammar of each separate text that can reach it.
 func (a *analyzer) composedText(site *Site, value ssa.Value, target ssa.CallInstruction, execution executionCall) {
 	dependencies, unknown := a.fragmentDependencies(value, target, execution)
 	if len(unknown) == 0 {

@@ -7,9 +7,6 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// configurations proves that only the driver and application source create and change driver
-// configuration. The driver leaves each callback at its default, so every callback a connection
-// can run is then one that an application field store registers.
 func (p *driverProof) configurations() {
 	for _, fn := range p.functions {
 		if !p.application(fn) {
@@ -149,8 +146,6 @@ func holdsConfiguration(typ types.Type) bool {
 	}
 }
 
-// reachesConfiguration also follows the driver's own handles, whose connections run the
-// callbacks of the configuration they were opened with.
 func reachesConfiguration(typ types.Type, seen map[types.Type]bool) bool {
 	if holdsConfiguration(typ) {
 		return true

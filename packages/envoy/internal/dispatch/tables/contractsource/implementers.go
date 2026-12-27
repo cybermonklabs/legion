@@ -8,10 +8,6 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// closedReceiver reports that each type an interface receiver can hold runs its SQL argument as it
-// is, or is an application type whose own executions this analysis reads. A Go value holds only a
-// type of the program, so it is enough that no other module declares one with these methods. Some
-// value must reach the receiver, or it is a parameter that nothing in a complete program gives.
 func (a *analyzer) closedReceiver(receiver ssa.Value) bool {
 	if receiver == nil {
 		return false
@@ -40,7 +36,6 @@ func (a *analyzer) closedReceiver(receiver ssa.Value) bool {
 	return closed
 }
 
-// bodied reports that the application's type has Go source for each method of the interface.
 func (a *analyzer) bodied(typ types.Type, iface *types.Interface) bool {
 	for index := range iface.NumMethods() {
 		method := iface.Method(index)
@@ -55,8 +50,6 @@ func (a *analyzer) bodied(typ types.Type, iface *types.Interface) bool {
 	return true
 }
 
-// rewrites reports whether the program has a query rewriter that the driver does not declare. The
-// driver's own rewriters only number the arguments that a statement names.
 func (a *analyzer) rewrites() bool {
 	if a.rewriter == nil {
 		found := a.declares(func(typ types.Type, pkg string) bool {
@@ -67,8 +60,6 @@ func (a *analyzer) rewrites() bool {
 	return *a.rewriter
 }
 
-// declares reports whether a package of the program declares a type, or a pointer to one, that
-// matches.
 func (a *analyzer) declares(match func(typ types.Type, pkg string) bool) bool {
 	if a.declared == nil {
 		for _, pkg := range a.program.SSA.AllPackages() {
@@ -89,7 +80,6 @@ func (a *analyzer) declares(match func(typ types.Type, pkg string) bool) bool {
 	return slices.ContainsFunc(a.declared, func(declared declaredType) bool { return match(declared.typ, declared.pkg) })
 }
 
-// declaredType is a type with methods that a package of the program declares.
 type declaredType struct {
 	typ types.Type
 	pkg string
@@ -103,24 +93,19 @@ func (a *analyzer) textFlow() *textFlow {
 	return a.text
 }
 
-// replacement is one pair of a strings.Replacer.
 type replacement struct {
 	old string
 	new ssa.Value
 }
 
-// oneOf lists the few constant texts that a value can be.
 func (r *textReader) oneOf(value ssa.Value, frame *textFrame) ([]string, bool) {
 	composed, unknown := r.t.composition(framedValue{value, frame})
 	texts, few := composed.spell(replacedLimit)
 	return texts, len(unknown) == 0 && few && !slices.ContainsFunc(texts, func(text string) bool { return strings.ContainsAny(text, TextQuoted+TextStatement+TextCatalogName) })
 }
 
-// replacedLimit bounds the constant texts that one replacement reads.
 const replacedLimit = 1024
 
-// replaced reads a call of a strings.Replacer on constant text. A text that is built from parts is not
-// read, because one pair can match where another starts.
 func (r *textReader) replaced(call *ssa.Call, frame *textFrame) ([][]TextPart, bool) {
 	arguments := call.Common().Args
 	made := r.replacer(arguments[0])
@@ -153,7 +138,6 @@ func (r *textReader) replaced(call *ssa.Call, frame *textFrame) ([][]TextPart, b
 	return choices, true
 }
 
-// replaceIn replaces from the left, as a strings.Replacer does.
 func (r *textReader) replaceIn(text string, pairs []replacement, frame *textFrame) []TextPart {
 	var parts []TextPart
 	start := 0
@@ -170,7 +154,6 @@ func (r *textReader) replaceIn(text string, pairs []replacement, frame *textFram
 	return addText(parts, text[start:])
 }
 
-// replacer is the one call of strings.NewReplacer that a value comes from.
 func (r *textReader) replacer(value ssa.Value) *ssa.Call {
 	for range 8 {
 		if made, ok := value.(*ssa.Call); ok {

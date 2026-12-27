@@ -10,17 +10,14 @@ import (
 	"unicode"
 )
 
-// sourceToken is a word, a mark or a string of a program. A string points at its text.
 type sourceToken struct {
 	value  string
 	text   int
 	line   int
 	string bool
-	// inner counts the tokens before a string that are the expressions inside it.
-	inner int
+	inner  int
 }
 
-// afterInner skips the expressions inside a string that starts at a place.
 func afterInner(tokens []sourceToken, start int) int {
 	for index := start; index < len(tokens); index++ {
 		if tokens[index].string && tokens[index].inner >= index-start {
@@ -33,7 +30,6 @@ func afterInner(tokens []sourceToken, start int) int {
 	return start
 }
 
-// leadingString is the place of the string that an expression starts with, or -1.
 func leadingString(tokens []sourceToken) int {
 	for index, part := range tokens {
 		if part.string && !slices.ContainsFunc(tokens[:max(index-part.inner, 0)], func(before sourceToken) bool { return before.string || before.value != "\n" }) {
@@ -47,7 +43,6 @@ var writtenGap = regexp.MustCompile(`^(?:\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$
 
 var sqlFormat = regexp.MustCompile(`%(?:[0-9]+\$)?[IsL]`)
 
-// openFormats reads each name and value that SQL's own format function puts into a text as a gap.
 func (t *sourceText) openFormats() {
 	from := strings.Index(t.text, "format(")
 	if from < 0 {
@@ -70,12 +65,10 @@ func (t *sourceText) openFormats() {
 	}
 }
 
-// goGap adds the verbs of a format of Go.
 var goGap = regexp.MustCompile(writtenGap.String() + `|^%(?:\[[0-9]+\])?[-+# 0-9.]*[svqdxXtTcgfe]`)
 
 var formatMark = regexp.MustCompile(`^%(\[[0-9]+\])?[svqrdIL]|^%\([a-z_]+\)[sd]`)
 
-// plainText marks the gaps in a text that is not read as a program.
 func plainText(text string, line int) sourceText { return gapText(text, line, writtenGap) }
 
 func gapText(text string, line int, gap *regexp.Regexp) sourceText {
@@ -107,10 +100,8 @@ func gapText(text string, line int, gap *regexp.Regexp) sourceText {
 	return result
 }
 
-// messages are the functions whose first argument is a message.
 var messages = map[string]bool{"fmt.Errorf": true, "errors.New": true}
 
-// goTexts reads the words and the strings of a Go file.
 func goTexts(text string) ([]sourceText, []sourceToken) {
 	set := token.NewFileSet()
 	file := set.AddFile("", set.Base(), len(text))
@@ -142,7 +133,6 @@ func goTexts(text string) ([]sourceText, []sourceToken) {
 	}
 }
 
-// joinSums gives the first string of a sum the whole text of the sum, and marks the others as parts.
 func joinSums(tokens []sourceToken, texts []sourceText) []sourceText {
 	for index := range tokens {
 		if !tokens[index].string {
@@ -173,7 +163,6 @@ func joinSums(tokens []sourceToken, texts []sourceText) []sourceText {
 	return texts
 }
 
-// sumStart finds where the sum before a place starts, and says whether it holds a string.
 func sumStart(tokens []sourceToken, end int) (int, bool) {
 	depth := 0
 	for index := end - 1; index >= 0; index-- {
@@ -200,7 +189,6 @@ func sumStart(tokens []sourceToken, end int) (int, bool) {
 	return 0, false
 }
 
-// operandEnd finds the end of one operand, at a mark that no bracket holds.
 func operandEnd(tokens []sourceToken, start int) int {
 	depth := 0
 	for index := afterInner(tokens, start); index < len(tokens); index++ {
@@ -224,7 +212,6 @@ func operandEnd(tokens []sourceToken, start int) int {
 	return len(tokens)
 }
 
-// written spells tokens as a program again.
 func written(tokens []sourceToken) string {
 	var text strings.Builder
 	for _, part := range tokens {
@@ -239,18 +226,16 @@ func written(tokens []sourceToken) string {
 }
 
 type textLexer struct {
-	text        string
-	at, line    int
-	python      bool
-	tokens      []sourceToken
-	texts       []sourceText
-	broken      bool
-	parentheses int
-	// held is the string that the next one joins in Python, where joined tokens are read.
+	text         string
+	at, line     int
+	python       bool
+	tokens       []sourceToken
+	texts        []sourceText
+	broken       bool
+	parentheses  int
 	held, joined int
 }
 
-// programTexts reads the words and the strings of a Python or a JavaScript file.
 func programTexts(text string, line int, python bool) *textLexer {
 	lexer := &textLexer{text: text, line: line, python: python}
 	lexer.read(func() bool { return lexer.at >= len(lexer.text) })
@@ -447,7 +432,6 @@ func (l *textLexer) string(text sourceText, start int) {
 	l.joined = len(l.tokens)
 }
 
-// computed reads the program inside a string, up to the brace that ends it.
 func (l *textLexer) computed(text *sourceText, written *strings.Builder) {
 	l.skip(1)
 	inner := &textLexer{text: l.text, at: l.at, line: l.line, python: l.python, parentheses: 1}

@@ -18,8 +18,6 @@ import (
 
 const migratorPackage = "github.com/sjawhar/envoy/internal/pgmigrate"
 
-// judged reports a whole statement that this check reads at another place or leaves out: the SQL
-// that a wrapper gets from its caller, a queued statement, and a migration that the migrator runs.
 func (a *analyzer) judged(value ssa.Value) bool {
 	var owner, field string
 	switch value := value.(type) {
@@ -44,11 +42,8 @@ func (a *analyzer) judged(value ssa.Value) bool {
 	})
 }
 
-// interfaceMethod makes the recognizer read a method as a call through an interface selects it.
 var interfaceMethod = types.NewInterfaceType(nil, nil)
 
-// passedSQL lists the statements that direct callers give a wrapper's method. A call through an
-// interface is an execution of its own, so its statement is read there.
 func (t *textFlow) passedSQL(value ssa.Value) ([]ssa.Value, bool) {
 	parameter, ok := value.(*ssa.Parameter)
 	if !ok || parameter.Parent().Signature.Recv() == nil {
@@ -70,7 +65,6 @@ func (t *textFlow) passedSQL(value ssa.Value) ([]ssa.Value, bool) {
 	return values, true
 }
 
-// migrationText reports the content of a file that a variable embeds from a directory of migrations.
 func (t *textFlow) migrationText(value ssa.Value) bool {
 	content, ok := value.(*ssa.Extract)
 	if !ok || content.Index != 0 {
@@ -87,7 +81,6 @@ func (t *textFlow) migrationText(value ssa.Value) bool {
 	return ok && t.flow.migrations[load.X]
 }
 
-// embeddedMigrations lists the variables that embed only files of a directory of migrations.
 func embeddedMigrations(program *Program, pkg *packages.Package, file *ast.File) []ssa.Value {
 	var result []ssa.Value
 	for _, declaration := range file.Decls {
@@ -114,8 +107,6 @@ func embeddedMigrations(program *Program, pkg *packages.Package, file *ast.File)
 
 var migrationPattern = regexp.MustCompile(`^"?(all:)?migrations(/[^/]*)?"?$`)
 
-// splice reads a text that is put inside a whole statement at one place, as
-// sql[:at] + more + sql[at:] does. It reads the statement apart from what is put inside it.
 func (r *textReader) splice(sum *ssa.BinOp, frame *textFrame) ([][]TextPart, bool) {
 	var operands []ssa.Value
 	var add func(ssa.Value)
@@ -140,8 +131,6 @@ func (r *textReader) splice(sum *ssa.BinOp, frame *textFrame) ([][]TextPart, boo
 	return [][]TextPart{addText(parts, TextStatement), refer(r.value(before.X, frame))}, true
 }
 
-// sameIndex reports two values that are one number: the same value, or two reads of one field with
-// no store or call between them.
 func sameIndex(left, right ssa.Value) bool {
 	if left == nil || right == nil {
 		return false
@@ -174,8 +163,6 @@ func sameIndex(left, right ssa.Value) bool {
 	})
 }
 
-// placeholders reads a call that puts what a function gives in place of each match of a constant
-// expression.
 func (r *textReader) placeholders(call *ssa.Call, frame *textFrame) ([][]TextPart, bool) {
 	arguments := call.Common().Args
 	expression, ok := r.expression(arguments[0])
@@ -206,7 +193,6 @@ func (r *textReader) placeholders(call *ssa.Call, frame *textFrame) ([][]TextPar
 	return [][]TextPart{refer(rule)}, true
 }
 
-// prefixedRun splits an expression that is a fixed text and one or more characters of a class.
 func prefixedRun(expression *regexp.Regexp) (string, func(byte) bool, bool) {
 	parsed, err := syntax.Parse(expression.String(), syntax.Perl)
 	if err != nil || parsed.Op != syntax.OpConcat || len(parsed.Sub) != 2 || parsed.Sub[0].Op != syntax.OpLiteral || parsed.Sub[0].Flags&syntax.FoldCase != 0 {
@@ -233,7 +219,6 @@ func prefixedRun(expression *regexp.Regexp) (string, func(byte) bool, bool) {
 	}, true
 }
 
-// expression compiles the constant that a regular expression comes from.
 func (r *textReader) expression(value ssa.Value) (*regexp.Regexp, bool) {
 	for range 8 {
 		if made, ok := value.(*ssa.Call); ok {
@@ -254,7 +239,6 @@ func (r *textReader) expression(value ssa.Value) (*regexp.Regexp, bool) {
 	return nil, false
 }
 
-// formatsItself reports a type whose own method writes its text when fmt prints it.
 func formatsItself(typ types.Type) bool {
 	methods := types.NewMethodSet(typ)
 	return slices.ContainsFunc([]string{"Format", "Error", "String", "GoString"}, func(name string) bool { return methods.Lookup(nil, name) != nil })

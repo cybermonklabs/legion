@@ -11,14 +11,11 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// scannedColumn is one column of the rows that a call reads.
 type scannedColumn struct {
 	call  *ssa.Call
 	index int
 }
 
-// scan records the column that the driver's Scan writes to each text. The driver can write anything to
-// a target of another type.
 func (t *textFlow) scan(common *ssa.CallCommon, call *ssa.Call, reason string) {
 	var targets []ssa.Value
 	known := false
@@ -49,8 +46,6 @@ func (t *textFlow) scan(common *ssa.CallCommon, call *ssa.Call, reason string) {
 	}
 }
 
-// driverRows reports a call of the driver's Scan on the rows of a query, where the rows of each query
-// are the driver's own. The driver alone gets the targets.
 func (t *textFlow) driverRows(common *ssa.CallCommon, call *ssa.Call) bool {
 	pkg := common.Method.Pkg()
 	if call == nil || pkg == nil || !apiPackage(pkg.Path()) || common.Method.Name() != "Scan" {
@@ -83,7 +78,6 @@ func (t *textFlow) driverRows(common *ssa.CallCommon, call *ssa.Call) bool {
 	return t.forwarded[name]
 }
 
-// givesDriverRows reports a method whose rows are the driver's, or a type's that forwards Scan to them.
 func (flow *valueFlow) givesDriverRows(fn *ssa.Function) bool {
 	results := fn.Signature.Results()
 	if results.Len() == 0 || !types.IsInterface(results.At(0).Type()) || types.NewMethodSet(results.At(0).Type()).Lookup(nil, "Scan") == nil {
@@ -130,7 +124,6 @@ func (flow *valueFlow) givesDriverRows(fn *ssa.Function) bool {
 	return true
 }
 
-// forwards reports a Scan of the driver, or one that only gives its targets to another that does.
 func (flow *valueFlow) forwards(fn *ssa.Function) bool {
 	if fn.Name() != "Scan" || len(fn.Params) != 2 {
 		return false
@@ -159,10 +152,8 @@ func (flow *valueFlow) forwards(fn *ssa.Function) bool {
 	})
 }
 
-// collected rows are what a function makes of each row that the driver gives it.
 var rowCollectors = []string{"CollectRows", "CollectOneRow", "CollectExactlyOneRow"}
 
-// collect follows the driver's functions that call another one for each row of a query.
 func (t *textFlow) collect(id PrimitiveFunction, common *ssa.CallCommon, call *ssa.Call) bool {
 	if call == nil || id.Package != driverPath || id.Receiver != "" || !slices.Contains(rowCollectors, id.Name) {
 		return false
@@ -197,23 +188,15 @@ func (t *textFlow) collect(id PrimitiveFunction, common *ssa.CallCommon, call *s
 	return true
 }
 
-// catalogColumns names the columns of PostgreSQL's catalogs that hold the name of a relation or of a
-// schema.
 var catalogColumns = map[string]string{
 	"pg_class": "relname", "pg_namespace": "nspname",
 	"pg_stat_user_tables": "relname schemaname", "pg_stat_xact_user_tables": "relname schemaname",
 }
 
-// catalogName reports a column that holds the name of a relation or a schema that exists. The rows can
-// come through the application's own database types, which answer the rows of the statement that they
-// are given.
 func (a *analyzer) catalogName(column scannedColumn) bool {
 	return a.scansCatalog(column, namesCatalog)
 }
 
-// catalogDefinition reports a column that holds the definition of an index or a constraint that exists.
-// PostgreSQL drops each of them with the table or the column that it uses, so the statement names
-// nothing that is gone.
 func (a *analyzer) catalogDefinition(column scannedColumn) bool {
 	return a.scansCatalog(column, definesCatalog)
 }
@@ -231,7 +214,6 @@ func (a *analyzer) scansCatalog(column scannedColumn, reads func(text string, in
 	return known && len(texts) != 0 && !slices.ContainsFunc(texts, func(text string) bool { return !reads(text, column.index) })
 }
 
-// rowQuery is the query whose rows a call of Scan, or of a function that collects rows, reads.
 func (flow *valueFlow) rowQuery(call *ssa.Call) *ssa.Call {
 	rows := call.Common().Value
 	if !call.Common().IsInvoke() {
@@ -263,7 +245,6 @@ func (flow *valueFlow) rowQuery(call *ssa.Call) *ssa.Call {
 	return query
 }
 
-// catalogValue is one column of a query that reads only catalogs, with the alias of each.
 func catalogValue(text string, index int) (*pg.Node, map[string]string) {
 	parsed, err := pgquery.Parse(text)
 	if err != nil || len(parsed.Stmts) != 1 {
@@ -291,15 +272,12 @@ func catalogValue(text string, index int) (*pg.Node, map[string]string) {
 	return value, aliases
 }
 
-// definesCatalog reports that one column of a query is the definition of an index or a constraint.
 func definesCatalog(text string, index int) bool {
 	value, _ := catalogValue(text, index)
 	name := value.GetFuncCall().GetFuncname()
 	return len(name) != 0 && slices.Contains([]string{"pg_get_indexdef", "pg_get_constraintdef"}, name[len(name)-1].GetString_().GetSval())
 }
 
-// namesCatalog reports that one column of a query is a name column of a catalog. PostgreSQL finds a
-// catalog by its bare name before a table of any other schema.
 func namesCatalog(text string, index int) bool {
 	value, aliases := catalogValue(text, index)
 	fields := value.GetColumnRef().GetFields()
@@ -319,7 +297,6 @@ func namesCatalog(text string, index int) bool {
 	return false
 }
 
-// catalogTables records the alias of each table that a query reads, where all are catalogs.
 func catalogTables(item *pg.Node, aliases map[string]string) bool {
 	if join := item.GetJoinExpr(); join != nil {
 		return join.Alias == nil && catalogTables(join.Larg, aliases) && catalogTables(join.Rarg, aliases)

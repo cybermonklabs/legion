@@ -8,15 +8,12 @@ import (
 	"unicode"
 )
 
-// sourceGap is a place where a name or a statement can come from elsewhere than the text of the tree.
 type sourceGap struct {
 	source, reason string
 	line           int
-	// name is the pattern of a name that is open, "" where a whole statement is, or any column.
-	name   string
-	column bool
-	// statement is the text around an open column, where that text is a statement of its own.
-	statement string
+	name           string
+	column         bool
+	statement      string
 }
 
 func (g sourceGap) reaches(change Change) bool {
@@ -46,7 +43,6 @@ var (
 	catalogFrom   = regexp.MustCompile(`\b(?:from|join)\s+(?:lateral\s+)?([a-z_."]+)`)
 )
 
-// gaps lists where the sources that the search covers leave something open.
 func (t *sourceTree) gaps(judged Judged) []sourceGap {
 	origin := t.origins()
 	var gaps []sourceGap
@@ -110,7 +106,6 @@ func (t *sourceTree) origins() *origins {
 	return origin
 }
 
-// judged reports a text of Go whose known pieces all are in statements that the Go reader judged.
 func (text sourceText) judged(statements string) bool {
 	worded := false
 	for piece := range strings.SplitSeq(text.text, string(hole)) {
@@ -122,20 +117,14 @@ func (text sourceText) judged(statements string) bool {
 	return worded
 }
 
-// statementWords are the words of which each statement that names a relation has one.
 var statementWords = []string{"from", "where", "select", "insert", "update", "delete", "copy", "truncate", "drop", "alter", "create", "vacuum", "lock", "merge", "analyze", "reindex", "refresh", "regclass", "gexec", "execute", "grant", "revoke"}
 
 var (
-	// aStatement is SQL that names a relation, or leaves the name open.
-	aStatement = regexp.MustCompile(`\bselect\b[^;]*[^-\w]from\b|\binsert\s+into\b|\bdelete\s+from\b|\bupdate\b[^;]*\bset\b|\bcopy\b[^;]*\b(?:from|to)\b|\b(?:truncate|vacuum|reindex)\s|\b(?:drop|alter|create|lock|refresh)\s+(?:unique\s+|materialized\s+)?(?:table|index|view|trigger|sequence)\b|\bmerge\s+into\b|\bfrom\s+[a-z_."]+(?:\s+[a-z_]+)?\s+(?:where|join|limit|order\s+by|group\s+by)\b|regclass`)
-	// fullStatement is a text that starts with a statement and names its relations itself.
+	aStatement    = regexp.MustCompile(`\bselect\b[^;]*[^-\w]from\b|\binsert\s+into\b|\bdelete\s+from\b|\bupdate\b[^;]*\bset\b|\bcopy\b[^;]*\b(?:from|to)\b|\b(?:truncate|vacuum|reindex)\s|\b(?:drop|alter|create|lock|refresh)\s+(?:unique\s+|materialized\s+)?(?:table|index|view|trigger|sequence)\b|\bmerge\s+into\b|\bfrom\s+[a-z_."]+(?:\s+[a-z_]+)?\s+(?:where|join|limit|order\s+by|group\s+by)\b|regclass`)
 	fullStatement = regexp.MustCompile(`^\s*(?:with\b[^;]*|select\b[^;]*\bfrom|insert\s+into|delete\s+from|update\b[^;]*\bset)\s+[a-z_"$]`)
-	// aSentence is a word of a statement as prose writes it.
-	aSentence = regexp.MustCompile(`\b(?:Select|Update|Insert|Delete|From|Into|Copy|Table|Join|Set|Where|Merge|Truncate|Drop|Create|Alter|Lock|Vacuum|Analyze|Refresh)\b`)
+	aSentence     = regexp.MustCompile(`\b(?:Select|Update|Insert|Delete|From|Into|Copy|Table|Join|Set|Where|Merge|Truncate|Drop|Create|Alter|Lock|Vacuum|Analyze|Refresh)\b`)
 )
 
-// queries reports a text that can be SQL: it is a statement, or it is a part of one in a source that
-// holds statements.
 func (f *sourceFile) queries(text, lower string) bool {
 	if strings.HasSuffix(f.name, ".tsx") && !databaseDriver.MatchString(f.text) {
 		return false
@@ -153,7 +142,6 @@ func (f *sourceFile) queries(text, lower string) bool {
 	return *f.sql
 }
 
-// openPlaces lists the names that a statement leaves open.
 func openPlaces(origin *origins, file *sourceFile, text sourceText) []sourceGap {
 	if len(text.holes) == 0 && !strings.ContainsAny(text.text, ":\\$") {
 		return nil
@@ -213,8 +201,6 @@ func openPlaces(origin *origins, file *sourceFile, text sourceText) []sourceGap 
 	return gaps
 }
 
-// openNames says why the name at a place of a statement is not known, once for each name that the
-// source can put there. A name that one string writes whole is the search's to find.
 func openNames(origin *origins, text sourceText, lower string, start, end int, column bool) []sourceGap {
 	before := strings.Count(lower[:start], string(hole))
 	place := sourceText{text: strings.TrimPrefix(strings.ReplaceAll(strings.Trim(lower[start:end], `"\`), `"`, ""), "public.")}
@@ -254,8 +240,6 @@ const (
 	reachAfter  = 120
 )
 
-// textPlaces finds each match of the patterns close to a mark. Each pattern needs the mark, so the
-// rest of a long text is not read.
 func textPlaces(lower, mark string, patterns ...*regexp.Regexp) []textPlace {
 	var places []textPlace
 	for at := strings.Index(lower, mark); at >= 0; {
@@ -298,8 +282,6 @@ var (
 	databaseWork   = regexp.MustCompile(`^[\s"'\\]*(?:create|drop|alter)\s+(?:database|role|user)\b`)
 )
 
-// startsStatement reports a place in a statement, or in a part of one, and not in a sentence that
-// only uses such words.
 func startsStatement(lower string, at, end int) bool {
 	start := strings.LastIndexByte(lower[:at], ';') + 1
 	if databaseWork.MatchString(lower[start:]) {
@@ -308,7 +290,6 @@ func startsStatement(lower string, at, end int) bool {
 	return statementStart.MatchString(lower[start:]) || innerQuery.MatchString(lower[start:end]) || statementLine.MatchString(lower[start:end])
 }
 
-// storedGap finds a statement that a database holds, which a text runs without writing it.
 func storedGap(lower string) (string, int) {
 	if strings.Contains(lower, "$$") || strings.Contains(lower, "plpgsql") {
 		for _, match := range storedQuery.FindAllStringSubmatchIndex(lower, -1) {
@@ -333,12 +314,10 @@ func storedGap(lower string) (string, int) {
 	return "", 0
 }
 
-// formatGap reports a gap of SQL's own format function.
 func formatGap(computed sourceHole) bool {
 	return computed.script == nil && slices.Contains([]string{"I", "s", "", "%"}, computed.name)
 }
 
-// catalogStatement reports a text of SQL that reads only the catalogs and what it defines itself.
 func catalogStatement(lower string) bool {
 	found := false
 	for _, match := range catalogFrom.FindAllStringSubmatch(lower, -1) {
@@ -354,11 +333,8 @@ func catalogStatement(lower string) bool {
 	return found
 }
 
-// brokerDatabase is the setting that names the secrets broker's own database.
 const brokerDatabase = "BROKER_DATABASE_URL"
 
-// other marks the statements that a script gives to the database of another product. Only the
-// product's own setting, which no source here writes, shows that database.
 func (t *sourceTree) other(origin *origins, file *sourceFile) {
 	file.other = map[string]bool{}
 	for _, script := range file.scripts {
@@ -385,7 +361,6 @@ func (t *sourceTree) other(origin *origins, file *sourceFile) {
 	}
 }
 
-// prints reports a call of a function that only writes its arguments to the standard error.
 func (o *origins) prints(script *shellScript, call *shellCall) bool {
 	name := call.name()
 	for _, other := range o.scope(script) {
@@ -414,7 +389,6 @@ type clientCall struct {
 
 var clientNames = []string{"psql", "pg_dump", "pg_dumpall", "pg_restore", "pgbench"}
 
-// clientCalls finds the clients that a script starts, behind any command that runs another.
 func clientCalls(origin *origins, script *shellScript) []clientCall {
 	var found []clientCall
 	for _, call := range script.calls {
@@ -447,7 +421,6 @@ func clientCalls(origin *origins, script *shellScript) []clientCall {
 	return found
 }
 
-// expanded lists the arguments of a call, once for each call of the function that passes its own on.
 func expanded(origin *origins, script *shellScript, call *shellCall, words []sourceText, depth int) [][]sourceText {
 	at := slices.IndexFunc(words, func(word sourceText) bool {
 		return word.alone() && word.holes[0].script != nil && word.holes[0].name == "@"
@@ -464,7 +437,6 @@ func expanded(origin *origins, script *shellScript, call *shellCall, words []sou
 	return all
 }
 
-// clientGaps says for each client of a script which of its SQL is not known.
 func clientGaps(origin *origins, file *sourceFile, script *shellScript) []sourceGap {
 	var gaps []sourceGap
 	add := func(line int, reason string) {
@@ -508,7 +480,6 @@ func clientGaps(origin *origins, file *sourceFile, script *shellScript) []source
 	return gaps
 }
 
-// callerInput follows the standard input of a client to the callers of its function.
 func callerInput(origin *origins, script *shellScript, call *shellCall) string {
 	if known, ok := origin.inputs[call]; ok {
 		return known
@@ -530,7 +501,6 @@ func callerInput(origin *origins, script *shellScript, call *shellCall) string {
 
 var included = regexp.MustCompile(`(?m)^\s*\\(?:i|ir|include|include_relative)\s+(\S+)`)
 
-// metaGap says why a file that a psql script includes is not known.
 func metaGap(origin *origins, text sourceText) string {
 	for _, match := range included.FindAllStringSubmatch(text.text, -1) {
 		if name := strings.Trim(match[1], "'"); origin.find(sourceText{text: name}) == "" {
@@ -540,7 +510,6 @@ func metaGap(origin *origins, text sourceText) string {
 	return ""
 }
 
-// clientInputs lists the statements and the files that a psql call names.
 func clientInputs(words []sourceText) (commands, files []sourceText) {
 	take := func(kind byte, word sourceText) {
 		switch kind {
@@ -603,7 +572,6 @@ func (o *origins) carriesAddress(word sourceText) bool {
 	})
 }
 
-// unknownProgram says why a program that nothing names can run a text from elsewhere on a database.
 func unknownProgram(origin *origins, call *shellCall) string {
 	if len(call.words) == 0 || !call.words[0].alone() || call.words[0].holes[0].script == nil {
 		return ""
@@ -635,8 +603,6 @@ func unknownProgram(origin *origins, call *shellCall) string {
 	return ""
 }
 
-// namesProgram reports a text that says which program it is: by its own last part, by the default of
-// a setting, or by the one word that a search for the program gets.
 func namesProgram(text sourceText) bool {
 	if commandName(text) != "" {
 		return true
@@ -655,7 +621,6 @@ func namesProgram(text sourceText) bool {
 	return exact && (len(output[0].words) == 2 || slices.Contains([]string{"command", "which", "type"}, output[0].name()))
 }
 
-// lists reads the client commands that a program gives as a list of arguments.
 func (f *sourceFile) lists() []*shellCall {
 	var calls []*shellCall
 	for index, part := range f.tokens {
@@ -678,7 +643,6 @@ func (f *sourceFile) lists() []*shellCall {
 	return calls
 }
 
-// argumentEnd finds the comma or the bracket that ends an argument.
 func argumentEnd(tokens []sourceToken, start int) int {
 	depth := 0
 	for index := start; index < len(tokens); index++ {
@@ -702,7 +666,6 @@ func argumentEnd(tokens []sourceToken, start int) int {
 	return len(tokens)
 }
 
-// argument is one value that a program gives: a text, or a gap that an expression fills.
 func (f *sourceFile) argument(tokens []sourceToken) sourceText {
 	for len(tokens) > 1 && !tokens[0].string && tokens[0].value == "(" && argumentEnd(tokens, 1) == len(tokens)-1 {
 		tokens = tokens[1 : len(tokens)-1]
@@ -722,7 +685,6 @@ var driverNames = []string{"psycopg", "asyncpg", "pg8000", "sqlalchemy", `"bun"`
 
 var databaseDriver = regexp.MustCompile(`\b(psycopg\w*|asyncpg|pg8000|sqlalchemy)\b|from "(bun|pg|postgres)"|\bBun\.(sql|SQL)\b`)
 
-// driverGaps says which statement a program gives a database driver is not known.
 func driverGaps(origin *origins, file *sourceFile) []sourceGap {
 	if file.language != "python" && file.language != "javascript" || !slices.ContainsFunc(driverNames, func(name string) bool { return strings.Contains(file.text, name) }) || !databaseDriver.MatchString(file.text) {
 		return nil
@@ -744,7 +706,6 @@ func driverGaps(origin *origins, file *sourceFile) []sourceGap {
 	return gaps
 }
 
-// formats names what fills each gap of a string that the program formats.
 func (f *sourceFile) formats() {
 	for index, part := range f.tokens {
 		if !part.string || index+1 >= len(f.tokens) || f.tokens[index+1].string {
@@ -815,7 +776,6 @@ func (f *sourceFile) braces(text *sourceText, tokens []sourceToken) {
 
 func (g sourceGap) String() string { return fmt.Sprintf("%s:%d: %s", g.source, g.line, g.reason) }
 
-// matchesGlob matches a text with a pattern of stars and question marks.
 func matchesGlob(pattern, text string) bool {
 	star, resume := -1, 0
 	i, j := 0, 0
