@@ -38,31 +38,64 @@ type lifetimeCancellation struct {
 	stop    chan struct{}
 	done    chan struct{}
 	status  atomic.Int32
+	result  *lifetimeResult
 }
 
 var activeCancellation *lifetimeCancellation
 
-func beginCancellation() func() {
-	c := &lifetimeCancellation{signals: make(chan os.Signal, 8), stop: make(chan struct{}), done: make(chan struct{})}
+func beginCancellation(result *lifetimeResult) func() int {
+	c := &lifetimeCancellation{signals: make(chan os.Signal, 8), stop: make(chan struct{}), done: make(chan struct{}), result: result}
 	activeCancellation = c
 	signal.Notify(c.signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	go func() {
-		defer close(c.done)
-		for {
-			select {
-			case incoming := <-c.signals:
-				c.status.CompareAndSwap(0, int32(128+int(incoming.(syscall.Signal))))
-			case <-c.stop:
-				return
-			}
-		}
-	}()
-	return func() {
-		signal.Stop(c.signals)
-		close(c.stop)
-		<-c.done
+	go c.receiveSignals()
+	return func() int {
+		status := c.finish()
 		activeCancellation = nil
+		return status
 	}
+}
+
+func (c *lifetimeCancellation) recordSignal(incoming os.Signal) {
+	status := 128 + int(incoming.(syscall.Signal))
+	c.result.record(status)
+	c.status.CompareAndSwap(0, int32(status))
+}
+
+func (c *lifetimeCancellation) receiveSignals() {
+	defer close(c.done)
+	for {
+		select {
+		case <-c.stop:
+			c.drainSignals()
+			return
+		default:
+		}
+		select {
+		case incoming := <-c.signals:
+			c.recordSignal(incoming)
+		case <-c.stop:
+			c.drainSignals()
+			return
+		}
+	}
+}
+
+func (c *lifetimeCancellation) drainSignals() {
+	for {
+		select {
+		case incoming := <-c.signals:
+			c.recordSignal(incoming)
+		default:
+			return
+		}
+	}
+}
+
+func (c *lifetimeCancellation) finish() int {
+	signal.Stop(c.signals)
+	close(c.stop)
+	<-c.done
+	return c.result.load()
 }
 
 func cancellationStatus() int {
@@ -289,7 +322,7 @@ func signalSession(sid int, sig syscall.Signal, deadline time.Time) error {
 	return err
 }
 
-func settleSession(sid int) error {
+func settleSession(sid int, result *lifetimeResult) error {
 	deadline := time.Now().Add(sessionWait)
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
@@ -297,6 +330,9 @@ func settleSession(sid int) error {
 	var uncertainty error
 	for {
 		members, incomplete, walkErr := sessionMembers(sid, deadline)
+		if walkErr != nil {
+			result.record(1)
+		}
 		uncertainty = errors.Join(uncertainty, walkErr)
 		pending := 0
 		for _, member := range members {
@@ -306,12 +342,14 @@ func settleSession(sid int) error {
 					continue
 				}
 				if err != nil || current.processIdentity != member.processIdentity {
+					result.record(1)
 					uncertainty = errors.Join(uncertainty, fmt.Errorf("cannot establish orphan identity: %d: %v", member.PID, err))
 					continue
 				}
 				var status syscall.WaitStatus
 				pid, err := syscall.Wait4(member.PID, &status, syscall.WNOHANG, nil)
 				if err != nil && !errors.Is(err, syscall.ECHILD) {
+					result.record(1)
 					uncertainty = errors.Join(uncertainty, err)
 				}
 				if pid == 0 && err == nil {
@@ -319,7 +357,11 @@ func settleSession(sid int) error {
 				}
 			} else if !member.exited() {
 				pending++
-				uncertainty = errors.Join(uncertainty, signalMember(member, syscall.SIGKILL))
+				err := signalMember(member, syscall.SIGKILL)
+				if err != nil {
+					result.record(1)
+				}
+				uncertainty = errors.Join(uncertainty, err)
 			}
 		}
 		if pending == 0 && walkErr == nil && !incomplete {
@@ -331,6 +373,7 @@ func settleSession(sid int) error {
 			return uncertainty
 		}
 		if !time.Now().Before(deadline) {
+			result.record(1)
 			return errors.Join(uncertainty, fmt.Errorf("owned SID %d not observed empty before settlement bound", sid))
 		}
 		<-ticker.C
@@ -338,29 +381,46 @@ func settleSession(sid int) error {
 }
 
 func runOwned(cmd *exec.Cmd, limit time.Duration, stopOnCancel bool) (int, error) {
+	var result *lifetimeResult
+	if activeCancellation != nil && !stopOnCancel {
+		result = activeCancellation.result
+	}
+	return runOwnedResult(cmd, limit, stopOnCancel, result)
+}
+
+func waitOwned(cmd *exec.Cmd, done chan<- struct{}, local, result *lifetimeResult) {
+	local.record(exitStatus(cmd.Wait()))
+	result.record(local.load())
+	done <- struct{}{}
+}
+
+func runOwnedResult(cmd *exec.Cmd, limit time.Duration, stopOnCancel bool, result *lifetimeResult) (int, error) {
 	if os.Getenv("LEGION_RETIRE_SESSION") == "1" {
 		return runNested(cmd, limit)
 	}
 	if err := becomeSubreaper(); err != nil {
+		result.record(1)
 		return 1, err
 	}
 	if activeCancellation == nil {
-		stop := beginCancellation()
+		stop := beginCancellation(result)
 		defer stop()
 	}
 	if stopOnCancel {
-		if status := cancellationStatus(); status != 0 {
-			return status, nil
+		if cancelled := cancellationStatus(); cancelled != 0 {
+			return cancelled, nil
 		}
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
+		result.record(1)
 		return 1, err
 	}
 	sid := cmd.Process.Pid
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	var local lifetimeResult
+	done := make(chan struct{}, 1)
+	go waitOwned(cmd, done, &local, result)
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	var timer *time.Timer
@@ -370,29 +430,15 @@ func runOwned(cmd *exec.Cmd, limit time.Duration, stopOnCancel bool) (int, error
 		timeout = timer.C
 		defer timer.Stop()
 	}
-	status := 0
 	var firstSignal time.Time
 	var signalErr error
 	for {
 		select {
-		case err := <-done:
-			if status == 0 {
-				if stopOnCancel {
-					status = cancellationStatus()
-				}
-				if status == 0 {
-					status = exitStatus(err)
-				}
-			}
-			settleErr := settleSession(sid)
-			if stopOnCancel && status == 0 {
-				status = cancellationStatus()
-			}
-			return status, errors.Join(signalErr, settleErr)
+		case <-done:
+			return local.load(), errors.Join(signalErr, settleSession(sid, result))
 		case <-ticker.C:
 			if stopOnCancel {
 				if cancelled := cancellationStatus(); cancelled != 0 && firstSignal.IsZero() {
-					status = cancelled
 					firstSignal = time.Now()
 					signalErr = errors.Join(signalErr, signalSession(sid, syscall.Signal(cancelled-128), time.Now().Add(sessionWait)))
 				}
@@ -401,16 +447,16 @@ func runOwned(cmd *exec.Cmd, limit time.Duration, stopOnCancel bool) (int, error
 				signalErr = errors.Join(signalErr, signalSession(sid, syscall.SIGKILL, time.Now().Add(sessionWait)))
 				select {
 				case <-done:
-					return status, errors.Join(signalErr, settleSession(sid))
+					return local.load(), errors.Join(signalErr, settleSession(sid, result))
 				case <-time.After(sessionWait):
-					return status, errors.Join(signalErr, errors.New("owned command did not exit within settlement bound"))
+					result.record(1)
+					return local.load(), errors.Join(signalErr, errors.New("owned command did not exit within settlement bound"))
 				}
 			}
 		case <-timeout:
 			timeout = nil
-			if status == 0 {
-				status = 124
-			}
+			local.record(124)
+			result.record(local.load())
 			if firstSignal.IsZero() {
 				firstSignal = time.Now()
 			}

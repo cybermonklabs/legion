@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +28,34 @@ type statusError struct {
 }
 
 func (e statusError) Error() string { return e.msg }
+
+type lifetimeResult struct {
+	status atomic.Int32
+}
+
+func (r *lifetimeResult) record(status int) {
+	if r != nil && status != 0 {
+		r.status.CompareAndSwap(0, int32(status))
+	}
+}
+
+func (r *lifetimeResult) recordError(err error) {
+	r.record(errorStatus(err))
+}
+
+func (r *lifetimeResult) load() int {
+	if r == nil {
+		return 0
+	}
+	return int(r.status.Load())
+}
+
+func (r *lifetimeResult) fail(err error) int {
+	status := errorStatus(err)
+	r.record(status)
+	diagnostic(err)
+	return status
+}
 
 type lifetime struct {
 	Kind       string
@@ -75,6 +104,13 @@ func withoutSeparator(args []string) []string {
 
 func diagnostic(err error) int {
 	fmt.Fprintln(os.Stderr, "ci-retire:", err)
+	return errorStatus(err)
+}
+
+func errorStatus(err error) int {
+	if err == nil {
+		return 0
+	}
 	var status statusError
 	if errors.As(err, &status) && status.code != 0 {
 		return status.code
@@ -88,12 +124,11 @@ func diagnostic(err error) int {
 
 func runLifetime(args []string) (result int) {
 	os.Unsetenv("LEGION_RETIRE_SESSION")
-	stopCancellation := beginCancellation()
-	defer stopCancellation()
+	var outcome lifetimeResult
+	stopCancellation := beginCancellation(&outcome)
 	defer func() {
-		if cancelled := cancellationStatus(); result == 0 && cancelled != 0 {
-			result = cancelled
-		}
+		outcome.record(result)
+		result = stopCancellation()
 	}()
 	var state lifetime
 	flags := flag.NewFlagSet("ci-retire run", flag.ContinueOnError)
@@ -106,26 +141,27 @@ func runLifetime(args []string) (result int) {
 	flags.StringVar(&state.Output, "output", "", "selector batch output base")
 	flags.Var(&state.Protected, "protect", "path that must remain usable")
 	if err := flags.Parse(args); err != nil {
+		outcome.record(2)
 		return 2
 	}
 	if state.Kind != "inventory" && state.Kind != "selector" || len(flags.Args()) == 0 || state.Head == "" || state.Bazel == "" {
-		return diagnostic(errors.New("run requires kind, repository, scratch, workspace, head, bazel and a command"))
+		return outcome.fail(errors.New("run requires kind, repository, scratch, workspace, head, bazel and a command"))
 	}
 	for _, path := range []string{state.Repository, state.Scratch, state.Workspace, state.Bazel} {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
-			return diagnostic(fmt.Errorf("expected exact absolute path, got %q", path))
+			return outcome.fail(fmt.Errorf("expected exact absolute path, got %q", path))
 		}
 	}
 	if !within(state.Scratch, state.Workspace) || state.Scratch == state.Workspace {
-		return diagnostic(errors.New("source must be strictly within owned scratch"))
+		return outcome.fail(errors.New("source must be strictly within owned scratch"))
 	}
 	if state.Kind == "selector" {
 		if !filepath.IsAbs(state.Output) || filepath.Clean(state.Output) != state.Output || !within(state.Scratch, state.Output) || state.Output == state.Scratch || overlaps(state.Output, state.Workspace) {
-			return diagnostic(errors.New("selector output must be separate from source within scratch"))
+			return outcome.fail(errors.New("selector output must be separate from source within scratch"))
 		}
 	}
 	if err := becomeSubreaper(); err != nil {
-		return diagnostic(err)
+		return outcome.fail(err)
 	}
 	state.Phase = "unused"
 	if err := state.initialize(); err != nil {
@@ -137,72 +173,71 @@ func runLifetime(args []string) (result int) {
 	statePath := filepath.Join(state.Scratch, ".ci-retire-state")
 	file, err := openState(statePath, true)
 	if err != nil {
-		return diagnostic(err)
+		return outcome.fail(err)
 	}
 	if err = saveState(file, &state); err != nil {
+		status := outcome.fail(err)
 		file.Close()
-		return diagnostic(err)
+		return status
 	}
 	stateID, err := recordIdentity(statePath)
+	outcome.recordError(err)
 	file.Close()
 	if err != nil {
-		return diagnostic(err)
+		return outcome.fail(err)
 	}
 	if cancelled := cancellationStatus(); cancelled != 0 {
 		return cancelled
 	}
 	completeRegistrations, stopServers, err := startServerRegistry(&state)
 	if err != nil {
-		return diagnostic(err)
+		return outcome.fail(err)
 	}
 	defer func() { _ = stopServers() }()
 	work := exec.Command(flags.Args()[0], flags.Args()[1:]...)
 	work.Dir, err = os.Getwd()
 	if err != nil {
-		return diagnostic(err)
+		return outcome.fail(err)
 	}
 	work.Env = append(os.Environ(), "LEGION_RETIRE_STATE="+statePath, "LEGION_RETIRE_SESSION=1")
 	work.Stdin, work.Stdout, work.Stderr = os.Stdin, os.Stdout, os.Stderr
-	status, settled := runOwned(work, 0, true)
+	_, settled := runOwnedResult(work, 0, true, &outcome)
 	if settled != nil {
-		diagnostic(settled)
-		if status == 0 {
-			status = 1
-		}
-		return status
+		return outcome.fail(settled)
 	}
 	err = completeRegistrations()
+	outcome.recordError(err)
 	if err == nil {
 		err = verifyIdentities([]identity{stateID})
+		outcome.recordError(err)
 	}
 	if err == nil {
 		file, err = openState(statePath, false)
+		outcome.recordError(err)
 		if err == nil {
 			var final lifetime
 			err = readState(file, &final)
+			outcome.recordError(err)
 			file.Close()
 			if err == nil {
 				err = state.verifyFinal(&final)
+				outcome.recordError(err)
 			}
 			if err == nil {
 				final.teardown = true
 				err = final.retire()
+				outcome.recordError(err)
 			}
 		}
 	}
 	if regErr := stopServers(); regErr != nil {
+		outcome.recordError(regErr)
 		err = errors.Join(err, regErr)
 	}
-	if status == 0 {
-		status = cancellationStatus()
-	}
 	if err != nil {
-		cleanup := diagnostic(fmt.Errorf("cleanup refused or failed: %w", err))
-		if status == 0 {
-			status = cleanup
-		}
+		return outcome.fail(fmt.Errorf("cleanup refused or failed: %w", err))
 	}
-	return status
+	return 0
 }
 
 func (s *lifetime) verifyFinal(final *lifetime) error {

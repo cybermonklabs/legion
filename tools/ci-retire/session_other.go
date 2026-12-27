@@ -49,13 +49,17 @@ func readProcess(int) (process, error) { return process{}, errUnsupportedPlatfor
 
 func runOwned(*exec.Cmd, time.Duration, bool) (int, error) { return 1, errUnsupportedPlatform }
 
+func runOwnedResult(*exec.Cmd, time.Duration, bool, *lifetimeResult) (int, error) {
+	return 1, errUnsupportedPlatform
+}
+
 func waitServerGone(processIdentity, time.Time) error { return errUnsupportedPlatform }
 
 func reapServerOnce(processIdentity) (bool, error) { return false, errUnsupportedPlatform }
 
 func runNested(*exec.Cmd, time.Duration) (int, error) { return 1, errUnsupportedPlatform }
 
-func beginCancellation() func() { return func() {} }
+func beginCancellation(result *lifetimeResult) func() int { return result.load }
 
 func cancellationStatus() int { return 0 }
 

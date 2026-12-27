@@ -596,16 +596,181 @@ func TestReviewCancellationDuringInitializationStartsNoWork(t *testing.T) {
 	}
 }
 
+func TestReviewSignalBeforeTerminalSetupFailure(t *testing.T) {
+	f := newFixture(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	procDir := filepath.Join(f.root, "proc")
+	if err := os.Mkdir(procDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	workMarker := filepath.Join(f.root, "work-started")
+	cmd := f.command("inventory", "printf started > "+shellQuote(workMarker), "CI_RETIRE_FIXTURE_ROLE=settle-cli", "CI_RETIRE_SETTLE_PROC="+procDir)
+	cmd.Path, cmd.Args[0] = exe, exe
+	cmd.Args = append(cmd.Args[:2:2], append([]string{"--" + strings.Repeat("invalid", 2048)}, cmd.Args[2:]...)...)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, writer.Fd(), syscall.F_SETPIPE_SZ, 4096); errno != 0 {
+		t.Fatal(errno)
+	}
+	var out bytes.Buffer
+	cmd.Stderr = writer
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var first [1]byte
+	if _, err := io.ReadFull(reader, first[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitSignalDelivered(t, filepath.Join(procDir, "signal-delivered"))
+	if err := reader.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	out.Write(first[:])
+	if _, err := io.Copy(&out, reader); err != nil {
+		t.Fatal(err)
+	}
+	waitReviewCommand(t, cmd, &out, 143)
+	if !strings.Contains(out.String(), "flag provided but not defined") {
+		t.Fatalf("missing terminal flag diagnostic: %s", out.String())
+	}
+	if _, err := os.Stat(workMarker); !os.IsNotExist(err) {
+		t.Fatalf("terminal setup launched work: %v", err)
+	}
+}
+
+func TestReviewDeferredFailurePreservesWork17(t *testing.T) {
+	t.Run("probe", func(t *testing.T) {
+		f := newFixture(t)
+		bin := filepath.Join(f.root, "git-bin")
+		if err := os.Mkdir(bin, 0700); err != nil {
+			t.Fatal(err)
+		}
+		git := filepath.Join(bin, "git")
+		f.write(git, "#!/bin/sh\nexit 23\n")
+		if err := os.Chmod(git, 0700); err != nil {
+			t.Fatal(err)
+		}
+		status, out := f.run("inventory", "exit 17", "PATH="+bin+":"+os.Getenv("PATH"))
+		if status != 17 || !strings.Contains(out, "failed with status 23") {
+			t.Fatalf("deferred probe returned %d: %s", status, out)
+		}
+		f.refused(status, out)
+	})
+	t.Run("registry", func(t *testing.T) {
+		f := newFixture(t)
+		body := `printf invalid > "$LEGION_RETIRE_STATE.servers/rejected.ready"
+deadline=$((SECONDS+3))
+while [ ! -f "$LEGION_RETIRE_STATE.servers/rejected.ack" ]; do
+  if (( SECONDS >= deadline )); then exit 86; fi
+done
+exit 17`
+		status, out := f.run("inventory", body)
+		if status != 17 || !strings.Contains(out, "cleanup refused or failed") {
+			t.Fatalf("deferred registry failure returned %d: %s", status, out)
+		}
+		f.refused(status, out)
+	})
+}
+
+func TestReviewCleanupFailureBeforeSettlementSignal(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		status  int
+		timeout bool
+	}{
+		{"exit19", 19, false},
+		{"timeout124", 124, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			procDir := filepath.Join(f.root, "proc")
+			fifoDir := filepath.Join(procDir, "999999")
+			if err := os.MkdirAll(fifoDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			fifo := filepath.Join(fifoDir, "stat")
+			if err := syscall.Mkfifo(fifo, 0600); err != nil {
+				t.Fatal(err)
+			}
+			env := []string{"CI_RETIRE_FIXTURE_ROLE=settle-cli", "CI_RETIRE_SETTLE_PROC=" + procDir, "CI_RETIRE_FIXTURE_CLEAN_SETTLE=" + procDir, "CI_RETIRE_FIXTURE_CLEAN_STATUS=19"}
+			bound := 5 * time.Second
+			if test.timeout {
+				env = append(env, "CI_RETIRE_FIXTURE_CLEAN_TIMEOUT=1")
+				bound = expungeCommandWait + 3*time.Second
+			}
+			cmd := f.command("inventory", rawQuery, env...)
+			cmd.Path, cmd.Args[0] = exe, exe
+			var out bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cmd.Process.Kill() })
+			cliPID := waitPID(t, filepath.Join(procDir, "cli.pid"))
+			writer := openReviewFIFOWriter(t, fifo, bound)
+			cleanupPID := waitPID(t, filepath.Join(f.root, "bazel.pid"))
+			if _, _, state := fixtureStat(cleanupPID); state != "" {
+				t.Fatalf("cleanup was not reaped before settlement signal: %d %s", cleanupPID, state)
+			}
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			waitSignalDelivered(t, filepath.Join(procDir, "signal-delivered"))
+			if err := os.WriteFile(filepath.Join(procDir, strconv.Itoa(cliPID), "task", "1", "children"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.WriteString("999999 (done) Z 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			waitReviewCommand(t, cmd, &out, test.status)
+			if !strings.Contains(out.String(), "failed with status "+strconv.Itoa(test.status)) {
+				t.Fatalf("missing command-local cleanup status: %s", out.String())
+			}
+			for _, path := range []string{f.workspace, f.scratch, f.output} {
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("failed cleanup removed %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
 func TestReviewCancellationDuringSettlementIsNotLost(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		incoming syscall.Signal
 		work     int
 		want     int
+		refusal  bool
 	}{
-		{"INT-work0", syscall.SIGINT, 0, 130},
-		{"TERM-work0", syscall.SIGTERM, 0, 143},
-		{"TERM-work17", syscall.SIGTERM, 17, 17},
+		{"INT-work0", syscall.SIGINT, 0, 130, false},
+		{"TERM-work0", syscall.SIGTERM, 0, 143, false},
+		{"TERM-work17", syscall.SIGTERM, 17, 17, false},
+		{"TERM-stored-refusal-work0", syscall.SIGTERM, 0, 143, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -626,6 +791,9 @@ func TestReviewCancellationDuringSettlementIsNotLost(t *testing.T) {
 			body := "printf '%s\\n' \"$$\" > " + shellQuote(workPIDPath) + "\n" +
 				"cli_pid=$(cat " + shellQuote(filepath.Join(procDir, "cli.pid")) + ")\nprintf '999999\\n' > " + shellQuote(procDir) + "/\"$cli_pid\"/task/1/children\n" +
 				"exit " + strconv.Itoa(test.work)
+			if test.refusal {
+				f.git("worktree", "lock", f.workspace)
+			}
 			cmd := f.command("inventory", body, "CI_RETIRE_FIXTURE_ROLE=settle-cli", "CI_RETIRE_SETTLE_PROC="+procDir)
 			cmd.Path, cmd.Args[0] = exe, exe
 			var out bytes.Buffer
@@ -640,7 +808,7 @@ func TestReviewCancellationDuringSettlementIsNotLost(t *testing.T) {
 				}
 			})
 			cliPID := waitPID(t, filepath.Join(procDir, "cli.pid"))
-			writer := openReviewFIFOWriter(t, fifo)
+			writer := openReviewFIFOWriter(t, fifo, 5*time.Second)
 			workPID := waitPID(t, workPIDPath)
 			if _, _, state := fixtureStat(workPID); state != "" {
 				t.Fatalf("work was not reaped before settlement signal: %d %s", workPID, state)
@@ -659,7 +827,14 @@ func TestReviewCancellationDuringSettlementIsNotLost(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitReviewCommand(t, cmd, &out, test.want)
-			f.retired()
+			if test.refusal {
+				if !strings.Contains(out.String(), "locked or prunable") {
+					t.Fatalf("missing stored refusal diagnostic: %s", out.String())
+				}
+				f.refused(test.want, out.String())
+			} else {
+				f.retired()
+			}
 		})
 	}
 }
@@ -708,7 +883,7 @@ func TestReviewCancellationDuringCleanupPreservesWorkStatus(t *testing.T) {
 					cmd.Wait()
 				}
 			})
-			writer := openReviewFIFOWriter(t, fifo)
+			writer := openReviewFIFOWriter(t, fifo, 5*time.Second)
 			t.Cleanup(func() { _, _ = writer.Write([]byte{'r'}) })
 			workPID := waitPID(t, workPIDPath)
 			if _, _, state := fixtureStat(workPID); state != "" {
@@ -733,6 +908,9 @@ func TestReviewCancellationDuringCleanupPreservesWorkStatus(t *testing.T) {
 			if test.cleanup == 0 {
 				f.retired()
 			} else {
+				if !strings.Contains(out.String(), "failed with status 19") {
+					t.Fatalf("missing command-local cleanup status: %s", out.String())
+				}
 				if _, err := os.Stat(f.workspace); err != nil {
 					t.Fatal("failed expunge removed source", err)
 				}
@@ -744,9 +922,9 @@ func TestReviewCancellationDuringCleanupPreservesWorkStatus(t *testing.T) {
 	}
 }
 
-func openReviewFIFOWriter(t *testing.T, path string) *os.File {
+func openReviewFIFOWriter(t *testing.T, path string, limit time.Duration) *os.File {
 	t.Helper()
-	deadline := time.NewTimer(5 * time.Second)
+	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
@@ -867,7 +1045,7 @@ func TestIncompleteProcessSnapshotNeedsTwoCleanWalks(t *testing.T) {
 	previous := sessionProcRoot
 	sessionProcRoot = root
 	t.Cleanup(func() { sessionProcRoot = previous })
-	go func() { done <- settleSession(999999) }()
+	go func() { done <- settleSession(999999, nil) }()
 	for i, snapshot := range []string{"0\n", "", ""} {
 		writer, err := os.OpenFile(fifo+strconv.Itoa(i), os.O_WRONLY, 0)
 		if err != nil {
@@ -910,11 +1088,7 @@ func TestIncompleteProcessSnapshotNeedsTwoCleanWalks(t *testing.T) {
 
 func waitReviewCommand(t *testing.T, cmd *exec.Cmd, out *bytes.Buffer, want int) {
 	t.Helper()
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			cmd.Process.Kill()
-		}
-	})
+	cmd.WaitDelay = time.Second
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	deadline := time.NewTimer(8 * time.Second)
@@ -928,5 +1102,81 @@ func waitReviewCommand(t *testing.T, cmd *exec.Cmd, out *bytes.Buffer, want int)
 		cmd.Process.Kill()
 		<-done
 		t.Fatalf("review fixture did not settle: %s", out.String())
+	}
+}
+
+func TestFirstFailureWaitBeforePublication(t *testing.T) {
+	var outcome, local lifetimeResult
+	stop := beginCancellation(&outcome)
+	defer stop()
+	cmd := exec.Command("bash", "-c", "exit 17")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go waitOwned(cmd, done, &local, &outcome)
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for outcome.load() == 0 {
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatal("Wait did not record work before publishing its result")
+		}
+	}
+	activeCancellation.signals <- syscall.SIGTERM
+	for cancellationStatus() == 0 {
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatal("signal receiver did not record cancellation")
+		}
+	}
+	if got := outcome.load(); got != 17 {
+		t.Fatalf("later signal replaced observed work17 with %d", got)
+	}
+	select {
+	case <-done:
+		if got := local.load(); got != 17 {
+			t.Fatalf("command-local result = %d, want 17", got)
+		}
+	case <-deadline.C:
+		t.Fatal("Wait did not publish its result")
+	}
+}
+
+func TestFirstFailureClosureDrainsSignal(t *testing.T) {
+	var outcome lifetimeResult
+	c := &lifetimeCancellation{
+		signals: make(chan os.Signal, 1),
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
+		result:  &outcome,
+	}
+	c.signals <- syscall.SIGTERM
+	done := make(chan int, 1)
+	go func() { done <- c.finish() }()
+	<-c.stop
+	c.receiveSignals()
+	select {
+	case got := <-done:
+		if got != 143 || c.status.Load() != 143 {
+			t.Fatalf("closed outcome = %d, forwarding = %d, want 143/143", got, c.status.Load())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("signal receiver did not close")
+	}
+}
+
+func TestFirstFailureAdoptedRefusalBeforeSignal(t *testing.T) {
+	state := lifetime{Refusal: "stored ownership refusal"}
+	var outcome lifetimeResult
+	outcome.recordError(state.verifyFinal(&lifetime{}))
+	stop := beginCancellation(&outcome)
+	activeCancellation.signals <- syscall.SIGTERM
+	if got := stop(); got != 1 {
+		t.Fatalf("later signal replaced adopted refusal with %d", got)
 	}
 }

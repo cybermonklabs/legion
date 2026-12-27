@@ -164,7 +164,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.env = append(f.env, "LEGION_INVENTORY_BAZEL="+f.raw, "LEGION_TARGET_BAZEL="+f.raw)
 	t.Cleanup(func() {
-		for _, name := range []string{"server.pid", "reader.pid", "leader.pid", "info.pid"} {
+		for _, name := range []string{"server.pid", "reader.pid", "leader.pid", "info.pid", "initial-git.pid"} {
 			data, err := os.ReadFile(filepath.Join(root, name))
 			if err == nil {
 				pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
@@ -317,7 +317,7 @@ func TestCleanupStatusPrecedence(t *testing.T) {
 			if want == 0 {
 				want = 19
 			}
-			if status != want || !strings.Contains(output, "19") {
+			if status != want || !strings.Contains(output, "failed with status 19") {
 				t.Fatalf("status %d want %d: %s", status, want, output)
 			}
 			if _, err := os.Stat(f.workspace); err != nil {
@@ -736,6 +736,53 @@ func fixtureProcess(role string) int {
 			var released [1]byte
 			if _, err := io.ReadFull(held, released[:]); err != nil || released[0] != 'r' {
 				fmt.Fprintf(os.Stderr, "fixture cleanup release = %q, want %q (%v)\n", released[:], "r", err)
+				return 86
+			}
+		}
+		if procDir := os.Getenv("CI_RETIRE_FIXTURE_CLEAN_SETTLE"); procDir != "" {
+			cli, err := os.ReadFile(filepath.Join(procDir, "cli.pid"))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 86
+			}
+			children := filepath.Join(procDir, strings.TrimSpace(string(cli)), "task", "1", "children")
+			if os.Getenv("CI_RETIRE_FIXTURE_CLEAN_TIMEOUT") != "" {
+				signals := make(chan os.Signal, 1)
+				signal.Notify(signals, syscall.SIGTERM)
+				pid := strconv.Itoa(os.Getpid())
+				task := filepath.Join(procDir, pid, "task", "1")
+				if err := os.MkdirAll(task, 0700); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 86
+				}
+				stat, err := os.ReadFile("/proc/self/stat")
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 86
+				}
+				if err := os.WriteFile(filepath.Join(procDir, pid, "stat"), stat, 0600); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 86
+				}
+				if err := os.WriteFile(filepath.Join(task, "children"), nil, 0600); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 86
+				}
+				if err := os.WriteFile(children, []byte(pid), 0600); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 86
+				}
+				bound := time.NewTimer(expungeCommandWait + sessionWait)
+				select {
+				case <-signals:
+					bound.Stop()
+				case <-bound.C:
+					fmt.Fprintln(os.Stderr, "fixture cleanup did not receive its timeout signal")
+					return 86
+				}
+			}
+			if err := os.WriteFile(children, []byte("999999\n"), 0600); err != nil {
+				fmt.Fprintln(os.Stderr, err)
 				return 86
 			}
 		}
