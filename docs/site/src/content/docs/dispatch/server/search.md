@@ -461,6 +461,7 @@ It orders the matches by how many of the question's words the item holds, then b
 An issue or a document whose name holds every word of the question also takes a place in the title list, in the same order.
 A document's stored vector holds its body alone, so the read joins its name to it at a title's weight.
 PostgreSQL refuses a vector over 1 MiB, so a document ranks by its body alone once a cheap upper bound of the joined vector's size reaches that limit (`searchBuiltinNameFits`), which can leave out the name of a document that is only near it.
+The bound is the size of both vectors less 3 bytes a word: PostgreSQL's limit leaves out the 4 bytes of each word's entry, and one of them stays in the bound for the byte of padding that the join can add to a word.
 The access rule stands inside the read, before its limit, for every kind, and a status comment ranks on the text its reader may see, so a row the reader may not read moves nothing in the answer.
 The read has no cap on the rows it ranks: one that passes the statement's bound answers `503 SEARCH_TIMEOUT`, as any search does.
 The meaning half, the counts, the pages, the snippets and the marks are the same with both rankings.

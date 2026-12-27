@@ -237,15 +237,15 @@ func TestTheModelIsToldThatASearchWasIncomplete(t *testing.T) {
 			search := row.reads()
 			search.incomplete = true
 			incomplete := given(t, search)
-			if incomplete == complete {
-				t.Fatalf("an incomplete search gives the model what a complete one does:\n%s", complete)
+			asked := "question: " + words
+			found, foundOK := strings.CutPrefix(complete, asked)
+			told, toldOK := strings.CutPrefix(incomplete, asked)
+			if !foundOK || !toldOK || told == found {
+				t.Fatalf("an incomplete search gives the model %q, and a complete one %q; want a note after the question", incomplete, complete)
 			}
-			question, items, found := strings.Cut(complete, "\n--- item\n")
-			if !found {
-				return
-			}
-			if told, rest, _ := strings.Cut(incomplete, "\n--- item\n"); rest != items || len(told) <= len(question) {
-				t.Errorf("an incomplete search is not told before the first item, or changes the items:\n%s", incomplete)
+			_, listed, _ := strings.Cut(found, ":\n")
+			if len(search.hits) > 0 && !strings.HasSuffix(told, found) || len(search.hits) == 0 && strings.HasSuffix(told, listed) {
+				t.Errorf("an incomplete search with %d items gives the model:\n%s\nwant the note before all that a complete search gives, and in its place where no item was found", len(search.hits), incomplete)
 			}
 		})
 	}

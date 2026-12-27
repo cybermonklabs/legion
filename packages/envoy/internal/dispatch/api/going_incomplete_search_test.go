@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,7 +14,8 @@ import (
 
 func TestTheAnswerersSearchSaysWhetherItWasIncomplete(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
+	embedder := &fakeEmbedder{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	dropSearchIndex(t, database, searchBM25CountIndex)
 	issue := createInteractionIssue(t, handler, "GAPS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.").Key
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
@@ -28,5 +30,9 @@ func TestTheAnswerersSearchSaysWhetherItWasIncomplete(t *testing.T) {
 	found, err := search(t.Context(), "lighthouse")
 	if err != nil || found.Incomplete || !slices.ContainsFunc(found.Hits, func(hit going.Hit) bool { return hit.ID == issue }) {
 		t.Errorf("with every index built, the answerer's search answers %+v, %v; want %s, and a complete search", found, err, issue)
+	}
+	embedder.err = errors.New("the embedder is away")
+	if found, err := search(t.Context(), "lighthouse"); err != nil || !found.Incomplete {
+		t.Errorf("with no meaning half, the answerer's search answers %+v, %v; want it incomplete", found, err)
 	}
 }
