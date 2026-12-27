@@ -66,7 +66,8 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 	path := issueCommentsPath(owner, repo, number) + "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339))
 	options := restOptions{scope: c.TokenScope(token)}
 	var comments []IssueComment
-	err := c.walkPages(path, pageWalk{perPage: 100}, func(target string, _ int) (*github.Response, bool, error) {
+	var items int
+	err := c.walkPages(path, pageWalk{perPage: numberedPerPage, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, options, nil)
 		if err != nil {
 			return nil, false, err
@@ -79,6 +80,7 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 			return nil, false, fmt.Errorf("decode issue comments: %w", ShownErr(err))
 		}
 		comments = append(comments, page...)
+		items = len(page)
 		return response, false, nil
 	})
 	if err != nil {

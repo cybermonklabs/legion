@@ -47,6 +47,7 @@ type ownCIKey struct {
 	number              int
 	run                 int64
 	attempt             int
+	conclusion          string
 }
 
 func (k *ownCIKept) get(key ownCIKey) (mergebot.OwnCI, bool) {
@@ -82,14 +83,15 @@ func (k *ownCIKept) keep(key ownCIKey, fact mergebot.OwnCI) {
 // R16). The run is the newest run of ci.yaml that a pull_request event started at head, whatever
 // its head branch, and whichever pull request GitHub's pull_requests field names: GitHub keeps one
 // result of ci for a commit, so a pass counts whichever pull request's event started the run, and
-// an older run never counts in place of a newer one. Its newest attempt's job ci decides a pass.
+// an older run never counts in place of a newer one. Its newest completed attempt and job ci
+// must agree on the result.
 //
 // A failed job ci is a stop at the limit only where every fact holds, each read from that run's
 // own records:
 //
 //   - the jobs of the attempt (GET .../runs/<run>/attempts/<attempt>/jobs) hold one job ci of that
-//     attempt at head, which concluded failure, with Build and test as its only step whose
-//     conclusion is neither success nor skipped;
+//     attempt at head, which concluded failure. Every step completed, Build and test failed
+//     and all other steps succeeded or were skipped;
 //   - its check run's annotations (GET .../check-runs/<check run>/annotations) hold exactly one
 //     failure: GitHub's report that Build and test timed out after 20 minutes;
 //   - the run has one attempt: a rerun's artifact cannot be tied to one attempt, so a timeout of a
@@ -129,8 +131,10 @@ func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef
 		return ownCIFact(mergebot.OwnCINotPassed, run.RunID, "unfinished")
 	case run.RunAttempt == nil || *run.RunAttempt < 1:
 		return ownCIFact(mergebot.OwnCIUnread, run.RunID, "attempt")
+	case run.Conclusion == nil || !cievidence.Conclusion(*run.Conclusion).Ended():
+		return ownCIFact(mergebot.OwnCIUnread, run.RunID, "run_conclusion")
 	}
-	key := ownCIKey{repo: repo, head: head, baseRef: baseRef, number: number, run: run.RunID, attempt: *run.RunAttempt}
+	key := ownCIKey{repo: repo, head: head, baseRef: baseRef, number: number, run: run.RunID, attempt: *run.RunAttempt, conclusion: *run.Conclusion}
 	if fact, kept := r.ownCI.get(key); kept {
 		return fact
 	}
@@ -189,19 +193,35 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 		return fact(mergebot.OwnCINotPassed, "no_ci_job"), nil
 	case len(ci) > 1 || ci[0].RunAttempt != attempt || ci[0].HeadSHA != head:
 		return fact(mergebot.OwnCIUnread, "jobs_of_other_attempt"), errors.New("the attempt's jobs are not one job ci of that attempt at the head")
-	case ci[0].Conclusion == nil:
-		return fact(mergebot.OwnCIUnread, "job_conclusion"), errors.New("the completed run's job ci has no conclusion")
+	case ci[0].Status != "completed" || ci[0].Conclusion == nil || *ci[0].Conclusion != *run.Conclusion:
+		return fact(mergebot.OwnCIUnread, "job_conclusion"), errors.New("the run and its ci job have no matching completed result")
 	}
 	job := ci[0]
-	switch cievidence.Conclusion(*job.Conclusion) {
-	case cievidence.ConclusionSuccess:
-		return fact(mergebot.OwnCIPassed, ""), nil
-	case cievidence.ConclusionFailure:
-	default:
+	passed := cievidence.Conclusion(*job.Conclusion) == cievidence.ConclusionSuccess
+	if !passed && !failedExactly(job.Conclusion) {
 		return fact(mergebot.OwnCINotPassed, *job.Conclusion), nil
 	}
-	if !onlyBuildAndTestFailed(job) {
-		return fact(mergebot.OwnCINotPassed, "other_step"), nil
+	buildFailed := false
+	for _, step := range job.Steps {
+		if step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).Ended() {
+			return fact(mergebot.OwnCIUnread, "steps"), errors.New("the completed ci job has an unfinished step")
+		}
+		if *step.Conclusion == "success" || *step.Conclusion == "skipped" {
+			continue
+		}
+		if passed {
+			return fact(mergebot.OwnCIUnread, "steps"), errors.New("a step contradicts the ci job's success")
+		}
+		if buildFailed || step.Name != runner.BazelBuildStep || !failedExactly(step.Conclusion) {
+			return fact(mergebot.OwnCINotPassed, "other_step"), nil
+		}
+		buildFailed = true
+	}
+	if passed {
+		return fact(mergebot.OwnCIPassed, ""), nil
+	}
+	if !buildFailed {
+		return fact(mergebot.OwnCIUnread, "steps"), errors.New("the failed ci job has no unsuccessful step")
 	}
 	token, err := r.client.RepositoryToken(ctx, owner, name)
 	if err != nil {
@@ -257,6 +277,9 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if latest.RunID != run.RunID || latest.RunAttempt == nil || *latest.RunAttempt != attempt {
 		return fact(mergebot.OwnCIUnread, "rerun"), errors.New("the run has another attempt since the artifact was listed")
 	}
+	if latest.Status != "completed" || latest.HeadSHA != head || !failedExactly(latest.Conclusion) {
+		return fact(mergebot.OwnCIUnread, "run_conclusion"), errors.New("the attempt no longer reports failure at the head")
+	}
 	if why := records.unreadEvent(number, baseRef); why != "" {
 		return fact(mergebot.OwnCIUnread, why), nil
 	}
@@ -272,16 +295,6 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 		return fact(mergebot.OwnCIUnread, "base"), nil
 	}
 	return fact(mergebot.OwnCIStoppedAtLimit, ""), nil
-}
-
-func onlyBuildAndTestFailed(job delivery.FetchedJob) bool {
-	var failed []string
-	for _, step := range job.Steps {
-		if step.Conclusion == nil || *step.Conclusion != "success" && *step.Conclusion != "skipped" {
-			failed = append(failed, step.Name)
-		}
-	}
-	return slices.Equal(failed, []string{runner.BazelBuildStep})
 }
 
 type ownCIRecords struct {
