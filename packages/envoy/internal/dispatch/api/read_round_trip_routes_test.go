@@ -24,14 +24,20 @@ const (
 	projectAskListForm = "project=RINB&state=open&include=thread"
 )
 
-var routedRoundTripReads = []struct{ pattern, query string }{
-	{singleAskRoute, ""},
-	{v2AskRoute, "include=thread"},
-	{issueAsksRoute, "thread=1"},
-	{v2IssueAsksRoute, "include=thread"},
-	{inboxRoute, projectInboxForm},
-	{v2AsksRoute, projectAskListForm},
-}
+type routedRead struct{ pattern, query string }
+
+var (
+	routedAskReads = []routedRead{
+		{singleAskRoute, ""},
+		{v2AskRoute, "include=thread"},
+		{issueAsksRoute, "thread=1"},
+		{v2IssueAsksRoute, "include=thread"},
+	}
+	routedListReads = []routedRead{
+		{inboxRoute, projectInboxForm},
+		{v2AsksRoute, projectAskListForm},
+	}
+)
 
 func newRoundTripListener(t *testing.T, onList func()) *httptest.Server {
 	t.Helper()
@@ -113,16 +119,22 @@ func replaceOneListedAskWithARoutedOne(t *testing.T, handler http.Handler) {
 
 //nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheReadsThatAnswerARouteSendOneCountWithAndWithoutOne(t *testing.T) {
-	testRoutedRoundTrips(t, false)
+	testRoutedRoundTrips(t, false, routedAskReads, routedListReads)
 }
 
 //nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheReadsThatAnswerARouteSendOneCountWithAndWithoutOneAtACut(t *testing.T) {
-	testRoutedRoundTrips(t, true)
+func TestTheAskReadsThatAnswerARouteSendOneCountWithAndWithoutOneAtACut(t *testing.T) {
+	testRoutedRoundTrips(t, true, routedAskReads, nil)
 }
 
-func testRoutedRoundTrips(t *testing.T, atCut bool) {
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheListsThatAnswerARouteSendOneCountWithAndWithoutOneAtACut(t *testing.T) {
+	testRoutedRoundTrips(t, true, nil, routedListReads)
+}
+
+func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRead) {
 	t.Helper()
+	reads := slices.Concat(asks, lists)
 	table := roundTripTable(t, atCut)
 	when := "present"
 	if atCut {
@@ -141,14 +153,11 @@ func testRoutedRoundTrips(t *testing.T, atCut bool) {
 			first, second := rig.acquire(t), rig.acquire(t)
 			first.Release()
 			second.Release()
-			measure := func(name, state string, listsAlone bool, holds func(live int) bool) {
+			measure := func(name, state string, reads []routedRead, holds func(live int) bool) {
 				t.Run(name, func(t *testing.T) {
 					cut := databaseCut(t, database)
 					names, descriptions := roundTripStatementNames(t, cut)
-					for _, read := range routedRoundTripReads {
-						if listsAlone && read.pattern != inboxRoute && read.pattern != v2AsksRoute {
-							continue
-						}
+					for _, read := range reads {
 						row := roundTripRowOf(t, read.pattern, read.query)
 						t.Run(row.label(), func(t *testing.T) {
 							target := row.target(corpus)
@@ -168,17 +177,17 @@ func testRoutedRoundTrips(t *testing.T, atCut bool) {
 					}
 				})
 			}
-			measure("no ask is routed", unrouted, false, func(live int) bool { return live == 0 })
-			if n > 1 {
+			measure("no ask is routed", unrouted, reads, func(live int) bool { return live == 0 })
+			if n > 1 && len(lists) > 0 {
 				replaceOneListedAskWithARoutedOne(t, seed)
-				measure("one ask is routed", routed, true, func(live int) bool { return live == 1 })
+				measure("one ask is routed", routed, lists, func(live int) bool { return live == 1 })
 			}
 			routeIssue(t, seed, corpus.issue)
 			routeIssue(t, seed, roundTripSeedOf(t, n).heavy)
-			measure("every ask is routed", routed, false, func(live int) bool { return live > 0 })
+			measure("every ask is routed", routed, reads, func(live int) bool { return live > 0 })
 		})
 	}
-	for _, read := range routedRoundTripReads {
+	for _, read := range reads {
 		row := roundTripRowOf(t, read.pattern, read.query)
 		for lane := 1; lane <= 2; lane++ {
 			without, with := counts[fmt.Sprintf("%s (connection %d)", label(row, unrouted), lane)], counts[fmt.Sprintf("%s (connection %d)", label(row, routed), lane)]
