@@ -231,13 +231,13 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 		requireRegistrationCompletions(t, rig.harness.logs.String(), 0)
 	})
 	for _, row := range []struct {
-		name           string
-		initial        bool
-		person         bool
-		status         int
-		events         int
-		line           string
-		busUnanswered  bool
+		name          string
+		initial       bool
+		person        bool
+		status        int
+		events        int
+		line          string
+		busUnanswered bool
 	}{
 		{name: "same-principal record stands with warning", initial: true, status: http.StatusOK, events: 2,
 			line: "listener known-session record not written; the record that stands names this registration's principal"},

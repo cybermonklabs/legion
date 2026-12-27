@@ -8445,7 +8445,7 @@ function installSessionLifecycle(
     registrationState.clearRefusal(host);
     if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
     if (vars.sessionID !== host) {
-      inboundOutage.newSession();
+      later.inboundOutage.newSession();
       restoreLocalSessionState(context);
     } else {
       vars.activeSessionContext = context;

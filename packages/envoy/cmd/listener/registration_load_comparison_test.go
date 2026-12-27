@@ -48,12 +48,12 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	rig := newSessionConsumerRigOn(t, client, url)
 
 	type result struct {
-		sessionID  string
-		status     int
-		body       string
-		duration   time.Duration
-		busUn      bool   // response starts with busUnansweredPrefix
-		reason     string // refusal reason, if any
+		sessionID string
+		status    int
+		body      string
+		duration  time.Duration
+		busUn     bool   // response starts with busUnansweredPrefix
+		reason    string // refusal reason, if any
 	}
 
 	// Register all sessions with concurrent batches.

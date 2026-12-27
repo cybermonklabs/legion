@@ -2548,6 +2548,7 @@ function installSessionAdoption(
     closingRelays,
     closeRelay,
     followedTopics,
+    inboundOutage,
   } = scope
   const adoptHandoff = async (): Promise<string | undefined> => {
     const reading = readHandoff({ handoffFile })
