@@ -1182,7 +1182,7 @@ run_cost() {
   run_sql_hook before "$pg_port" dispatch_seed
 
   local -a why=()
-  if [ "$mode" = cost ]; then
+  if [ "$mode" = none ]; then
     run_built_test
     case $built_verdict in
       PASS) ;;

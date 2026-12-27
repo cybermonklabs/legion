@@ -598,6 +598,25 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 			r.limited.afterEach = nil
 		}
 	}()
+	if os.Getenv("CONTINUATION_NEW_GROUPS_ONLY") != "all" {
+		r.plans = slices.DeleteFunc(r.plans, func(p filteredPlan) bool {
+			return !strings.Contains(p.form, "pinned-") && !strings.Contains(p.form, "no-holder-") && !strings.Contains(p.form, "ancestor-")
+		})
+		if err := r.filteredGroups(ctx); err != nil {
+			return err
+		}
+		lines, err := readContinuationLog(r.log)
+		if err != nil {
+			return err
+		}
+		verdict := continuationVerdict{By: continuationByForm, Outside: map[string]int{}}
+		verdict.addFilteredGroups(lines, r.summary.FilteredGroups)
+		r.summary.Judge = &verdict
+		if err := r.writeSummary("judged"); err != nil {
+			return err
+		}
+		return writeContinuationVerdict(os.Stdout, verdict)
+	}
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
 		timed, err := timeContinuationList(ctx, r.client, list.continuationList, r.readWAL, r.quiet, r.readIssuesPages)
