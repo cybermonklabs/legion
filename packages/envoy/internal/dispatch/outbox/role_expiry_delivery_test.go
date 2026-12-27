@@ -816,12 +816,21 @@ func TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention(t *testing.T
 	rig := newRoleRig(t)
 	const role = "kept-delivery-pruned"
 	outbox := holding(t, rig.deps())
-	recent := keptDeliveryExpiryRow{envelope: "recorded-72-hours-ago", role: role, kind: listenerwire.DispatchPostMessage, post: uuid.NewString()}
+	var comment, message string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body) values ('T-1', '{"kind":"user","id":"alice"}', 'A comment.') returning id::text`).Scan(&comment); err != nil {
+		t.Fatalf("post the comment: %v", err)
+	}
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body) values ('T-1', '{"kind":"user","id":"alice"}', 'A message.') returning id::text`).Scan(&message); err != nil {
+		t.Fatalf("post the message: %v", err)
+	}
+	recent := keptDeliveryExpiryRow{envelope: "recorded-72-hours-ago", role: role, kind: listenerwire.DispatchPostMessage, post: message}
 	for _, row := range []struct {
 		end   keptDeliveryExpiryRow
 		hours int
 	}{
-		{keptDeliveryExpiryRow{envelope: "recorded-74-hours-ago", role: role, kind: listenerwire.DispatchPostComment, post: uuid.NewString()}, 74},
+		{keptDeliveryExpiryRow{envelope: "recorded-74-hours-ago", role: role, kind: listenerwire.DispatchPostComment, post: comment}, 74},
 		{recent, 72},
 	} {
 		if _, err := rig.database.Pool.Exec(ctx, `

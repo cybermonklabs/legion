@@ -299,7 +299,7 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			if _, err := oldTx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 				t.Fatalf("assign an xid to the pre-migration transaction: %v", err)
 			}
-			if err := database.Migrate(ctx); err != nil {
+			if err := migrateOlderRows(t, ctx, database); err != nil {
 				t.Fatalf("migrate with the pre-migration transaction open: %v", err)
 			}
 

@@ -53,8 +53,8 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 		}); err != nil {
 			t.Fatalf("store %s#%d: %v", repo, pr.number, err)
 		}
-		if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id) values (lower($1), $2, $3, $4)`,
-			repo, pr.number, merge, pr.deploy); err != nil {
+		if _, err := pool.Exec(ctx, `update delivery_pull_requests set deploy_merge_sha = $3, deploy_id = $4, deploy_attributed_at = now()
+			where repo = $1 and number = $2`, repo, pr.number, merge, pr.deploy); err != nil {
 			t.Fatalf("attribute %s#%d to deploy %d: %v", repo, pr.number, pr.deploy, err)
 		}
 	}

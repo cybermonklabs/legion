@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -13,6 +14,7 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 		t.Run(map[bool]string{false: "first copy", true: "re-embed"}[replacement], func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
+			keylesstest.DropConstraints(t, db.Pool)
 			ctx := testwait.Context(t)
 			if _, err := db.Pool.Exec(ctx, `insert into projects (key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`); err != nil {
 				t.Fatal(err)

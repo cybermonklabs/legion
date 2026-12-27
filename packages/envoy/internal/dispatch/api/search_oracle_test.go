@@ -1370,10 +1370,7 @@ text_posts as materialized (
 				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
 		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
 		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
-			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
-				select 1 from session_projects_filled
-				offset 0)
-			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+			true)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
 		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
 		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
 				offset 0))), false) end), false), false) is not null)
@@ -1432,10 +1429,7 @@ text_posts as materialized (
 				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
 		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
 		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
-			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
-				select 1 from session_projects_filled
-				offset 0)
-			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+			true)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
 		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
 		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
 				offset 0))), false) end), false) end), false) is not null)
@@ -1652,10 +1646,7 @@ meaning_document as (
 				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
 		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
 		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
-			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
-				select 1 from session_projects_filled
-				offset 0)
-			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+			true)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
 		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
 		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
 				offset 0))), false) end), false) end), false) is not null)
@@ -1756,10 +1747,7 @@ meaning_comment as (
 				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
 		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
 		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
-			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
-				select 1 from session_projects_filled
-				offset 0)
-			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+			true)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
 		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
 		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
 				offset 0))), false) end), false) end), false) is not null)

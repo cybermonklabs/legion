@@ -105,7 +105,7 @@ func TestIssueSessionsRefuseNewMissingParentsAndKeepLegacyOrphansIncomplete(t *t
 	ctx := t.Context()
 	contentExec(t, database, `insert into issue_sessions (issue_key, session_id, first_at)
 		values ('ABSENT-1', 'legacy-pair', '2026-10-01 09:00:00+00')`)
-	if err := database.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, database); err != nil {
 		t.Fatalf("install issue-session parent protection: %v", err)
 	}
 	for _, statement := range []string{
@@ -181,7 +181,7 @@ func requireFillYieldsToIssueDelete(t *testing.T, change string, ownerLocked boo
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
 			('PARENTFILL-1', 1, 'comment.created', '{"kind":"session","id":"deleted-pair"}', '{}', false, '2026-10-01 09:00:00+00'),
 			('PARENTFILL-2', 1, 'comment.created', '{"kind":"session","id":"kept-pair"}', '{}', false, '2026-10-01 10:00:00+00');`)
-	if err := database.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, database); err != nil {
 		t.Fatal(err)
 	}
 	deleter, err := database.Pool.Begin(ctx)

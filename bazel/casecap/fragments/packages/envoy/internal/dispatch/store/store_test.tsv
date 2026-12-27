@@ -20,7 +20,6 @@
 ["TestAConcurrentWorkerKeepsAMarkOfItsOwn"]	1800
 ["TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap"]	1800
 ["TestADefineUseIsItsReadersWordsAndNoOneElses"]	1800
-["TestADeletedProjectTakesItsSessionRowsWithIt"]	1800
 ["TestADetachLeavesItsConnectionAtThePoolsStatementTimeout"]	1800
 ["TestADetachOfATableNoLongerAPartitionIsNoError"]	1800
 ["TestADetachOnAPoolWithAShortLockTimeoutWaitsOutAReader"]	1800
@@ -49,7 +48,6 @@
 ["TestARefusalStampLogsNoDeliveryChange"]	1800
 ["TestAReleasedConnectionKeepsNoLargeArguments"]	1800
 ["TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim"]	1800
-["TestARenameMovesTheTexts"]	1800
 ["TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout"]	1800
 ["TestARequestsLineCountsEveryStatementItRanAndTheirTime"]	1800
 ["TestARequestsLineCountsItsWaitForAPooledConnection"]	1800
@@ -531,7 +529,6 @@
 ["TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch"]	1800
 ["TestTheTablesThisChildsMigrationsTouch"]	1800
 ["TestTheTemplateDropsEndByTheirDeadlineWhenTheServerNeverAnswers"]	1800
-["TestTheTextsGoWithTheirResultsRow"]	1800
 ["TestTheTextsTriggerReadsTheKeysFromTheTexts"]	1800
 ["TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock"]	1800
 ["TestTheTriggerStoresTheTitleTheEventsReadAnswered"]	1800

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -55,6 +56,7 @@ func TestLiveFillRepairsVerifiedMessagesAndTheirCopiedEvents(t *testing.T) {
 func TestLiveFillDoesNotInventMarkerlessSummaryIdentity(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := context.Background()
 	seedLiveNote(t, database)
 	const summary = "90909090-9090-4090-8090-909090909090"
@@ -143,8 +145,12 @@ func TestRefreshCopiedRowSecurityKeepsUnknownSourcePending(t *testing.T) {
 	const source = "70707070-7070-4070-8070-707070707070"
 	const reply = "80808080-8080-4080-8080-808080808080"
 	plant(t, database, "messages", map[string]any{"id": source, "target": "person:dave", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "unfilled source"})
-	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote)
-		values ($1, '{"kind":"user","id":"carol"}', 'person:dave', 'copy of pending source', $2, 'source')`, reply, source)
+	addKeyCheck(t, database, "messages")
+	const copyOfSource = `insert into messages (id, author, target, body, in_reply_to, replies_to_quote)
+		values ($1, '{"kind":"user","id":"carol"}', 'person:dave', 'copy of pending source', $2, 'source')`
+	requireKeyCheckRefuses(t, database, "messages", copyOfSource, reply, source)
+	keylesstest.DropConstraints(t, database.Pool)
+	changeRow(t, database, copyOfSource, reply, source)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return RefreshCopiedRowSecurity(ctx, tx, "messages", "t.id = $1::uuid", reply)
 	}); err != nil {
@@ -160,6 +166,7 @@ func TestRefreshCopiedRowSecurityKeepsUnknownSourcePending(t *testing.T) {
 func TestUndeliveredIdentityFillTakesOwnerBeforeMessage(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	event := seedLiveNote(t, database)

@@ -320,7 +320,7 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 			store := openMigratedTestStore(t, before)
 			seedSearchItemsProject(t, store)
 			row.seed(t, store)
-			migrateAbove(t, store, before, latestVersion)
+			migrateAbove(t, store, before, migrationBefore(t, keyFillsEnded))
 			if _, _, done, completed := searchItemsFillRecord(t, store); done || completed {
 				t.Fatalf("the fill's record reads done %v, completed_at set %v, with %s to fill; want neither", done, completed, row.name)
 			}
@@ -340,7 +340,7 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 			values ($1, 1, '\x00'::bytea, 'application/octet-stream', 1, '[]')`, unversioned)
 		seedSearchItemsSessionDocument(t, store)
 		seedSearchItemsDirectMessage(t, store)
-		migrateAbove(t, store, before, latestVersion)
+		migrateAbove(t, store, before, migrationBefore(t, keyFillsEnded))
 		if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
 			t.Fatalf("the fill's record reads done %v, completed_at set %v, with nothing to fill; want both", done, completed)
 		}

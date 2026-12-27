@@ -451,10 +451,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"agent_read_tokens.scopes": {meets: "agent_read_tokens_scopes_check", literal: "'{read}'"},
 	"artifact_reviews.state":   {meets: "artifact_reviews_state_check", literal: "'approved'"},
 	"artifact_version_forms": {
-		meets: "artifact_version_forms_shape, a whole version's row, which records its schema version, and a delta row",
+		meets: "artifact_version_forms_shape, a whole version's row, which records its schema version, and a delta row; " +
+			"artifact_version_forms_row_security_key_check, a stored version for each",
 		rows: []map[string]string{
-			{"text_form": "null", "delta_base": "null", "delta": "null", "text_sha256": "null", "text_length": "null", "schema_version": "1"},
-			{"text_form": "2", "delta_base": "2", "delta": "'[[0, 1]]'", "text_sha256": "sha256(''::bytea)", "text_length": "1", "schema_version": "1"},
+			{"version_id": "(select id from artifact_versions order by id limit 1)",
+				"text_form": "null", "delta_base": "null", "delta": "null", "text_sha256": "null", "text_length": "null", "schema_version": "1"},
+			{"version_id": "(select id from artifact_versions order by id desc limit 1)",
+				"text_form": "2", "delta_base": "2", "delta": "'[[0, 1]]'", "text_sha256": "sha256(''::bytea)", "text_length": "1", "schema_version": "1"},
 		},
 	},
 	"artifacts": {
@@ -556,6 +559,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"delivery_changes_pending.kind": {meets: "delivery_changes_pending_kind_check", literal: "'issue_facts'"},
+	"delivery_intents.post_id":      {meets: "delivery_intents_row_security_key_check, a stored comment", literal: "(select id from comments order by id limit 1)"},
 	"delivery_intents.post_kind":    {meets: "delivery_intents_post_kind_check", literal: "'comment'"},
 	"delivery_intents.reason":       {meets: "delivery_intents_reason_check", literal: "'mention'"},
 	"delivery_intents.state":        {meets: "delivery_intents_state_check", literal: "'pending'"},
@@ -639,14 +643,16 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"comment_id": "null", "message_id": "(select id from messages order by id limit 1)"},
 		},
 	},
-	"going_run_grants.kind": {meets: "going_run_grants_kind_check", literal: "'header'"},
-	"going_runs.kind":       {meets: "going_runs_kind_check", literal: "'new_issue'"},
-	"going_runs.level":      {meets: "going_runs_level_check", literal: "'fast'"},
-	"going_runs.line":       {meets: "going_runs_line_check", literal: "'ask'"},
-	"going_runs.mode":       {meets: "going_runs_mode_check", literal: "'ask'"},
-	"going_runs.state":      {meets: "going_runs_state_check", literal: "'queued'"},
-	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
-	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
+	"going_request_sources.item_id": {meets: "going_request_sources_row_security_key_check, a stored issue", literal: "(select min(key) from issues)"},
+	"going_request_sources.kind":    {meets: "going_request_sources_row_security_key_check, the kind of its stored issue", literal: "'issue'"},
+	"going_run_grants.kind":         {meets: "going_run_grants_kind_check", literal: "'header'"},
+	"going_runs.kind":               {meets: "going_runs_kind_check", literal: "'new_issue'"},
+	"going_runs.level":              {meets: "going_runs_level_check", literal: "'fast'"},
+	"going_runs.line":               {meets: "going_runs_line_check", literal: "'ask'"},
+	"going_runs.mode":               {meets: "going_runs_mode_check", literal: "'ask'"},
+	"going_runs.state":              {meets: "going_runs_state_check", literal: "'queued'"},
+	"handoffs.phase":                {meets: "handoffs_phase_check", literal: "'implement'"},
+	"issue_components.mode":         {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
 	"issue_facts": {
 		meets: "the stamp requires the subject issue without requiring its optional root",
 		rows: []map[string]string{
@@ -690,6 +696,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
+	"kept_delivery_expiries.post_id":   {meets: "kept_delivery_expiries_row_security_key_check, a stored comment", literal: "(select id from comments order by id limit 1)"},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
@@ -711,7 +718,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 
 	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
 	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
-	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	"merge_bot_stagings.members":     {meets: "merge_bot_stagings_member_prefixes, an index whose function reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
@@ -734,7 +741,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"merge_window_label_writes.action":  {meets: "merge_window_label_writes_action_check", literal: "'add'"},
 	"merge_window_label_writes.outcome": {meets: "merge_window_label_writes_outcome_check", literal: "'written'"},
-	"merge_window_queues.entries":       {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",
@@ -793,6 +799,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
+	"outbox_role_copy_expiries.event_id": {meets: "outbox_role_copy_expiries_row_security_key_check, a stored event", literal: "(select min(id) from events)"},
 	"outbox_role_undelivered_notes": {
 		meets: "the stamp requires a present source document when the note names one",
 		rows: []map[string]string{
@@ -817,10 +824,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"priority_members": {
-		meets: "priority_members_check, one own row and one inherited row",
+		meets: "priority_members_check, one own row and one inherited row; priority_members_row_security_key_check, a stored issue for each",
 		rows: []map[string]string{
-			{"own": "true", "inherited": "false"},
-			{"own": "false", "inherited": "true"},
+			{"own": "true", "inherited": "false", "issue_key": "(select min(key) from issues)"},
+			{"own": "false", "inherited": "true", "issue_key": "(select max(key) from issues)"},
 		},
 	},
 	"project_access.principal_kind":         {meets: "project_access_principal_kind_check", literal: "'person'"},
@@ -894,14 +901,24 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"request_keys": {
-		meets: "request_keys_check, a finished request holds no lease, and an unfinished one holds no response (request_keys_check1)",
-		rows:  []map[string]string{{"leased_at": "null"}, {}},
+		meets: "request_keys_check, a finished request holds no lease, and an unfinished one holds no response (request_keys_check1); " +
+			"request_keys_row_security_key_check, a stored message for each row's keys",
+		rows: []map[string]string{
+			{"leased_at": "null", "source_relation": "'messages'", "source_id": "(select id::text from messages order by id limit 1)"},
+			{"source_relation": "'messages'", "source_id": "(select id::text from messages order by id limit 1)"},
+		},
 	},
 	"route_roster": {
-		meets: "route_roster_id_check, one row; route_roster_session_projects_sync reads its sessions as an array",
+		meets: "route_roster_id_check, one row; in the older sets that this test applies, a trigger that reads its sessions as an array",
 		rows:  []map[string]string{{"sessions": "'[]'"}},
 	},
-	"search_items.kind":              {meets: "search_items_kind_check", literal: "'issue'"},
+	"search_items": {
+		meets: "search_items_kind_check and search_items_row_security_key_check, a stored issue for each row's keys",
+		rows: []map[string]string{
+			{"kind": "'issue'", "id": "(select min(key) from issues)"},
+			{"kind": "'issue'", "id": "(select max(key) from issues)"},
+		},
+	},
 	"search_records.fallback_reason": {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
 	"search_records.source":          {meets: "search_records_source_check", literal: "'/api/v1/search'"},
 	"search_records.status":          {meets: "search_records_status_check", literal: "'ok'"},
@@ -1047,6 +1064,17 @@ func seedEveryTable(logf func(format string, args ...any)) func(context.Context,
 			if err := seedRows(ctx, conn, table, logf); err != nil {
 				logf("seed: %v; the table is judged on its rows once every table is written", err)
 				refusals[table.name] = err
+			}
+		}
+		// A row that takes its keys from a table that the order puts later is refused until that table holds a row.
+		for _, table := range order {
+			if refusals[table.name] == nil {
+				continue
+			}
+			if err := seedRows(ctx, conn, table, logf); err != nil {
+				refusals[table.name] = err
+			} else {
+				delete(refusals, table.name)
 			}
 		}
 		var empty []error

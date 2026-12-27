@@ -441,7 +441,8 @@ func TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipp
 		{"acme/other", 1, from.Add(-10 * time.Hour)},
 	})
 	attributeLinearHistory(t, ctx, pool, waitingRepo, settings.Production())
-	if _, err := pool.Exec(ctx, `delete from pull_request_deploys where repo = lower($1) and number = 3`, waitingRepo); err != nil {
+	if _, err := pool.Exec(ctx, `update delivery_pull_requests set deploy_id = null, deploy_merge_sha = null, deploy_attributed_at = null
+		where repo = $1 and number = 3`, waitingRepo); err != nil {
 		t.Fatalf("leave %s#3 waiting: %v", waitingRepo, err)
 	}
 	attributeToRun(t, ctx, pool, "acme/other", 1, 2)
@@ -616,9 +617,11 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 
 func attributeToRun(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, run int64) {
 	t.Helper()
-	tag, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select lower($1), $2, $3, id from deploys where source = 'delivery_run' and run_id = $4
-		on conflict (repo, number) do update set deploy_id = excluded.deploy_id`, repo, number, fmt.Sprintf("%040x", number), run)
+	tag, err := pool.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, deploy_id, deploy_merge_sha, deploy_attributed_at)
+		select $1::text, $2::int, '', 'https://github.com/' || $1::text || '/pull/' || $2::int, 'octocat', id, $3, now()
+		from deploys where source = 'delivery_run' and run_id = $4
+		on conflict (repo, number) do update set deploy_id = excluded.deploy_id, deploy_merge_sha = excluded.deploy_merge_sha,
+			deploy_attributed_at = excluded.deploy_attributed_at`, repo, number, fmt.Sprintf("%040x", number), run)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("attribute %s#%d to the deploy of run %d: %d rows, %v", repo, number, run, tag.RowsAffected(), err)
 	}

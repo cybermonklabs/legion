@@ -33,7 +33,6 @@ Analysis refuses one whose tags, services or env differ from the test it runs; t
 | [`issue-create-clients.sh`](issue-create-clients.md#controls) | `edit-drops`, `mint-authority`, `p0`, `read-beside`, `read-only` | `//packages/envoy/internal/dispatch/api:control_issue_create_clients_*` |
 | | `old-constraint` | `//packages/envoy/internal/dispatch/store:control_issue_create_clients_old_constraint` |
 | [`issue-create-receiver.sh`](issue-create-receiver.md) | `no-person`, `other-project`, `owner`, `v1-only` | `//packages/envoy/internal/dispatch/api:control_issue_create_receiver_*` |
-| | `backfill` | `//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill` |
 | | `pod-name` | `//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_receiver_pod_name` |
 | | `unknown-off` | `//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off` |
 | [`issue-create-scope.sh`](issue-create-scope.md#controls) | `no-refusal`, `skip-v1` | `//packages/envoy/internal/dispatch/api:control_issue_create_scope_*` |

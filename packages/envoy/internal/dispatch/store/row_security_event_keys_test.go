@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -164,6 +165,7 @@ func readEventIDs(t *testing.T, tx pgx.Tx, from string) []int64 {
 func TestAnEventKeyFunctionGivesTheIDsItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	labels := make([]string, len(eventProtections))
@@ -270,6 +272,7 @@ func (family eventKeyFamily) prepared(body string) string {
 func TestTheSessionWritesFunctionStopsAtItsCap(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	writes := eventKeyFamilyOf(t, "dispatch_session_write_event_keys")
 	writes.write(t, database, slices.Repeat([]string{"worker"}, 1000), eventSeenByAll)
@@ -296,6 +299,7 @@ func TestTheSessionWritesFunctionStopsAtItsCap(t *testing.T) {
 func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	others := make([]string, 200)
 	for index := range others {
@@ -375,6 +379,7 @@ func eventRowsRead(t *testing.T, raw []byte) (rows, calls float64) {
 func TestAPageReadsItsEventsOnceByTheirIDs(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	asks := eventKeyFamilyOf(t, "dispatch_ask_event_keys")
 	const asked, others = 20, 4000
@@ -424,6 +429,7 @@ func TestAPageReadsItsEventsOnceByTheirIDs(t *testing.T) {
 func TestTheLastEventOfASessionIsTheNewestTheReaderMaySee(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	sessions := eventKeyFamilyOf(t, "dispatch_session_last_event_keys")
@@ -452,6 +458,7 @@ func TestTheLastEventOfASessionIsTheNewestTheReaderMaySee(t *testing.T) {
 func TestTheVersionEventsAreThoseOfThePairsAsked(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	version := func(number int) eventKeyFamily {
 		family := eventKeyFamilyOf(t, "dispatch_artifact_version_event_keys")
@@ -471,6 +478,7 @@ func TestTheVersionEventsAreThoseOfThePairsAsked(t *testing.T) {
 func TestTheSessionWritesAreCappedAfterThePolicyAndTheCommentsLeftOut(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	comments := func(body string) eventKeyFamily {
@@ -504,6 +512,7 @@ func TestTheSessionWritesAreCappedAfterThePolicyAndTheCommentsLeftOut(t *testing
 func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	for _, bounded := range []struct{ function, call string }{
 		{"dispatch_issue_parent_event_keys", "KEYS, '2026-12-01T10:00:00Z'"},

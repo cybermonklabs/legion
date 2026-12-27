@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
@@ -132,7 +134,6 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"issue_external_links issue_facts issue_filings issue_role_holders issue_role_session_holders issue_task_progress_rules issue_links",
 		"embedding_issue_sources embedding_window_states embeddings meaning_vectors meaning_vectors_default near_copy_checks related_checks search_coverage_issues search_opened_hits search_records search_term_queue search_term_stats search_term_totals search_text_versions search_text_versions_spec",
 		"block_grammar_owed check_states_owed doc_compaction_owed doc_settlements_pending document_search_backfill embeddings_project_key_backfill going_run_grants issue_sessions_fill key_fill_control key_fills meaning_vectors_fill meaning_vectors_owner_repairs search_coverage_counts search_coverage_deltas search_coverage_filled search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_fill search_items_queue session_moves session_titles_backfill text_tree_rebuild text_trees text_trees_legacy word_records_cursor writing_check_events",
-		"session_projects session_reached_projects route_roster_session_projects",
 		"podview_metric_cache podview_metric_refreshes reference_excerpt_freshness reference_excerpt_owed reference_excerpt_backoff server_process_excerpts_owed_by_document request_keys request_key_steps",
 	}
 	required := map[string]bool{}
@@ -145,7 +146,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		}
 	}
 	infrastructure := map[string]bool{}
-	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_horizon search_text_versions_fill server_process_keyword_spec_vectors server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
+	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_horizon search_text_versions_fill server_process_keyword_spec_vectors server_process_version_forms suggestion_outcome_cursor text_tree_builds") {
 		required[name], infrastructure[name] = true, true
 	}
 	return required, infrastructure
@@ -423,6 +424,7 @@ func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 func TestAnInboxThreadIsHiddenOnceTheDrainNamesItsSummarysReader(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := t.Context()
 	event := seedLiveNote(t, database)
 	const summary = "63636363-6363-4363-8363-636363636363"
@@ -581,6 +583,7 @@ func TestAuthorOnlyContentIsHiddenFromOtherFullMembers(t *testing.T) {
 
 func oldWriterUpdatesUnfilledMessage(t *testing.T) {
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -665,7 +668,7 @@ func TestAskEditEventKeepsThePreviousWritersProject(t *testing.T) {
 	}
 }
 
-func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *testing.T) {
+func TestSessionPolicyFunctionsReadAsTheirOwnerWithAFixedPath(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
@@ -673,32 +676,18 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 		"public.session_clause_visible(text,jsonb,boolean)",
 		"public.session_content_visible(text,jsonb)",
 	} {
-		var definition, parallel string
+		var parallel string
 		var definer bool
 		var config []string
-		if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef(oid), prosecdef, coalesce(proconfig, '{}'), proparallel::text
-			from pg_proc where oid = $1::regprocedure`, function).Scan(&definition, &definer, &config, &parallel); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select prosecdef, coalesce(proconfig, '{}'), proparallel::text
+			from pg_proc where oid = $1::regprocedure`, function).Scan(&definer, &config, &parallel); err != nil {
 			t.Fatal(err)
-		}
-		for _, legacy := range []string{"session_projects", "session_reached_projects", "route_roster_session_projects", "session_projects_filled"} {
-			if strings.Contains(definition, legacy) {
-				t.Errorf("%s still reads retired %s", function, legacy)
-			}
 		}
 		if !definer || !slices.Contains(config, "search_path=pg_catalog, public, pg_temp") {
 			t.Errorf("%s definer=%t settings=%v, want bounded owner metadata access", function, definer, config)
 		}
 		if parallel != "u" {
 			t.Errorf("%s parallel safety=%q, want main's unsafe property", function, parallel)
-		}
-	}
-	for _, trigger := range []string{
-		"projects_made_private_reached", "route_roster_session_projects_sync", "projects_session_projects_swept",
-		"project_access_grant_removed_reached", "projects_owner_changed_reached",
-	} {
-		var exists bool
-		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_trigger where tgname = $1 and not tgisinternal)`, trigger).Scan(&exists); err != nil || !exists {
-			t.Errorf("rolling compatibility trigger %s exists=%t (%v)", trigger, exists, err)
 		}
 	}
 }

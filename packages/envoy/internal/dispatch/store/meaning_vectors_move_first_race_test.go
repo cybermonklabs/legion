@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -13,6 +14,7 @@ func TestMeaningVectorMoveBeforeReembedKeepsLatestVector(t *testing.T) {
 		t.Run(map[bool]string{false: "source-locked upsert", true: "old insert control"}[control], func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
+			keylesstest.DropConstraints(t, db.Pool)
 			ctx := testwait.Context(t)
 			if _, err := db.Pool.Exec(ctx, `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test');
 				insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)

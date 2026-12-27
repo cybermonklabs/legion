@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,6 +37,7 @@ func fillAnEditEventBesideAnEdit(t *testing.T, locked bool) string {
 	const secondRead = "with source_rows as materialized (select p.previous_parties, p.previous_project_key from public.asks p"
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedRacedChildren(t, database)
 	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, 'writer', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"ALPHA"}')`, racedFile)
@@ -372,6 +374,7 @@ func TestAChildAndItsParentsCredentialKeyMoveAgreeInBothOrders(t *testing.T) {
 			t.Run(write.name+"/child first "+map[bool]string{true: "true", false: "false"}[childFirst], func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)
+				keylesstest.DropConstraints(t, database.Pool)
 				seedRacedCredentialChildren(t, database)
 				if !raceCredentialChildWithMove(t, database, write, childFirst) {
 					t.Error("the second write did not wait for the first")
@@ -456,6 +459,7 @@ func fillAnEditEventBesideCredentialEdit(t *testing.T, reread string, locked boo
 	const end = "return new;"
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedRacedCredentialChildren(t, database)
 	changeRow(t, database, `insert into ask_followers (ask_id, session_id) values ($1, 'recipient')`, racedCredentialAsk)
 	contentCredentialWrite(t, database, "carol", "BETA", `update asks set question = 'second', edited_at = now() where id = $1`, racedCredentialAsk)

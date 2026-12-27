@@ -39,6 +39,11 @@ func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
 	return migrationBefore(t, issueSessionsTable)
 }
 
+func MigrateOlderRowsForTest(t *testing.T, ctx context.Context, s *Store) error {
+	t.Helper()
+	return migrateOlderRows(t, ctx, s)
+}
+
 func LatestMigrationVersionForTest() int {
 	return latestVersion
 }
@@ -207,7 +212,7 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 		}
 	}
 
-	if err := database.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, database); err != nil {
 		t.Fatalf("migrate to head: %v", err)
 	}
 
@@ -311,7 +316,7 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 		`); err != nil {
 			t.Fatalf("seed a pre-trigger session event: %v", err)
 		}
-		if err := db.Migrate(ctx); err != nil {
+		if err := migrateOlderRows(t, ctx, db); err != nil {
 			t.Fatalf("migrate to head: %v", err)
 		}
 		return db
@@ -439,7 +444,7 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 		`, t0900); err != nil {
 			t.Fatalf("seed pre-trigger event: %v", err)
 		}
-		if err := db.Migrate(ctx); err != nil {
+		if err := migrateOlderRows(t, ctx, db); err != nil {
 			t.Fatalf("migrate to head: %v", err)
 		}
 		db.IssueSessionsFillRows = 2
@@ -696,7 +701,7 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 		`, t0900, t0905); err != nil {
 			t.Fatalf("seed pre-trigger events: %v", err)
 		}
-		if err := db.Migrate(ctx); err != nil {
+		if err := migrateOlderRows(t, ctx, db); err != nil {
 			t.Fatalf("migrate to head: %v", err)
 		}
 		db.IssueSessionsFillRows = 1

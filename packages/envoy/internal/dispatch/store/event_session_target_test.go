@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func openEventSessionTargetStore(t *testing.T) *Store {
@@ -57,13 +59,15 @@ func eventSessionRequestCount(t *testing.T, database *Store, viewer Viewer, quer
 	return count
 }
 
+const appendSessionTargetEvent = `insert into events (type, actor, payload, notify, seq)
+	values ($1, '{"kind":"user","id":"carol","project":"EVENTHOME"}',
+		jsonb_build_object('login', 'carol', 'session_id', $2::text), false, 1)
+	returning id`
+
 func insertSessionTargetEvent(t *testing.T, database *Store, session, kind string) int64 {
 	t.Helper()
 	var id int64
-	if err := database.Pool.QueryRow(t.Context(), `insert into events (type, actor, payload, notify, seq)
-		values ($1, '{"kind":"user","id":"carol","project":"EVENTHOME"}',
-			jsonb_build_object('login', 'carol', 'session_id', $2::text), false, 1)
-		returning id`, kind, session).Scan(&id); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), appendSessionTargetEvent, kind, session).Scan(&id); err != nil {
 		t.Fatalf("append %s naming %s: %v", kind, session, err)
 	}
 	return id
@@ -182,6 +186,8 @@ func TestAgentStateEventsFollowFirstSessionPlacement(t *testing.T) {
 				}
 			case "unfilled", "unfilled before fill":
 				plant(t, database, "agent_sessions", map[string]any{"id": session, "person": "carol"})
+				requireKeyCheckRefuses(t, database, "events", appendSessionTargetEvent, "user_agent_state.updated", session)
+				keylesstest.DropConstraints(t, database.Pool)
 			}
 			id := insertSessionTargetEvent(t, database, session, "user_agent_state.updated")
 			if initial == "unplaced" {

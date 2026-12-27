@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func rankRevisionReaderFixture(t *testing.T) (*Store, *Pool) {
@@ -133,6 +134,7 @@ func TestRankRevisionReaderKeepsTheStatementsSnapshot(t *testing.T) {
 func TestRankRevisionReaderPreservesHistoricalShadowAndPresentProtection(t *testing.T) {
 	t.Parallel()
 	database, request := rankRevisionReaderFixture(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	execFixture(t, t.Context(), database, "seed rank revision history", `insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
 		('PUB-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"rank_revision":7}', false, '2026-12-25 10:00:00+00'),
 		('PUB-1', 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{"rank_revision":11}', false, '2026-12-25 12:00:00+00'),

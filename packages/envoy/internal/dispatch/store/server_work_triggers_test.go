@@ -28,25 +28,6 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 		before, after            string
 	}{
 		{
-			name: "a project made private records the sessions listed on it", function: "record_project_made_private()", projects: "SEEDA",
-			seed: []string{`insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
-				'[{"session_id":"listed","projects":["SEEDA"]},{"session_id":"elsewhere","projects":["SEEDB"]}]', now(), now() + interval '1 hour')`},
-			write: `update projects set visibility = 'private' where key = 'SEEDA'`,
-			read: `select (select visibility from projects where key = 'SEEDA') || ':' ||
-				(select coalesce(string_agg(session_id || ' ' || project_key, ',' order by session_id, project_key), '') from session_reached_projects)`,
-			before: "public:", after: "private:listed SEEDA",
-		},
-		{
-			name: "a deleted project takes the sessions' pairs with it", function: "projects_session_projects_swept()", projects: "SWEPT",
-			seed: []string{
-				`insert into projects (key, name, default_assignee) values ('SWEPT', 'Swept', 'carol')`,
-				`insert into session_projects (session_id, project_key) values ('wrote-there', 'SWEPT'), ('wrote-elsewhere', 'SEEDA')`,
-			},
-			write:  `delete from projects where key = 'SWEPT'`,
-			read:   `select coalesce(string_agg(session_id, ',' order by session_id), '') from session_projects`,
-			before: "wrote-elsewhere,wrote-there", after: "wrote-elsewhere",
-		},
-		{
 			name: "a pull request's head marks its issue and an issue of a hidden project that links it", function: "check_states_owe_head()", projects: "SEEDA",
 			seed: []string{
 				`insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-2', 'https://github.com/example/one/pull/71', 'url')`,

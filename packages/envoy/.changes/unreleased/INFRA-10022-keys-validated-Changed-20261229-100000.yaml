@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch holds the stored access keys with database constraints: each keyed table has a check that a
+  row has all of its keys, and each foreign key to an issue has a second one that holds the row's
+  project to the issue's. The key-fill job validates them after its last fill, and logs a constraint
+  that a stored row breaks. A database that holds work reaches this release only from the release
+  before it, once that one's key fill has ended and no older server runs. Otherwise the first
+  migration refuses, names the table and changes nothing.
+time: 2026-12-29T10:00:00Z
+custom:
+  Issue: INFRA-10022

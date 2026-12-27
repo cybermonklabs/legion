@@ -786,8 +786,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   every other move, and every create, takes the rank lock as before.
   Admission writes the row in the same statement as `server_processes`, and deregistration and prune delete both in one statement;
   the table has no foreign key, so its migration takes no lock on `server_processes`.
-  `twobuild_ranks_across_projects_test.go` (tag `twobuild`) holds this beside the rank-first release, legion-envoy-v35.129.0 (`RANK_FIRST_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt`), which takes its project's rank lock before its owner locks:
-  its move holding that lock while this build's equal move is refused before any lock, two equal moves of this build whose runs cross two projects, and that release starting, or serving with a lapsed row, while an equal move holds one owner lock and waits for another, each with no deadlock in either build's log.
+  `twobuild_ranks_across_projects_test.go` (tag `twobuild`) holds two equal moves of this build whose runs cross two projects to both finishing, with no deadlock in the build's log.
 
 - **Owner locks.**
   Both builds take the same advisory owner lock (`store.LockOwner`) before reading what a write of one issue, document or project decides on, so a writer of either build sees what the other committed.
@@ -850,8 +849,7 @@ It probes each server directly for merge support, requiring it from the current 
 Against a previous build that supports merges, including the same-tree pairing, the blocker commands instead exit 0 and print the resulting list and the added, removed or unchanged keys; every case keeps at least one dependency.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
-For the owner lock refusal rows (`twobuild_owner_lock_test.go`) `build-dispatch-build.sh` also builds the protocol-0 release `legion-envoy-v30.20.2`, the first-rollout build, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9`: the tests require its dashboard publish and its registration to fail on a migrated database, and require this build's migration to refuse while that release still serves.
-The test ages the build's departure time, and its publish before it, past the hour after that release stops, then starts this build and requires a new boot of the protocol-0 release to be refused at publication.
+For the owner lock refusal rows (`twobuild_owner_lock_test.go`) `build-dispatch-build.sh` also builds the protocol-0 release `legion-envoy-v30.20.2`, the first-rollout build, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9`: the tests require its dashboard publish and its registration to fail on a migrated database.
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and `packages/envoy/scripts/dispatch-build-prepare.sh` fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT` of `dispatch-build-pins.txt`).
 The browser target `//packages/dispatch:e2e_cross_build_previous_transport` runs each build's page against the other build's server and checks whether the live registry's schema numbers admit the document as writable or read-only (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 

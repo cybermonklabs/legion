@@ -39,7 +39,7 @@ func TestTheMigrationPausesTheKeyFillWhereADatabaseHoldsRows(t *testing.T) {
 			if row.table != "" {
 				plant(t, database, row.table, row.values)
 			}
-			migrateAbove(t, database, before, latestVersion)
+			migrateAbove(t, database, before, migrationBefore(t, keyFillsEnded))
 			requireKeyFillPaused(t, database, "after the migration over a database with "+name, row.table != "")
 		})
 	}

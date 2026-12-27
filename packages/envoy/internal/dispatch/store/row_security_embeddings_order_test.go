@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -101,6 +102,7 @@ func TestTheProjectKeyFillAndAKeyMoveOfTheSameWindowsBothFinish(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := openTestStore(t)
+			keylesstest.DropConstraints(t, database.Pool)
 			installPropagation(t, database, contentSQLRegistry())
 			seedWindowsAgainstTheirKeyOrder(t, database)
 			changeRow(t, database, `alter table embeddings disable trigger user;

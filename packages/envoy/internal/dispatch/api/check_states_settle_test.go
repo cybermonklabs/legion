@@ -585,3 +585,26 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 		t.Fatalf("ten passes with no mark read %d CI records, want none", reads)
 	}
 }
+
+func TestADocumentRemovedDuringASettleLeavesTheIssueOwed(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.exec(t, `delete from check_states_owed`)
+	rig.owe(t, rig.issue)
+	before := markIDs(marksHeld(t, rig.database, rig.issue))
+	rig.settler.hooks.afterCompute = func(string) {
+		rig.settler.hooks.afterCompute = nil
+		if removed := removeDocument(t, rig.handler, rig.verification); removed.Code != http.StatusNoContent {
+			t.Errorf("remove the Verification document: status=%d body=%s", removed.Code, removed.Body.String())
+		}
+	}
+	rig.settler.pass(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
+	left := markIDs(marksHeld(t, rig.database, rig.issue))
+	if !slices.Contains(left, before[0]) {
+		t.Errorf("the settle beside the removal left the marks %v of %s, want its mark %v kept for a settle without the document", left, rig.issue, before)
+	}
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); held {
+		t.Errorf("the settle published the state %s/%s of a check whose document is gone, want none", row.state, row.reason)
+	}
+}

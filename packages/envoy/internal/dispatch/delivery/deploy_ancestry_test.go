@@ -178,7 +178,7 @@ func (rig *attributionRig) pass(t *testing.T) {
 func (rig *attributionRig) deployOf(t *testing.T, repo string, number int) int64 {
 	t.Helper()
 	var deploy int64
-	err := rig.pool.QueryRow(rig.ctx, `select coalesce((select deploy_id from pull_request_deploys where repo = lower($1) and number = $2), 0)`, repo, number).Scan(&deploy)
+	err := rig.pool.QueryRow(rig.ctx, `select coalesce((select deploy_id from delivery_pull_requests where lower(repo) = lower($1) and number = $2), 0)`, repo, number).Scan(&deploy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func TestAnAttributionPassSpendsAtMostItsCallAllowance(t *testing.T) {
 		before = total
 	}
 	var attributed int
-	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_deploys`).Scan(&attributed); err != nil || attributed != 100 {
+	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from delivery_pull_requests where deploy_id is not null`).Scan(&attributed); err != nil || attributed != 100 {
 		t.Fatalf("%d pull requests are attributed, %v: want all 100", attributed, err)
 	}
 }

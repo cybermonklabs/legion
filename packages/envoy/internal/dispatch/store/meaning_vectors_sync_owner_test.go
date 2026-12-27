@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestMeaningVectorOwnerMetadataChangesAfterRepair(t *testing.T) {
@@ -11,6 +13,7 @@ func TestMeaningVectorOwnerMetadataChangesAfterRepair(t *testing.T) {
 		t.Run(map[bool]string{false: "normal", true: "trigger disabled"}[control], func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
+			keylesstest.DropConstraints(t, db.Pool)
 			ctx := context.Background()
 			exec := func(sql string) {
 				t.Helper()

@@ -17,6 +17,39 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// heldRelations is the held list, the 28 tables that long reads hold. A migration that takes ACCESS EXCLUSIVE on one
+// of them waits for those reads, and every later read of the table waits behind it.
+var heldRelations = map[string]bool{
+	"graph_nodes":             true,
+	"artifacts":               true,
+	"comments":                true,
+	"messages":                true,
+	"message_blocks":          true,
+	"asks":                    true,
+	"document_blocks":         true,
+	"issues":                  true,
+	"artifact_versions":       true,
+	"graph_tuples":            true,
+	"document_block_texts":    true,
+	"ask_block_texts":         true,
+	"comment_block_texts":     true,
+	"projects":                true,
+	"document_search":         true,
+	"embeddings":              true,
+	"refs":                    true,
+	"block_refs":              true,
+	"ask_block_refs":          true,
+	"comment_block_refs":      true,
+	"message_block_refs":      true,
+	"comment_blocks":          true,
+	"ask_blocks":              true,
+	"events":                  true,
+	"issue_components":        true,
+	"issue_links":             true,
+	"components":              true,
+	"issue_component_members": true,
+}
+
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
 // up-migration identities from testdata/older_migrations.txt and body digests from
 // testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
@@ -280,38 +313,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read existing relations: %v", err)
 	}
 
-	// heldRelations is the held list, this test's own rule: the 28 tables that long reads hold, on
-	// which this test refuses an ACCESS EXCLUSIVE lock.
-	heldRelations := map[string]bool{
-		"graph_nodes":             true,
-		"artifacts":               true,
-		"comments":                true,
-		"messages":                true,
-		"message_blocks":          true,
-		"asks":                    true,
-		"document_blocks":         true,
-		"issues":                  true,
-		"artifact_versions":       true,
-		"graph_tuples":            true,
-		"document_block_texts":    true,
-		"ask_block_texts":         true,
-		"comment_block_texts":     true,
-		"projects":                true,
-		"document_search":         true,
-		"embeddings":              true,
-		"refs":                    true,
-		"block_refs":              true,
-		"ask_block_refs":          true,
-		"comment_block_refs":      true,
-		"message_block_refs":      true,
-		"comment_blocks":          true,
-		"ask_blocks":              true,
-		"events":                  true,
-		"issue_components":        true,
-		"issue_links":             true,
-		"components":              true,
-		"issue_component_members": true,
-	}
 	for rel := range heldRelations {
 		if !existingRelations[rel] {
 			t.Fatalf("held relation %s does not exist before this change's migrations", rel)

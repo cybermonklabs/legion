@@ -25,7 +25,7 @@ const viewerFunctionTablesSQL = `
 `
 
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
-	migrations, err := RowSecurityContentMigrations()
+	migrations, err := RowSecurityContentMigrations(droppedContentClasses)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func removeGenericUnfilledTrigger(sql, name string) string {
 }
 
 func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
-	migrations, err := RowSecurityContentMigrations()
+	migrations, err := RowSecurityContentMigrations(droppedContentClasses)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 }
 
 func TestContentTableMigrationsDoNotQueueBehindAReader(t *testing.T) {
-	rendered, err := RowSecurityContentMigrations()
+	rendered, err := RowSecurityContentMigrations(droppedContentClasses)
 	if err != nil {
 		t.Fatal(err)
 	}

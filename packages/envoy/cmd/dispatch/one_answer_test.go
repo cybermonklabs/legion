@@ -479,6 +479,7 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 		captured[id] = ask
 	}
 	t.Logf("captured before the upgrade: asks %v, markdown:\n%s", captured, capturedMarkdown)
+	awaitKeyFills(t, openReleaseDB(t, databaseURL), previous)
 	stopProcess(t, previous)
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -214,6 +215,7 @@ func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
 
 func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "circle", 201, 0, 0)
 	sessionTupleUse(t, database, "circle", "ALPHA")

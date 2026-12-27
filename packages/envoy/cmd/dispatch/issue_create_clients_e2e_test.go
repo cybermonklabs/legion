@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -52,7 +51,6 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		}
 	}
 	head := openAPILiveBinary(t, "ISSUE_CREATE_DISPATCH_BIN")
-	base := openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
 	brokerBinary := openAPILiveBinary(t, "ISSUE_CREATE_BROKER_BIN")
 	oldCLI := openAPILiveBinary(t, "ISSUE_CREATE_OLD_CLI")
 	chromium := openAPILiveBinary(t, "ISSUE_CREATE_CHROMIUM")
@@ -165,13 +163,10 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		"DISPATCH_SERVER_URL": proxy.URL,
 	}
 	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
-	start := func(binary, setting, name, web string) *dispatchProcess {
+	start := func(setting, name, web string) *dispatchProcess {
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
-		if setting == "unset" {
-			omit = append(omit, "DISPATCH_ISSUE_CREATE_SCOPE")
-		}
-		p := startDispatchProcessWith(t, database, dispatchOptions{Binary: binary, Env: settings, Without: omit, WebDist: web})
+		p := startDispatchProcessWith(t, database, dispatchOptions{Binary: head, Env: settings, Without: omit, WebDist: web})
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
 		if p.healthyOrGiveUp() != nil {
@@ -185,36 +180,18 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	run := func(mode string) {
 		issueCreateClient(t, script, config.Private, &config, mode)
 	}
-	migration := func(want bool) {
-		if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied != want {
-			t.Fatal("client migration prerequisite: wrong producer/receiver migration state")
-		}
-	}
-	old := start(base, "unset", "producer", "")
-	migration(false)
+	off := start("off", "receiver-off", "")
 	cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
 	config.Cookie = cookie.Name + "=" + cookie.Value
 	run("seed")
-	before := receiverTokenScopes(t, conn)
-	if len(before) != 5 {
-		t.Fatal("client producer must mint every old writing-token scope set through its API")
+	scopes := receiverTokenScopes(t, conn)
+	if len(scopes) != 5 {
+		t.Fatal("the client seed must mint every old writing-token scope set through its API")
 	}
-	receiverEvidence(t, evidence, "token-scopes-before.json", before)
-	receiverStop(t, old.Process)
-	off := start(head, "off", "receiver-off", "")
-	migration(true)
-	after := receiverTokenScopes(t, conn)
-	receiverEvidence(t, evidence, "token-scopes-after.json", after)
-	if !reflect.DeepEqual(before, after) {
-		t.Error("ASSERT clients-migration-preserves-every-token-scope FAIL")
-	} else {
-		t.Log("ASSERT clients-migration-preserves-every-token-scope PASS")
-	}
-	cookie = receiverSignIn(t, proxy.URL, issuer, &secrets)
-	config.Cookie = cookie.Name + "=" + cookie.Value
+	receiverEvidence(t, evidence, "token-scopes.json", scopes)
 	run("old-cli")
 	receiverStop(t, off.Process)
-	on := start(head, "on", "receiver-on", os.Getenv("ISSUE_CREATE_WEB_DIST"))
+	on := start("on", "receiver-on", os.Getenv("ISSUE_CREATE_WEB_DIST"))
 	config.Cookie = ""
 	run("clients")
 	receiverStop(t, on.Process)

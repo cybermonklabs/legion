@@ -36,7 +36,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 		"20261226000503_retained_search_maintenance.up.sql",
 		"20261227022148_key_fill_control.up.sql",
 	}
-	split, err := RowSecurityContentMigrations()
+	split, err := RowSecurityContentMigrations(droppedContentClasses)
 	if err != nil {
 		t.Fatal(err)
 	}

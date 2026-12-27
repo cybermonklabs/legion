@@ -4,12 +4,14 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := context.Background()
 	seedExec(t, database, "source and destination projects", `insert into projects (key, name, default_assignee) values ('MVFROM', 'From', 'alice'), ('MVTO', 'To', 'alice')`)
 	seedExec(t, database, "source issue", `insert into issues (key, project_key, number, title, status, created_by, rank)

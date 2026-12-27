@@ -10,6 +10,8 @@ import (
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestContentRequestsKeepTheirServerCheckMaintenance(t *testing.T) {
@@ -135,6 +137,7 @@ func TestIssueControlRequestsKeepEveryAffectedCheckObligation(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			database := openTestStore(t)
+			keylesstest.DropConstraints(t, database.Pool)
 			seedContentCheckMaintenance(t, database)
 			contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by, parent_key, repo) values
 				('KEYCASE-3', 'SEEDA', 3, 'old project child', '00000000000000000003', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),

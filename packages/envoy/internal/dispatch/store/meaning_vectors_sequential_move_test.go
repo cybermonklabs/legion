@@ -3,11 +3,14 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestMeaningVectorReembedMovesExistingVectorToNamedPartition(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
+	keylesstest.DropConstraints(t, db.Pool)
 	ctx := context.Background()
 	execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {

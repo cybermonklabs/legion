@@ -55,7 +55,6 @@ var contentRelations = []string{
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
 	"issue_sessions_fill", "session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
 	"word_records_cursor", "writing_check_events",
-	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
 
 func searchItemParents() from {
@@ -488,9 +487,9 @@ func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
 	return classes
 }
 
-// RowSecurityContentSQL renders every content stage in migration order.
-func RowSecurityContentSQL() (string, error) {
-	rendered, err := RowSecurityContentMigrations()
+// RowSecurityContentSQL renders every content stage in migration order. dropped is as for RowSecurityContentMigrations.
+func RowSecurityContentSQL(dropped RowSecurityList) (string, error) {
+	rendered, err := RowSecurityContentMigrations(dropped)
 	if err != nil {
 		return "", err
 	}

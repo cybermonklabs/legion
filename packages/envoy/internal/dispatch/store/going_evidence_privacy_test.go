@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
@@ -63,11 +65,27 @@ func TestGoingEvidenceUnknownIdentityStaysIncompleteAfterFillAndOldWriterUpdate(
 		values ('{"kind":"user","id":"carol"}', '', 'unknown inputs', now()+interval '1 hour') returning id::text`).Scan(&run); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values
-		($1, 'unknown', 'retained-unknown'), ($1, 'document', 'malformed-uuid'), ($1, 'issue', 'MISSING-1')`, run)
-	changeRow(t, database, `insert into going_events (request_id, sequence, name, data) values
-		($1, 1, 'item', '{"kind":"unknown","id":"retained-event"}'),
-		($1, 2, 'item', '{"kind":"document","id":null}')`, run)
+	const (
+		addSource = `insert into going_request_sources (request_id, kind, item_id) values ($1, $2, $3)`
+		addItem   = `insert into going_events (request_id, sequence, name, data) values ($1, $2, 'item', $3::jsonb)`
+	)
+	unknown := []struct {
+		table, statement string
+		args             []any
+	}{
+		{"going_request_sources", addSource, []any{run, "unknown", "retained-unknown"}},
+		{"going_request_sources", addSource, []any{run, "document", "malformed-uuid"}},
+		{"going_request_sources", addSource, []any{run, "issue", "MISSING-1"}},
+		{"going_events", addItem, []any{run, 1, `{"kind":"unknown","id":"retained-event"}`}},
+		{"going_events", addItem, []any{run, 2, `{"kind":"document","id":null}`}},
+	}
+	for _, row := range unknown {
+		requireKeyCheckRefuses(t, database, row.table, row.statement, row.args...)
+	}
+	keylesstest.DropConstraints(t, database.Pool)
+	for _, row := range unknown {
+		changeRow(t, database, row.statement, row.args...)
+	}
 	for _, table := range []string{"going_request_sources", "going_events"} {
 		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
 		if err != nil {
@@ -110,6 +128,7 @@ func TestGoingEvidenceUnknownIdentityStaysIncompleteAfterFillAndOldWriterUpdate(
 func TestGoingEvidenceOldWriterAndUnfilledBackfillKeepAllowedRows(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	plant(t, database, "projects", map[string]any{"key": "LIVE"})
 	plant(t, database, "issues", map[string]any{"key": "LIVE-1", "project_key": "LIVE"})
 	ctx := t.Context()

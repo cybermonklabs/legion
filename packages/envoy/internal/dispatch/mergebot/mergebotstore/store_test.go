@@ -469,7 +469,7 @@ func TestDeliveryReadsAnswerTheSnapshotOfTheRequestTransactionTheyAreGiven(t *te
 		exec(`insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
 			values ($1, $2, 'production', $3, $3, 'success'), ($1, $2, 'smoke', $3, $3, 'failure')`, repo, n, at)
 		exec(`insert into merge_bot_queue_reads (repo, read_at, groups, entries)
-			select $1::text, $2::timestamptz, merge_window_queue_groups(entries), entries
+			select $1::text, $2::timestamptz, jsonb_build_array(jsonb_build_object('entries', entries)), entries
 			from (select jsonb_agg(jsonb_build_object('number', k, 'head', 'head', 'position', k, 'state', 'QUEUED')) as entries from generate_series(1, $3::int) k) queue`, repo, at, n)
 	}
 	window := func(count func(delivery.MergedRows, delivery.Deploys) int) func(context.Context, store.Queryer) (int, error) {
