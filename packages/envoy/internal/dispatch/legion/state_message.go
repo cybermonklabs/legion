@@ -245,11 +245,11 @@ const (
 
 // decodeStateMessage decodes one message's envelope, unless keying decoded it already, and its
 // payload, and converts each event into the observations it makes (decodeEvents). A message with
-// no project or no store, or with U+0000 in either, no sequence, sequences that do not run forwards
-// or no time, events that do not run from firstSeq to seq one sequence each, or an event whose value
-// is not of its field's type, does not decode. The events' rule is the contract's
-// (legionStateMessage's refine): the cursor moves to a message's seq (applyBatch), so a seq its
-// events do not reach would move it past every later event, and no whole read would follow.
+// no project, no store, no sequence, sequences that do not run forwards or no time, events that do
+// not run from firstSeq to seq one sequence each, or an event whose value is not of its field's
+// type, does not decode. The events' rule is the contract's (legionStateMessage's refine): the
+// cursor moves to a message's seq (applyBatch), so a seq its events do not reach would move it
+// past every later event, and no whole read would follow.
 func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage, error) {
 	if envelope == nil {
 		var decoded contracts.Envelope
