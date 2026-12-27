@@ -1379,6 +1379,7 @@ func SessionOwnSubjects(sessionID string) []string {
 }
 
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
+	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
 	return FirstStoredOf(SessionOwnSubjects(sessionID), none, func(subject string) (StoredMessage, error) {
 		return s.client.NextStoredMessage(ctx, subject, 1)
 	})
