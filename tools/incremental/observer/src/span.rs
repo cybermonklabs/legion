@@ -335,6 +335,11 @@ impl Spans {
         }
     }
 
+    /// Whether a signal can end a call here for good.
+    pub fn can_lose(&self) -> bool {
+        !self.endable.is_empty() || !self.last_endable.is_empty()
+    }
+
     /// A thread makes a call.
     pub fn calls(&mut self, tid: i32) {
         if !self.endable.is_empty() && self.line(tid).is_endable {

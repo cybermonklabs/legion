@@ -4,8 +4,9 @@
 use crate::world::{Call, World};
 use crate::{child, mem};
 use libc::*;
-use std::sync::Arc;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,9 @@ const SYNC_WAKE_UP: c_ulong = 1;
 const CONTINUE: u32 = 1;
 /// How long a process of the work may still take to end once the first one ended.
 const LINGER: Duration = Duration::from_millis(500);
+/// How long another thread of the recorder may need to say which call it took. After that the call is lost. A busy machine can
+/// keep a thread waiting for some time, and each Python process can lose calls, so this is long. Only a lost call pays it.
+const PATIENCE: Duration = Duration::from_millis(100);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -45,6 +49,58 @@ pub fn works() -> bool {
     asked == 0 && usize::from(sizes[0]) == size_of::<Notif>() && usize::from(sizes[1]) == size_of::<Answer>()
 }
 
+/// The numbers of the calls that the kernel held for one listener. It counts on with each, also with one that a signal ended
+/// before the recorder took it, so a number that never comes is such a call. The error of the next take does not tell it: since
+/// Linux 6.11 the same error comes when every process has ended.
+///
+/// The kernel gives them in their order since Linux 5.19. With an older one a call can look lost that is not.
+#[derive(Default)]
+struct Numbers {
+    next: Option<u64>,
+    /// Those that a later one overtook, and since when: another thread has it and did not say so yet, or it is lost.
+    missing: BTreeMap<u64, Instant>,
+}
+
+impl Numbers {
+    fn comes(&mut self, id: u64) {
+        let next = self.next.unwrap_or(id);
+        if id < next {
+            self.missing.remove(&id);
+            return;
+        }
+        self.missing.extend((next..id).map(|other| (other, Instant::now())));
+        self.next = Some(id + 1);
+    }
+}
+
+/// Holds a call until it is known of each call before it that a thread has it, or that it is lost. So the mark that ends a unit
+/// never overtakes the news that the unit lost a call.
+fn settle(all: &Mutex<Numbers>, id: u64, world: &World) {
+    let mut numbers = all.lock().unwrap();
+    numbers.comes(id);
+    while let Some((other, since)) = numbers.missing.first_key_value().map(|(other, since)| (*other, *since))
+        && other < id
+    {
+        let matters = world.can_lose();
+        if matters && since.elapsed() < PATIENCE {
+            drop(numbers);
+            std::thread::sleep(Duration::from_micros(50));
+            numbers = all.lock().unwrap();
+            continue;
+        }
+        numbers.missing.remove(&other);
+        if matters {
+            world.lost(); // the other threads wait at the lock
+        }
+    }
+}
+
+/// Whether no process has the filter any more.
+fn is_over(listener: i32) -> bool {
+    let mut poll = pollfd { fd: listener, events: 0, revents: 0 };
+    unsafe { libc::poll(&raw mut poll, 1, 0) == 1 && poll.revents & POLLHUP != 0 }
+}
+
 /// The threads that serve the stops of one process and of all that it starts.
 pub struct Watching {
     listener: i32,
@@ -71,28 +127,30 @@ pub fn watch(listener: i32, world: &Arc<World>, threads: usize, hand_over: bool)
         sigaction(wake(), &raw const action, std::ptr::null_mut());
     }
     let done = Arc::new(AtomicBool::new(false));
+    let numbers = Arc::new(Mutex::new(Numbers::default()));
     let one = |_| {
-        let (world, done) = (world.clone(), done.clone());
+        let (world, done, numbers) = (world.clone(), done.clone(), numbers.clone());
         let (say, said) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             let _ = say.send(unsafe { gettid() });
-            serve(listener, &world, &done);
+            serve(listener, &world, &numbers, &done);
         });
         (said.recv().unwrap_or(0), thread)
     };
     Watching { listener, threads: (0..threads.max(1)).map(one).collect(), done }
 }
 
-fn serve(listener: i32, world: &World, done: &AtomicBool) {
+fn serve(listener: i32, world: &World, numbers: &Mutex<Numbers>, done: &AtomicBool) {
     while !done.load(Relaxed) {
         let mut call: Notif = unsafe { std::mem::zeroed() };
         if unsafe { ioctl(listener, RECV as _, &raw mut call) } != 0 {
-            // EINTR: the end, or nothing.
-            if std::io::Error::last_os_error().raw_os_error() == Some(ENOENT) {
-                world.lost();
+            // EINTR: the end, or nothing. ENOENT: a signal ended the call, which its number tells, or nobody is left.
+            if std::io::Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(listener) {
+                return;
             }
             continue;
         }
+        settle(numbers, call.id, world);
         world.take(&Call { tid: call.pid.cast_signed(), nr: call.nr, arch: call.arch, args: call.args });
         let answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
         // ENOENT here: the caller died in the meantime, so its call never ran.
@@ -111,10 +169,10 @@ impl Watching {
         let by = Instant::now() + LINGER;
         loop {
             mem::bury();
-            let mut poll = pollfd { fd: self.listener, events: 0, revents: 0 };
-            if unsafe { libc::poll(&raw mut poll, 1, 1) } == 1 && poll.revents & POLLHUP != 0 {
+            if is_over(self.listener) {
                 return (child::code(status), false);
             }
+            std::thread::sleep(Duration::from_micros(100));
             if Instant::now() > by {
                 return (child::code(status), true);
             }
@@ -131,5 +189,19 @@ impl Watching {
             std::thread::sleep(Duration::from_micros(200));
         }
         unsafe { close(self.listener) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_that_never_comes_is_missing_and_one_that_comes_late_is_not() {
+        let mut numbers = Numbers::default();
+        for id in [70, 71, 74, 72, 75] {
+            numbers.comes(id);
+        }
+        assert_eq!(numbers.missing.keys().copied().collect::<Vec<_>>(), [73]);
     }
 }

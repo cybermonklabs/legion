@@ -36,7 +36,7 @@ const HARMLESS: &[c_long] = &[
     SYS_mlock2, SYS_munlock, SYS_mlockall, SYS_munlockall, SYS_membarrier, SYS_pkey_alloc, SYS_pkey_free,
     SYS_pkey_mprotect, SYS_remap_file_pages, SYS_mbind, SYS_set_mempolicy, SYS_get_mempolicy,
     // processes, threads, signals
-    SYS_unshare, SYS_exit, SYS_exit_group, SYS_wait4, SYS_waitid,
+    SYS_unshare, SYS_wait4, SYS_waitid,
     SYS_pidfd_send_signal, SYS_rt_sigprocmask, SYS_rt_sigreturn,
     SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigsuspend,
     SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
@@ -180,6 +180,11 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     } else {
         block(&mut p, SYS_rt_sigaction, &[go]);
     }
+    // The end of a thread stops for the same reason. A call that a signal ended is known by the number of the next one, so
+    // there has to be a next one (`Numbers` in notify.rs).
+    for call in [SYS_exit, SYS_exit_group] {
+        block(&mut p, call, &[if stop == RET_USER_NOTIF { no } else { go }]);
+    }
     // setsockopt stops where it lets others have the same address.
     let share =
         [i(LD, 0, 0, 24), i(JEQ, 0, 3, SOL_SOCKET as u32), i(LD, 0, 0, 32), i(JEQ, 0, 1, SO_REUSEPORT as u32), no, go];
@@ -251,6 +256,9 @@ mod tests {
             assert_eq!(answer(call, 0), RET_USER_NOTIF, "call {call}");
         }
         assert_eq!(answer(SYS_read, 0), RET_ALLOW);
+        for (stop, wants) in [(RET_USER_NOTIF, RET_USER_NOTIF), (RET_TRACE, RET_ALLOW)] {
+            assert_eq!(build(stop, &[]).answer(SYS_exit_group as u32, ARCH_X86_64, [0; 6]), wants);
+        }
         assert_eq!(answer(SYS_io_uring_setup, 0), RET_ERRNO | ENOSYS as u32);
         // About itself, and about another process.
         for (call, at) in OF_A_PROCESS {

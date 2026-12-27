@@ -129,9 +129,12 @@ pub fn cases() -> Vec<Case> {
                 fs::write(d.join("s"), "").unwrap();
             }),
         // A signal that ends a call.
-        odd("a signal that ended a call", &["ended", "0"], gap("signal: one ended a call")).only_by("notify"),
-        odd("a signal after which the call was made again", &["ended", "restart"], Want::Same).only_by("notify"),
-        odd("a signal while a tracer watches", &["ended", "0"], Want::Same).only_by("trace"),
+        odd("a signal that ended a call", &["ended", "0", ""], gap("signal: one ended a call")).only_by("notify"),
+        odd("a signal that ended the last call", &["ended", "0", "exit_group"], gap("signal: one ended a call"))
+            .only_by("notify"),
+        odd("the same of a thread", &["ended", "0", "exit"], gap("signal: one ended a call")).only_by("notify"),
+        odd("a signal after which the call was made again", &["ended", "restart", ""], Want::Same).only_by("notify"),
+        odd("a signal while a tracer watches", &["ended", "0", ""], Want::Same).only_by("trace"),
         // What a program is born with.
         sh("a pipe that nobody reads any more", "yes 2> said | head -n 1 > first; cat said", Want::Same)
             .change(both(remove("said"), remove("first")))

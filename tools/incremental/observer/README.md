@@ -88,7 +88,10 @@ Three things are different for the work when it is watched:
 - A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
 - A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
   taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
-  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag.
+  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag. The
+  recorder knows it from the kernel's numbers of the held calls, which count such a call too. The end of a thread stops as
+  well, so that a number also follows the last call. So such a signal can also end the call `exit_group`, in the moment before
+  the recorder takes it. A program with glibc then dies with `SIGSEGV`, and the record has the gap.
 
 ## Try it
 

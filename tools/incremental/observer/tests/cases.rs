@@ -520,7 +520,7 @@ fn cases() -> Vec<Case> {
         })));
     }
     // A container can refuse a real mount, also in a user namespace of the work's own.
-    for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
+    for call in MOUNTS {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
     }
     all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("a second recorder")));
@@ -583,6 +583,27 @@ fn cases() -> Vec<Case> {
         all.push(strace);
     }
     all
+}
+
+/// Calls that change where a path leads.
+const MOUNTS: &[&str] = &["mount", "umount2", "pivot_root", "move_mount", "fsmount"];
+
+/// Whether another filter, such as the profile of a container, refuses [`MOUNTS`] to everybody. Its answer comes before that of
+/// the recorder's filter, and it is always the same. Without one the kernel finds first that these addresses are wrong.
+fn mounts_are_refused() -> bool {
+    let nowhere = std::ptr::without_provenance::<libc::c_char>(1);
+    let answer = unsafe { libc::mount(nowhere, nowhere, nowhere, 0, std::ptr::null()) };
+    answer != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// The cases hold servers and locks open for all of the control, and a build Job begins with a low limit.
+fn raise_the_limit() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+        limit.rlim_cur = limit.rlim_max;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+    }
 }
 
 /// How a case ended.
@@ -658,6 +679,11 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
     };
     let printed = fs::read_to_string(&said).unwrap_or_default();
     let _ = fs::remove_file(&said);
+    let tries =
+        |call: &&str| case.command.iter().any(|word| word == "try") && case.command.iter().any(|word| word == call);
+    if MOUNTS.iter().any(tries) && mounts_are_refused() {
+        return End::Refused("the profile of this container answers first".to_owned());
+    }
     match ended {
         None => return End::Bad("it hung".to_owned()),
         Some(3) => return End::Refused(printed.trim().to_owned()),
@@ -777,7 +803,7 @@ macro_rules! numbers {
 
 const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_access SYS_alarm SYS_bind SYS_capget SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
-    SYS_creat SYS_execve SYS_execveat SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
+    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
     SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr
@@ -794,6 +820,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
 
 #[test]
 fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
+    raise_the_limit();
     let mut unseen = Vec::new();
     for way in ways() {
         // A case that fails or is refused with nothing hidden is no evidence when a call is hidden.
@@ -802,8 +829,12 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
         let out: Vec<usize> = bad.iter().chain(&refused).map(|(place, _)| *place).collect();
         let good: Vec<usize> = places(&all, way).into_iter().filter(|place| !out.contains(place)).collect();
         for (name, call) in watched() {
-            if way == "trace" && name == "SYS_rt_sigaction" {
+            if way == "trace" && ["SYS_rt_sigaction", "SYS_exit", "SYS_exit_group"].contains(&name.as_str()) {
                 println!("{way}: {name} does not stop there, since no signal ends a call that a tracer watches");
+                continue;
+            }
+            if MOUNTS.contains(&name.trim_start_matches("SYS_")) && mounts_are_refused() {
+                println!("{way}: {name} not tried: the profile of this container answers it before the recorder can");
                 continue;
             }
             if let Some((_, why)) = NOT_TRIED.iter().find(|(other, _)| *other == name) {
@@ -815,10 +846,19 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
             let mut good = good.clone();
             good.sort_by_key(|place| !all[*place].command.iter().any(|word| word.contains(short)));
-            let (bad, _) = run_all(&all, &good, way, Some(call), true);
-            match bad.first() {
-                Some((_, first)) => {
-                    println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(first))
+            let caught = loop {
+                let (bad, _) = run_all(&all, &good, way, Some(call), true);
+                // It has to be the hiding that did it: with nothing hidden the same case is good again.
+                let is_by_hiding = |place: &usize| matches!(run(&cases()[*place], way, None), End::Good);
+                match bad.iter().find(|(place, _)| is_by_hiding(place)) {
+                    Some((_, what)) => break Some(what.clone()),
+                    None if bad.is_empty() => break None,
+                    None => good.retain(|place| !bad.iter().any(|(other, _)| other == place)),
+                }
+            };
+            match caught {
+                Some(first) => {
+                    println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(&first))
                 }
                 None if !observer::can_notify() && NOT_ON_GVISOR.contains(&name.as_str()) => {
                     println!("{way}: {name} changes nothing here that a record holds");

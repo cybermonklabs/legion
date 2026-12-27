@@ -452,7 +452,12 @@ fn main() {
             while !was_ended && std::time::Instant::now() < until {
                 was_ended = access(c"/".as_ptr(), F_OK) != 0;
             }
-            syscall(SYS_setitimer, ITIMER_REAL, [0i64; 4].as_ptr(), 0);
+            // With one of the first two it ends right there, with no other call after the one that was ended.
+            match s(2) {
+                "exit" => syscall(SYS_exit, 0),
+                "exit_group" => syscall(SYS_exit_group, 0),
+                _ => syscall(SYS_setitimer, ITIMER_REAL, [0i64; 4].as_ptr(), 0),
+            };
             println!("{was_ended}");
         },
         "getlk" | "lease" => unsafe {

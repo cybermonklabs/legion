@@ -1262,6 +1262,8 @@ impl World {
             SYS_ptrace | SYS_process_vm_readv | SYS_process_vm_writev => {
                 self.gap(tid, "process", "it takes hold of a process that is not the work's".to_owned());
             }
+            // They stop only for their numbers (notify.rs).
+            SYS_exit | SYS_exit_group => {}
             number => self.gap(tid, "call", format!("call {number} is not known to the recorder")),
         }
     }
@@ -1369,6 +1371,11 @@ impl World {
             Some(peer) => drop(state.bound.insert(peer, target)),
             None => {}
         }
+    }
+
+    /// Whether [`World::lost`] could have anything to say.
+    pub fn can_lose(&self) -> bool {
+        self.state().spans.can_lose()
     }
 
     /// A call left the queue before the recorder took it. Its caller died, or a signal came, and that ends also a call which
