@@ -8,7 +8,10 @@ body: |-
   sends its own short `agent_end` in place of the agent's whole one, whose members the daemon
   never read. Both orders of a rollout keep working: the daemon's `hello_ack` says
   `turnEndAcks`, and a shim sends no end again to a daemon that does not say it; the daemon
-  acknowledges only a numbered end, so an older shim never reads the new frame.
+  acknowledges only a numbered end, so an older shim never reads the new frame. The shim's
+  `hello2` says `turnEnds`. An older shim does not say it and sends no end again, so when a
+  daemon that restarted finds such a shim's claim `working`, it asks the agent whether the turn
+  still runs, as before, and ends the turn when it does not.
 time: 2026-12-25T15:24:59Z
 custom:
   Issue: INFRA-3570

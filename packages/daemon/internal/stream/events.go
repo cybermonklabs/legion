@@ -18,6 +18,7 @@ type Hello struct {
 	Claim        claim.Token
 	Generation   uint64
 	AgentSecrets *AgentSecretsIdentity
+	TurnEnds     bool
 }
 
 type TurnStart struct {

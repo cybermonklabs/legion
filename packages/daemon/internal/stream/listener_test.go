@@ -432,6 +432,18 @@ func TestAHello2WithoutAnIdentityRegistersWithNone(t *testing.T) {
 	}
 }
 
+func TestAHello2SaysWhetherTheShimNumbersItsTurnEnds(t *testing.T) {
+	for _, numbers := range []bool{true, false} {
+		h := startListener(t, harnessOptions{})
+		p := dial(t, h.listener.Addr())
+		p.send(shimwire.Hello2{BootToken: testToken, TurnEnds: numbers})
+		p.expect(shimwire.TypeHelloAck)
+		if event := h.next(); event != (Hello{Claim: testClaim, Generation: testGeneration, TurnEnds: numbers}) {
+			t.Fatalf("event = %#v, want Hello{%s, %d} with TurnEnds %t", event, testClaim, testGeneration, numbers)
+		}
+	}
+}
+
 func TestAV1HelloIsRefusedByName(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())

@@ -26,6 +26,9 @@ type StreamHello struct {
 	Claim        claim.Token
 	Generation   uint64
 	AgentSecrets *AgentSecretsIdentity
+	// TurnEnds is true when the shim numbers each turn end and, after this hello, sends again
+	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
+	TurnEnds bool
 }
 
 type StreamTurnStart struct {
@@ -689,7 +692,7 @@ var table map[key]rule
 func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting", observe,
+	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after a hello from a shim that numbers no turn end, ask whether the turn an earlier daemon saw start is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
@@ -697,7 +700,8 @@ func fillTable(t *builder) {
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
 	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", enrolledOnly, nil, StateShimConnected, StateRegistered)
 	t.row(onHello, "the shim reconnected: send what is pending", reconnected, []ClaimState{StateWorking}, prompted...)
-	t.row(onHello, "the shim reconnected mid-turn: hand it the enrollment if it lacks one; the turn's end comes on its stream", enrolledOnly, nil, StateWorking)
+	t.row(onHello, "the shim reconnected mid-turn: hand it the enrollment if it lacks one; the turn's end comes on its stream, or, from a shim that numbers no turn end, after a restart ask whether the turn is still running",
+		reconnectedMidTurn, turnEnd, StateWorking)
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
 	t.ignore(onHello, noProcess, gone...)
 
@@ -970,6 +974,9 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 		m.tellAnsweredFailures(ctx)
+		if m.askTurn && m.claim.State == StateWorking {
+			return m.askRestoredTurn(ctx, ev)
+		}
 		return m.sendPending(ctx)
 	}, TimerProbe, m.deps.Timeouts.Probe)
 }
@@ -984,6 +991,60 @@ func helloed(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func enrolledOnly(m *Machine, ctx context.Context, _ Event) error { return m.ensureEnrolled(ctx) }
+
+// reconnectedMidTurn takes a hello on a working claim. A shim that numbers its turn ends sends
+// again, after its hello, each end the daemon did not acknowledge, so the turn's end comes on its
+// stream. A shim from before numbered turn ends sends no end again: when this daemon loaded the
+// claim working, the turn an earlier daemon saw start may have ended while no daemon read the
+// stream, so the daemon asks the agent whether the turn still runs.
+func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
+	if err := m.ensureEnrolled(ctx); err != nil {
+		return err
+	}
+	if ev.(StreamHello).TurnEnds {
+		m.restoredTurn, m.askTurn = false, false
+		return nil
+	}
+	if !m.restoredTurn {
+		return nil
+	}
+	m.askTurn = true
+	return m.askRestoredTurn(ctx, ev)
+}
+
+const unansweredTurnAsksWarn = 3
+
+// askRestoredTurn asks the agent of a shim that numbers no turn end whether the turn an earlier
+// daemon saw start still runs, and ends the turn when it does not.
+func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return nil
+	}
+	streaming, answered := m.streaming(ctx, conn)
+	if !answered {
+		m.unansweredTurnAsks++
+		level := slog.LevelInfo
+		if m.unansweredTurnAsks >= unansweredTurnAsksWarn {
+			level = slog.LevelWarn
+		}
+		m.log.Log(ctx, level, "supervise: the agent did not say whether the turn an earlier daemon saw start is over, and its shim numbers no turn end; the claim stays working and the next observation asks again",
+			"unanswered", m.unansweredTurnAsks)
+		return nil
+	}
+	m.restoredTurn, m.askTurn, m.unansweredTurnAsks = false, false, 0
+	if streaming {
+		return nil
+	}
+	const over = "supervise: the turn an earlier daemon saw start is over; the agent of a shim that numbers no turn end is in no prompt"
+	if m.awaitsResult() {
+		m.log.Info(over, "outstanding", m.outstanding)
+	} else {
+		m.log.Info(over)
+	}
+	m.forgetOutstanding()
+	return turnEnded(m, ctx, ev)
+}
 
 func reconnected(m *Machine, ctx context.Context, _ Event) error {
 	if m.send != nil {
@@ -1443,6 +1504,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.clearTurnUndo()
 	m.endTurn()
 	m.asked = askedTask{}
+	m.restoredTurn, m.askTurn, m.unansweredTurnAsks = false, false, 0
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true

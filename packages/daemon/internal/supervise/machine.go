@@ -571,6 +571,9 @@ type Machine struct {
 	turnOutcomeDecided    func()
 	sendAsked             func()
 	askFirst              bool
+	restoredTurn          bool
+	askTurn               bool
+	unansweredTurnAsks    int
 	staleRelaunch         *string
 	floorHeld             string
 	turnRepoint           *runtime.Observation
@@ -720,6 +723,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.workAdvance = WorkAdvance{}
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.askFirst, m.asked, m.askConfirmed, m.askRetired = false, askedTask{}, "", nil
+	m.restoredTurn, m.askTurn, m.unansweredTurnAsks = false, false, 0
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -754,6 +758,8 @@ func (m *Machine) build(c Claim, event string) {
 		m.armRegistration()
 	case StateReady, StateIdle:
 		m.askFirst = c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
+	case StateWorking:
+		m.restoredTurn = true
 	}
 	m.publish()
 }

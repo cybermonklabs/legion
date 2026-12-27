@@ -93,6 +93,9 @@ type Hello2 struct {
 	BootToken    string             `json:"bootToken"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 	ModelTotals  bool               `json:"modelTotals,omitempty"`
+	// TurnEnds says the shim numbers each agent_end (turnEnd) and, after this hello, sends again
+	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
+	TurnEnds bool `json:"turnEnds,omitempty"`
 }
 
 type AgentSecretsEnrollment struct {
