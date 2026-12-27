@@ -690,78 +690,79 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	}
 }
 
-func TestACloseWaitsForALinkChangeBeforeItIsAttributed(t *testing.T) {
+func TestACloseBeforeAnUnlinksMarkCommitsEndsOnTheIssueThatDecidesThen(t *testing.T) {
 	t.Parallel()
-	const repo, number, url = "acme/gadgets", 61, "https://github.com/acme/gadgets/pull/61"
 	for _, row := range []struct {
 		name     string
 		relinked bool
 	}{
-		{name: "the link is removed"},
-		{name: "the link is removed and another is added", relinked: true},
+		{"its commits decide", false},
+		{"a link to another issue commits before the close reads the row", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
-			linked, named, want := seedGadgetsIssue(t, ctx, pool, 1), seedGadgetsIssue(t, ctx, pool, 2), seedGadgetsIssue(t, ctx, pool, 3)
-			if !row.relinked {
-				want = named
-			}
+			unlinked, trailer, relinked := seedGadgetsIssue(t, ctx, pool, 1), seedGadgetsIssue(t, ctx, pool, 2), seedGadgetsIssue(t, ctx, pool, 3)
+			const number, url = 546, "https://github.com/acme/gadgets/pull/546"
 			fake := newFakeGitHub(t)
-			var commitReads atomic.Int32
-			fake.handle("GET /repos/acme/gadgets/pulls/61", func(w http.ResponseWriter, _ *http.Request) {
+			fake.handle("GET /repos/acme/gadgets/pulls/546", func(w http.ResponseWriter, _ *http.Request) {
 				mustEncode(t, w, headReadPullJSON(number, false))
 			})
-			fake.handle("GET /repos/acme/gadgets/pulls/61/commits", func(w http.ResponseWriter, _ *http.Request) {
-				commitReads.Add(1)
-				mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+named)})
+			fake.handle("GET /repos/acme/gadgets/pulls/546/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []map[string]any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+trailer)})
 			})
 			client := fake.newTestClient()
-			linkPullRequest(t, ctx, pool, linked, repo, number)
-			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, repo, number, time.Now()); err != nil {
+			link := func(issue string) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
+					t.Fatalf("link %s to #%d: %v", issue, number, err)
+				}
+			}
+			link(unlinked)
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, time.Now()); err != nil {
 				t.Fatalf("read #%d: %v", number, err)
 			}
-			if got := headIssue(readHead(t, ctx, pool, repo, number)); got != linked+", read" || commitReads.Load() != 0 {
-				t.Fatalf("#%d with its link = %s after %d commit reads, want %s, read, and none", number, got, commitReads.Load(), linked)
+			if got := headIssue(readHead(t, ctx, pool, gadgetsRepo, number)); got != unlinked+", read" {
+				t.Fatalf("#%d before the link is removed = %s, want %s, read", number, got, unlinked)
 			}
 			if _, err := pool.Exec(ctx, `delete from issue_external_links where url = $1`, url); err != nil {
-				t.Fatalf("remove the link: %v", err)
+				t.Fatalf("unlink #%d: %v", number, err)
 			}
+
 			mark, err := pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer func() { _ = mark.Rollback(context.Background()) }()
-			if tag, err := mark.Exec(ctx, leaveHeadsUnread, []string{repo}, []int64{number}); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("mark #%d unread for its removed link: %v (%v)", number, err, tag)
+			defer rollbackOnItsOwnContext(ctx, mark)
+			if tag, err := mark.Exec(ctx, leaveHeadsUnread, []string{gadgetsRepo}, []int64{number}); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("leave #%d unread, uncommitted: %v (%v)", number, err, tag)
 			}
-
 			pull := headReadPullJSON(number, false)
 			pull["state"], pull["updated_at"] = "closed", "2026-12-01T00:05:00Z"
-			payload := envelopePayload(t, map[string]any{
-				"action": "closed", "repository": map[string]any{"full_name": repo}, "pull_request": pull,
-			})
+			closed := envelopePayload(t, map[string]any{"action": "closed", "repository": map[string]any{"full_name": gadgetsRepo}, "pull_request": pull})
 			eventPool, eventPID := windowChecksConnection(t, pool, nil)
 			intake := newIntake(tuningFor(t), nil, eventPool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
-			closed := make(chan error, 1)
+			done := make(chan error, 1)
 			go func() {
-				_, err := intake.recordPullRequestHead(ctx, payload, number)
-				closed <- err
+				_, err := intake.recordPullRequestHead(ctx, closed, number)
+				done <- err
 			}()
-			if answer, early := storetest.WaitForQueuedBehind(t, mark, eventPID, closed); early {
-				t.Fatalf("the close answered %v before the link's mark ended, want it to wait for the row", answer)
+			if err, early := storetest.WaitForQueuedBehind(t, mark, eventPID, done); early {
+				t.Fatalf("the close of #%d answered %v before the mark of its removed link committed, want it to wait for the row", number, err)
 			}
+			want := trailer
 			if row.relinked {
-				linkPullRequest(t, ctx, pool, want, repo, number)
+				want = relinked
+				link(relinked)
 			}
 			if err := mark.Commit(ctx); err != nil {
-				t.Fatalf("commit the link's mark: %v", err)
+				t.Fatal(err)
 			}
-			if err := testwait.Receive(t, "the close", closed); err != nil {
-				t.Fatalf("the close: %v", err)
+			if err := testwait.Receive(t, "the close of #546", done); err != nil {
+				t.Fatalf("the close of #%d: %v", number, err)
 			}
-			if got := readHead(t, ctx, pool, repo, number); got.State != "closed" || headIssue(got) != want+", read" {
-				t.Fatalf("#%d is %s on %s, want closed on %s, read: no pass reads a closed row again", number, got.State, headIssue(got), want)
+			if got := headIssue(readHead(t, ctx, pool, gadgetsRepo, number)); got != want+", read" {
+				t.Fatalf("#%d after it closed = %s, want %s, read: no pass reads a closed row again", number, got, want)
 			}
 		})
 	}

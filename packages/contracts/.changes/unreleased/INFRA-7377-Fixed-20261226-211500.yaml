@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  `AskSchema` accepts the `question_document` that an ask read over HTTP can carry: a text, null
-  or no field. The schemas of written ask events still refuse the field.
-time: 2026-12-26T21:15:00Z
-custom:
-  Issue: INFRA-7377

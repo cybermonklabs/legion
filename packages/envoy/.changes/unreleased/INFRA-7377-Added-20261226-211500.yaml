@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The public Go package `attributiontext` reads the issue keys, GitHub issue citations and
-  `Dispatch:` trailers of a pull request, and the inputs a cut envelope carries for its body.
-  Dispatch attributes pull requests through it, with the listener's own parser.
-time: 2026-12-26T21:15:00Z
-custom:
-  Issue: INFRA-7377
