@@ -13,6 +13,10 @@ every variant to that: an archive records the fingerprint of the export data of 
 compiled against, and a link where the changed package's fingerprint is another one fails with
 `fingerprint mismatch`.
 
+Nothing imports the program's own package, so no fingerprint would show a change of it, and
+link_variant refuses one. A variant is linked without the go_binary's gc_linkopts and static, which
+its archive does not name.
+
 A rule that calls link_variant is made by go_variant_rule and builds in the configuration of its
 gotags and race, which must be those of the program's go_binary, so that both read the same archives.
 """
@@ -78,8 +82,10 @@ def link_variant(ctx, name, program, library, srcs = {}, embeds = {}):
     go = go_context(ctx, importpath = library[GoInfo].importpath, importmap = library[GoInfo].importmap)
     main = program[GoArchive]
     if main.source.mode != go.mode:
-        fail("%s: %s is built with the tags %s and race %s, and this rule with %s and %s: give the go_binary's gotags and race" % (ctx.label, program.label, main.source.mode.tags, main.source.mode.race, go.mode.tags, go.mode.race))
+        fail("%s: %s is built with the tags %s and race %s, and this rule with %s and %s: give the go_binary's gotags and race, and no other mode" % (ctx.label, program.label, main.source.mode.tags, main.source.mode.race, go.mode.tags, go.mode.race))
     changed = go.archive(go, _changed_source(ctx, name, library[GoInfo], srcs, embeds)).data
+    if changed.importmap == main.data.importmap:
+        fail("%s: %s is the package %s is the program of, and link_variant changes only a package it imports" % (ctx.label, library.label, program.label))
     packages = main.transitive.to_list()
     linked = [changed if package.importmap == changed.importmap else package for package in packages]
     if linked == packages:
@@ -128,6 +134,5 @@ def _changed_source(ctx, name, info, srcs, embeds):
         srcs = own_srcs,
         embedsrcs = own_embeds + embeds.values(),
         gc_goopts = gc_goopts,
-        cover = depset(),
     )
     return GoInfo(**fields)

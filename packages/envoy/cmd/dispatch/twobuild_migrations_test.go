@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -85,6 +86,15 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 			t.Fatalf("the declared next release left out the baselines %v; this row leaves out %v", gotLeftOut, leftOut)
 		}
 		current.path = filepath.Join(variant, "envoy-dispatch")
+		binary, err := os.ReadFile(current.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			if !bytes.Contains(binary, file.edited) {
+				t.Fatalf("the declared next release does not embed the text this row edits %s to", file.release.Name)
+			}
+		}
 		return current, files
 	}
 	dir := t.TempDir()

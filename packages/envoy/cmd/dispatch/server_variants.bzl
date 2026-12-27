@@ -1,9 +1,9 @@
 """The builds of this tree's envoy-dispatch with something changed that its tests run beside the
 unchanged server, each made in the build graph, so a test compiles nothing.
 
-Each is a go_binary of BUILD.bazel linked again with one package changed (link_variant,
-//bazel/go:variant.bzl), and each rule lays its builds out in one directory, beside the files that
-say what was changed.
+Each changed server is a go_binary of BUILD.bazel linked again with one package changed
+(link_variant, //bazel/go:variant.bzl), and each rule lays its builds out in one directory, beside
+the files that say what was changed.
 
 dispatch_next_release_build: release N+1, which the two-build tests' next-release rows boot
 (nextRelease, twobuild_migrations_test.go): for each set of migrations a row edits, the server with
