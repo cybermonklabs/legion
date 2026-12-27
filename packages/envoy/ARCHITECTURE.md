@@ -43,7 +43,9 @@ The three share one module, which pins their dependency versions, and one image;
   The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the acting credential and the request's resolved viewer.
 
 - A risk, a lens or a finding placed on a block takes its parent, parent version and issue key only from rows its reader may read, in the page as in the whole read.
-  Several readable documents can hold a placed block's old address, and every read names the same one, though the table states no order.
+
+- Several readable documents can hold one block address, since a block keeps the address it was first indexed at when its document moves, and the table states no order.
+  Every read that resolves a block, as a link's source, as its target or as a placed item's parent, picks one of them by the same order.
   A block looked up alone takes a document that moved away before the one at the address, the oldest block row first.
   A block looked up with others takes the document at the address, or else the oldest moved document that a looked-up address reaches.
   Rows of one age go by document id.
