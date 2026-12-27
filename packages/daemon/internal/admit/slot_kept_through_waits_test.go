@@ -200,5 +200,10 @@ func TestASlotHolderKeepsItsSlotThroughEveryWait(t *testing.T) {
 			t.Fatalf("%s waits on %+v, want its worker's declared wait %q: the premise of this case", holder, wait, declaredCIWait)
 		}
 		assertRowHolders(t, pool, holder)
+		if writes := statusWrites(t, pool, holder); writes != 0 {
+			t.Fatalf("%s, which waits on its worker's declared wait in the slot it holds, has %d status writes, want none: a "+
+				"status-only waiter keeps its slot and needs no status write or second reservation (the owner's ruling of "+
+				"2026-12-27 17:55:41Z, R58)", holder, writes)
+		}
 	})
 }
