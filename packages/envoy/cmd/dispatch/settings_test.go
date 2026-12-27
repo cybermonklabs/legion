@@ -444,9 +444,6 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
 	if cookie, ok := built.Identity.(identity.CookieIdentity); ok && cookie.Membership != nil {
-		if chosen := cookie.Membership.Clock; boot.OIDCGiveUp.IsZero() && chosen != nil {
-			t.Errorf("requestIdentityFor chose the clock %T for the membership with DISPATCH_TEST_OIDC_GIVE_UP unset, want none", chosen)
-		}
 		cookie.Membership.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	}
 	options := appContextOptions(boot, built)

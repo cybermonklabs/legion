@@ -279,18 +279,15 @@ func TestNilStartupKeepsItsEightySecondContext(t *testing.T) {
 	}
 }
 
-type judgeAccessToken string
-
-func (a judgeAccessToken) Read() (string, error) { return string(a), nil }
-
 func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
 	t.Parallel()
+	const ask = "0ca0c519-0940-43a0-8d2d-ea8e99a2a34a"
 	var mu sync.Mutex
 	asked := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer access-token" {
 			mu.Lock()
-			asked[r.URL.Path]++
+			asked[r.Method+" "+r.URL.Path]++
 			mu.Unlock()
 		}
 		if strings.HasSuffix(r.URL.Path, "/membership") {
@@ -301,14 +298,22 @@ func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
 		_, _ = io.WriteString(w, `{"code":"UNAUTHORIZED"}`)
 	}))
 	defer server.Close()
-	_ = checkJudgeAccessAccount(testwait.Context(t), server.URL, "EX-42", "0ca0c519-0940-43a0-8d2d-ea8e99a2a34a", judgeAccessToken("access-token"), nil)
-	want := map[string]int{
-		"/api/v1/issues/EX-42":                              1,
-		"/api/v1/issues/EX-42/artifacts/spec/text":          1,
-		"/api/v1/asks/0ca0c519-0940-43a0-8d2d-ea8e99a2a34a": 1,
-		"/api/v1/projects/EX/membership":                    1,
+	access := filepath.Join(t.TempDir(), "access-token")
+	if err := os.WriteFile(access, []byte("access-token"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	testwait.Until(t, "Dispatch to be asked once for each access-account read", func() (map[string]int, bool) {
+	want := map[string]int{
+		"GET /api/v1/issues/EX-42":                     1,
+		"GET /api/v1/issues/EX-42/artifacts/spec/text": 1,
+		"GET /api/v1/asks/" + ask:                      1,
+		"GET /api/v1/projects/EX/membership":           1,
+	}
+	ctx := t.Context()
+	testwait.Until(t, "one startup check to ask Dispatch once for each access-account read", func() (map[string]int, bool) {
+		mu.Lock()
+		clear(asked)
+		mu.Unlock()
+		checkJudgeDispatchAtStart(ctx, &judgeDispatchClient{}, config.JudgeDispatchCheck{Issue: "EX-42", Ask: ask}, server.URL, access)
 		mu.Lock()
 		defer mu.Unlock()
 		return maps.Clone(asked), maps.Equal(asked, want)
