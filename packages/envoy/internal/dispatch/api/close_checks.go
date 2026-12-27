@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,13 +22,13 @@ const closeBasisPreviewText = " A status change to done may carry external_links
 	"A new unjudged merged basis returns 409 ISSUE_CLOSE_BASIS_CHANGED."
 
 const issueCloseChecksText = " A close of an issue with a merged pull request is refused with " +
-	"409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
+	"409 ISSUE_CHECKS_NOT_PASSING while any check in the graph or its Verification document, including after_merge checks, " +
 	"does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
 	"could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
 	"Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
 	"and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
-	"longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
-	"closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
+	"longer apply. An issue with no merged pull request or no checks closes as before. " +
+	"A status change's dry run answers the same check refusal. A real status change checks all " +
 	"issues it would close before changing any status. Document versions settled before a recheck are saved even " +
 	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
 	"409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks; " +
@@ -61,11 +62,13 @@ type closeCheckInputs struct {
 	basis                closeCheckBasis
 	artifact, version    string
 	update               string
+	graph                []string
 	results, retractions []string
 }
 
 func (a closeCheckInputs) equal(b closeCheckInputs) bool {
 	return a.basis.equal(b.basis) && a.artifact == b.artifact && a.version == b.version && a.update == b.update &&
+		slices.Equal(a.graph, b.graph) &&
 		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions)
 }
 
@@ -123,11 +126,12 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
 	if edit == nil {
 		return false, false, nil
 	}
-	if before.artifact == "" {
+	if before.artifact == "" && len(before.graph) == 0 {
 		if before.basis.merged {
 			return false, false, nil
 		}
-		if _, held, err := s.verificationDocument(ctx, q, key, ""); err != nil || !held {
+		inputs, err := s.closeCheckInputs(ctx, q, key, closeCheckBasis{merged: true})
+		if err != nil || inputs.artifact == "" && len(inputs.graph) == 0 {
 			return false, false, err
 		}
 	}
@@ -191,22 +195,35 @@ func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string
 	if err != nil || !basis.merged {
 		return inputs, err
 	}
+	return s.closeCheckInputs(ctx, q, key, basis)
+}
+
+func (s *server) closeCheckInputs(ctx context.Context, q queryer, key string, basis closeCheckBasis) (closeCheckInputs, error) {
+	inputs := closeCheckInputs{basis: basis}
 	artifact, held, err := s.verificationDocument(ctx, q, key, "")
-	if err != nil || !held {
+	if err != nil {
 		return inputs, err
 	}
-	inputs.artifact = artifact.ID
+	if held {
+		inputs.artifact = artifact.ID
+	}
 	err = q.QueryRow(ctx, `
-		select coalesce((select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), ''),
+		select coalesce((select id::text from artifact_versions where artifact_id = nullif($1,'')::uuid order by number desc limit 1), ''),
 		       coalesce((select version::text || ':' || xmin::text from doc_updates
-		                 where artifact_id = $1 order by version desc limit 1), ''),
+		                 where artifact_id = nullif($1,'')::uuid order by version desc limit 1), ''),
+		       array(select h.id || ':' || h.last_transaction_id::text
+		               from (`+graphstore.CurrentTupleRead(`t.from_id`, `t.from_id,t.asserted`,
+		        `t.to_kind='issue' and t.to_id=$2 and t.kind='of_issue' and t.from_kind='check'`)+`) owned
+		               join graph_node_heads h on h.kind='check' and h.id=owned.from_id
+		              where owned.asserted order by h.id),
 		       coalesce(array_agg(result.id::text order by result.id), '{}'),
 		       coalesce(array_agg(retraction.result_id::text order by result.id)
 		         filter (where retraction.result_id is not null), '{}')
 		  from check_results result
 		  left join check_result_retractions retraction on retraction.result_id = result.id
-		 where result.check_artifact_id = $1
-	`, artifact.ID).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions)
+		 where result.check_artifact_id = nullif($1,'')::uuid
+		    or result.check_artifact_id is null and result.check_issue_key = $2
+	`, inputs.artifact, key).Scan(&inputs.version, &inputs.update, &inputs.graph, &inputs.results, &inputs.retractions)
 	return inputs, err
 }
 
@@ -242,7 +259,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		read.refusal = closeBasisChanged(key)
 		return read, nil
 	}
-	if inputs.artifact == "" {
+	if inputs.artifact == "" && len(inputs.graph) == 0 {
 		return read, nil
 	}
 	results, reader, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
@@ -349,7 +366,7 @@ func closeChecksRefusal(key string, results issueCheckResults) error {
 		pending, diagnosis, retry = " yet", "could not be read by Dispatch", "Retry the close; "
 	}
 	return errorf(code,
-		"%s cannot be done%s: it has a merged pull request, and %d of the %d checks of its Verification document %s: %s. %sdispatch results --issue %s shows each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
+		"%s cannot be done%s: it has a merged pull request, and %d of the %d checks %s: %s. %sdispatch results --issue %s shows each one; close the issue once every check passes, or remove from its Verification document or graph each check that no longer applies.",
 		key, pending, unpassed, len(results.Checks), diagnosis, listed, retry, key)
 }
 

@@ -57,6 +57,25 @@ const check = (id: string, rest: Record<string, unknown>) => ({
   ...rest,
 });
 
+test("a graph-only issue lists its check without a Verification document", async () => {
+  const id = "20188325-1501-4171-a38e-d3c5b4a99911";
+  answer = () =>
+    Response.json({
+      issue: "ACME-1",
+      verification_artifact_id: "",
+      checks: [
+        check(id, {
+          artifact_id: "",
+          ref: `dispatch://check/${id}`,
+          pass_stands: { answer: "no", reason: "no_result" },
+        }),
+      ],
+    });
+  const lines = (await read()).join("\n");
+  expect(lines).toContain(id);
+  expect(lines).not.toContain("it has no checks");
+});
+
 function serve(observed: string): void {
   answer = () =>
     Response.json({

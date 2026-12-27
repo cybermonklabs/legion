@@ -79,10 +79,10 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 		run, found := record.Checks[key]
 		switch {
 		case err != nil || len(states) == 0:
-			answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateUnread, ciCaseReadFailed,
+			answers[resultApplicabilityID(check)] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateUnread, ciCaseReadFailed,
 				fmt.Sprintf("Dispatch has no readable listener CI record of %s at %s.", head.repo, head.sha), lineWords{})}
 		case !found:
-			answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
+			answers[resultApplicabilityID(check)] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
 				fmt.Sprintf("No CI run named %s is on %s.", name, ciHeadPlace(at)), lineWords{})}
 		default:
 			read := &ciRun{id: int64(run.CheckRunID), name: name, status: run.Status, conclusion: run.Conclusion, htmlURL: run.URL}
@@ -94,7 +94,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 			if contracts.NamesCIOK(name) && !contracts.CIOKRunProves(started) {
 				before := run.BeforeCIOKEnd
 				if before.CheckRunID == 0 {
-					answers[check.BlockID] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
+					answers[resultApplicabilityID(check)] = checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
 						"This ci-ok run proves no check.", lineWords{})}
 					continue
 				}
@@ -105,7 +105,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 				read.completedAt = observed
 			}
 			ci, result := ciAnswerOf(check, name, at, read, false, lineWords{})
-			answers[check.BlockID] = checkStateOfLegacyRun(ci, result, read)
+			answers[resultApplicabilityID(check)] = checkStateOfLegacyRun(ci, result, read)
 		}
 	}
 	if errors.Is(err, cistore.ErrRecordOverflowed) {
@@ -146,7 +146,7 @@ func legacyCheckStatesWithBridge(ctx context.Context, reader delivery.CIRecords,
 		} else {
 			answer = checkStatesBridgeAnswer(answer, hasCIAbsenceAt(&check, head.repo, head.sha), check, name, at, lineWords{})
 		}
-		answers[check.BlockID] = answer
+		answers[resultApplicabilityID(check)] = answer
 	}
 	return answers, bucket.expiry, err
 }

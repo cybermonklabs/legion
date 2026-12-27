@@ -109,7 +109,7 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 
 	atSource := displaymodel.CheckBlock{
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
-		When: docs.CheckWhenBeforeMerge,
+		When: docs.CheckWhenBeforeMerge, State: check.state,
 	}
 	rows, err := q.Query(ctx, `
 		select `+checkResultColumns+`

@@ -211,6 +211,9 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 
 func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo string, allowFallback bool, conflicted map[string]bool, ci *model.CheckCI) model.PassStandsSubject {
 	state := model.PassStandsSubject{Basis: basis, Answer: model.PassStandsNo, Reason: model.PassSubjectReasonNoResult, CI: ci}
+	if check.State == "proposed" {
+		return state
+	}
 	if ci != nil && ci.Result == "" {
 		switch ci.State {
 		case model.CIStateFail:

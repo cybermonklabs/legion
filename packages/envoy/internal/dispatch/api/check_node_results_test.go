@@ -76,7 +76,7 @@ func TestCoverageListsRequirementNodeGapsAndScopeDrift(t *testing.T) {
 	requirement := createConversationNode(t, r, r.asAlice, requirementFrom(parent)).Nodes[0].Address
 	proposed := createConversationNode(t, r, r.asFirst, requirementFrom(parent)).Nodes[0].Address
 	read := readCoverage(t, r.handler, r.issue.Key)
-	if !slices.Equal(read.Gaps, []string{requirement + " has no check", requirement + " has no plan task"}) {
+	if !slices.Equal(read.Gaps, []string{requirement + " has no check"}) {
 		t.Fatalf("coverage gaps = %v, want those for %s only, with %s still proposed", read.Gaps, requirement, proposed)
 	}
 	uploadDocument(t, r.handler, "/api/v1/issues/"+r.issue.Key, "plan.md",

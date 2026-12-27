@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -45,6 +46,7 @@ func graphResultCheck(ctx context.Context, q queryer, caller, id string, scope [
 		checkResolution: checkResolution{
 			indexedCheck: indexedCheck{SHA256: check.SHA256, revision: node.Revision},
 			Attributes:   docs.CheckAttributesOfBlock(check),
+			state:        node.State,
 		},
 	}, nil
 }
@@ -68,11 +70,7 @@ func graphCheckForResults(node model.GraphNode) (displaymodel.CheckBlock, error)
 	if check.When == "" {
 		check.When = docs.CheckWhenBeforeMerge
 	}
-	if branches := node.Fields["branches"]; branches != "" {
-		if err := json.Unmarshal([]byte(branches), &check.Branches); err != nil {
-			return displaymodel.CheckBlock{}, fmt.Errorf("decode check %s branches: %w", node.Ref, err)
-		}
-	}
+	check.Branches = strings.Fields(node.Fields["branches"])
 	definition, err := json.Marshal(struct {
 		Text, Surface, Revision string
 		Attributes              docs.CheckAttributes
@@ -88,8 +86,8 @@ func graphCheckForResults(node model.GraphNode) (displaymodel.CheckBlock, error)
 	return check, nil
 }
 
-func graphChecksForResults(ctx context.Context, q queryer, issue string) ([]displaymodel.CheckBlock, error) {
-	nodes, err := refs.ConversationProjection(ctx, q, resultGraphReader(ctx), issue, graphstore.KindCheck)
+func graphChecksForResults(ctx context.Context, q queryer, reader model.Actor, issue string) ([]displaymodel.CheckBlock, error) {
+	nodes, err := refs.ConversationProjection(ctx, q, reader, issue, graphstore.KindCheck)
 	if err != nil {
 		return nil, err
 	}
@@ -105,6 +103,11 @@ func graphChecksForResults(ctx context.Context, q queryer, issue string) ([]disp
 			})
 		}
 		checks = append(checks, check)
+	}
+	if len(checks) > 0 {
+		if err := attachCheckResults(ctx, q, checks, "", issue); err != nil {
+			return nil, err
+		}
 	}
 	return checks, nil
 }

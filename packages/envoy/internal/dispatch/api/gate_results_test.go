@@ -76,7 +76,9 @@ func newGateRigServing(t *testing.T, verification string, routes []gitHubRoute, 
 	handler, _, _, served := newRegisteredTestServer(t, options)
 	probeGitHubOf(t, served, "acme/widgets")
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	if verification != "" {
+		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	}
 	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
 	r.head(t, 70, "legion/work", headCommit, nil)
 	return r

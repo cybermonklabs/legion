@@ -1,0 +1,7 @@
+{
+  "basis": "ALTER TABLE drops the check_artifact_id constraint on check_states. The runner locks that table first.",
+  "mode": "transactional",
+  "allowed": ["check_states"],
+  "required": ["check_states"],
+  "first": ["check_states"]
+}

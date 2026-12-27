@@ -490,6 +490,7 @@ type headStates struct {
 
 type checkStateAt struct {
 	check, state, reason, ciCase string
+	graph                        bool
 	version                      int
 	roles, results               []string
 	failedCIRunIDs               []int64
@@ -517,13 +518,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	var checks []displaymodel.CheckBlock
-	var doc checkapply.Doc
 	if held {
 		computed.artifact = &artifact.ID
-		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
-			return computed, err
-		}
+	}
+	checks, doc, err := c.beforeMergeChecks(ctx, issue, artifact)
+	if err != nil {
+		return computed, err
 	}
 	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
@@ -626,10 +626,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			}
 		}
 		for _, scoped := range reads[index].checks {
-			check := placed[scoped.BlockID]
-			read, proved := reads[index].cis[check.BlockID]
-			head.checks = append(head.checks, check.BlockID)
-			head.states = append(head.states, stateAtSubject(check, subject, read, proved, derived[check.BlockID][subject.head]))
+			id := resultApplicabilityID(scoped)
+			check := placed[id]
+			read, proved := reads[index].cis[id]
+			head.checks = append(head.checks, publishedCheckID(check))
+			head.states = append(head.states, stateAtSubject(check, subject, read, proved, derived[id][subject.head]))
 		}
 		computed.heads = append(computed.heads, head)
 	}
@@ -655,7 +656,7 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
 	state := subjectState(own, basis, subject.repo, read.fallback, conflicted, ci)
 	at := checkStateAt{
-		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
+		check: publishedCheckID(check), graph: check.ArtifactID == "", version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
 	}
 	if ci != nil {
@@ -691,37 +692,47 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 	return artifact, true, nil
 }
 
-func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
-	all, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
+func publishedCheckID(check displaymodel.CheckBlock) string {
+	if check.ArtifactID == "" && check.Ref != "" {
+		return check.Ref
+	}
+	// A document ID may itself be a graph address. Escape that namespace
+	// without changing ordinary stored IDs such as "block:build".
+	id := check.BlockID
+	for strings.HasPrefix(id, "block:") {
+		id = strings.TrimPrefix(id, "block:")
+	}
+	if strings.HasPrefix(id, "dispatch://check/") {
+		return "block:" + check.BlockID
+	}
+	return check.BlockID
+}
+
+func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, issue string, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
+	var all []displaymodel.CheckBlock
+	if artifact.ID != "" {
+		blocks, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
+		if err != nil {
+			return nil, checkapply.Doc{}, err
+		}
+		if err := attachCheckResults(ctx, c.pool, blocks, artifact.ID, ""); err != nil {
+			return nil, checkapply.Doc{}, err
+		}
+		all = blocks
+	}
+	authored, err := graphChecksForResults(ctx, c.pool, model.Actor{Viewer: model.ServerViewer}, issue)
 	if err != nil {
 		return nil, checkapply.Doc{}, err
+	}
+	if len(all) == 0 {
+		all = authored
+	} else {
+		all = append(all, authored...)
 	}
 	doc := checkapply.DocOf(checkapplyChecks(all))
-	recorded, err := loadCheckResults(ctx, c.pool, artifact.ID)
-	if err != nil {
-		return nil, checkapply.Doc{}, err
-	}
-	retracted, err := loadCheckResultRetractions(ctx, c.pool, artifact.ID)
-	if err != nil {
-		return nil, checkapply.Doc{}, err
-	}
-	checks := make([]displaymodel.CheckBlock, 0, len(all))
-	for _, check := range all {
-		if check.When != docs.CheckWhenBeforeMerge {
-			continue
-		}
-		check.Results = recorded[check.BlockID]
-		if check.Results == nil {
-			check.Results = []displaymodel.CheckResult{}
-		}
-		for index := range check.Results {
-			if retraction, held := retracted[check.Results[index].ID]; held {
-				check.Results[index].Retracted = &retraction
-			}
-		}
-		checks = append(checks, check)
-	}
-	return checks, doc, nil
+	return slices.DeleteFunc(all, func(check displaymodel.CheckBlock) bool {
+		return check.When != docs.CheckWhenBeforeMerge
+	}), doc, nil
 }
 
 func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) string {
@@ -840,7 +851,7 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		scope, valid := checkapply.RepoScope(check.CIRepo)
 		if !valid {
 			check.Results = nil
-			placed[check.BlockID] = check
+			placed[resultApplicabilityID(check)] = check
 			continue
 		}
 		results := slices.Clone(check.Results)
@@ -866,7 +877,7 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 			result.CommitStands = &model.ResultCommitStands{Answer: stands}
 		}
 		check.Results = results
-		placed[check.BlockID] = check
+		placed[resultApplicabilityID(check)] = check
 	}
 	return placed
 }
@@ -975,8 +986,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				(!held || row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
 			addedYes := setHeld && !held && state.state == model.PassStandsYes
 			check, version, answer := state.check, state.version, state.state
+			checkArtifact := artifact
+			if state.graph {
+				checkArtifact = nil
+			}
 			seq, err := appendState(model.CheckStateChangedEventPayload{
-				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
+				Issue: issue, CheckArtifactID: checkArtifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
 				FailedCIRunIDs: state.failedCIRunIDs,
@@ -986,7 +1001,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return nil, err
 			}
 			setEventSeq = seq
-			if err := upsertCheckState(ctx, tx, issue, key, artifact, state, seq); err != nil {
+			if err := upsertCheckState(ctx, tx, issue, key, checkArtifact, state, seq); err != nil {
 				return nil, err
 			}
 		}

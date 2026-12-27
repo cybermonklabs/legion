@@ -413,10 +413,10 @@ export function formatCheckResults(
     at?: string | undefined;
   } = {}
 ): string {
-  if (results.verification_artifact_id === "") {
+  const checks = results.checks ?? [];
+  if (results.verification_artifact_id === "" && checks.length === 0) {
     return formatNoVerificationDocument(results.issue);
   }
-  const checks = results.checks ?? [];
   const issue = escapeLineText(results.issue);
   if (checks.length === 0) {
     return `${issue}'s Verification document holds no check blocks.`;

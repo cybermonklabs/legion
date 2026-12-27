@@ -12,6 +12,9 @@ dispatch result --issue DSP-1 --check k1 \
   --reason "Only an unrelated guide changed."
 ```
 
+For a graph check, pass its `dispatch://check/<uuid>` address to `--check`.
+You can use this address even when the issue has no Verification document.
+
 Use a nonblank reason of at most 300 characters on one line.
 Do not send a verdict, run command, surface, observation, negative control or run counts.
 Dispatch copies the run, surface and negative control from the earlier pass.
@@ -30,6 +33,7 @@ Use a server that offers it, or run the check and record a fresh result.
 
 - `CARRY_SOURCE_HAS_NO_PASS`: The earlier commit must have a standing pass for the current check revision.
   A retracted pass, an older revision's pass, or a pass contradicted by a fail does not count.
+  A proposed check cannot supply a pass, even if the result names its current revision.
 
 - `CHECK_PROVED_BY_CI`: A check that names a continuous integration (CI) job needs a new result at the new commit.
 

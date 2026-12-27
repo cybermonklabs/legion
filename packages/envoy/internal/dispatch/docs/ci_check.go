@@ -215,6 +215,14 @@ func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
 	return held
 }
 
+func ValidateNodeCheck(ctx context.Context, tx pgx.Tx, id, priorCI string, attrs CheckAttributes) error {
+	changes := []introducedCICheck{{blockID: id, check: attrs, held: priorCI}}
+	if err := refuseCICheckText(changes); err != nil {
+		return err
+	}
+	return refuseCICheckBlocks(ctx, tx, "", changes)
+}
+
 func refuseCICheckText(introduced []introducedCICheck) error {
 	for _, block := range introduced {
 		if CarriesCICheck(block.check) {

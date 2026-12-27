@@ -61,6 +61,7 @@ type indexedCheck struct {
 type checkResolution struct {
 	indexedCheck
 	Attributes            docs.CheckAttributes
+	state                 string
 	pinnedDocumentVersion int
 	commitRepo            *string
 	ciAbsent              bool
@@ -624,6 +625,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := resultsView{
+		reader:        resultGraphReader(r.Context()),
 		standing:      len(standing) == 1,
 		noComparisons: len(comparisons) == 1,
 		check:         query.Get("check"),
@@ -652,10 +654,11 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, error) {
-	return s.readIssueChecksView(ctx, issueKey, at, gate, trees, claims, resultsView{})
+	return s.readIssueChecksView(ctx, issueKey, at, gate, trees, claims, resultsView{reader: model.Actor{Viewer: model.ServerViewer}})
 }
 
 type resultsView struct {
+	reader        model.Actor
 	standing      bool
 	check         string
 	noComparisons bool
@@ -694,14 +697,11 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 		}
 	}
 	if !atCut {
-		authored, err := graphChecksForResults(ctx, s.deps.Store.Pool, issueKey)
+		authored, err := graphChecksForResults(ctx, s.deps.Store.Pool, view.reader, issueKey)
 		if err != nil {
 			return issueCheckResults{}, nil, err
 		}
 		if len(authored) > 0 {
-			if err := attachCheckResults(ctx, s.deps.Store.Pool, authored, "", issueKey); err != nil {
-				return issueCheckResults{}, nil, err
-			}
 			checks = append(checks, authored...)
 			if !held {
 				repo = checkIssueRepository(ctx, s.deps.Store.Pool, issueKey)

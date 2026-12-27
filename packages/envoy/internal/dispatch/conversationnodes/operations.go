@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -258,7 +259,11 @@ func write(ctx context.Context, tx pgx.Tx, actor model.Actor, issue, project str
 		targets = append(targets, op.parent)
 	}
 	if len(targets) != 0 {
-		if err := graphstore.CheckConversationTargetVisibility(ctx, tx, actor, op.node.Kind, targets); err != nil {
+		sourceKind := op.node.Kind
+		if sourceKind == "block" {
+			sourceKind = graphstore.CriterionSupertag
+		}
+		if err := graphstore.CheckConversationTargetVisibility(ctx, tx, actor, sourceKind, targets); err != nil {
 			return "", false, err
 		}
 	}
@@ -289,14 +294,14 @@ func write(ctx context.Context, tx pgx.Tx, actor model.Actor, issue, project str
 	if err != nil {
 		return "", false, err
 	}
-	if held && op.node.Kind == "block" && stored.Supertag != graphstore.CriterionSupertag {
-		return "", false, refuse(KindNotServed, "only a criterion block takes a conversation operation")
+	if !held || stored.Project != project || stored.Visibility != graphstore.VisibilityProject {
+		return "", false, refuse(NotFound, "no conversation node %s on %s", address(op.node), issue)
 	}
 	facts, err := currentFacts(ctx, tx, op.node)
 	if err != nil {
 		return "", false, err
 	}
-	if !held || stored.Project != project || valueOf(facts, graphstore.TupleOfIssue) != issue {
+	if valueOf(facts, graphstore.TupleOfIssue) != issue || op.node.Kind == "block" && stored.Supertag != graphstore.CriterionSupertag {
 		return "", false, refuse(NotFound, "no conversation node %s on %s", address(op.node), issue)
 	}
 	if op.node.Kind == "block" && (!actor.Credential.IsPerson() || !graphstore.PersonOwnsCriterion(actor)) {
@@ -356,7 +361,7 @@ func create(ctx context.Context, tx pgx.Tx, actor model.Actor, at time.Time, iss
 			tuples = append(tuples, tuple("source_choice", graphstore.KindValue, fmt.Sprint(*picked.Choice), true))
 		}
 	}
-	fields, err := fieldsOf(op.node.Kind, op.Fields, true, nil)
+	fields, err := fieldsOf(ctx, tx, op.node, op.Fields, true, nil)
 	if err != nil {
 		return "", err
 	}
@@ -411,7 +416,7 @@ func update(ctx context.Context, tx pgx.Tx, actor model.Actor, at time.Time, sto
 			changes = append(changes, servesChanges(tuple, facts, op.serves)...)
 		}
 	case "set":
-		fields, err := fieldsOf(op.node.Kind, op.Fields, false, facts)
+		fields, err := fieldsOf(ctx, tx, op.node, op.Fields, false, facts)
 		if err != nil {
 			return "", false, err
 		}
@@ -460,7 +465,8 @@ func valueOf(facts []graphstore.Tuple, kind string) string {
 	return ""
 }
 
-func fieldsOf(kind string, supplied map[string]any, create bool, held []graphstore.Tuple) (map[string]*string, error) {
+func fieldsOf(ctx context.Context, tx pgx.Tx, node graphstore.NodeKey, supplied map[string]any, create bool, held []graphstore.Tuple) (map[string]*string, error) {
+	kind := node.Kind
 	if len(supplied) != 0 && kind != graphstore.KindCheck {
 		return nil, refuse(InputInvalid, "only a check operation takes check fields")
 	}
@@ -508,6 +514,31 @@ func fieldsOf(kind string, supplied map[string]any, create bool, held []graphsto
 	// JSON can expand a control byte to six bytes. Leave room for text, links and node metadata.
 	if bytes > 250_000 {
 		return nil, refuse(InputInvalid, "check fields exceed 250000 bytes combined")
+	}
+	if branches := fields["branches"]; branches != nil {
+		if err := docs.ValidateCheckBranches(node.ID, *branches); err != nil {
+			return nil, refuse(InputInvalid, "%v", err)
+		}
+	}
+	current := func(name string) string {
+		if value, changed := fields[name]; changed {
+			if value == nil {
+				return ""
+			}
+			return *value
+		}
+		return valueOf(held, name)
+	}
+	attrs := docs.CheckAttributes{
+		When: current("when"), Run: current("run"), NegativeControl: current("negative_control"),
+		CICheck: current("ci_check"), CIRepo: current("ci_repo"), Subject: current("subject"), Program: current("program"),
+	}
+	if err := docs.ValidateNodeCheck(ctx, tx, node.ID, valueOf(held, "ci_check"), attrs); err != nil {
+		var invalid *docs.ErrInvalidCICheck
+		if errors.As(err, &invalid) {
+			return nil, refuse(InputInvalid, "%v", err)
+		}
+		return nil, err
 	}
 	return fields, nil
 }

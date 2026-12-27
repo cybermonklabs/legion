@@ -59,7 +59,7 @@ func appendConversationCoverage(ctx context.Context, q queryer, who model.Actor,
 			if requirement.Checks == 0 {
 				requirement.Gaps = append(requirement.Gaps, noCheckReason)
 			}
-			if requirement.PlanTasks == 0 {
+			if coverage.HasPlan && requirement.PlanTasks == 0 {
 				requirement.Gaps = append(requirement.Gaps, noPlanTaskReason)
 			}
 		}
@@ -104,7 +104,7 @@ func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, 
 			from artifacts a
 			join document_blocks p on p.artifact_id=a.id
 			join graph_nodes n on n.kind='block' and n.id=p.node_id
-			where a.issue_key = any($2) and p.type='plan_task' and n.state<>'gone'
+			where a.issue_key = any($2) and p.type='plan_task' and n.state not in ('gone','proposed')
 				and `+refs.VisibleKindRow(refs.BlockNodeKind, "n", "$3")+`
 		),
 		plan_links as materialized (

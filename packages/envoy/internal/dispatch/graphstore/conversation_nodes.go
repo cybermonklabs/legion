@@ -229,8 +229,8 @@ func exchangeSourceCasesSQL(id string) string {
 		when 'ask' then (select issue_key from asks where id=` + uuidID + ` and state<>'retracted'
 			and nullif(answer->>'user','') is not null
 			and answer->'act'->>'session' is null and answer->'act'->>'agent' is null)
-		when 'comment' then (` + postSourceOwner(`comments`, KindComment, `reply_to`, uuidID) + `)
-		when 'message' then (` + postSourceOwner(`messages`, KindMessage, `in_reply_to`, uuidID) + `)`
+		when 'comment' then (` + postSourceOwner(`comments`, KindComment, `coalesce(reply.answers,reply.reply_to)`, uuidID) + `)
+		when 'message' then (` + postSourceOwner(`messages`, KindMessage, `reply.in_reply_to`, uuidID) + `)`
 }
 
 func ExchangeOnIssue(ctx context.Context, q store.Queryer, issue, kind, id string) (bool, error) {
@@ -276,13 +276,20 @@ func postSourceOwner(table, kind, reply, id string) string {
 	return `select parent.issue_key from ` + table + ` parent
 		where parent.id=` + id + ` and parent.deleted_at is null and (
 			` + personAuthoredSQL(kind, `parent.id::text`) + ` or exists (
-				select 1 from ` + table + ` reply where reply.` + reply + `=parent.id
+				select 1 from ` + table + ` reply where ` + reply + `=parent.id
 				and reply.issue_key=parent.issue_key and reply.deleted_at is null and ` + personAuthoredSQL(kind, `reply.id::text`) + `
 			)
 		)`
 }
 
 func personAuthoredSQL(kind, id string) string {
+	if kind == KindMessage {
+		return `exists (select 1 from graph_nodes message_author
+			where message_author.kind='message' and message_author.id=` + id + `
+			  and message_author.made_by->>'kind'='user' and nullif(message_author.made_by->>'id','') is not null
+			  and message_author.made_by->'act'->>'session' is null
+			  and message_author.made_by->'act'->>'agent' is null)`
+	}
 	return `exists (select 1 from (` + CurrentTupleRead(`t.to_id`, `t.asserted, t.who`,
 		`t.from_kind='`+kind+`' and t.from_id=`+id+` and t.kind='authored_by' and t.to_kind='person'`) + `) author
 		where author.asserted and author.who->'act'->>'session' is null and author.who->'act'->>'agent' is null)`
@@ -478,6 +485,11 @@ func queueConversationSource(b *store.WriteBatch, change conversationChange) {
 		}
 		return change.checkValues(previous, authorJSON, when, control)
 	})
+	if change.node.Kind == KindCheck {
+		b.Queue("schedule graph check publication", `select check_states_owe(coalesce(nullif($1,''),
+			(select to_id from (`+currentRelationshipSQL(`'check'`, `$2`, TupleOfIssue, KindIssue)+`) owner)))`,
+			change.owner, change.node.ID).Exec(nil)
+	}
 }
 
 func conversationValueSQL(kind string) string {

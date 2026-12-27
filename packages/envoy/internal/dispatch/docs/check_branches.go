@@ -43,14 +43,8 @@ func refuseCheckBranches(nodes []*pmdoc.Node, prior *pmdoc.Node) error {
 		if before, ok := held[id]; ok && before == value {
 			continue
 		}
-		branches := strings.Fields(value)
-		if len(branches) == 0 {
-			return &ErrInvalidCheckBranches{BlockID: id}
-		}
-		for _, branch := range branches {
-			if !validCheckBranch(branch) {
-				return &ErrInvalidCheckBranches{BlockID: id, Branch: branch}
-			}
+		if err := ValidateCheckBranches(id, value); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -105,4 +99,17 @@ func validGitBranchName(branch string) bool {
 		}
 	}
 	return true
+}
+
+func ValidateCheckBranches(id, value string) error {
+	branches := strings.Fields(value)
+	if len(branches) == 0 {
+		return &ErrInvalidCheckBranches{BlockID: id}
+	}
+	for _, branch := range branches {
+		if !validCheckBranch(branch) {
+			return &ErrInvalidCheckBranches{BlockID: id, Branch: branch}
+		}
+	}
+	return nil
 }

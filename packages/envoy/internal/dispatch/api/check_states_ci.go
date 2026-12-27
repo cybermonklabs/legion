@@ -87,7 +87,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	unread := func(detail string) map[string]checkStateCI {
 		answers := make(map[string]checkStateCI, len(proved))
 		for _, p := range proved {
-			answers[p.check.BlockID] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &at, model.CIStateUnread, ciCaseReadFailed,
+			answers[resultApplicabilityID(p.check)] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &at, model.CIStateUnread, ciCaseReadFailed,
 				text.HeadRunes(detail, ciUnreadDetailRunes), words)}
 		}
 		return answers
@@ -144,7 +144,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 			answer = checkStateCI{ci: ci, result: result}
 		}
 		answer.failedJobs = failures[p.name]
-		answers[p.check.BlockID] = answer
+		answers[resultApplicabilityID(p.check)] = answer
 	}
 	return answers, bridgeErr
 }
