@@ -72,6 +72,7 @@ func startServingProcess(t *testing.T, database *store.Store, step string, envir
 		"DATABASE_URL": database.Pool.Config().ConnString(), servingStepSetting: step,
 		"DISPATCH_IDENTITY": "header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_PORT": strconv.Itoa(held.Port), "DISPATCH_TEST_HOOKS": "1",
+		"DISPATCH_SIGNING_KEY": "first-serving-signing-key",
 	}
 	if environment["NATS_URLS"] == "" {
 		values["DISPATCH_NATS_DISABLED"] = "1"

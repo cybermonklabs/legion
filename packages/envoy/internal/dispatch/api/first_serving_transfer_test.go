@@ -207,14 +207,10 @@ func (r servingRun) case22(t *testing.T) {
 		require.NotEmpty(t, f.rig.legacyTopics(t, session))
 		require.Empty(t, f.rig.recorder.sent())
 	}
-	t.Run("row_1", func(*testing.T) {
-		f.rig.deleteTransfers(t)
-		unavailable("ses_case_22_deleted", 1)
-	})
-	t.Run("row_2", func(*testing.T) {
-		require.False(t, seen.Equal(f.rig.createTransfers(t)))
-		unavailable("ses_case_22_recreated", 1)
-	})
+	f.rig.deleteTransfers(t)
+	unavailable("ses_case_22_deleted", 1)
+	require.False(t, seen.Equal(f.rig.createTransfers(t)))
+	unavailable("ses_case_22_recreated", 1)
 }
 
 func (r servingRun) case39(t *testing.T) {

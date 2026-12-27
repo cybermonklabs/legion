@@ -153,6 +153,8 @@ NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_dat
 
 CATCHUP_PROCESS = ["TestAWrongInboxPrefixFailsClosed"]  # keep
 
+FIRST_SERVING = "TestAFollowRemovalWaitsForCatchUpOnlyWhereTheNativeRemovalStepIsOn"  # keep
+
 _TEST_MEMBERSHIP = {
     group: [
         path.removeprefix("test_membership/" + group + "/")
@@ -193,6 +195,7 @@ go_test(
         anchored(
             NO_DATABASE +
             CATCHUP_PROCESS +
+            [FIRST_SERVING] +
             _TEST_MEMBERSHIP["dispatch_cli"] +
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
@@ -803,3 +806,127 @@ go_test_part(
         "source_tree",
     ],
 )
+
+_FIRST_SERVING_PARTS = {
+    "case_01": "^case_01$$",
+    "case_02_07": "^case_(02|07)$$",
+    "case_03": "^case_03$$",
+    "case_04": "^case_04$$",
+    "case_05": "^case_05$$",
+    "case_06": "^case_06$$",
+    "case_08": "^case_08$$",
+    "case_10_11": "^case_(10|11)$$",
+    "case_12": "^case_12$$",
+    "case_13": "^case_13$$",
+    "case_15": "^case_15$$",
+    "case_16_row_1": "^case_16$$/^row_1$$",
+    "case_16_row_2": "^case_16$$/^row_2$$",
+    "case_17_20": "^case_(17|20)$$",
+    "case_18_42": "^case_(18|42)$$",
+    "case_19_24": "^case_(19|24)$$",
+    "case_21": "^case_21$$",
+    "case_22": "^case_22$$",
+    "case_23_row_1": "^case_23$$/^row_1$$",
+    "case_23_row_2": "^case_23$$/^row_2$$",
+    "case_25_38": "^case_(25|38)$$",
+    "case_26": "^case_26$$",
+    "case_27": "^case_27$$",
+    "case_28_row_1": "^case_28$$/^row_1$$",
+    "case_28_row_2": "^case_28$$/^row_2$$",
+    "case_28_row_3": "^case_28$$/^row_3$$",
+    "case_28_row_3_timeouts": "^case_28$$/^row_3_(legacy|transfer)_timeout$$",
+    "case_29": "^case_29$$",
+    "case_30": "^case_30$$",
+    "case_31": "^case_31$$",
+    "case_32_row_1_3_4_5": "^case_32$$/^row_(1_3_4|5)$$",
+    "case_32_row_2": "^case_32$$/^row_2$$",
+    "case_34": "^case_34$$",
+    "case_36_row_1": "^case_36$$/^row_1$$",
+    "case_36_row_2_3": "^case_36$$/^row_(2|3)$$",
+    "case_36_row_4": "^case_36$$/^row_4$$",
+    "case_39": "^case_39$$",
+}
+
+_FIRST_SERVING_BASE = "case_02_07"
+
+_FIRST_SERVING_TAGS = [
+    "cpu:2",
+    "resources:memory:5000",
+]
+
+# keep
+go_test_part(
+    name = "api_first_serving_%s_test" % _FIRST_SERVING_BASE,
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        "^%s$$/^listener$$/%s" % (FIRST_SERVING, _FIRST_SERVING_PARTS[_FIRST_SERVING_BASE]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = [
+        "//packages/envoy/cmd/catchup",
+        "//packages/envoy/cmd/catchup:catchup_natslive",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/envoy/cmd/listener",
+    ],
+    deadline = 60,
+    env = _API_ENV | {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": "envoy-catchup",
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/catchup)",
+                },
+                {
+                    "flags": [
+                        "-tags",
+                        "natslive",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/catchup:catchup_natslive)",
+                },
+            ],
+        },
+        {
+            "command": "envoy-dispatch",
+            "binaries": [{
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            }],
+        },
+        {
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        },
+    ])},
+    shared_inner = True,
+    tags = _FIRST_SERVING_TAGS,
+)
+
+# keep
+[
+    go_test_part(
+        name = "api_first_serving_%s_test" % part,
+        size = "small",
+        timeout = "short",
+        of = "api_first_serving_%s_test" % _FIRST_SERVING_BASE,
+        args = [
+            "-test.run",
+            "^%s$$/^listener$$/%s" % (FIRST_SERVING, rows),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 60,
+        shared = True,
+        tags = _FIRST_SERVING_TAGS,
+    )
+    for part, rows in _FIRST_SERVING_PARTS.items()
+    if part != _FIRST_SERVING_BASE
+]

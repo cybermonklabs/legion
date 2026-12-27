@@ -114,8 +114,7 @@ func (r servingRun) case24(t *testing.T) {
 func (r servingRun) case25(t *testing.T) {
 	at := servingContext(t, "ses_case_25", "TEST")
 	f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: []testnats.SessionContext{at}})
-	other := createTestIssue(t, f.handler, "TEST", "Other")
-	otherTopic := issueSubscriberBase(other) + ".>"
+	const otherTopic = "notifications.dispatch.issue.TEST-999.>"
 	f.rig.register(t, at, []string{"TEST"}, otherTopic)
 	f.rig.heartbeat(t, at.SessionID, otherTopic)
 

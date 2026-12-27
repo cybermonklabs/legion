@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const servingSeriesSetting = "DISPATCH_FIRST_SERVING_SERIES"
@@ -104,7 +105,7 @@ func (s *servingSeries) sample(t *testing.T, name string, f *servingFrame) {
 	}
 	registry, first := f.registry, time.Now()
 	samples := []servingSample{{Series: servingSeriesOf(t, registry)}}
-	time.Sleep(time.Until(first.Add(servingSeriesStep)))
+	testwait.Span(t, servingSeriesStep, "the reader of the series drops each first point, so a second point at 0 must stand before the case acts")
 	samples = append(samples, servingSample{AtSeconds: int(servingSeriesStep / time.Second), Series: servingSeriesOf(t, registry)})
 	for _, sample := range samples {
 		for _, series := range sample.Series {
@@ -115,7 +116,7 @@ func (s *servingSeries) sample(t *testing.T, name string, f *servingFrame) {
 	go func() {
 		defer close(stopped)
 		for step := 2; ; step++ {
-			time.Sleep(time.Until(first.Add(time.Duration(step) * servingSeriesStep)))
+			<-time.After(time.Until(first.Add(time.Duration(step) * servingSeriesStep)))
 			last := false
 			select {
 			case <-ended:
