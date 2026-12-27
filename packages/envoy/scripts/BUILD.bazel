@@ -349,7 +349,6 @@ with_tools_test(
         "//bazel/go:test2json",
     ],
     env = {
-        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
         "GO_TEST_TIMEOUT": "10m",
     },
     services = ["postgres"],
