@@ -70,7 +70,7 @@ func mediumMemorySeed(t *testing.T) *storetest.Built {
 			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 				return err
 			}
-			built, err := database.BuildMeaningVectorIndexes(ctx)
+			built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
 			if err != nil {
 				return err
 			}
