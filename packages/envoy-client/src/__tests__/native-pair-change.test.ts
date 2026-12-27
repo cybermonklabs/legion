@@ -267,6 +267,7 @@ function retryingClock(start: number): DrivenClock {
         BACK_RESTART,
         UNKNOWN,
         UNKNOWN_RESTART,
+        ...[UNKNOWN, UNKNOWN_RESTART].map((user) => contextOf(SIBLING, user.sid)),
         ...HISTORIES.map(({ user }) => user),
         EQUAL,
         RETRIED,
@@ -866,6 +867,30 @@ function retryingClock(start: number): DrivenClock {
         const { ctx } = user;
         const directory = hostDirectory();
         const run = await active(user, directory);
+        const oldPosition = await positionWhen(
+          harness,
+          user,
+          "the old registration's watermark durable",
+          (p) => p.accounted_seq > 0 && p.accounted_at !== undefined
+        );
+        const sibling = contextOf(SIBLING, user.sid);
+        const earlier = await active(sibling, hostDirectory(), SIBLING);
+        sessions.splice(sessions.indexOf(earlier.session), 1);
+        await earlier.session.close();
+        const stored = await readPosition(harness, sibling);
+        if (stored === undefined) throw new Error("the sibling stored no position");
+        // An earlier context's older watermark lowers the replacing registration's first
+        // watermark below this context's own, so keeping the old one cannot pass as taking it.
+        const earlierAt = formatNatsTimeStamp(BigInt(Date.now() - DAY_MS) * 1_000_000n);
+        await (await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET)).update(
+          envoyNativePositionKey(sibling.sid, sibling.ctx),
+          encodeEnvoyNativePosition({
+            ...stored.position,
+            accounted_seq: 0,
+            accounted_at: earlierAt,
+          }),
+          stored.revision
+        );
         const committed = commits(user).length;
         const before = registrations(user).length;
         await unresolve(user, run.position.registration_seq);
@@ -915,20 +940,25 @@ function retryingClock(start: number): DrivenClock {
               .filter((event) => event.item === "gap" && event.step === "answered")
               .map((event) => event.outcome)
           ).toEqual(["wait", "applied"]);
-          const answer = commits(user).at(-1);
-          const registered = await until("the new registration's write", () =>
+          const answer = resultOf(acknowledging);
+          if (answer === undefined) throw new Error("the acknowledged registration has no result");
+          expect(answer.accounted_seq).toBe(0);
+          expect(answer.accounted_at).toBe(earlierAt);
+          expect(answer.accounted_seq).not.toBe(oldPosition.accounted_seq);
+          expect(answer.accounted_at).not.toBe(oldPosition.accounted_at);
+          const registered = await until("the new registration's first position write", () =>
             watch.writes.find(
               (write) =>
-                write.outcome === "registered" &&
-                write.registration_seq === answer?.commit.registration_seq
+                write.registration_seq === answer.commit.registration_seq &&
+                write.registration_stream === answer.commit.registration_stream
             )
           );
           expect(registered).toMatchObject({
-            registration_stream: answer?.commit.registration_stream,
+            outcome: "registered",
             read_seq: 0,
-            accounted_seq: answer?.accounted_seq,
+            accounted_seq: answer.accounted_seq,
           });
-          expect(registered.accounted_at).toBe(answer?.accounted_at);
+          expect(registered.accounted_at).toBe(answer.accounted_at);
         } finally {
           log.stop();
           watch.stop();
