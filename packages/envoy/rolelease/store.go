@@ -505,11 +505,13 @@ const (
 )
 
 // ExecutionResult is an execution's answer: its outcome and, for a stored one, the copy, or for a
-// bound one, the binding.
+// bound one, the binding. DigestOK reports whether the executor's leader read verified a stored
+// forward's forward digest, the same fact as EvidenceCopy.DigestOK; its publication stamp is separate.
 type ExecutionResult struct {
-	Outcome ExecutionOutcome
-	Copy    *MailboxCopy
-	Binding *FenceBinding
+	Outcome  ExecutionOutcome
+	Copy     *MailboxCopy
+	Binding  *FenceBinding
+	DigestOK bool
 }
 
 // Executor runs listener actions. An execution whose answer is lost returns ErrAnswerLost: its

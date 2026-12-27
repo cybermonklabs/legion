@@ -104,8 +104,8 @@ func (w *s2World) settleAll(ctx context.Context) error {
 
 var (
 	s2UnreadOverExposure = s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-			d, err := rolelease.DecideExpiry(read, c, record, now)
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			d, err := rolelease.DecideExpiry(read, c, record, scan, now)
 			if d.Write != nil {
 				d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) {
 					project, _ := rolelease.CopyProject(c)
@@ -144,7 +144,7 @@ func s2ICV1(impl s2Impl) error {
 			return err
 		}
 		synctest.Sleep(rolelease.ExpiryWindow)
-		paused, err := impl.expire(w, w.read(), m.copy, *w.recordOf(m.copy), time.Now())
+		paused, err := w.decideExpiry(w.read(), m.copy, *w.recordOf(m.copy), time.Now())
 		if err != nil || paused.Write == nil {
 			return fmt.Errorf("the due expiry decided %q %v", paused.Outcome, err)
 		}
@@ -342,8 +342,8 @@ func TestUnreadRoleMessageNotifiesSenderAt72Hours(t *testing.T) {
 		}},
 	}
 	early := s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-			return rolelease.DecideExpiry(read, c, record, now.Add(time.Second))
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			return rolelease.DecideExpiry(read, c, record, scan, now.Add(time.Second))
 		}
 	})
 	conditionOnly := s2Real().with(func(i *s2Impl) {
@@ -389,11 +389,11 @@ func TestLiveHolderUnreadRoleMessageNotifiesSenderAt72Hours(t *testing.T) {
 		}},
 	}
 	waitForHolder := s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
 			if lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value); err == nil && lease.Active.Holder != nil {
 				return rolelease.ExpiryDecision{Outcome: rolelease.ExpiryNotDue}, nil
 			}
-			return rolelease.DecideExpiry(read, c, record, now)
+			return rolelease.DecideExpiry(read, c, record, scan, now)
 		}
 	})
 	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{{"wait for a live holder before the expiry", "live-holder", waitForHolder}})
@@ -426,14 +426,14 @@ func TestReadRoleMessageSendsNoExpiryNotice(t *testing.T) {
 		}},
 	}
 	notifyRead := s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
 			read = rewriteRead(read, func(l *rolelease.Lease) {
 				project, _ := rolelease.CopyProject(c)
 				state := l.Active.Projects[project]
 				state.Handled = 0
 				l.Active.Projects[project] = state
 			})
-			return rolelease.DecideExpiry(read, c, record, now)
+			return rolelease.DecideExpiry(read, c, record, scan, now)
 		}
 		i.scan = func(w *s2World, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
 			scan.Next = min(scan.Next, 1)
@@ -550,8 +550,8 @@ func TestRoleExpiryRecordClearsAfterReceiptOrNotice(t *testing.T) {
 		}},
 	}
 	endAtExpiry := s2Real().with(func(i *s2Impl) {
-		i.expire = func(w *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-			d, err := rolelease.DecideExpiry(read, c, record, now)
+		i.expire = func(w *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			d, err := rolelease.DecideExpiry(read, c, record, scan, now)
 			if d.Write != nil {
 				key := w.byPub[c.PublicationID]
 				_, entry, _ := w.record(key)
@@ -738,7 +738,7 @@ func TestReceiptAndExpiryDecisionRaceHaveOneResult(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					expiry, err := impl.expire(w, read, m.copy, *w.recordOf(m.copy), time.Now())
+					expiry, err := w.decideExpiry(read, m.copy, *w.recordOf(m.copy), time.Now())
 					if err != nil {
 						return err
 					}
@@ -909,8 +909,8 @@ func TestReceiptAndExpiryDecisionRaceHaveOneResult(t *testing.T) {
 		{"icv7-frozen-notice", s2ICV7},
 	}
 	outsideCAS := s2Real().with(func(i *s2Impl) {
-		i.expire = func(w *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-			d, err := rolelease.DecideExpiry(read, c, record, now)
+		i.expire = func(w *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			d, err := rolelease.DecideExpiry(read, c, record, scan, now)
 			if d.Write != nil {
 				decision := d.Write
 				project, _ := rolelease.CopyProject(c)
@@ -935,8 +935,8 @@ func TestReceiptAndExpiryDecisionRaceHaveOneResult(t *testing.T) {
 		}
 	})
 	raiseHandled := s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-			d, err := rolelease.DecideExpiry(read, c, record, now)
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			d, err := rolelease.DecideExpiry(read, c, record, scan, now)
 			if d.Write != nil {
 				d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) {
 					project, _ := rolelease.CopyProject(c)
@@ -1035,15 +1035,15 @@ func TestExpiryDeadlineComesFromStoredTime(t *testing.T) {
 		}},
 	}, s2ICVRows()...)
 	creationTime := s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
 			now = now.Add(c.StoredAt.Sub(record.CreatedAt))
-			return rolelease.DecideExpiry(read, c, record, now)
+			return rolelease.DecideExpiry(read, c, record, scan, now)
 		}
 	})
 	importTime := s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
 			record.Anchor = nil
-			return rolelease.DecideExpiry(read, c, record, now)
+			return rolelease.DecideExpiry(read, c, record, scan, now)
 		}
 	})
 	recRunRows(t, s2Real(), rows, append([]recFault[s2Impl]{
@@ -1079,7 +1079,7 @@ func s2ReplaceNonceAtStart(w *s2World, ctx context.Context, project string) erro
 	if p == nil || p.Notice == nil {
 		return nil
 	}
-	batch, _, err := rolelease.ReplacePendingNonce(w.read(), project, p.Notice.Nonce)
+	batch, _, err := rolelease.ReplacePendingNonce(w.read(), project, p.Notice.Nonce, w.decided(*p))
 	if err != nil {
 		return err
 	}
@@ -1274,6 +1274,19 @@ func s2TerminalClear(impl s2Impl) error {
 	return errors.Join(errs...)
 }
 
+func s2ClearBesideAnotherMessage(ctx context.Context, w *s2World, m s2Msg) error {
+	w.mailbox.Recreate(rcNewStream)
+	other, err := w.send(ctx, s2Bravo, "")
+	if err != nil {
+		return err
+	}
+	if other.seq != m.seq {
+		return fmt.Errorf("the new history's first message is at %d, want the reused sequence %d", other.seq, m.seq)
+	}
+	_, err = w.drain(ctx, recProject)
+	return errors.Join(err, s2ClearedAndSettled(w, m), s2Expect(w.recordState(other) == rolelease.SendStored, "the message at the reused sequence is %s", w.recordState(other)))
+}
+
 func s2ClearNeedsItsRecord(ctx context.Context, w *s2World, m s2Msg) error {
 	other, err := w.send(ctx, recProject, "")
 	if err != nil {
@@ -1283,7 +1296,7 @@ func s2ClearNeedsItsRecord(ctx context.Context, w *s2World, m s2Msg) error {
 	if err != nil {
 		return err
 	}
-	wrong, real := rolelease.DecidedRecord{Key: other.key, Read: read, Stored: &other.copy}, w.impl
+	wrong, real := rolelease.DecidedRecord{Key: other.key, Read: read}, w.impl
 	w.impl = real.with(func(i *s2Impl) {
 		i.clearNotice = func(read rolelease.LeaseRead, project string, n rolelease.PendingNotice, p rolelease.NoticeProgress, _ rolelease.DecidedRecord) (*rolelease.Batch, error) {
 			return real.clearNotice(read, project, n, p, wrong)
@@ -1337,6 +1350,7 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 		{"clear-settles-the-record", func(impl s2Impl) error { return s2EachDecision(impl, "", s2ClearSettles) }},
 		{"clear-answer-lost", func(impl s2Impl) error { return s2EachDecision(impl, "", s2ClearAnswerLost) }},
 		{"clear-raced-by-the-record", func(impl s2Impl) error { return s2EachDecision(impl, "", s2ClearRaced) }},
+		{"clear-beside-another-message-at-its-sequence", func(impl s2Impl) error { return s2EachDecision(impl, "", s2ClearBesideAnotherMessage) }},
 		{"clear-needs-its-record", func(impl s2Impl) error { return s2EachDecision(impl, "", s2ClearNeedsItsRecord) }},
 		{"clear-waits-for-the-wake", func(impl s2Impl) error { return s2EachDecision(impl, "wake", s2ClearWaitsForWake) }},
 		{"clear-of-a-terminal-record", s2TerminalClear},
@@ -1497,8 +1511,8 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 		}
 	})
 	positionOnly := s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-			d, err := rolelease.DecideExpiry(read, c, record, now)
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			d, err := rolelease.DecideExpiry(read, c, record, scan, now)
 			if d.Write != nil {
 				d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) {
 					project, _ := rolelease.CopyProject(c)
@@ -1557,6 +1571,15 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 		{"clear the slot whatever the record's revision", "clear-raced-by-the-record", s2ClearAlone(s2Real())},
 		{"clear a terminal record's slot whatever the record's revision", "clear-of-a-terminal-record", s2ClearAlone(s2Real())},
 		{"clear a terminal record's slot before its wake lands", "clear-of-a-terminal-record", clearBeforeWake},
+		{"hold the clear for another message at the record's sequence", "clear-beside-another-message-at-its-sequence", s2Real().with(func(i *s2Impl) {
+			i.passStart = func(w *s2World, _ context.Context, project string) error {
+				decided := w.decided(*w.state(project).Pending)
+				if stored := w.settledCopy(decided.Key, decided.Read); stored != nil && stored.PublicationID != w.state(project).Pending.Notice.PublicationID {
+					return rolelease.ErrRecordState
+				}
+				return nil
+			}
+		})},
 		{"clear the slot whichever record it is given", "clear-needs-its-record", s2ClearAlone(s2Real())},
 		{"clear the slot on a stored notice before the wake lands", "clear-waits-for-the-wake", clearBeforeWake},
 		{"record the expiry decision only as the moved position", "crash-after-decision", positionOnly},
@@ -1601,6 +1624,39 @@ func (w *s2World) retrySend(ctx context.Context, m s2Msg) (rolelease.RoleSendAns
 	return rolelease.RoleSendAnswer{}, fmt.Errorf("the retry of %s reached no answer", m.pub)
 }
 
+func s2SettlesNoUnconvertedAction(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		m, err := w.send(ctx, recProject, "")
+		if err != nil {
+			return err
+		}
+		if d, err := w.receipt(ctx, w.req(m), false); err != nil || d.Outcome != rolelease.ReceiptCommitted {
+			return fmt.Errorf("the receipt answers %q %v", d.Outcome, err)
+		}
+		if err := w.mailbox.Delete(m.seq); err != nil {
+			return err
+		}
+		var problems []error
+		for _, form := range sendForms() {
+			if form.name != "legacy-keep-bound-copy" && form.name != "legacy-forward-delivered" {
+				continue
+			}
+			record, elsewhere := form.record, *form.record.Copy
+			elsewhere.Sequence = m.seq
+			record.Copy = &elsewhere
+			key := recKey(s3Gen, record)
+			value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
+			if err != nil {
+				return err
+			}
+			w.leases.Put(key, value)
+			_, _, err = w.impl.settle(w, key, w.entry(key), w.lease())
+			problems = append(problems, s2Expect(errors.Is(err, rolelease.ErrRecordState), "the %s, whose copy at %d lies outside the role mailbox, settles by the role's position with %v", form.name, m.seq, err))
+		}
+		return errors.Join(append(problems, s2Expect(len(problems) == 2, "%d unconverted actions were tried, want 2", len(problems)))...)
+	})
+}
+
 func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {
 	rows := append([]recRow[s2Impl]{
 		{"retry-row", func(impl s2Impl) error {
@@ -1637,6 +1693,7 @@ func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {
 				)
 			})
 		}},
+		{"unconverted-action", s2SettlesNoUnconvertedAction},
 	}, s2ICVRows()...)
 	deleteSettled := s2Real().with(func(i *s2Impl) {
 		i.settle = func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
@@ -1646,6 +1703,16 @@ func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {
 	})
 	recRunRows(t, s2Real(), rows, append([]recFault[s2Impl]{
 		{"delete the admission record when its expiry is settled", "retry-row", deleteSettled},
+		{"settle a legacy action by its role's position", "unconverted-action", s2Real().with(func(i *s2Impl) {
+			i.settle = func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
+				record, batch, err := rolelease.SettleSendRecord(key, read, lease, w.settledCopy(key, read))
+				held, decodeErr := rolelease.DecodeAdmissionRecord(key, read.Value)
+				if err == nil || decodeErr != nil || held.Send.Path != rolelease.PathAction {
+					return record, batch, err
+				}
+				return *held.Send, batch, nil
+			}
+		})},
 	}, s2ICVFaults()...))
 }
 
@@ -1695,14 +1762,97 @@ func TestExpiryPassRepeatsItsDecisionAfterACrash(t *testing.T) {
 				return s2Expired(w, m, 0, rolelease.ReadUnread)
 			})
 		}},
+		{"resent-id", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				first, again, err := s2SentAgain(ctx, w)
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.ExpiryWindow)
+				if _, err := w.expire(ctx, recProject); err != nil {
+					return err
+				}
+				var covers []string
+				for _, c := range w.mailbox.Stored() {
+					if s2IsMarker(c) {
+						covers = append(covers, s2Header(c, native.HeaderGapSeq))
+					}
+				}
+				want := []string{fmt.Sprint(first.seq), fmt.Sprint(again.seq)}
+				return errors.Join(
+					s2Expect(slices.Equal(covers, want), "the stored markers cover %v, want each send's own copy %v", covers, want),
+					s2Expect(w.state(recProject).Pending == nil && w.recordState(again) == rolelease.SendSettled && w.noticeCount(again.pub) == 2, "the second expiry left the slot %+v, the record %s and %d notices", w.state(recProject).Pending, w.recordState(again), w.noticeCount(again.pub)))
+			})
+		}},
+		{"resent-id-lost", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				lose := func(key string, send rolelease.CanonicalSend) (s2Msg, error) {
+					m, err := w.admit(ctx, key, send, "admitted")
+					if err != nil {
+						return m, err
+					}
+					synctest.Sleep(rolelease.OldRecordAge)
+					return m, w.passOld(ctx, m)
+				}
+				first, err := lose(s3Key(1), s3Send("pub-1"))
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.AnswerWindow)
+				if err := s2Purge(ctx, w, first); err != nil {
+					return err
+				}
+				again, err := lose(first.key, s3Send(first.pub))
+				if err != nil {
+					return err
+				}
+				record, _, err := w.record(again.key)
+				markers := slices.DeleteFunc(w.mailbox.Stored(), func(c rolelease.MailboxCopy) bool { return !s2IsMarker(c) })
+				return errors.Join(err,
+					s2Expect(len(markers) == 2 && record.Decision != nil && record.Decision.Evidence != nil && record.Decision.Evidence.Sequence == markers[len(markers)-1].Sequence, "%d lost markers are stored and the second loss keeps %+v, want its own marker", len(markers), record.Decision),
+					s2Expect(w.state(recProject).Pending == nil && w.noticeCount(again.pub) == 2, "the second loss left the slot %+v and %d notices", w.state(recProject).Pending, w.noticeCount(again.pub)))
+			})
+		}},
+		{"another-callers-record", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, mine, theirs, err := s2OneIDOfTwoCallers(ctx, w)
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.ExpiryWindow)
+				wrong, wrongErr := w.decideExpiry(w.read(), m.copy, theirs, time.Now())
+				own, ownErr := w.decideExpiry(w.read(), m.copy, mine, time.Now())
+				return errors.Join(ownErr,
+					s2Expect(errors.Is(wrongErr, rolelease.ErrInvalidRequest) && wrong.Write == nil, "the expiry on another caller's record answers %q, %v", wrong.Outcome, wrongErr),
+					s2Expect(own.Outcome == rolelease.ExpiryDecided, "the expiry on the copy's own record answers %q", own.Outcome))
+			})
+		}},
 	}, s2ICVRows()...)
 	loseNonce := s2Real().with(func(i *s2Impl) { i.passStart = s2ReplaceNonceAtStart })
 	acceptDuplicate := s2Real().with(func(i *s2Impl) {
-		i.verify = func(rolelease.Publish, rolelease.MailboxCopy) bool { return true }
+		i.verify = func(rolelease.Publish, rolelease.MailboxCopy, rolelease.NoticeStart) bool { return true }
+	})
+	anyMarker := s2Real().with(func(i *s2Impl) {
+		i.verify = func(p rolelease.Publish, stored rolelease.MailboxCopy, start rolelease.NoticeStart) bool {
+			return rolelease.StoredAs(p, stored, start) || s2IsMarker(stored) && stored.Subject == p.Subject && stored.MsgID == p.MsgID
+		}
+		i.matches = i.verify
+	})
+	anyRecord := s2Real().with(func(i *s2Impl) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			c, err := s2SentAs(c, record)
+			if err != nil {
+				return rolelease.ExpiryDecision{}, err
+			}
+			return rolelease.DecideExpiry(read, c, record, scan, now)
+		}
 	})
 	recRunRows(t, s2Real(), rows, append([]recFault[s2Impl]{
 		{"lose the nonce", "repeat-after-crash", loseNonce},
 		{"accept an unverified duplicate", "unverified-duplicate", acceptDuplicate},
+		{"take an earlier send's marker for the resent one's", "resent-id", anyMarker},
+		{"take an earlier send's lost marker for the resent one's", "resent-id-lost", anyMarker},
+		{"take any record of the publication for the copy's", "another-callers-record", anyRecord},
 	}, s2ICVFaults()...))
 }
 
@@ -1750,19 +1900,72 @@ func TestAProjectsMessagesAreDecidedInStoredOrderWithOnePendingNotice(t *testing
 				)
 			})
 		}},
+		{"first-undecided-copy", s2ExpiryTakesTheFirstCopy},
 	}
 	overwrite := s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
 			read = rewriteRead(read, func(l *rolelease.Lease) {
 				project, _ := rolelease.CopyProject(c)
 				state := l.Active.Projects[project]
 				state.Pending = nil
 				l.Active.Projects[project] = state
 			})
-			return rolelease.DecideExpiry(read, c, record, now)
+			return rolelease.DecideExpiry(read, c, record, scan, now)
 		}
 	})
-	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{{"overwrite a project's pending publication", "stored-order", overwrite}})
+	passEarlier := s2Real().with(func(i *s2Impl) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			d, err := rolelease.DecideExpiry(read, c, record, scan, now)
+			if err != nil || d.Outcome != rolelease.ExpiryScan && d.Outcome != rolelease.ExpiryBlocked {
+				return d, err
+			}
+			d.Scan.Blocker, d.Scan.Next = nil, d.Scan.Target
+			return rolelease.DecideExpiry(read, c, record, d.Scan, now)
+		}
+	})
+	anyStream := s2Real().with(func(i *s2Impl) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value)
+			if err != nil {
+				return rolelease.ExpiryDecision{}, err
+			}
+			c.StreamID = lease.Active.Projects[record.Project].StreamID
+			return rolelease.DecideExpiry(read, c, record, scan, now)
+		}
+	})
+	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
+		{"overwrite a project's pending publication", "stored-order", overwrite},
+		{"expire a copy past an earlier undecided one", "first-undecided-copy", passEarlier},
+		{"expire a copy of another stream", "first-undecided-copy", anyStream},
+	})
+}
+
+func s2ExpiryTakesTheFirstCopy(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		sent, err := s2Sends(ctx, w, recProject, 2)
+		if err != nil {
+			return err
+		}
+		first, later := sent[0], sent[1]
+		synctest.Sleep(rolelease.ExpiryWindow)
+		record := *w.recordOf(later.copy)
+		unscanned, unscannedErr := w.impl.expire(w, w.read(), later.copy, record, rolelease.PrefixScan{}, time.Now())
+		blocked, blockedErr := w.decideExpiry(w.read(), later.copy, record, time.Now())
+		foreign := first.copy
+		foreign.StreamID = recOtherStream
+		other, otherErr := w.decideExpiry(w.read(), foreign, *w.recordOf(first.copy), time.Now())
+		for range sent {
+			if _, err := w.expire(ctx, recProject); err != nil {
+				return err
+			}
+		}
+		return errors.Join(unscannedErr, blockedErr, otherErr,
+			s2Expect(unscanned.Outcome == rolelease.ExpiryScan && unscanned.Write == nil, "with nothing scanned the expiry of the later copy answers %q and writes %t", unscanned.Outcome, unscanned.Write != nil),
+			s2Expect(blocked.Outcome == rolelease.ExpiryBlocked && blocked.Write == nil && blocked.Scan.Blocker != nil && blocked.Scan.Blocker.Sequence == first.seq, "past the undecided copy at %d the expiry of the one at %d answers %q with the blocker %+v and writes %t", first.seq, later.seq, blocked.Outcome, blocked.Scan.Blocker, blocked.Write != nil),
+			s2Expect(other.Outcome == rolelease.ExpiryUnavailable && other.Write == nil, "the expiry of a copy of another stream answers %q and writes %t", other.Outcome, other.Write != nil),
+			s2Notice(w, first, ""), s2Notice(w, later, ""),
+			s2Expect(w.state(recProject).Floor == later.seq && w.state(recProject).Pending == nil, "the project ends at floor %d with the slot %+v", w.state(recProject).Floor, w.state(recProject).Pending))
+	})
 }
 
 func (w *s2World) passOld(ctx context.Context, m s2Msg) error {
@@ -1778,12 +1981,12 @@ func (w *s2World) passOld(ctx context.Context, m s2Msg) error {
 	case record.State != rolelease.SendAccepting:
 		return nil
 	}
-	d, err := rolelease.DecidePass(record, w.subjectCopies(ctx, w.mailbox, s2Subject(m.project)), time.Now())
+	d, err := rolelease.DecidePass(record, wholeRead(w.subjectCopies(ctx, w.mailbox, s2Subject(m.project))), time.Now())
 	if err != nil || d.Step != rolelease.PassEnd {
 		return err
 	}
 	return w.impl.loseOld(w, ctx, m.key, func(read rolelease.Entry) (*rolelease.Batch, error) {
-		_, batch, err := rolelease.EndRecord(m.key, read, time.Now())
+		_, batch, err := rolelease.EndRecord(m.key, read, wholeRead(w.subjectCopies(ctx, w.mailbox, s2Subject(m.project))), time.Now())
 		return &batch, err
 	})
 }
@@ -2023,7 +2226,7 @@ func TestRoleGapBindingReplacesStaleAttemptsWithoutChangingTemplates(t *testing.
 				return err
 			}
 			stored, err := w.mailbox.Get(ctx, published.Sequence)
-			if err != nil || !rolelease.StoredAs(template, stored) {
+			if err != nil || !rolelease.StoredAs(template, stored, rolelease.NoticeStart{}) {
 				return fmt.Errorf("read back the freshly bound marker: %+v %v", stored, err)
 			}
 			empty := leasetest.NewMailbox("ENVOY_MAILBOXES", s3MailboxStream, nil)
@@ -2226,8 +2429,125 @@ func s2SlotWaitsForAnOpenRecord(impl s2Impl) error {
 	})
 }
 
+func s2LostSlot(ctx context.Context, w *s2World, key string) (rolelease.Entry, rolelease.PendingSlot, error) {
+	lost, err := w.oldRecord(ctx, key, s3Send("pub-1"))
+	if err != nil {
+		return lost, rolelease.PendingSlot{}, err
+	}
+	d, err := w.impl.owed(w.read(), key, lost, rolelease.PrefixScan{}, s3MailboxStream)
+	if err != nil {
+		return lost, rolelease.PendingSlot{}, err
+	}
+	if err := w.apply(ctx, d.Write); err != nil {
+		return lost, rolelease.PendingSlot{}, err
+	}
+	return lost, *w.state(recProject).Pending, nil
+}
+
+func s2LaterLossUnderALostSlot(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		key := s3Key(1)
+		if _, _, err := s2LostSlot(ctx, w, key); err != nil {
+			return err
+		}
+		drop := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteAdmissionPurge}, rolelease.DeleteOp(key, w.entry(key).Revision))
+		if err := w.apply(ctx, &drop); err != nil {
+			return err
+		}
+		if _, err := w.oldRecord(ctx, key, s3Send("pub-1")); err != nil {
+			return err
+		}
+		own, _, err := w.record(key)
+		if err != nil {
+			return err
+		}
+		if _, err := w.drain(ctx, recProject); err != nil {
+			return err
+		}
+		kept, _, err := w.record(key)
+		if err != nil {
+			return err
+		}
+		cleared := errors.Join(
+			s2Expect(w.state(recProject).Pending == nil && w.noticeCount("pub-1") == 0, "the lost slot of a send that is gone is %+v after %d notices", w.state(recProject).Pending, w.noticeCount("pub-1")),
+			s2Expect(reflect.DeepEqual(kept.Decision, own.Decision), "the old slot's clear left a later send's loss %+v, want its own %+v", kept.Decision, own.Decision))
+		if err := w.finishLoss(ctx, key, recProject); err != nil {
+			return err
+		}
+		told, _, err := w.record(key)
+		notice, _, _ := w.noticeOf("pub-1")
+		return errors.Join(err, cleared,
+			s2Expect(w.noticeCount("pub-1") == 1 && notice.MsgID == rolelease.NoticeMsgID("pub-1", own.Decision.Nonce) && !told.Decision.Owed,
+				"the later loss sent %d notices, the last %s, and keeps %+v", w.noticeCount("pub-1"), notice.MsgID, told.Decision))
+	})
+}
+
+func s2ReplacedNonceStaysTheLosss(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		key := s3Key(1)
+		lost, slot, err := s2LostSlot(ctx, w, key)
+		if err != nil {
+			return err
+		}
+		stale, _, err := w.impl.nonce(w.read(), recProject, slot.Notice.Nonce, rolelease.DecidedRecord{Key: key, Read: lost})
+		if err != nil {
+			return err
+		}
+		staleErr := w.apply(ctx, stale)
+		replaced, _, err := w.impl.nonce(w.read(), recProject, w.state(recProject).Pending.Notice.Nonce, w.decided(slot))
+		if err != nil {
+			return err
+		}
+		if err := w.apply(ctx, replaced); err != nil {
+			return err
+		}
+		record, _, err := w.record(key)
+		if err != nil {
+			return err
+		}
+		nonce := w.state(recProject).Pending.Notice.Nonce
+		if _, err := w.drain(ctx, recProject); err != nil {
+			return err
+		}
+		told, _, err := w.record(key)
+		notice, _, _ := w.noticeOf("pub-1")
+		return errors.Join(err,
+			s2Expect(errors.Is(staleErr, rolelease.ErrConditionFailed), "a replacement on an older read of the record answers %v, want %v", staleErr, rolelease.ErrConditionFailed),
+			s2Expect(nonce != slot.Notice.Nonce && record.Decision.Nonce == nonce && record.Decision.Owed, "the replacement of %s left the slot at %s and the record at %+v", slot.Notice.Nonce, nonce, record.Decision),
+			s2Expect(w.state(recProject).Pending == nil && w.noticeCount("pub-1") == 1 && notice.MsgID == rolelease.NoticeMsgID("pub-1", nonce) && !told.Decision.Owed,
+				"after the replacement the slot is %+v with %d notices, the last %s, and the record keeps %+v", w.state(recProject).Pending, w.noticeCount("pub-1"), notice.MsgID, told.Decision))
+	})
+}
+
+func s2NameByIDAlone() s2Impl {
+	own := func(slot *rolelease.PendingNotice, record rolelease.SendRecord) rolelease.SendRecord {
+		if d := record.Decision; d != nil && slot != nil && slot.Sequence == 0 {
+			renamed := *d
+			renamed.Nonce = slot.Nonce
+			record.Decision = &renamed
+		}
+		return record
+	}
+	return s2Real().with(func(i *s2Impl) {
+		i.start = func(slot rolelease.PendingSlot, record rolelease.SendRecord, err error) rolelease.NoticeStart {
+			return rolelease.NoticeStartOf(slot, own(slot.Notice, record), err)
+		}
+		i.clearNotice = func(read rolelease.LeaseRead, project string, n rolelease.PendingNotice, p rolelease.NoticeProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error) {
+			record, err := rolelease.DecodeAdmissionRecord(decided.Key, decided.Read.Value)
+			if err != nil {
+				return nil, err
+			}
+			renamed := own(&n, *record.Send)
+			if decided.Read.Value, err = rolelease.EncodeAdmissionRecord(decided.Key, rolelease.AdmissionRecord{Send: &renamed}); err != nil {
+				return nil, err
+			}
+			return rolelease.ClearPendingNotice(read, project, n, p, decided)
+		}
+	})
+}
+
 func (w *s2World) oldRecord(ctx context.Context, key string, send rolelease.CanonicalSend) (rolelease.Entry, error) {
-	_, admit, err := rolelease.AdmitSend(key, send, s3Selected())
+	_, admit, err := rolelease.AdmitSend(send, s3NewAt(key, send), s3Selected())
 	if err != nil {
 		return rolelease.Entry{}, err
 	}
@@ -2326,7 +2646,9 @@ func s2DeadlineLostNotice(impl s2Impl) error {
 	for _, offset := range []time.Duration{0, time.Millisecond} {
 		errs = append(errs, s2Run(impl, true, func(ctx context.Context, w *s2World) error {
 			key, pub := s3Key(1), "pub-1"
-			record, batch, err := rolelease.AdmitLegacyAction(key, s3Legacy(pub, rolelease.ActionKeep), nil)
+			route := legacyRoute(w.leases, s3Gen)
+			route.Lease = rolelease.LeaseRead{Key: route.Lease.Key, Absent: true}
+			record, batch, err := rolelease.AdmitLegacyAction(key, s3Legacy(pub, rolelease.ActionKeep), route, nil)
 			if err != nil {
 				return err
 			}
@@ -2343,8 +2665,24 @@ func s2DeadlineLostNotice(impl s2Impl) error {
 			if !decision.Lost {
 				return fmt.Errorf("the capture at %v from the deadline decided %+v, not the old-record end", offset, decision)
 			}
+			stage, err := rolelease.EncodeMoveDecision(s3StageKey(key), decision)
+			if err != nil {
+				return err
+			}
+			w.leases.Put(s3StageKey(key), stage)
 			if err := w.impl.loseOld(w, ctx, key, func(read rolelease.Entry) (*rolelease.Batch, error) {
-				return rolelease.ApplyMoveSend(key, read, rolelease.MoveApply{Decision: decision})
+				held, err := rolelease.ReadRoleRecord(ctx, w.leases, s3Gen, recRole)
+				if err != nil {
+					return nil, err
+				}
+				active := *held.Lease.Active
+				active.PendingImport = stageDescriptor()
+				held.Lease.Active = &active
+				committed, err := s3PutLease(w.leases, held.Lease)
+				if err != nil {
+					return nil, err
+				}
+				return rolelease.ApplyMoveSend(key, read, rolelease.MoveApply{Lease: committed, Stage: s3StageRead(w.leases, key)})
 			}); err != nil {
 				return err
 			}

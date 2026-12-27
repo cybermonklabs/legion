@@ -1,6 +1,7 @@
 package rolelease
 
 import (
+	"fmt"
 	"slices"
 	"time"
 )
@@ -68,8 +69,34 @@ func DecideStageDebt(lease RoleRecord, activation string, read ImportStageRead, 
 	return nil, nil
 }
 
-func stageOldEnded(in StageLossInput, send SendRecord) bool {
-	for _, group := range in.Groups {
+func lossGroups(in StageLossInput, send SendRecord) ([]ImportGroup, error) {
+	if in.Keys.LastSequence < in.Read.Revision {
+		return nil, fmt.Errorf("%w: the import groups were listed at %d, before the record's revision %d", ErrIncompleteEvidence, in.Keys.LastSequence, in.Read.Revision)
+	}
+	admission, err := keyOf(KindAdmission, in.Key)
+	if err != nil {
+		return nil, err
+	}
+	var groups []ImportGroup
+	for _, entry := range in.Keys.Entries {
+		info, err := ParseKey(entry.Key)
+		if err != nil {
+			return nil, err
+		}
+		if entry.Deleted || info.Kind != KindImportGroup || info.Generation != admission.Generation || info.Role != send.Role {
+			continue
+		}
+		group, err := DecodeImportGroup(entry.Key, entry.Value)
+		if err != nil {
+			return nil, err
+		}
+		groups = append(groups, group)
+	}
+	return groups, nil
+}
+
+func stageOldEnded(ended []ImportOccurrence, groups []ImportGroup, send SendRecord) bool {
+	for _, group := range groups {
 		if send.Copy == nil || group.Role != send.Role || !group.Target.same(*send.Copy) {
 			continue
 		}
@@ -79,13 +106,13 @@ func stageOldEnded(in StageLossInput, send SendRecord) bool {
 				continue
 			}
 			kept = true
-			if !hasImportOccurrence(in.Ended, occurrence) {
+			if !hasImportOccurrence(ended, occurrence) {
 				return false
 			}
 		}
 		return kept
 	}
-	return slices.ContainsFunc(in.Ended, func(o ImportOccurrence) bool {
+	return slices.ContainsFunc(ended, func(o ImportOccurrence) bool {
 		return occurrenceAnchor(o, *send.Anchor)
 	})
 }
@@ -109,21 +136,25 @@ func DecideStageLoss(in StageLossInput) (*Batch, error) {
 	if !in.CanonicalRead || !in.OldEndRead {
 		return nil, ErrIncompleteEvidence
 	}
+	groups, err := lossGroups(in, send)
+	if err != nil {
+		return nil, err
+	}
 	digest, err := RecordDigest(send)
 	if err != nil {
 		return nil, err
 	}
+	original := send.OriginalCopy()
+	n := PendingNotice{PublicationID: send.PublicationID, Digest: digest.String(), Reason: NoticeLost}
 	var nonces []string
 	for _, copy := range in.Copies {
-		if marker, ok := gapOf(copy, digest.String()); ok && marker.id == NoticeLost {
+		if marker, ok := gapOf(copy, digest.String()); ok && marker.marks(n, &send) {
 			nonces = append(nonces, marker.nonce)
 		}
 	}
-	n := PendingNotice{PublicationID: send.PublicationID, Digest: digest.String()}
 	r := recovery{in: RecoveryInput{Notices: in.Notices}}
-	told := r.told(n, send.OriginalCopy(), send.CreatedAt, "", nonces...)
-	oldEnded := stageOldEnded(in, send)
-	original := send.OriginalCopy()
+	told := r.told(n, original, begun(send, original), "", nonces...)
+	oldEnded := stageOldEnded(in.Ended, groups, send)
 	send.Copy, send.Original, send.MarkerOnly = nil, original, false
 	send.endLost(LossRecovery)
 	if told != nil {
@@ -137,7 +168,11 @@ func DecideStageLoss(in StageLossInput) (*Batch, error) {
 	return &batch, err
 }
 
-// DecideImportCompletion retires originals, completes one stage, then clears PendingImport.
+// DecideImportCompletion has each staged decision applied (ApplyMoveSend, ApplyMoveControl), decides
+// each proved import whose undecided copy is gone, retires originals, completes one stage, then
+// clears PendingImport: without that import no decision of the move can be applied any more. An
+// original is retired only while its imported copy is stored or its record holds the end of it, so a
+// gone copy is decided first, expired past its deadline and lost before it.
 // Completing an overdue copy atomically records its owed expiry before the copy can become DATA.
 func DecideImportCompletion(lease RoleRecord, activation string, read ImportStageRead, now time.Time) (ImportCompletion, error) {
 	if !lease.Commits(activation) {
@@ -160,6 +195,33 @@ func DecideImportCompletion(lease RoleRecord, activation string, read ImportStag
 	if err != nil {
 		return ImportCompletion{}, err
 	}
+	if owed, err := snapshot.owed(activation); err != nil || owed != nil {
+		return ImportCompletion{Apply: owed}, err
+	}
+	write := func(op KeyOp) ImportCompletion {
+		batch := NewBatch(LeaseBucket, []WriteKind{WriteImportCompletion}, guard, op)
+		return ImportCompletion{Write: &batch}
+	}
+	for _, s := range snapshot.sends {
+		if !snapshot.missing(lease, read, s.send) || !snapshot.importedBy(lease, activation, s.send) {
+			continue
+		}
+		if !read.Proved {
+			return ImportCompletion{}, fmt.Errorf("%w: the mailbox does not show the undecided copy at %d", ErrCopyUnverified, s.send.Copy.Sequence)
+		}
+		if overdueStage(s.send, now) {
+			s.send.Decision = &SendDecision{Reason: NoticeExpired, Nonce: newNonce(), ReadState: ReadUnknown, Owed: true}
+		} else {
+			s.send.Original, s.send.Copy = s.send.Copy, nil
+			s.send.endLost(LossRecovery)
+			s.send.Decision.Owed = !s.send.Unaddressed()
+		}
+		value, err := EncodeAdmissionRecord(s.entry.Key, AdmissionRecord{Send: &s.send})
+		if err != nil {
+			return ImportCompletion{}, err
+		}
+		return write(UpdateOp(s.entry.Key, value, s.entry.Revision)), nil
+	}
 	for _, s := range snapshot.sends {
 		if s.send.Path != PathAction || s.send.Converted || s.send.Copy == nil || s.send.Retired != nil || s.send.State != SendStored && s.send.State != SendSettled {
 			continue
@@ -169,13 +231,12 @@ func DecideImportCompletion(lease RoleRecord, activation string, read ImportStag
 				continue
 			}
 			if hasImportOccurrence(g.group.Occurrences, ImportOccurrence{Sequence: s.send.Copy.Sequence, StoredAt: s.send.Copy.StoredAt}) {
+				if err := snapshot.keepsTarget(lease, read, g.group.Target); err != nil {
+					return ImportCompletion{}, err
+				}
 				return ImportCompletion{Retire: &ImportRetirement{Entry: s.entry, Record: s.send, Group: g.group}}, nil
 			}
 		}
-	}
-	write := func(op KeyOp) ImportCompletion {
-		batch := NewBatch(LeaseBucket, []WriteKind{WriteImportCompletion}, guard, op)
-		return ImportCompletion{Write: &batch}
 	}
 	for _, s := range snapshot.sends {
 		if s.send.StagedBy != activation {
@@ -185,7 +246,7 @@ func DecideImportCompletion(lease RoleRecord, activation string, read ImportStag
 			return ImportCompletion{}, ErrRecordState
 		}
 		s.send.StagedBy = ""
-		if s.send.State == SendStored && s.send.Decision == nil && s.send.Anchor != nil && !now.Before(s.send.Anchor.StoredAt.Add(CopyWindow)) {
+		if s.send.State == SendStored && s.send.Decision == nil && overdueStage(s.send, now) {
 			state := lease.Authority().Projects[s.send.Project]
 			if s.send.Copy != nil && !CopyDecided(state, s.send.Copy.Sequence) {
 				s.send.Decision = &SendDecision{Reason: NoticeExpired, Nonce: newNonce(), ReadState: ReadUnknown, Owed: true}
@@ -228,4 +289,32 @@ func DecideImportCompletion(lease RoleRecord, activation string, read ImportStag
 	}
 	batch := NewBatch(LeaseBucket, []WriteKind{WriteImportCompletion}, UpdateOp(lease.Key, value, lease.Revision))
 	return ImportCompletion{Write: &batch}, nil
+}
+
+func overdueStage(s SendRecord, now time.Time) bool {
+	return s.Anchor != nil && !now.Before(s.Anchor.StoredAt.Add(CopyWindow))
+}
+
+func (s importSnapshot) importedBy(lease RoleRecord, activation string, send SendRecord) bool {
+	return send.StagedBy == activation || ImportRecordEffective(lease, send) && slices.ContainsFunc(s.groups, func(g importGroupEntry) bool {
+		return g.group.StagedBy == activation && g.group.Target.same(*send.Copy)
+	})
+}
+
+func (s importSnapshot) missing(lease RoleRecord, read ImportStageRead, send SendRecord) bool {
+	return send.State == SendStored && send.Decision == nil && send.Copy != nil && importCopyAt(read.Copies, *send.Copy) == nil &&
+		!CopyDecided(lease.Authority().Projects[send.Project], send.Copy.Sequence)
+}
+
+func (s importSnapshot) keepsTarget(lease RoleRecord, read ImportStageRead, target StoredCopy) error {
+	if importCopyAt(read.Copies, target) != nil {
+		return nil
+	}
+	for _, held := range s.sends {
+		original := held.send.OriginalCopy()
+		if original != nil && original.same(target) && ImportRecordEffective(lease, held.send) && !s.missing(lease, read, held.send) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: neither the mailbox nor a record keeps the imported copy at %d", ErrCopyUnverified, target.Sequence)
 }

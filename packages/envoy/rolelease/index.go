@@ -8,13 +8,17 @@ import (
 
 // IndexEntry is the value of an expiry index key, seq.<generation>.<role key>.<project>.<sequence>:
 // the key of its message's admission record, which names the same generation, so the expiry pass
-// finds each record by role, project and stream sequence.
+// finds each record by role, project and stream sequence. Disposed marks the copy at that sequence as
+// taken for deletion by a move's disposal (DecideDisposal): no import binds that copy any more,
+// whoever deletes it and however late.
 type IndexEntry struct {
 	Admission string
+	Disposed  bool
 }
 
 type indexEntryWire struct {
 	Admission *string `json:"admission,omitzero"`
+	Disposed  *bool   `json:"disposed,omitzero"`
 }
 
 // EncodeIndexEntry encodes the value of the index key key. It refuses an entry whose admission key
@@ -23,7 +27,11 @@ func EncodeIndexEntry(key string, entry IndexEntry) ([]byte, error) {
 	if err := checkIndexEntry(key, entry); err != nil {
 		return nil, err
 	}
-	return encodeCanonical(indexEntryWire{Admission: &entry.Admission})
+	wire := indexEntryWire{Admission: &entry.Admission}
+	if entry.Disposed {
+		wire.Disposed = new(true)
+	}
+	return encodeCanonical(wire)
 }
 
 // DecodeIndexEntry strictly decodes the value stored at the index key key.
@@ -36,7 +44,7 @@ func DecodeIndexEntry(key string, data []byte) (IndexEntry, error) {
 		return IndexEntry{}, err
 	}
 	c := recordCheck{kind: KindIndex, key: key}
-	entry := IndexEntry{Admission: c.text("admission", wire.Admission)}
+	entry := IndexEntry{Admission: c.text("admission", wire.Admission), Disposed: c.flag("disposed", wire.Disposed)}
 	if c.err != nil {
 		return IndexEntry{}, c.err
 	}
@@ -77,7 +85,7 @@ func CopyRecordToGeneration(key string, value []byte, to uint64) (copied string,
 		return "", nil, false, err
 	}
 	switch info.Kind {
-	case KindAdmission, KindImportGroup, KindImportCoverage:
+	case KindAdmission, KindImportGroup, KindImportCoverage, KindMoveDecision:
 		if _, err := valueDecoders[info.Kind](key, value); err != nil {
 			return "", nil, false, err
 		}

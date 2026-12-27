@@ -30,7 +30,8 @@ type ImportBatchInput struct {
 	Reads        ImportStageRead
 }
 
-// StageDisposal removes unused mailbox copies before their exact inactive key revisions.
+// StageDisposal is one step of a disposal: the write to apply, or else the claimed copies to delete
+// from the mailbox. The caller reads again after each step. Neither is set once nothing is left.
 type StageDisposal struct {
 	Copies []StoredCopy
 	Write  *Batch
@@ -43,15 +44,18 @@ type ImportRetirement struct {
 	Group  ImportGroup
 }
 
-// ImportCompletion returns one retirement or one durable completion step.
+// ImportCompletion returns one staged decision to apply, one retirement or one durable completion
+// step.
 type ImportCompletion struct {
+	Apply  *StagedDecision
 	Retire *ImportRetirement
 	Write  *Batch
 	Done   bool
 }
 
 // StageLossInput supplies complete canonical and exact old-end reads for a provisional debt.
-// Groups retain all original occurrences so an ended earlier attempt cannot discharge a live one.
+// Keys is a complete listing of the role's import groups made at or after the record's revision: a
+// group keeps every original occurrence, so an ended earlier attempt cannot discharge a live one.
 type StageLossInput struct {
 	Key           string
 	Read          Entry
@@ -59,7 +63,7 @@ type StageLossInput struct {
 	Copies        []MailboxCopy
 	OldEndRead    bool
 	Ended         []ImportOccurrence
-	Groups        []ImportGroup
+	Keys          Listing
 	Notices       []SentNotice
 	Now           time.Time
 }
@@ -83,6 +87,8 @@ type importSnapshot struct {
 	groups     []importGroupEntry
 	sends      []importSendEntry
 	coverage   []importCoverageEntry
+	decisions  []moveDecisionEntry
+	open       []Entry
 	entries    map[string]Entry
 	generation uint64
 	role       string
@@ -142,6 +148,18 @@ func readImportStages(lease RoleRecord, read ImportStageRead) (importSnapshot, e
 			if r.Send != nil && r.Send.Role == info.Role {
 				out.sends = append(out.sends, importSendEntry{entry: entry, send: *r.Send})
 			}
+			if (r.Send != nil && r.Send.Role == info.Role || r.Control != nil && r.Control.Role == info.Role) && openLegacyAction(r) {
+				out.open = append(out.open, entry)
+			}
+		case KindMoveDecision:
+			if key.Role != info.Role {
+				continue
+			}
+			d, err := DecodeMoveDecision(entry.Key, entry.Value)
+			if err != nil {
+				return importSnapshot{}, err
+			}
+			out.decisions = append(out.decisions, moveDecisionEntry{entry: entry, decision: d})
 		}
 	}
 	return out, nil
@@ -279,7 +297,7 @@ func (d ImportDecision) stageBatch(in ImportBatchInput) (Batch, error) {
 		if err != nil {
 			return Batch{}, err
 		}
-		if held.Admission != in.Key {
+		if held.Admission != in.Key || held.Disposed {
 			return Batch{}, ErrAdmissionReuse
 		}
 	}

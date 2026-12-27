@@ -381,7 +381,7 @@ func nlOpenAs(ctx context.Context, w *s3World, sender s2Sender, kind rolelease.A
 	legacy := s3Legacy("pub-1", kind)
 	legacy.Send = sender.send("pub-1")
 	key := s3KeyOf(legacy.Send)
-	_, batch, err := w.impl.admitAction(key, legacy, w.forwardRead(s3Gen))
+	_, batch, err := w.impl.admitAction(key, legacy, legacyRoute(w.leases, s3Gen), w.forwardRead(s3Gen))
 	if err != nil {
 		return "", err
 	}
@@ -475,23 +475,14 @@ func nlMoveNeedsALiveHolder(impl s3Impl) error {
 			if err != nil {
 				return err
 			}
-			record, read, err := w.record(key)
-			if err != nil {
-				return err
-			}
-			decision, err := w.impl.decideMoveSend(s3MoveAt(time.Now()), record, rolelease.MoveSendEvidence{})
-			if err != nil {
+			if err := w.moveSend(ctx, key, s3MoveAt(time.Now()), rolelease.MoveSendEvidence{}); err != nil {
 				return err
 			}
 			var holder *rolelease.HolderSnapshot
 			if state != "" {
 				holder = s3HolderIn(state)
 			}
-			batch, err := w.impl.applyMoveSend(key, read, rolelease.MoveApply{Decision: decision, Holder: holder})
-			if err != nil {
-				return err
-			}
-			if err := w.applyOptional(ctx, batch); err != nil {
+			if err := w.applyStaged(ctx, key, holder); err != nil {
 				return err
 			}
 			moved, _, err := w.record(key)
@@ -843,6 +834,7 @@ func nlStageDischarge(impl s3Impl, source, imported, debt bool) error {
 	return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 		record := storedSend()
 		record.WakePending, record.WakeID = false, ""
+		record.CreatedAt, record.Copy.StoredAt = time.Now().UTC(), time.Now().UTC()
 		record.Original, record.Copy = record.Copy, nil
 		record.State = rolelease.SendEnded
 		record.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}
@@ -961,7 +953,7 @@ func TestNoticeOriginalNeverSubstitutesAMarker(t *testing.T) {
 				return err
 			}
 			synctest.Sleep(rolelease.ExpiryWindow)
-			d, err := w.impl.expire(w, w.read(), m.copy, record, time.Now())
+			d, err := w.decideExpiry(w.read(), m.copy, record, time.Now())
 			if err != nil || d.Notice == nil {
 				return fmt.Errorf("decide the copy's expiry: %+v, %v", d, err)
 			}

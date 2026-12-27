@@ -48,6 +48,7 @@ var valueDecoders = map[Kind]func(key string, value []byte) (any, error){
 	KindRebuilt:              decodeAs(DecodeRebuiltRecord),
 	KindImportGroup:          decodeAs(DecodeImportGroup),
 	KindImportCoverage:       decodeAs(DecodeImportCoverage),
+	KindMoveDecision:         decodeAs(DecodeMoveDecision),
 	KindControlHead:          decodeAs(DecodeControlHead),
 	KindControlOperation:     decodeAs(DecodeControlOperation),
 	KindAccountsMoved:        decodeAs(DecodeAccountsMoved),

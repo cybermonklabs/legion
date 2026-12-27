@@ -104,6 +104,7 @@ const (
 	KindRebuilt              Kind = "dropped.rebuilt"
 	KindImportGroup          Kind = "kimp"
 	KindImportCoverage       Kind = "kcov"
+	KindMoveDecision         Kind = "kdec"
 	KindControlHead          Kind = "ctl"
 	KindControlOperation     Kind = "ctl.operation"
 	KindAccountsMoved        Kind = "accounts.moved"

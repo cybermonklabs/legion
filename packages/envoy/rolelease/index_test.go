@@ -241,6 +241,7 @@ func recordRegistryRows(t testing.TB) []registryKindRow {
 		{kind: rolelease.KindRebuilt, valid: "rebuilt", noCounter: true},
 		{kind: rolelease.KindImportGroup, valid: "four-occurrences", from: `"sequence":10`, to: `"sequence":` + overMax},
 		{kind: rolelease.KindImportCoverage, valid: "held", from: `"upper_sequence":31`, to: `"upper_sequence":` + overMax},
+		{kind: rolelease.KindMoveDecision, valid: "stored-own-copy", from: `"sequence":9`, to: `"sequence":` + overMax},
 		{kind: rolelease.KindControlHead, valid: "open", from: `"open":0`, to: `"open":` + overMax},
 		{kind: rolelease.KindControlOperation, valid: "control", noCounter: true},
 		{kind: rolelease.KindAccountsMoved, valid: "moved", noCounter: true},

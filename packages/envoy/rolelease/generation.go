@@ -294,8 +294,8 @@ type CopyPlan struct {
 // it; each unsettled SEND record (accepting, stored or uncertain), each terminal one whose decision
 // is owed or stands in a carried lease's pending slot, and every CONTROL record byte for byte, a
 // carried canonical or converted record that holds a copy with the index key derived from it, first
-// in the record's batch; and the import groups and the coverage record of each role whose lease it
-// carries. It carries no Activating value, no ctl key, no index key of the source and no other
+// in the record's batch; the import groups and the coverage record of each role whose lease it
+// carries; and each staged decision whose move that lease's pending import names. It carries no Activating value, no ctl key, no index key of the source and no other
 // settled or terminal SEND record. It writes fwd.<generation> with the count of the copied open
 // legacy-form forwards, by RebuildForward's rule for basis, the recovery that the move serves. A
 // malformed source key or value refuses the whole copy.
@@ -445,6 +445,19 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis Reco
 				if coverage.StagedBy != "" && !authorities[s.info.Role].Commits(coverage.StagedBy) {
 					continue
 				}
+			}
+			key, value, _, err := CopyRecordToGeneration(s.info.Key, s.value, to)
+			if err != nil {
+				return CopyPlan{}, err
+			}
+			plan.create(CreateOp(key, value))
+		case KindMoveDecision:
+			decision, err := DecodeMoveDecision(s.info.Key, s.value)
+			if err != nil {
+				return CopyPlan{}, err
+			}
+			if !authorities[s.info.Role].Commits(decision.ActivationID) {
+				continue
 			}
 			key, value, _, err := CopyRecordToGeneration(s.info.Key, s.value, to)
 			if err != nil {

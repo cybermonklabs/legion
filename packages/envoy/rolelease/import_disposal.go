@@ -8,6 +8,51 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+func (s importSnapshot) disposed() (map[uint64]bool, error) {
+	disposed := map[uint64]bool{}
+	for key, entry := range s.entries {
+		info, err := ParseKey(key)
+		if entry.Deleted || err != nil || info.Kind != KindIndex || info.Role != s.role {
+			continue
+		}
+		index, err := DecodeIndexEntry(key, entry.Value)
+		if err != nil {
+			return nil, err
+		}
+		if index.Disposed {
+			disposed[info.Sequence] = true
+		}
+	}
+	return disposed, nil
+}
+
+func (s importSnapshot) claim(copy MailboxCopy) (KeyOp, error) {
+	project, ok := copyProjectOf(s.role, copy)
+	if !ok {
+		return KeyOp{}, fmt.Errorf("%w: the copy at %d is no copy of role %s", ErrInvalidRequest, copy.Sequence, s.role)
+	}
+	key, err := FormatKey(KeyInfo{Kind: KindIndex, Generation: s.generation, Role: s.role, Project: project, Sequence: copy.Sequence})
+	if err != nil {
+		return KeyOp{}, err
+	}
+	admission, err := FormatKey(KeyInfo{Kind: KindAdmission, Generation: s.generation, IDHash: ImportedKeyHash(copy.PublicationID)})
+	if err != nil {
+		return KeyOp{}, err
+	}
+	index := IndexEntry{Admission: admission}
+	if entry, ok := s.entries[key]; ok && !entry.Deleted {
+		if index, err = DecodeIndexEntry(key, entry.Value); err != nil {
+			return KeyOp{}, err
+		}
+	}
+	index.Disposed = true
+	value, err := EncodeIndexEntry(key, index)
+	if err != nil {
+		return KeyOp{}, err
+	}
+	return importWriteAt(s, key, value), nil
+}
+
 func stageTargetTaken(lease RoleRecord, activation string, snapshot importSnapshot, target StoredCopy) bool {
 	for _, g := range snapshot.groups {
 		if g.group.Target.same(target) && (g.group.StagedBy == "" || g.group.StagedBy == activation || lease.Commits(g.group.StagedBy)) {
@@ -32,10 +77,16 @@ func importGroupDebt(group ImportGroup, snapshot importSnapshot) bool {
 	return false
 }
 
-// DecideDisposal deletes an unused stage's copy before deleting its exact inactive key revisions.
+// DecideDisposal removes the stages and copies that no committed move took, one step for each answer.
+// No store deletes a copy on a condition, and a later move can take a copy that this one does not:
+// the old path can deliver the same message again meanwhile. So Write first claims each such copy in
+// its index key, on the lease's revision, and an import binds no claimed copy (IndexEntry.Disposed).
+// Only then does Copies name it, and a delete that is executed late, by whatever helper, removes
+// nothing that a move took. Once the copies are gone, Write deletes the exact inactive key revisions.
 // Debt records and their original-association groups survive until their loss has been decided.
 // One answer deletes at most what one batch holds, and first the index entries, which only the stage's
-// other keys lead to, so the caller decides again on a new read until nothing is left to delete.
+// other keys lead to, so the caller decides again on a new read until nothing is left to delete. It
+// deletes each decision that a move staged and did not commit.
 func DecideDisposal(lease RoleRecord, activation string, read ImportStageRead) (StageDisposal, error) {
 	return decideDisposal(lease, activation, read, true)
 }
@@ -57,8 +108,12 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 			return StageDisposal{}, err
 		}
 	}
+	disposed, err := snapshot.disposed()
+	if err != nil {
+		return StageDisposal{}, err
+	}
 	preserved := func(target StoredCopy) bool {
-		return slices.ContainsFunc(preservedCopies, func(copy StoredCopy) bool { return copy.same(target) })
+		return !disposed[target.Sequence] && slices.ContainsFunc(preservedCopies, func(copy StoredCopy) bool { return copy.same(target) })
 	}
 	var targets []StoredCopy
 	inactiveAdmissions := map[string]bool{}
@@ -69,7 +124,7 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 		if err != nil {
 			return StageDisposal{}, err
 		}
-		if !ended && preservedAdmissions[s.entry.Key] {
+		if !ended && preservedAdmissions[s.entry.Key] && !(s.send.Copy != nil && disposed[s.send.Copy.Sequence]) {
 			continue
 		}
 		if s.send.StagedBy == "" && !s.send.StageDebt || s.send.StagedBy == activation || lease.Commits(s.send.StagedBy) {
@@ -113,6 +168,11 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 			keys = append(keys, DeleteOp(c.entry.Key, c.entry.Revision))
 		}
 	}
+	for _, d := range snapshot.decisions {
+		if d.decision.ActivationID != activation && !lease.Commits(d.decision.ActivationID) {
+			keys = append(keys, DeleteOp(d.entry.Key, d.entry.Revision))
+		}
+	}
 	for _, c := range read.Copies {
 		if _, ok := copyProjectOf(snapshot.role, c); !ok {
 			continue
@@ -125,7 +185,7 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 		if err != nil {
 			return StageDisposal{}, err
 		}
-		if wrapper.Anchor == nil || read.Proved && !ended {
+		if wrapper.Anchor == nil || read.Proved && !ended && !disposed[c.Sequence] {
 			continue
 		}
 		target := StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt}
@@ -135,10 +195,25 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 		}
 	}
 	out := StageDisposal{}
+	var claims []KeyOp
 	for _, target := range targets {
-		if importCopyAt(read.Copies, target) != nil && !slices.ContainsFunc(out.Copies, func(c StoredCopy) bool { return c.same(target) }) {
-			out.Copies = append(out.Copies, target)
+		copy := importCopyAt(read.Copies, target)
+		if copy == nil || slices.ContainsFunc(out.Copies, func(c StoredCopy) bool { return c.same(target) }) {
+			continue
 		}
+		out.Copies = append(out.Copies, target)
+		if disposed[target.Sequence] {
+			continue
+		}
+		claim, err := snapshot.claim(*copy)
+		if err != nil {
+			return StageDisposal{}, err
+		}
+		claims = append(claims, claim)
+	}
+	if len(claims) != 0 {
+		batch := NewBatch(LeaseBucket, []WriteKind{WriteStageDisposal}, append([]KeyOp{guard}, claims[:min(len(claims), MaxBatchOps-1)]...)...)
+		return StageDisposal{Write: &batch}, nil
 	}
 	if len(out.Copies) != 0 {
 		return out, nil
@@ -159,10 +234,10 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 		if err != nil {
 			return StageDisposal{}, err
 		}
-		if !inactiveAdmissions[index.Admission] && !inactiveTargets[info.Sequence] {
+		if !index.Disposed && !inactiveAdmissions[index.Admission] && !inactiveTargets[info.Sequence] {
 			continue
 		}
-		kept := slices.ContainsFunc(snapshot.sends, func(s importSendEntry) bool {
+		kept := !index.Disposed && slices.ContainsFunc(snapshot.sends, func(s importSendEntry) bool {
 			return s.entry.Key == index.Admission && s.send.Copy != nil && stageTargetTaken(lease, activation, snapshot, *s.send.Copy)
 		})
 		if !kept {
@@ -218,16 +293,20 @@ func ImportSweepWatermark(read ImportStageRead) (StreamPosition, error) {
 // stage raises the lease's revision, which the commit is conditioned on, so those stages are only
 // checked: a role can have more of them than one batch holds.
 func ImportCommitOps(lease RoleRecord, activation string, read ImportStageRead) ([]KeyOp, error) {
+	snapshot, err := readImportStages(lease, read)
+	if err != nil {
+		return nil, err
+	}
+	return importCommitOps(lease, activation, read, snapshot)
+}
+
+func importCommitOps(lease RoleRecord, activation string, read ImportStageRead, snapshot importSnapshot) ([]KeyOp, error) {
 	disposal, err := decideDisposal(lease, activation, read, false)
 	if err != nil {
 		return nil, err
 	}
 	if disposal.Write != nil || len(disposal.Copies) != 0 {
 		return nil, fmt.Errorf("%w: unused import stages remain", ErrIncompleteEvidence)
-	}
-	snapshot, err := readImportStages(lease, read)
-	if err != nil {
-		return nil, err
 	}
 	var ops []KeyOp
 	for _, s := range snapshot.sends {
@@ -246,7 +325,7 @@ func ImportCommitOps(lease RoleRecord, activation string, read ImportStageRead) 
 			if !ok || entry.Deleted {
 				return nil, ErrIncompleteEvidence
 			}
-			if indexed, err := DecodeIndexEntry(entry.Key, entry.Value); err != nil || indexed.Admission != s.entry.Key {
+			if indexed, err := DecodeIndexEntry(entry.Key, entry.Value); err != nil || indexed.Admission != s.entry.Key || indexed.Disposed {
 				return nil, ErrCopyUnverified
 			}
 		}
@@ -312,6 +391,17 @@ func RestageOps(lease RoleRecord, from, to string, read ImportStageRead) ([]KeyO
 			return nil, err
 		}
 		ops = append(ops, UpdateOp(c.entry.Key, value, c.entry.Revision))
+	}
+	for _, d := range snapshot.decisions {
+		if d.decision.ActivationID != from {
+			continue
+		}
+		d.decision.ActivationID = to
+		value, err := EncodeMoveDecision(d.entry.Key, d.decision)
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, UpdateOp(d.entry.Key, value, d.entry.Revision))
 	}
 	return ops, nil
 }

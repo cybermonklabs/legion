@@ -488,7 +488,8 @@ func cutRacesAReceipt(ops leaseOps) error {
 	req := rolelease.ReceiptRequest{
 		Session: "ses-a", ClientInstanceID: "proc-a", Pair: clPair(4), Scope: succScope(clProject), Project: clProject, PublicationID: c.PublicationID, Sequence: 44,
 	}
-	evidence := rolelease.CopyEvidence{Stored: &c}
+	record := recordNaming(c, clProject)
+	evidence := rolelease.CopyEvidence{Stored: &c, Record: &record}
 	decided, err := rolelease.DecideReceipt(read, req, evidence, rolelease.PrefixScan{})
 	if err != nil {
 		return err
@@ -696,14 +697,14 @@ func frozenReadState(r *claimRig, seq uint64) (rolelease.ReadState, error) {
 	}
 	lease := r.lease()
 	state := lease.Active.Projects[clProject]
-	state.Pending = nil
+	state.Pending, state.Floor = nil, max(state.Floor, seq-1)
 	lease.Active.Projects[clProject] = state
 	value, err := rolelease.EncodeLease(lease)
 	if err != nil {
 		return "", err
 	}
 	read := rolelease.LeaseRead{Key: r.key, Found: true, Entry: rolelease.Entry{Key: r.key, Value: value, Revision: r.revision()}}
-	d, err := rolelease.DecideExpiry(read, c, recordNaming(c, clProject), rolelease.ExpiryDeadline(c, nil))
+	d, err := r.decideExpiry(read, c, clProject, rolelease.ExpiryDeadline(c, nil))
 	if err != nil || d.Notice == nil {
 		return "", fmt.Errorf("the expiry of the copy %d decided %q: %v", seq, d.Outcome, err)
 	}

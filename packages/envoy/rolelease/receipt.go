@@ -42,10 +42,11 @@ func (req ReceiptRequest) check() error {
 }
 
 // CopyEvidence is what the stores hold of the copy that a receipt names: Stored, the
-// leader-stored copy at the named sequence, and once the copy has left the stream, swept after
-// handled progress or deleted under coverage, Record, its admission record. Record may also be
-// given beside Stored, so that a receipt of a copy whose record is still accepting completes
-// that record first. Neither is set when neither the stream nor a record holds the copy.
+// leader-stored copy at the named sequence, nil once the copy has left the stream, swept after
+// handled progress or deleted under coverage, and Record, its admission record. A receipt of a copy
+// above the project's settled bound needs both: the record shows whether the copy's admission is
+// complete and whether a decision on it is owed. Neither is set when neither the stream nor a record
+// holds the copy.
 type CopyEvidence struct {
 	Stored *MailboxCopy
 	Record *SendRecord
@@ -307,6 +308,25 @@ func checkReceipt(read LeaseRead, req ReceiptRequest, evidence CopyEvidence) (re
 	return c, nil, nil
 }
 
+func recordsCopy(record SendRecord, role, project string, stored MailboxCopy) (digest, idHash string, err error) {
+	digest, idHash, err = sendIdentity(record)
+	if err != nil {
+		return "", "", err
+	}
+	own := record.Role == role && record.Project == project && record.PublicationID == stored.PublicationID && digest == stored.Digest.String()
+	if own {
+		_, wrapper, err := DecodeStoredRoleCopy(stored.Body)
+		if err != nil {
+			return "", "", err
+		}
+		own = idHash == admissionIDHash(AdmissionRecord{Send: &SendRecord{Caller: wrapper.Caller, PublicationID: wrapper.PublicationID}})
+	}
+	if !own {
+		return "", "", fmt.Errorf("%w: the record of %q is of another send than the copy at %d", ErrInvalidRequest, record.PublicationID, stored.Sequence)
+	}
+	return digest, idHash, nil
+}
+
 func (c receiptCase) prefix(req ReceiptRequest, evidence CopyEvidence, scan PrefixScan) *ReceiptDecision {
 	if evidence.Record != nil && evidence.Record.State == SendAccepting {
 		return &ReceiptDecision{Outcome: ReceiptRetry, Help: HelpComplete, Scan: scan}
@@ -333,9 +353,11 @@ func (c receiptCase) prefix(req ReceiptRequest, evidence CopyEvidence, scan Pref
 // floor or descriptor passes the sequence, and NotOwed otherwise. A stored copy read under another
 // stream identity than the project's waits (Retry); a record's copy keeps the identity stored with
 // it. A copy that a pending recipient refusal names, or that comes after one, waits until that
-// refusal's slot is clear, also once its position has moved (Retry), and so does a copy whose record holds an owed decision, until a drain finishes it.
-// A copy at or below the project's settled bound, or inside its descriptor, is Settled with no
-// write, no delivery credit and no descriptor removed. Otherwise the copy's accepting admission
+// refusal's slot is clear, also once its position has moved (Retry), and so does a copy whose
+// record holds an owed decision, until a drain finishes it. A copy at or below the project's
+// settled bound, or inside its descriptor, is Settled with no write, no delivery credit and no
+// descriptor removed. Above it, a copy that the stream does not show, or one read without its
+// record, waits (Retry), and a record of another send refuses. Otherwise the copy's accepting admission
 // is completed first, and the stored-prefix rule applies through scan: an earlier data copy of
 // the project blocks the receipt, and an unfinished scan answers Retry with the scan to continue.
 // Only then does one compare-and-set on the whole revision read move the project's handled
@@ -352,6 +374,12 @@ func DecideReceipt(read LeaseRead, req ReceiptRequest, evidence CopyEvidence, sc
 	}
 	if seq <= c.state.SettledThrough() || c.state.Retention.Covers(seq) {
 		return settledAnswer(c.state, seq), nil
+	}
+	if evidence.Stored == nil || evidence.Record == nil {
+		return ReceiptDecision{Outcome: ReceiptRetry, Scan: scan}, nil
+	}
+	if _, _, err := recordsCopy(*evidence.Record, c.r.Lease.Role, c.project, *evidence.Stored); err != nil {
+		return ReceiptDecision{}, err
 	}
 	if evidence.Record.owed(seq) {
 		return ReceiptDecision{Outcome: ReceiptRetry, Help: HelpDrain, Scan: scan}, nil

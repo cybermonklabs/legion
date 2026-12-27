@@ -37,7 +37,7 @@ func EndAction(key string, read Entry, lease LeaseRead, found ActionRead, forwar
 	if !openAction(record) {
 		return nil, nil
 	}
-	if err := unleased(record, lease); err != nil {
+	if err := unleased(key, record, read, lease); err != nil {
 		return nil, err
 	}
 	digest, err := RecordDigest(record)
@@ -58,8 +58,12 @@ func EndAction(key string, read Entry, lease LeaseRead, found ActionRead, forwar
 	return terminalBatch(key, read.Revision, record, ended, forward, nil)
 }
 
-func unleased(record SendRecord, lease LeaseRead) error {
+func unleased(key string, record SendRecord, read Entry, lease LeaseRead) error {
 	info, err := keyOf(KindLease, lease.Key)
+	if err != nil {
+		return err
+	}
+	own, err := keyOf(KindAdmission, key)
 	if err != nil {
 		return err
 	}
@@ -67,10 +71,12 @@ func unleased(record SendRecord, lease LeaseRead) error {
 	switch {
 	case err != nil:
 		return err
-	case info.Role != record.Role:
-		return fmt.Errorf("%w: the lease read %s is not of role %s", ErrInvalidRequest, lease.Key, record.Role)
+	case info.Role != record.Role || info.Generation != own.Generation:
+		return fmt.Errorf("%w: the lease read %s is not of role %s in generation %d", ErrInvalidRequest, lease.Key, record.Role, own.Generation)
 	case held.State != RecordAbsent:
 		return fmt.Errorf("%w: role %s has a lease, which takes over the record", ErrRecordState, record.Role)
+	case lease.reflects() < read.Revision:
+		return fmt.Errorf("%w: the absence of %s reflects sequence %d, before the record's revision %d", ErrAbsenceUnconfirmed, lease.Key, lease.reflects(), read.Revision)
 	}
 	return nil
 }
@@ -91,13 +97,15 @@ func readOwed(key string, read Entry, lease LeaseRead) (SendRecord, bool, error)
 	if err != nil || record.Decision == nil || !record.Decision.Owed {
 		return record, false, err
 	}
-	return record, true, unleased(record, lease)
+	return record, true, unleased(key, record, read, lease)
 }
 
 // ReplaceOwedNonce draws a new nonce for the decision that the record at key owes, for a role that
 // lease confirms has no lease, where another message pre-empted the notice id of nonce. It is
-// ReplacePendingNonce for a decision that no slot holds. A record that owes nothing, or whose
-// decision has another nonce by now, changes nothing (nil).
+// ReplacePendingNonce for a decision that no slot holds. A lease that takes the decision over
+// rewrites the record in the same batch (DecideOwed), so an absence that is older than the record is
+// no confirmation: it refuses with ErrAbsenceUnconfirmed, and the lease is read again. A record that
+// owes nothing, or whose decision has another nonce by now, changes nothing (nil).
 func ReplaceOwedNonce(key string, read Entry, lease LeaseRead, nonce string) (*Batch, error) {
 	record, owed, err := readOwed(key, read, lease)
 	if err != nil || !owed || record.Decision.Nonce != nonce {
@@ -111,13 +119,14 @@ func ReplaceOwedNonce(key string, read Entry, lease LeaseRead, nonce string) (*B
 }
 
 // DischargeNotice takes the owed loss of a send off its record while the role has no lease, which
-// lease confirms: of a legacy action that EndAction ended, or of an imported stage that
-// DecideStageLoss ended. Both messages of NoticeSlot's decision must be stored: marker, its lost
-// marker on the role mailbox, which the record keeps as the loss's evidence, and notice, its sender
-// notice. A send that nobody can be told of (Unaddressed) needs its marker alone, and its batch is
-// marked UnknownSender. Where the role takes a lease first, DecideOwed finishes the decision under
-// the same ids instead. Both writes are conditioned on the record's revision, so only one of them
-// lands. A record that owes nothing changes nothing (nil).
+// lease confirms as ReplaceOwedNonce needs it: of a legacy action that EndAction ended, or of an
+// imported stage that DecideStageLoss ended. Both messages of NoticeSlot's decision must be stored:
+// marker, its own lost marker on the role mailbox by the rule of StoredAs, which the record keeps as
+// the loss's evidence, and notice, its sender notice. A send that nobody can be told of
+// (Unaddressed) needs its marker alone, and its batch is marked UnknownSender. Where the role takes
+// a lease first, DecideOwed finishes the decision under the same ids instead. Both writes are
+// conditioned on the record's revision, so only one of them lands. A record that owes nothing
+// changes nothing (nil).
 func DischargeNotice(key string, read Entry, lease LeaseRead, marker, notice MailboxCopy) (*Batch, error) {
 	record, owed, err := readOwed(key, read, lease)
 	if err != nil || !owed {
@@ -132,7 +141,7 @@ func DischargeNotice(key string, read Entry, lease LeaseRead, marker, notice Mai
 	switch {
 	case record.Path != PathAction && !(record.StageDebt && record.Anchor != nil && d.Reason == NoticeLost && d.Origin == LossRecovery) || record.Converted || record.State != SendEnded:
 		return nil, fmt.Errorf("%w: a %s record of the %s path is finished through its project's slot", ErrRecordState, record.State, record.Path)
-	case !ok || gap.id != NoticeLost:
+	case !ok || !gap.marks(PendingNotice{Reason: NoticeLost}, &record):
 		return nil, fmt.Errorf("%w: the message at %d is not the lost marker of %s", ErrRecordState, marker.Sequence, record.PublicationID)
 	case !record.Unaddressed() && (notice.MsgID != NoticeMsgID(record.PublicationID, d.Nonce) || headerValue(notice.Headers, native.HeaderPublicationDigest) != digest.String()):
 		return nil, fmt.Errorf("%w: the message at %d is not the notice %s", ErrRecordState, notice.Sequence, NoticeMsgID(record.PublicationID, d.Nonce))

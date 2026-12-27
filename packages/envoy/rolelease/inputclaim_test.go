@@ -261,13 +261,13 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 			}
 		})},
 		{"input-clear-without-quiescence-b", "cancellation-and-read-ahead", s2Real().with(func(i *s2Impl) {
-			i.cancel = func(state rolelease.ProjectState, seq uint64, proof rolelease.CancellationProof) bool {
-				return proof.Current == rolelease.AttemptsJoined || proof.Current == rolelease.AttemptsTimedOut || rolelease.CancellationPermitted(state, seq, proof)
+			i.cancel = func(proof rolelease.CancellationProof) bool {
+				return proof.Current == rolelease.AttemptsJoined || proof.Current == rolelease.AttemptsTimedOut || rolelease.CancellationPermitted(proof)
 			}
 		})},
 		{"input-clear-wrong-attempt-b", "local-stop", s2Real().with(func(i *s2Impl) {
-			i.cancel = func(state rolelease.ProjectState, seq uint64, proof rolelease.CancellationProof) bool {
-				return proof.Current == rolelease.AttemptsLocalStop || rolelease.CancellationPermitted(state, seq, proof)
+			i.cancel = func(proof rolelease.CancellationProof) bool {
+				return proof.Current == rolelease.AttemptsLocalStop || rolelease.CancellationPermitted(proof)
 			}
 		})},
 	})
@@ -358,7 +358,7 @@ func s2FullLeaseOrdinary(impl s2Impl) error {
 		if err != nil {
 			return err
 		}
-		_, admission, err := rolelease.AdmitSend(s3Key(90), s3Send("pub-90"), s3Selected())
+		_, admission, err := rolelease.AdmitSend(s3Send("pub-90"), s3NewAt(s3Key(90), s3Send("pub-90")), s3Selected())
 		if err != nil {
 			return err
 		}
@@ -369,7 +369,7 @@ func s2FullLeaseOrdinary(impl s2Impl) error {
 		if err != nil {
 			return err
 		}
-		_, forward, err := rolelease.AdmitLegacyAction(s3Key(91), s3Legacy("pub-91", rolelease.ActionForward), &fwdRead)
+		_, forward, err := rolelease.AdmitLegacyAction(s3Key(91), s3Legacy("pub-91", rolelease.ActionForward), legacyRoute(leasetest.NewBucket(rolelease.LeaseBucket, nil), s3Gen), &fwdRead)
 		if err != nil {
 			return err
 		}
@@ -653,9 +653,10 @@ func s2CancellationAndReadAhead(impl s2Impl) error {
 		if rolelease.ReadStateOf(lease.Active, recProject, s3MailboxStream, alpha[0].seq, nil) != rolelease.ReadUnknown {
 			return fmt.Errorf("after the read-ahead's clear the earlier copy is no longer unknown: %s", s2Exposure(lease.Active.Projects[recProject]))
 		}
-		state := w.state(recProject)
-		if impl.cancel(state, alpha[0].seq, rolelease.CancellationProof{Current: rolelease.AttemptsJoined, Inherited: rolelease.AttemptsTimedOut}) {
-			return errors.New("a cancellation after only a current-session join was permitted while inherited K covers the input")
+		for _, inherited := range []rolelease.AttemptEvidence{"", rolelease.AttemptsTimedOut} {
+			if impl.cancel(rolelease.CancellationProof{Current: rolelease.AttemptsJoined, Inherited: inherited}) {
+				return fmt.Errorf("a cancellation was permitted on the current session's join and %q for the earlier attempts", inherited)
+			}
 		}
 		synctest.Sleep(rolelease.ExpiryWindow)
 		if _, err := w.expire(ctx, recProject); err != nil {
@@ -665,7 +666,7 @@ func s2CancellationAndReadAhead(impl s2Impl) error {
 		if !ok || body["read_state"] != string(rolelease.ReadUnknown) {
 			return fmt.Errorf("the uncancelled input's notice holds %v, want read_state unknown", body)
 		}
-		if !impl.cancel(state, alpha[1].seq, rolelease.CancellationProof{Current: rolelease.AttemptsCannotCommit, Inherited: rolelease.AttemptsCannotCommit}) {
+		if !impl.cancel(rolelease.CancellationProof{Current: rolelease.AttemptsCannotCommit, Inherited: rolelease.AttemptsCannotCommit}) {
 			return errors.New("a cancellation with proof for every prior attempt was not permitted")
 		}
 		d, err := w.receipt(ctx, w.req(alpha[1]), false)
@@ -721,7 +722,7 @@ func s2LocalStop(impl s2Impl) error {
 			return err
 		}
 		oldReceipt := w.req(m)
-		if impl.cancel(w.state(recProject), m.seq, rolelease.CancellationProof{Current: rolelease.AttemptsLocalStop}) {
+		if impl.cancel(rolelease.CancellationProof{Current: rolelease.AttemptsLocalStop}) {
 			if d, err := w.receipt(ctx, oldReceipt, false); err != nil || d.Outcome != rolelease.ReceiptCommitted {
 				return fmt.Errorf("the cancellation receipt answers %q %v", d.Outcome, err)
 			}

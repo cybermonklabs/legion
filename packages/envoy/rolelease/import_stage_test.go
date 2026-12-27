@@ -94,6 +94,7 @@ func stageLease(t testing.TB, b *leasetest.Bucket, active bool) rolelease.RoleRe
 		l.Active.PendingImport = stageDescriptor()
 	} else {
 		l.Activating = quiesced(recActivation, rolelease.MoverFirstUse, recAt(time.Minute), drainEvidence())
+		putClosedHead(b, 3, recRole, recActivation)
 	}
 	key, err := l.Key()
 	if err != nil {
@@ -164,7 +165,8 @@ func stageCommit(t testing.TB, b *leasetest.Bucket, mailbox *leasetest.Mailbox) 
 	t.Helper()
 	request := rolelease.CommitRequest{
 		Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse,
-		At: recAt(0), ScanID: recWakeID, Stages: stageReads(t, b, mailbox.Stored()...),
+		At: recAt(0), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stageReads(t, b, mailbox.Stored()...),
+		Drain: drainRead(b, 3, recRole, recActivation, nil),
 	}
 	committed, err := rolelease.DecideCommit(request)
 	if err != nil {
@@ -265,7 +267,7 @@ func TestImportCommitRefusesAListingFromBeforeItsLastStage(t *testing.T) {
 		if _, _, _, err := StageImport(t.Context(), b, mailbox, stageReadLease(t, b), recActivation, candidate); err != nil {
 			t.Fatal(err)
 		}
-		request := rolelease.CommitRequest{Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Stages: stale}
+		request := rolelease.CommitRequest{Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stale, Drain: drainRead(b, 3, recRole, recActivation, nil)}
 		if _, err := rolelease.DecideCommit(request); !errors.Is(err, rolelease.ErrIncompleteEvidence) {
 			t.Fatalf("a commit on a listing from before the last stage answers %v", err)
 		}
@@ -284,11 +286,11 @@ func TestImportStageLossAndCommitHaveOneWinner(t *testing.T) {
 			send.StageDebt = true
 			b.Put(entry.Key, encodeSend(t, entry.Key, send))
 			entry, _ = b.Peek(entry.Key)
-			loss, err := rolelease.DecideStageLoss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, OldEndRead: true, Copies: mailbox.Stored(), Now: recAt(72 * time.Hour)})
+			loss, err := rolelease.DecideStageLoss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, OldEndRead: true, Copies: mailbox.Stored(), Keys: stageReads(t, b).Listing, Now: recAt(72 * time.Hour)})
 			if err != nil || loss == nil {
 				t.Fatalf("loss at deadline: %+v, %v", loss, err)
 			}
-			request := rolelease.CommitRequest{Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Stages: stageReads(t, b, mailbox.Stored()...)}
+			request := rolelease.CommitRequest{Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stageReads(t, b, mailbox.Stored()...), Drain: drainRead(b, 3, recRole, recActivation, nil)}
 			commit, err := rolelease.DecideCommit(request)
 			if err != nil {
 				t.Fatal(err)

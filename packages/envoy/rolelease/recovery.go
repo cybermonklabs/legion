@@ -202,11 +202,13 @@ type SequenceRead struct {
 // lease bucket that holds the recovery generation's keys and the earlier generations' admission
 // records, the leader-stored records of the role's mailbox subjects in sequence order, the
 // leader-stored role dead letters of its projects, and the leader-stored sender notices of the
-// role's sends. Each list is complete: an absent marker, dead letter or notice is stored again.
-// Sequences holds the reads that RecoverSequence steps asked for, and starts empty.
+// role's sends. Read certifies that each of these lists was read whole; without it no recovery
+// decides or is ready, and the step is RecoverStages, since a copy that a partial list omits reads as
+// lost, and an absent marker, dead letter or notice is stored again. Sequences holds the reads that
+// RecoverSequence steps asked for, and starts empty.
 //
 // The rest is of the role's old path, and a recovery that can lose acknowledged writes or that finds
-// no lease needs it. Read certifies that each list above was read whole. Activation is the
+// no lease needs it. Activation is the
 // recovery's own activation id for the role: a retry and another replica of the same recovery
 // give the same one, and every other recovery another. Fence is the read of the role's fence
 // subject, Lanes the scan of its old lanes, Actions the evidence that RecoverActionRead steps asked
@@ -382,6 +384,9 @@ type recovery struct {
 // whose wrapper does not decode or attribute, or a message under a marker's id that is not that
 // marker, refuses readiness with its sequence.
 func DecideRecovery(in RecoveryInput) (RecoveryStep, error) {
+	if !in.Read {
+		return RecoveryStep{Action: RecoverStages}, nil
+	}
 	r, err := readRecovery(in)
 	if err != nil {
 		return RecoveryStep{}, err
@@ -1122,12 +1127,9 @@ func (r *recovery) deadLetter(s SendRecord, original *StoredCopy) (*native.DeadL
 	if original == nil {
 		return nil, nil
 	}
-	c, letter, err := deadLetterOf(s.Role, s.Project, *original, r.in.DeadLetters)
+	c, letter, err := deadLetterOf(s.Role, s.Project, *original, r.in.DeadLetters, s.sentBy)
 	if err != nil || c == nil {
 		return nil, err
-	}
-	if !s.sentBy(letter.SenderRouting) {
-		return nil, nil
 	}
 	return &letter, nil
 }

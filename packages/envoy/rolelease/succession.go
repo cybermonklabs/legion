@@ -129,11 +129,14 @@ type SuccessionRecovery struct {
 }
 
 // SuccessionChain is one complete walk of a successor's same-principal chain: each link in force
-// at the read, once, in walk order from the successor backwards, and the evaluation data of a
-// retained-only read.
+// at the read by which the walk first reached a session, in walk order from the successor backwards;
+// in Joins each other link in force, by which the walk reached a session again; and the evaluation
+// data of a retained-only read. A session's mail comes once, by its link in Links, and Joins shows
+// who else reads it.
 type SuccessionChain struct {
 	Successor  string
 	Links      []LinkEnd
+	Joins      []LinkEnd
 	Recoveries []SuccessionRecovery
 }
 
@@ -158,6 +161,9 @@ func ReadSuccessionChain(successor string, read SuccessionRead) (SuccessionChain
 		for _, link := range g.joined[queue[0]] {
 			predecessor := link.Link.Predecessor
 			if visited[predecessor] {
+				if link.End.After(read.Now) {
+					chain.Joins = append(chain.Joins, *link)
+				}
 				continue
 			}
 			chain.Recoveries = g.recovery(chain.Recoveries, *link)
@@ -268,20 +274,39 @@ type ChainDelivery struct {
 
 // DecideSuccessionDelivery decides for each link of chain whether the successor's read delivers its
 // predecessor's mail now. It waits while the predecessor is live, or in any state but unresponsive,
-// gone or stopped, and while any session between the successor and it waits, since a live session
-// still reads the mail that reaches it.
+// gone or stopped, and while a session that waits reaches it by any link in force, since a live
+// session still reads the mail that reaches it. The waiting of every session is settled before the
+// first delivery is listed.
 func DecideSuccessionDelivery(chain SuccessionChain, state PresenceStateOf) ([]ChainDelivery, error) {
-	waits := map[string]bool{}
+	reads := map[string][]string{}
+	for _, link := range slices.Concat(chain.Links, chain.Joins) {
+		reads[link.Link.Successor] = append(reads[link.Link.Successor], link.Link.Predecessor)
+	}
 	delivery := make([]ChainDelivery, 0, len(chain.Links))
+	waits := map[string]bool{}
+	var queue []string
 	for _, link := range chain.Links {
-		predecessor, err := state(link.Link.Predecessor)
+		session := link.Link.Predecessor
+		predecessor, err := state(session)
 		if err != nil {
 			return nil, err
 		}
-		ended := predecessor == HolderUnresponsive || predecessor == HolderGone || predecessor == HolderStopped
-		wait := !ended || waits[link.Link.Successor]
-		waits[link.Link.Predecessor] = wait
-		delivery = append(delivery, ChainDelivery{LinkEnd: link, State: predecessor, Waits: wait})
+		if predecessor != HolderUnresponsive && predecessor != HolderGone && predecessor != HolderStopped {
+			waits[session] = true
+			queue = append(queue, session)
+		}
+		delivery = append(delivery, ChainDelivery{LinkEnd: link, State: predecessor})
+	}
+	for ; len(queue) > 0; queue = queue[1:] {
+		for _, session := range reads[queue[0]] {
+			if session != chain.Successor && !waits[session] {
+				waits[session] = true
+				queue = append(queue, session)
+			}
+		}
+	}
+	for n := range delivery {
+		delivery[n].Waits = waits[delivery[n].Link.Predecessor]
 	}
 	return delivery, nil
 }

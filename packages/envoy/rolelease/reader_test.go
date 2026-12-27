@@ -306,6 +306,20 @@ func rdNoLeaseAsVacant(ctx context.Context, r rolelease.Reader, role string) (ro
 	return read, err
 }
 
+func rdAnyReread(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	listener := r.ListenerRead
+	r.ListenerRead = func(ctx context.Context, role string) (rolelease.ListenerAnswer, error) {
+		answer, err := listener(ctx, role)
+		if h := answer.Holder; h != nil && h.HolderGeneration != nil {
+			oldest := *h
+			oldest.HolderEpoch, oldest.HolderGeneration = 1, new(uint64(1))
+			answer.Holder = &oldest
+		}
+		return answer, err
+	}
+	return r.Read(ctx, role)
+}
+
 func rdSkipReread(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
 	listener := r.ListenerRead
 	r.ListenerRead = func(ctx context.Context, role string) (rolelease.ListenerAnswer, error) {
@@ -624,9 +638,22 @@ func TestAReaderPausedAcrossAFirstLeaseAnswersTheLease(t *testing.T) {
 			read, err := w.read(ctx)
 			return errors.Join(rdUnavailable("a holder_generation whose reread answers no_lease", read, err), w.reads(2, 1))
 		}},
+		{"reread-behind-the-listener", func(impl rdImpl) error {
+			key, first, err := rdEncoded(rdLease(nil, rdHeld(1, rolelease.SideListener)))
+			if err != nil {
+				return err
+			}
+			w := newRDWorld(impl)
+			read, err := w.pausedRead(ctx, func() {
+				w.bucket.Put(key, first)
+				w.listener.Holder.HolderEpoch, w.listener.Holder.HolderGeneration = 2, &generation
+			})
+			return errors.Join(rdUnavailable("a reread at count 1 after the listener named count 2", read, err), w.reads(2, 1))
+		}},
 	}
 	faults := []recFault[rdImpl]{
 		{"skip the reread", "first-lease-between-reads", rdWith(func(i *rdImpl) { i.read = rdSkipReread })},
+		{"answer a lease older than the listener's holder", "reread-behind-the-listener", rdWith(func(i *rdImpl) { i.read = rdAnyReread })},
 	}
 	recRunRows(t, rdReal(), rows, faults)
 }

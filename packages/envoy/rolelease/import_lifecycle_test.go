@@ -134,6 +134,75 @@ func TestImportRestageRequiresActivePendingAuthority(t *testing.T) {
 	})
 }
 
+type importCompletion func(rolelease.RoleRecord, string, rolelease.ImportStageRead, time.Time) (rolelease.ImportCompletion, error)
+
+func TestImportCompletionDecidesAGoneCopyBeforeItsImportEnds(t *testing.T) {
+	complete := func(decide importCompletion, proved, handled bool, now time.Time) (rolelease.SendRecord, error) {
+		b, mailbox, _, entry, copy := stageWorld(t)
+		lease := stageCommit(t, b, mailbox)
+		if handled {
+			lease.Lease.Active.Projects[recProject] = rolelease.ProjectState{StreamID: copy.StreamID, Handled: copy.Sequence}
+			value, err := rolelease.EncodeLease(lease.Lease)
+			if err != nil {
+				return rolelease.SendRecord{}, err
+			}
+			b.Put(lease.Key, value)
+		}
+		if err := mailbox.Delete(copy.Sequence); err != nil {
+			return rolelease.SendRecord{}, err
+		}
+		for range 10 {
+			read := stageReads(t, b)
+			read.Proved, read.Fence = proved, stageFence(recActivation)
+			step, err := decide(stageReadLease(t, b), recActivation, read, now)
+			if err != nil || step.Done {
+				return stageRecord(t, b, entry.Key), err
+			}
+			if _, err := b.Apply(context.Background(), *step.Write); err != nil {
+				return rolelease.SendRecord{}, err
+			}
+		}
+		return rolelease.SendRecord{}, errors.New("the import did not end in 10 steps")
+	}
+	rows := []recRow[importCompletion]{
+		{"a-copy-that-no-proof-explains", func(decide importCompletion) error {
+			_, err := complete(decide, false, false, recAt(time.Hour))
+			return s2Expect(errors.Is(err, rolelease.ErrCopyUnverified), "an import whose copy is gone without a proof ends with %v, want ErrCopyUnverified", err)
+		}},
+		{"lost-before-its-deadline", func(decide importCompletion) error {
+			got, err := complete(decide, true, false, recAt(time.Hour))
+			return errors.Join(err, s2Expect(got.State == rolelease.SendEnded && got.StagedBy == "" && got.Original != nil && got.Decision != nil && got.Decision.Reason == rolelease.NoticeLost && got.Decision.Owed,
+				"the gone import is %s with %+v, want it lost with its notice owed", got.State, got.Decision))
+		}},
+		{"expired-past-its-deadline", func(decide importCompletion) error {
+			got, err := complete(decide, true, false, recAt(72*time.Hour))
+			return errors.Join(err, s2Expect(got.StagedBy == "" && got.Decision != nil && got.Decision.Reason == rolelease.NoticeExpired && got.Decision.Owed,
+				"the gone import past its deadline is %s with %+v, want it expired with its notice owed", got.State, got.Decision))
+		}},
+		{"handled-and-swept", func(decide importCompletion) error {
+			got, err := complete(decide, false, true, recAt(time.Hour))
+			return errors.Join(err, s2Expect(got.StagedBy == "" && got.Decision == nil, "the handled import is %s with %+v, want no decision", got.State, got.Decision))
+		}},
+	}
+	recRunRows(t, importCompletion(rolelease.DecideImportCompletion), rows, []recFault[importCompletion]{
+		{"take-the-mailbox-as-read", "a-copy-that-no-proof-explains", func(lease rolelease.RoleRecord, activation string, read rolelease.ImportStageRead, now time.Time) (rolelease.ImportCompletion, error) {
+			read.Proved = true
+			return rolelease.DecideImportCompletion(lease, activation, read, now)
+		}},
+		{"end-the-import-over-its-gone-copy", "lost-before-its-deadline", func(lease rolelease.RoleRecord, activation string, read rolelease.ImportStageRead, now time.Time) (rolelease.ImportCompletion, error) {
+			for _, e := range read.Listing.Entries {
+				if record, err := rolelease.DecodeAdmissionRecord(e.Key, e.Value); err == nil && record.Send != nil && record.Send.Copy != nil {
+					read.Copies = append(read.Copies, keptCopy(*record.Send.Copy))
+				}
+			}
+			return rolelease.DecideImportCompletion(lease, activation, read, now)
+		}},
+		{"lose-an-overdue-import", "expired-past-its-deadline", func(lease rolelease.RoleRecord, activation string, read rolelease.ImportStageRead, now time.Time) (rolelease.ImportCompletion, error) {
+			return rolelease.DecideImportCompletion(lease, activation, read, now.Add(-time.Hour))
+		}},
+	})
+}
+
 func TestProvedMissingStageCopyCommitsForOrdinaryRecoveryLoss(t *testing.T) {
 	recBubble(t, "proved-and-unproved-missing-copy", func(t *testing.T) {
 		b, _, _, _, _ := stageWorld(t)
@@ -238,6 +307,7 @@ func TestImportCommittedRetirementSurvivesLeaseKeyLoss(t *testing.T) {
 				return err
 			}
 			w.put(rolelease.Lease{Generation: w.gen, Role: recRole, Activating: quiesced(rcMover, rolelease.MoverFirstUse, time.Now().Add(rolelease.ActivationWindow), drainEvidence())})
+			putClosedHead(w.leases, w.gen, recRole, rcMover)
 			lanes, err := w.scanOld(ctx)
 			if err != nil {
 				return err
@@ -259,8 +329,9 @@ func TestImportCommittedRetirementSurvivesLeaseKeyLoss(t *testing.T) {
 				return err
 			}
 			committed, err := rolelease.DecideCommit(rolelease.CommitRequest{
-				Lease: lease, ActivationID: rcMover, Mover: rolelease.MoverFirstUse, At: time.Now(), ScanID: lanes.ScanID,
+				Lease: lease, ActivationID: rcMover, Mover: rolelease.MoverFirstUse, At: time.Now(), ScanID: lanes.ScanID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase},
 				Stages: rolelease.ImportStageRead{Read: true, Listing: listing, Copies: w.roleCopies()},
+				Drain:  drainRead(w.leases, w.gen, recRole, rcMover, nil),
 			})
 			if err != nil {
 				return err
@@ -294,9 +365,14 @@ func TestImportCommittedRetirementSurvivesLeaseKeyLoss(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			listing, err = w.leases.List(ctx)
+			if err != nil {
+				return err
+			}
 			retirement, err := rolelease.DecideRetirement(rolelease.RetirementRequest{
 				Key: key, Record: rolelease.AdmissionRecord{Send: &legacy}, Revision: entry.Revision, Lease: lease,
-				Group: imported.Group, Target: imported.Group.Target, ActivationID: rcMover, Fence: fence,
+				Group: imported.Group, Target: imported.Group.Target, ActivationID: rcMover,
+				Reads: rolelease.ImportStageRead{Read: true, Fence: fence, Listing: listing, Copies: w.roleCopies()},
 			})
 			if err != nil {
 				return err
