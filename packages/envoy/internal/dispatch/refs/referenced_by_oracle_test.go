@@ -33,12 +33,8 @@ func referencedByR3(t *testing.T, pool *store.Pool, reader referencedByReader, q
 		t.Fatalf("read the whole list of %s before taking away what %s may not read: %v", query.Issue, reader.name, err)
 	}
 	parts := map[[2]string]model.GraphNode{}
-	listedBlocks := []string{}
 	var throughs []edgeRow
 	for _, edge := range before {
-		if edge.Node.Kind == BlockNodeKind {
-			listedBlocks = append(listedBlocks, edge.Node.ID)
-		}
 		parts[[2]string{edge.Node.Kind, edge.Node.ID}] = edge.Node
 		if parent := edge.Node.Parent; parent != nil {
 			through := referencedByThrough(parent.Kind, parent.ID)
@@ -60,9 +56,6 @@ func referencedByR3(t *testing.T, pool *store.Pool, reader referencedByReader, q
 				t.Fatalf("take %s away for %s: %v\n%s", item.name, reader.name, err, removal.sql)
 			}
 		}
-	}
-	if _, err := tx.Exec(ctx, referencedByFirstHolders, listedBlocks); err != nil {
-		t.Fatalf("leave each address its first block row: %v", err)
 	}
 	observation.fixture(ctx, tx)
 	resolvedAfter := referencedByResolved(t, tx, who, throughs, observation, "reader-after-removal")
@@ -110,20 +103,6 @@ func referencedByResolved(t *testing.T, q store.Queryer, who model.Actor, rows [
 	}
 	return resolved
 }
-
-const referencedByFirstHolders = `
-	update document_blocks d set node_id = d.node_id || '~'
-	from (
-		select held.artifact_id, held.block_id,
-		       row_number() over (partition by held.node_id
-		                          order by coalesce(held.node_address, held.node_id) = held.node_id desc, held.artifact_id, held.block_id) as place
-		from document_blocks held
-		where not exists (select 1 from artifact_deletions deleted where deleted.artifact_id = held.artifact_id)
-			and (held.node_id = any($1::text[]) or not exists (
-				select 1 from graph_tuples placed where placed.kind = 'part_of' and placed.to_kind = 'block' and placed.to_id = held.node_id
-					and (placed.from_kind in ('risk', 'lens') or placed.from_id like 'lens/%')))
-	) ranked
-	where ranked.artifact_id = d.artifact_id and ranked.block_id = d.block_id and ranked.place > 1`
 
 func requireR3(t *testing.T, ctx context.Context, pool *store.Pool, reader referencedByReader, query ReferencedByQuery, size, max int, want referencedByAnswer) {
 	t.Helper()

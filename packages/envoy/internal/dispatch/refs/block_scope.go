@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,6 +19,40 @@ type blockScope struct {
 	alone     bool
 	placement bool
 	documents []string
+	counts    lookupCounted
+}
+
+type lookupCounted func(id, seen string, viewer func() string, bind func(any) string) string
+
+func anyHolderReadable(id, seen string, viewer func() string, _ func(any) string) string {
+	return `coalesce((select bool_or(` + documentBlockReadable("counted_holder", seen, viewer) + `)
+		from document_blocks counted_holder where counted_holder.node_id = ` + id + `), true)`
+}
+
+func countedLookups(query Query, rows []edgeRow) lookupCounted {
+	if query.Direction == "out" {
+		texts := []string{}
+		for _, row := range rows {
+			if row.otherKind == BlockNodeKind && (row.kind == "mentions" || slices.Contains(pmdoc.LinkKinds(), row.kind)) {
+				texts = append(texts, row.otherID)
+			}
+		}
+		return func(id, seen string, viewer func() string, bind func(any) string) string {
+			return `(` + id + ` = any(` + bind(texts) + `::text[]) or ` + anyHolderReadable(id, seen, viewer, bind) + `)`
+		}
+	}
+	return func(id, seen string, viewer func() string, bind func(any) string) string {
+		writers := `(select w.artifact_id, w.block_id, w.to_kind, w.to_id from block_refs w where w.node_kind = '` + BlockNodeKind + `' and w.node_address = ` + id + `
+			union all
+			select w.artifact_id, w.block_id, w.to_kind, w.to_id from block_refs w where w.node_kind is null and w.from_node = ` + id + `) counted_writer`
+		wrote := `true`
+		if query.Kind == graphstore.KindIssue {
+			wrote = `counted_writer.to_kind = '` + graphstore.KindIssue + `' and counted_writer.to_id = ` + bind(query.ID)
+		}
+		return `(case when exists (select 1 from ` + writers + ` where ` + wrote + `)
+			then exists (select 1 from ` + writers + ` where ` + wrote + ` and ` + writtenBlockReadable(`counted_writer.artifact_id`, `counted_writer.block_id`, seen, viewer) + `)
+			else ` + anyHolderReadable(id, seen, viewer, bind) + ` end)`
+	}
 }
 
 func blockScopeOf(ids []string) blockScope {
@@ -29,6 +64,7 @@ type listScope struct {
 	moved     *blockScope
 	placed    map[string]placedParents
 	placement bool
+	counts    lookupCounted
 }
 
 type placedParents []string
@@ -43,13 +79,13 @@ func (s *listScope) registry() map[string]nodeKind {
 	}
 	loaders := map[string]nodeLoader{}
 	viewer, moved := s.viewer, s.moved
-	if viewer != nil || moved != nil || s.placement {
+	if viewer != nil || moved != nil || s.placement || s.counts != nil {
 		loaders[BlockNodeKind] = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			scope := blockScopeOf(ids)
 			if moved != nil {
 				scope = *moved
 			}
-			scope.placement = s.placement
+			scope.placement, scope.counts = s.placement, s.counts
 			return loadBlockNodesIn(ctx, q, who, ids, scope, viewer, nodes)
 		}
 	}
