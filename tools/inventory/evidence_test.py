@@ -160,6 +160,24 @@ class UnendedCaseTests(unittest.TestCase):
             "TestLogsPanic": "fail"})
 
 
+class BunPathTests(unittest.TestCase):
+    """The file of a Bun case is the one the plan and the scan of the sources name, whatever the
+    directory Bun ran in."""
+
+    def test_the_path_is_the_one_in_the_repository(self):
+        report = ('<?xml version="1.0"?><testsuites name="bun test"><testsuite name="x">'
+                  '<testcase name="adds" file="{}" line="4"/></testsuite></testsuites>')
+        for directory, file, joined in ((".", "scripts/x.test.ts", "scripts/x.test.ts"),
+                                        ("", "p/x.test.ts", "p/x.test.ts"),
+                                        ("p", "../q/x.test.ts", "q/x.test.ts"),
+                                        ("p", "./x.test.ts", "p/x.test.ts")):
+            with self.subTest(directory=directory, file=file), TemporaryDirectory() as temp:
+                path = Path(temp) / "test.xml"
+                path.write_text(report.format(file))
+                self.assertEqual(evidence.read_bun_report(path, directory),
+                                 [(evidence.bun_case_id([joined, "adds"]), "pass")])
+
+
 class BunReportTests(unittest.TestCase):
     def test_builds_identity_and_drops_the_unnamed_hook(self):
         with TemporaryDirectory() as temp:
