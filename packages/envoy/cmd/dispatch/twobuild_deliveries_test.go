@@ -377,11 +377,12 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 
 func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	t.Parallel()
+	build := openPreviousBuild(t)
+	knowsIntents := hasTable(t, soloDatabase(t, build.executable()), "delivery_intents")
 	dispatchSlots.reserve(t, 2)
-	builds := newTwoBuilds(t)
+	builds := newTwoBuildsOf(t, build)
 	listener := startIntentListener(t)
 	env := listener.env()
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	previous := builds.startPrevious(t, env)
 
@@ -407,9 +408,14 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 			}), asUser(dispatchTestLogin))
 		messageSent <- answer
 	}()
-	held := listener.awaitSends(t, 1, 60*time.Second, "the previous build's mention")
-	if answer := testwait.Receive(t, "the previous build's answer to the message's post", messageSent); answer.status != http.StatusCreated {
-		t.Fatalf("the %s answered the message's post %d, want 201: %s", builds.previousName(), answer.status, answer.body)
+	var held []heldSend
+	if knowsIntents {
+		held = listener.awaitSends(t, 1, 60*time.Second, "the previous build's mention")
+		if answer := testwait.Receive(t, "the previous build's answer to the message's post", messageSent); answer.status != http.StatusCreated {
+			t.Fatalf("the %s answered the message's post %d, want 201: %s", builds.previousName(), answer.status, answer.body)
+		}
+	} else {
+		held = listener.awaitSends(t, 2, 60*time.Second, "the previous build's mention and message")
 	}
 
 	if err := previous.Cmd.Process.Kill(); err != nil {
@@ -418,6 +424,9 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	previous.WaitExit(t, "SIGKILL")
 	requireSendCallersGone(t, held...)
 	listener.letSendsAnswer()
+	if !knowsIntents {
+		<-messageSent
+	}
 	if sends := listener.sends(); len(sends) != 0 {
 		t.Fatalf("the listener answered %d send of the killed process, want none: %+v", len(sends), sends)
 	}
