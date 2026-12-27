@@ -1770,7 +1770,7 @@ _LAYOUT_SHARDS = 26
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | {
             "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :%s)" % template,
-            "LAYOUT_LOAD": load,
+            "LAYOUT_LOAD": writers,
             "LAYOUT_ROOT": root,
         },
         env_inherit = _SEALED_BROWSER_ENV,
@@ -1784,7 +1784,7 @@ _LAYOUT_SHARDS = 26
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
-    for name, template, load, root in [
+    for name, template, writers, root in [
         ("none", "layout_postgres_template", "0", "/tmp"),
         ("16", "layout_postgres_template", "16", "/tmp"),
         ("64", "layout_postgres_template", "64", "/tmp"),
