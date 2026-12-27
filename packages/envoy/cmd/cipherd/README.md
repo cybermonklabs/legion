@@ -536,6 +536,9 @@ session is answered `403 GRANT_CHAIN_INVALID`, and the line
 A `google-session` secret releases a JSON Web Token (JWT) for Google Workload Identity Federation.
 It uses agent tier and requires a `max-grant` of one hour or less.
 For a shared session secret, set `owner` to `shared` and list the registered VM and pod services in `requesters`.
+A VM service in that list admits every person signed in on that service's VMs.
+The `request.created` audit row and its grant-log line name that service as `google_session_service`, beside the person.
+A secret that a service owns is granted to that service alone, never to a person on its VM.
 The deployment enables signing for a stored secret with `BROKER_GOOGLE_SESSION_SECRETS`, a whitespace-separated list of `<SECRET>=<key version>` entries.
 The stored `kms_key_version` must match that binding exactly.
 Give the broker `roles/cloudkms.signer` on the dedicated key for this issuer.
@@ -564,10 +567,12 @@ Each `accounts` entry lists the account slugs allowed for one verified service.
 The broker selects a single `account` from the verified runtime and checks that the service allows it.
 A VM can assert `dev-box-<project>` for the project in its verified Compute Engine identity.
 A Legion pod can assert the `legion-<project>-worker` name of its verified Kubernetes service account.
+A pod whose service account is named like a VM's account, `dev-box-…`, can assert nothing.
 An unlisted service or a different runtime's account is refused.
 
 The subject is `<owner>:<session>`.
 The owner is the lowercase local part of the enrolled person's canonical sign-in email within `BROKER_SIGNIN_DOMAIN`, or the verified service name for a session that acts for no person.
+Do not register a service under a person's local part: both would then be the same owner in a subject.
 The owner uses `[a-z0-9._-]`, the enrolled session name uses `[A-Za-z0-9-]`, and the whole subject is at most 127 bytes.
 An enrollment without a session name is refused.
 Attribution is to the enrolled session name.

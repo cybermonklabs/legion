@@ -19,7 +19,9 @@ import (
 // Create's check mint, followed by enrollment=, name=<the profile the check had reached, empty
 // where it had reached none>, reason=<why it ended> and, where something failed, error=, which
 // never holds a stored value or a token. Such a request takes the path of a request no check ran
-// for: the person is asked, and the release makes the refusal the check did not. It is INFO rather
+// for: the person is asked, and the release makes the refusal the check did not. The one exception
+// also names a google-session secret and could not read its requester: that check refuses the
+// request (checkBeforeCreate). It is INFO rather
 // than WARN because nothing is wrong with the request, and it is a line of its own so that an
 // operator can read how often GitHub, the secrets store or the check's bounds leave the verdict
 // unreached without reading it as a failed mint.

@@ -744,11 +744,13 @@ type enrollmentRow struct {
 // caller that decides
 // for the session reads it after locking the session's row, which RevokeByApprover holds while it
 // withholds, so a withhold either committed before the read or waits for the caller.
-// Create's checks before its transaction are the one caller that reads it on the pool under no
-// lock (checkBeforeCreate, which reads it once for both): they decide only whether that request
+// Create's checks before its transaction read it on the pool under no lock (checkBeforeCreate,
+// which reads it once for both of its checks): they decide only whether that request
 // would reach a person, and so whether to ask GitHub about its profiles and whether to check a
 // google-session secret's binding, never what the request is given, so a withhold that commits
-// beside it changes nothing but whether one check runs.
+// beside it changes nothing but whether one check runs. Create's other reads before the
+// transaction (the judge's, claimAssignee's and gitHubAppProfile's) are on the pool too, and the
+// transaction decides the request on its own read whatever they answered.
 // The withheld names are read by the enrollment's own id, and an adoption carries a session's
 // withheld_secrets rows to the enrollment it moves to, so these are the names withheld from the
 // session rather than from a box it has left.
@@ -869,7 +871,8 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // the enrollment row itself. The principal is what the request is decided and audited on: every
 // evaluation of the policy reads its person and service (requesterFor), the project facts are read
 // for its person and named projects (projectFactsFor), and the request.created audit row records
-// its stored actor and the person and service the policy decided under (auditDetail). The live row
+// its stored actor, the person and service the policy decided under, and, for a google-session
+// secret, the service its runtime proved (auditDetail). The live row
 // is read for the checks that must see the enrollment as it is now and for what the principal does
 // not carry: the key the request object must be signed with (its thumbprint); the restricted-member
 // check, which asks about the operator the row recorded (restrictedOperator); the names withheld
@@ -1297,6 +1300,9 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		principal: principal, requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
 		policyRevision: set.Head.Revision,
 		narrowing:      narrowing,
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return set.Secrets[name].Type() == policy.TypeGoogleSession }) {
+		r.googleSessionService = requester.GoogleSessionService
 	}
 	if e.state == "pending" && e.approver == record.AnyoneApprover {
 		r.notify = m.responsiblePerson(enr, requester, assignee)
@@ -1743,6 +1749,11 @@ type newRequest struct {
 	// (Machine.requesterFor), so the request.created audit row names the person and the service the
 	// decision was made under rather than whoever a second read would answer later.
 	requester policy.Requester
+	// googleSessionService is the service the session's verified runtime proved
+	// (policy.Requester.GoogleSessionService) where the request names a google-session secret,
+	// which is matched under it, and "" for every other request. A person signed in on a service's
+	// VM proves it and still acts for no service, so requester's Service cannot say it.
+	googleSessionService string
 	// principal is the authenticated session the requester was made from, whose actor the
 	// request.created audit row and its grant-log line use (SessionPrincipal.Actor).
 	principal SessionPrincipal
@@ -1811,10 +1822,12 @@ func (r newRequest) decisionDetail() string {
 
 // auditDetail is the request.created audit row's detail: the request's state, the names it asked
 // for, and who asked — person for the operator whose session it is, service for the one its pod
-// or machine proved (newRequest.requester, the very requester the request was decided under). A
+// or machine proved (newRequest.requester, the very requester the request was decided under), and
+// google_session_service for the one its runtime proved to a google-session secret
+// (newRequest.googleSessionService), beside person where a person asked. A
 // key whose value is empty is left out rather than written as "", since the grant-log route reads
-// service off this row and a request no service made should answer nothing there rather than an
-// empty service name.
+// both services off this row and a request no service made should answer nothing there rather than
+// an empty service name.
 //
 // Two keys are the exception and are always written: target, the request's target as
 // record.Target.String spells it, "" for none, and github_narrowing, its github_app field, null
@@ -1832,6 +1845,9 @@ func (r newRequest) auditDetail() auditDetail {
 	}
 	if r.requester.Service != "" {
 		detail["service"] = r.requester.Service
+	}
+	if r.googleSessionService != "" {
+		detail["google_session_service"] = r.googleSessionService
 	}
 	if len(r.projectMissing) > 0 {
 		detail["project_missing"] = r.projectMissing
@@ -1858,7 +1874,7 @@ func (r newRequest) createdRequestLogEvent(enr enrollmentRow, created auditDetai
 	ev.Session.SessionID = DisplaySessionID(r.principal.Session)
 	ev.RequestID = r.id
 	ev.PolicyRevision = revisionText(r.policyRevision)
-	ev.Service = r.requester.Service
+	ev.Service, ev.GoogleSessionService = r.requester.Service, r.googleSessionService
 	ev.Secrets = make([]store.GrantLogSecret, len(r.decisions))
 	for i, d := range r.decisions {
 		ev.Secrets[i] = store.GrantLogSecret{Name: d.Name, Decision: d.Decision}

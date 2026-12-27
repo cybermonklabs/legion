@@ -240,8 +240,8 @@ func placeholderExpiry(grantEnds *time.Time, now time.Time) time.Time {
 // value takes:
 //
 //   - an App's own JSON Web Token, a GitHub profile's bare token, and a value of every type whose
-//     release is one string (google-login, google-service-account, anthropic-federation,
-//     slack-login, userdata) are the value slot's placeholder alone; a bare token's slot names the
+//     release is one string (google-login, google-service-account, google-session,
+//     anthropic-federation, slack-login, userdata) are the value slot's placeholder alone; a bare token's slot names the
 //     installation the metadata selected;
 //   - a GitHub profile of installations is one slot per installation, under its account
 //     (GitHubSlot), in the installations document a minter writes: each installation's

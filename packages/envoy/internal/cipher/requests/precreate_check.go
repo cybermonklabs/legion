@@ -21,7 +21,7 @@ import (
 // facts what Dispatch answered for them (projectFacts, resolved before this), reason the request
 // object's own reason, and target the target its signed locations name.
 //
-// Both checks need the same two readings, and this makes each once: the authenticated principal
+// Both checks need the same two readings, and this makes each once for the two: the principal
 // as the policy sees it (requesterFor, one read of this session's live withheld names on the
 // pool) and the policy's answer for the request's names (evaluate). A request that names neither
 // kind makes neither reading. The transaction reads both again under its locks and decides the
@@ -40,8 +40,8 @@ import (
 //     failure in a moment, in the order a caller reads it.
 //   - A google-session secret whose requester or evaluation could not be read refuses the
 //     request. Its check is the only proof, before a grant exists, that this deployment can sign
-//     that name at all, and a grant made without it would hand out an assertion the federation
-//     provider takes.
+//     that name at all. The release checks the binding again before it signs, so a grant made
+//     without this one would release nothing, and its session would learn that only then.
 //
 // So a request naming both kinds whose readings fail is logged for the profile and refused for
 // the session. Where the readings hold, the profiles are checked first and their refusal is the

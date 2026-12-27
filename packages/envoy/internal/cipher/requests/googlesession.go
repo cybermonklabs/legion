@@ -19,12 +19,17 @@ import (
 // is that project under the one prefix the stored policy's grammar admits
 // (secrets.GoogleSessionVMAccountPrefix).
 // The caller-supplied enrollment runtime ID proves nothing about a VM's project.
+//
+// A VM's session is read by its launcher credential's subject where the enrollment has none of its
+// own, so a person signed in on a service's VM proves that service here and in no other rule
+// (serviceOf, which reads a machine's own subject alone). A pod's slug is its service account's
+// name, which whoever makes the account chooses, so one that begins like a VM's proves nothing.
 func (m *Machine) googleSessionRuntime(e enrollmentRow) (service, account string) {
 	switch e.Kind {
 	case "pod":
 		if subject := deref(e.Subject); oauthwire.AccountSubject.MatchString(subject) {
-			if service = m.serviceOf(e); service != "" {
-				_, account, _ = strings.Cut(strings.TrimPrefix(subject, oauthwire.AccountSubjectPrefix), ":")
+			_, account, _ = strings.Cut(strings.TrimPrefix(subject, oauthwire.AccountSubjectPrefix), ":")
+			if service = m.serviceOf(e); service != "" && !strings.HasPrefix(account, secrets.GoogleSessionVMAccountPrefix) {
 				return service, account
 			}
 		}
@@ -73,11 +78,12 @@ func (m *Machine) checkGoogleSessionGrants(ctx context.Context, set *policy.Set,
 		}
 		if err := m.checkMint(ctx, mint, decision.Name, served, m.trimmedValue(value, decision.Name), nil); err != nil {
 			// No minter was asked, so this is the request's failure and not this secret's. A
-			// failure a minter did answer goes to typeRefused, whatever the context did after it.
+			// failure a minter did answer goes to typeRefused, which writes its line unless the
+			// caller has gone away and the stored value is not what was refused.
 			if errors.Is(err, errCheckNotAttempted) {
 				return err
 			}
-			return m.typeRefused(ctx, decision.Name, policy.TypeGoogleSession, set.ValueVersion(decision.Name), err)
+			return fmt.Errorf("check %s: %w", decision.Name, m.typeRefused(ctx, decision.Name, policy.TypeGoogleSession, set.ValueVersion(decision.Name), err))
 		}
 	}
 	return nil

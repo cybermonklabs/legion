@@ -27,7 +27,9 @@ type Requester struct {
 	// proves nothing here.
 	Service string
 	// GoogleSessionService is the service of the verified runtime for a google-session grant.
-	// A person's VM sign-in can prove this service without acting as it for other secrets.
+	// A person's VM sign-in can prove this service without acting as it for other secrets. A
+	// google-session secret's requesters alone are matched against it (Secret.lists): a secret a
+	// service owns is that service's own, which is Service, so its owner rule admits no person.
 	GoogleSessionService string
 	// Withheld is the names the session's operator withheld from it by revoking a grant of them
 	// the session got without asking (requests.Machine.RevokeByApprover). Evaluate answers each,

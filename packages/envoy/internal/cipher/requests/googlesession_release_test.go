@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // Controls: use the request's session label, accept a VM with no signed actor,
@@ -225,5 +228,90 @@ func TestGoogleSessionRuntimeIsTheVMThatItsCredentialProves(t *testing.T) {
 				t.Fatalf("googleSessionRuntime = %q, %q; want %q, %q", service, account, row.wantService, row.wantAccount)
 			}
 		})
+	}
+}
+
+// A pod's slug is its service account's name, which whoever creates the account chooses. Control:
+// drop the prefix check, and a pod asserts the account of a VM's project.
+func TestAPodNamedLikeAVMProvesNoGoogleSessionRuntime(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, wantService, wantAccount string }{
+		{"legion-acme-dev-worker", fixtureService, "legion-acme-dev-worker"},
+		{"dev-box-acme-dev", "", ""},
+	} {
+		subject, service := "system:serviceaccount:legion:"+row.name, fixtureService
+		m := &Machine{ServicesByAccount: map[string]string{subject: fixtureService}}
+		if service, account := m.googleSessionRuntime(enrollmentRow{Kind: "pod", Subject: &subject, Service: &service}); service != row.wantService || account != row.wantAccount {
+			t.Errorf("%s: googleSessionRuntime = %q, %q; want %q, %q", row.name, service, account, row.wantService, row.wantAccount)
+		}
+	}
+}
+
+// TestTheAuditNamesTheServiceThatAdmittedAGoogleSession: a google-session secret's list admits a
+// person by the service of the VM they are signed in on. The request.created row, its grant-log
+// line and the route's event name that service beside the person, and apart from `service`, since
+// the person acts for none. A request for no google-session secret names no such service, whatever
+// its session's runtime proves. Controls: record it for every request, and the ordinary rows name
+// it; record it as `service`, and the person's rows claim one; leave it out of the line or of the
+// route's read, and the two disagree.
+// If this test fails because it is brittle, delete it.
+func TestTheAuditNamesTheServiceThatAdmittedAGoogleSession(t *testing.T) {
+	t.Parallel()
+	const (
+		session, ordinary = "GOOGLE_TEST_SESSION", "PLAIN_SHARED"
+		person            = "ada@example.com"
+		account           = "fleet@acme-dev.iam.gserviceaccount.com"
+		podAccount        = "system:serviceaccount:legion:legion-acme-dev-worker"
+	)
+	m, _, _, _ := newFixture(t)
+	capture := captureRecords(m)
+	registry := registryOf(t, nil, []google.GoogleEntry{{Account: account, Service: fixtureService}})
+	m.Subjects, m.Exchange = registry, registry.Policy()
+	m.ServicesByAccount[podAccount] = fixtureService
+	listed := policytest.TypeSecret(session, policy.OwnerShared, policy.TierAgent, policy.TypeGoogleSession, policytest.TypeValue(policy.TypeGoogleSession))
+	listed.Tags[policy.TagRequesters] = fixtureService
+	retag(t, m, listed, policytest.Secret(ordinary, policy.OwnerShared, policy.TierAgent, "v"))
+	m.Minters = map[string]TypeMinter{policy.TypeGoogleSession: {
+		Mint: secrets.GoogleSession{KeyVersions: map[string]string{session: policytest.FixtureGoogleSessionKeyVersion}}.Mint,
+	}}
+	onVM, onVMKey := insertEnrollment(t, m.Store, "session", "caller-runtime", new(person), new(fixtureService), nil)
+	if _, err := m.Store.Pool.Exec(t.Context(), `update launcher_credentials set subject=$2, host='acme-dev/us-central1-a/example-box'
+		where id = (select launcher_credential_id from enrollments where id=$1)`, onVM, google.PersonSubject(person, account, "key")); err != nil {
+		t.Fatal(err)
+	}
+	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, podAccount, "verified-pod-uid")
+	since := time.Now().Add(-time.Hour)
+	for _, row := range []struct {
+		name, enrollment         string
+		key                      *ecdsa.PrivateKey
+		names                    []string
+		person, service, runtime any
+	}{
+		{"a person on the service's VM, an ordinary secret alone", onVM, onVMKey, []string{ordinary}, person, nil, nil},
+		{"that person, a google-session secret", onVM, onVMKey, []string{session}, person, nil, fixtureService},
+		{"that person, both", onVM, onVMKey, []string{ordinary, session}, person, nil, fixtureService},
+		{"the service's pod, an ordinary secret alone", pod, podKey, []string{ordinary}, nil, fixtureService, nil},
+		{"the service's pod, a google-session secret", pod, podKey, []string{session}, nil, fixtureService, fixtureService},
+	} {
+		request, err := m.Create(t.Context(), fixturePrincipal(t, m, row.enrollment), signRequestFor(t, m, row.key, 300, row.names...), "")
+		if err != nil || request.State != "granted" {
+			t.Fatalf("%s: Create = %+v, %v; want granted", row.name, request, err)
+		}
+		line := lineFor(t, loggedLines(t, capture, store.GrantLogMessage), "request.created", request.ID)
+		event := eventFor(t, readGrantLog(t, m, since), "request.created", request.ID)
+		var stored map[string]any
+		if err := json.Unmarshal(event.Raw, &stored); err != nil {
+			t.Fatalf("%s: decode the audit row's detail: %v", row.name, err)
+		}
+		route := routeLine(t, &logtest.Recorder{}, event)
+		for _, said := range []struct {
+			where  string
+			fields map[string]any
+		}{{"the audit row", stored}, {"the line", line.attrs}, {"the route's event", route.attrs}} {
+			if said.fields["person"] != row.person || said.fields["service"] != row.service || said.fields["google_session_service"] != row.runtime {
+				t.Errorf("%s: %s names person %v, service %v and google_session_service %v; want %v, %v and %v", row.name, said.where,
+					said.fields["person"], said.fields["service"], said.fields["google_session_service"], row.person, row.service, row.runtime)
+			}
+		}
 	}
 }

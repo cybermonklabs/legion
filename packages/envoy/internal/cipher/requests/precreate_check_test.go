@@ -63,6 +63,8 @@ type mixedFixture struct {
 	// afterRead runs after a stored value is read successfully, so the context ends during a read
 	// that answered rather than one that failed.
 	afterRead func(source string)
+	// reads counts the stored values read successfully.
+	reads int
 }
 
 func newMixedFixture(t *testing.T, keyVersion string) *mixedFixture {
@@ -98,6 +100,7 @@ func newMixedFixture(t *testing.T, keyVersion string) *mixedFixture {
 		}},
 	}
 	m.Secrets = endingReader{inner: m.Secrets, after: func(source string) {
+		f.reads++
 		if f.afterRead != nil {
 			f.afterRead(source)
 		}
@@ -292,7 +295,10 @@ func TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure(t *testing.T) {
 		// row pins the stage its context ended at and not only the answer.
 		profileMints int
 		sessionMints int
-		keyVersion   string
+		// reads is how many stored values the checks read. Control: drop the context check before
+		// the google-session ones, and a request that ended in the profile check reads one more.
+		reads      int
+		keyVersion string
 	}{
 		{
 			name:         "the caller goes away during the profile check",
@@ -300,6 +306,7 @@ func TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure(t *testing.T) {
 			names:        []string{mixedApp, mixedSession},
 			ended:        context.Canceled,
 			profileMints: 1,
+			reads:        1,
 			keyVersion:   policytest.FixtureGoogleSessionKeyVersion,
 		},
 		{
@@ -310,6 +317,7 @@ func TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure(t *testing.T) {
 			names:        []string{mixedApp, mixedSession},
 			ended:        context.DeadlineExceeded,
 			profileMints: 1,
+			reads:        1,
 			keyVersion:   policytest.FixtureGoogleSessionKeyVersion,
 		},
 		{
@@ -319,6 +327,7 @@ func TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure(t *testing.T) {
 			},
 			names:      []string{mixedSession},
 			ended:      context.Canceled,
+			reads:      1,
 			keyVersion: policytest.FixtureGoogleSessionKeyVersion,
 		},
 		{
@@ -329,6 +338,7 @@ func TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure(t *testing.T) {
 			names:        []string{mixedSession, mixedSession2},
 			ended:        context.Canceled,
 			sessionMints: 1,
+			reads:        2,
 			keyVersion:   policytest.FixtureGoogleSessionKeyVersion,
 		},
 		{
@@ -336,6 +346,7 @@ func TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure(t *testing.T) {
 			names:        []string{mixedApp, mixedSession},
 			profileMints: 1,
 			sessionMints: 1,
+			reads:        2,
 			keyVersion:   policytest.FixtureGoogleSessionKeyVersion,
 		},
 		{
@@ -344,6 +355,7 @@ func TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure(t *testing.T) {
 			mintFailure:  true,
 			lines:        1,
 			sessionMints: 1,
+			reads:        1,
 			keyVersion:   "projects/acme/locations/global/keyRings/sessions/cryptoKeys/oidc/cryptoKeyVersions/2",
 		},
 	} {
@@ -376,6 +388,9 @@ func TestOnlyAnAttemptedMintIsAnsweredAsAMintFailure(t *testing.T) {
 			}
 			if f.sessionChecks != row.sessionMints {
 				t.Errorf("the google-session minter was asked %d times; want %d", f.sessionChecks, row.sessionMints)
+			}
+			if f.reads != row.reads {
+				t.Errorf("the checks read %d stored values; want %d: a request that has already ended needs none read for it", f.reads, row.reads)
 			}
 			if row.mintFailure {
 				if class := secrets.MintErrorClass(err); class != "binding" {

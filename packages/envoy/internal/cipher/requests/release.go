@@ -52,7 +52,8 @@ const MintMessage = "broker: a token was minted for a call"
 // App's id, which a github-app or github-app-kms secret's stored value names (app_id); the account,
 // which is the service account a google-service-account, anthropic-federation or userdata token
 // is minted as (the stored value's service_account, which must match the deployment's binding of
-// the secret), or the one GitHub account a scope of one account mints for; and the
+// the secret), the account slug a google-session assertion names (googleSessionRuntime), or the one
+// GitHub account a scope of one account mints for; and the
 // repositories and permissions of the GitHub scope the mint asked for (gitHubScope), the request's
 // target's where it named one. A scope whose value is githubname.ValueApp gives no account,
 // repository or permission: the App's JSON Web Token has none, whatever the profile names. None of

@@ -36,10 +36,11 @@ import (
 // error>, attempts=<secrets.MintAttempts of the error: the attempts the upstream call the mint
 // failed at made, 1 to 3, and 0 for a failure that was no call's> and error=<the minter's
 // message>, which never holds the stored value or a token. The session's answer is 502
-// MINT_FAILED; this line is the operator's. A mint whose release's caller went away before it
-// failed (context.Canceled) writes no line: that is the caller's leaving and no failure of the
-// upstream or of the broker, the call it cut short is counted cancelled in
-// broker_mint_attempts_total, and the route answers 503 REQUEST_ENDED. A minter's refusal of the
+// MINT_FAILED; this line is the operator's. A mint whose caller went away before it failed, at a
+// release or at that check (context.Canceled), writes no line: that is the caller's leaving and no
+// failure of the upstream or of the broker, a retried call it cut short is counted cancelled in
+// broker_mint_attempts_total (a google-session mint makes none), and the route answers 503
+// REQUEST_ENDED. A minter's refusal of the
 // stored value (secrets.ErrMintStoredValue, class stored-value) writes this line whoever waits,
 // since the minter makes it before any call and it holds for every release of that value. A mint
 // whose release passed its request bound (context.DeadlineExceeded) waited on an upstream too
