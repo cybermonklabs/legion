@@ -8,7 +8,11 @@ body: |-
   the fence, or no header once the fence is above 0, answers `409 STALE_EPOCH`; an epoch above the
   fence answers `409 EPOCH_NOT_RAISED`; a malformed, repeated or wrong-project header answers
   `400 EPOCH_INPUT`; no header while the fence is 0 passes unfenced; and non-daemon writes ignore
-  the header. A writing transaction at an isolation level other than read committed rolls back and
+  the header. A keyed write that the check before `COMMIT` refuses answers `409 STALE_EPOCH`, and its
+  `Idempotency-Key` does not keep that answer: a repeat runs again where no part of the write had
+  marked the key, a status change's repeat runs the steps it owes, and another write that had marked
+  its key answers from its recovery point or `409 KEY_COMMITTED`. A writing transaction at an
+  isolation level other than read committed rolls back and
   answers `500 INTERNAL`; a document write refused before `COMMIT` rolls back without failing a
   live room, except a room whose load started during the refused commit, which fails and reloads.
   A document settlement that a daemon's issue close runs first, when refused at its step, stores

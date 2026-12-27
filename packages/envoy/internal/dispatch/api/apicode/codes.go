@@ -785,7 +785,8 @@ var (
 	// above 0 (the first check, fenceDaemonWrites, and legion.TransactionStep), and one whose epoch
 	// is above it (the first check); a raise of the fence (legion.RaiseFence) whose wait for the
 	// fence's gate or its activation lock outlasted its bound, and one beside a server process of a
-	// build that does not check the fence.
+	// build that does not check the fence. StaleEpoch holds for the refused write's epoch alone, so
+	// no request key keeps it (storedAnswer).
 	StaleEpoch      = both(contracts.StaleEpochCode, http.StatusConflict)
 	EpochNotRaised  = both(contracts.EpochNotRaisedCode, http.StatusConflict)
 	FenceBusy       = both(contracts.FenceBusyCode, http.StatusServiceUnavailable)
