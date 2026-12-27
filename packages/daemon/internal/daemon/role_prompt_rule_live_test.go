@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -54,16 +55,12 @@ type rolePromptRuleLive struct {
 	panes         map[claim.Token]*paneStandin
 	composer      *prompts.Composer
 	home, profile string
-
-	overlays map[claim.Token][]string
-
-	launched map[claim.Token]launchedPrompt
-
-	controller claim.Token
-
-	github string
-
-	failedAt string
+	overlays      map[claim.Token][]string
+	launched      map[claim.Token]launchedPrompt
+	controller    claim.Token
+	sizes         map[string]composedSize
+	github        string
+	failedAt      string
 }
 
 type ruleRole struct {
@@ -81,6 +78,18 @@ type launchedPrompt struct {
 	prompt string
 }
 
+type composedSize struct {
+	pid      int
+	file     int
+	composed int
+	by       string
+}
+
+const (
+	startedByDaemon     = "the daemon's launch"
+	startedByController = "legion controller start"
+)
+
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -92,6 +101,7 @@ func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 	r.step("step5-each-phase-worker-was-launched-with-the-prompt-composed-for-its-role", r.workersCarryTheirCompositions)
 	r.step("step6-the-controller-the-daemon-launches-was-launched-with-the-prompt-composed-for-it", r.controllerCarriesItsComposition)
 	r.step("step7-the-controller-an-operator-starts-runs-legion-controller-start-with-the-prompt-composed-for-it", r.operatorControllerRuns)
+	r.step("step8-every-composition-prints-its-composed-size", r.everyCompositionPrintsItsSize)
 }
 
 func (r *rolePromptRuleLive) step(name string, body func()) {
@@ -131,6 +141,7 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 		panes:          map[claim.Token]*paneStandin{},
 		composer:       roleProfileComposer(t),
 		launched:       map[claim.Token]launchedPrompt{},
+		sizes:          map[string]composedSize{},
 	}
 	r.controller = claim.ControllerToken(r.project)
 	version, err := exec.Command(omp, "--version").Output()
@@ -425,6 +436,7 @@ func (r *rolePromptRuleLive) holdsComposition(token claim.Token, composition str
 		t.Fatalf("%s (pid %d) started with the wrong role guidance or address: a prompt of %d bytes, where the %s composition and the launch's own parts after it are %d",
 			token, read.pid, len(read.prompt), composition, len(want))
 	}
+	r.sizes[composition] = composedSize{pid: read.pid, file: len(read.prompt), composed: len(guidance), by: startedByDaemon}
 	r.note("%s received its %s composition: a prompt file of %d bytes, %d of them the composed role text before the parts its launch puts after it",
 		token, composition, len(read.prompt), len(guidance))
 	return len(guidance) + len("\n\n")
@@ -479,6 +491,7 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 		r.fails("controller-composition", "the Oh My Pi of legion controller start (pid %d) runs a prompt of %d bytes that does not begin with the %s composition of %d bytes",
 			pid, len(read.prompt), composition, len(guidance))
 	}
+	r.sizes[composition] = composedSize{pid: pid, file: len(read.prompt), composed: len(guidance), by: startedByController}
 	r.note("legion controller start (pid %d) runs Oh My Pi as pid %d, whose own /proc/%d/cmdline names a prompt file of %d bytes, beginning with the %s composition of %d bytes",
 		start.Process.Pid, pid, pid, len(read.prompt), composition, len(guidance))
 }
@@ -520,6 +533,34 @@ func descendantCarrying(root int, word string) int {
 		}
 	}
 	return 0
+}
+
+func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
+	r.t.Helper()
+	ran := func(composition string) bool {
+		_, ok := r.sizes[composition]
+		return ok
+	}
+	for _, role := range prompts.ComposedRoles() {
+		roots := []bool{false}
+		if role == claim.RoleArchitect {
+			roots = []bool{true, false}
+		}
+		for _, root := range roots {
+			if !slices.ContainsFunc(r.seededRoles(), func(seeded ruleRole) bool {
+				return seeded.role == role && claim.IsTreeArchitect(seeded.role, seeded.issue, r.issue) == root && ran(seeded.composition)
+			}) {
+				r.fails("composition-ran", "the composer composes %s (root %t), and no process of this proof ran that composition", role, root)
+			}
+		}
+	}
+	names := slices.Sorted(maps.Keys(r.sizes))
+	for _, name := range names {
+		size := r.sizes[name]
+		r.note("composed size: %-40s process %-7d prompt file %6d bytes, composed %6d bytes, started by %s",
+			strconv.Quote(name), size.pid, size.file, size.composed, size.by)
+	}
+	r.note("all %d compositions ran in a process of their own", len(names))
 }
 
 func roleProofComposer(t *testing.T) *prompts.Composer {
