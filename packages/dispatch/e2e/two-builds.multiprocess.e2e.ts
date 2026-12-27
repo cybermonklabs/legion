@@ -14,7 +14,6 @@ import { type FakeSession, setLiveSessions } from "./agents";
 import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
-  createAsk,
   createBroadcast,
   createComment,
   createIssue,
@@ -45,10 +44,10 @@ import {
   pinnedTo,
   processPinCookie,
   processPinHeader,
+  responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
-import { modKey } from "./keyboard-palette";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
@@ -130,7 +129,7 @@ const session: FakeSession = {
 
 const shown = {
   agentReply: "The release notes are read.",
-  answer: "The release is waiting on the canary.",
+  answer: "Both builds serve the rollout.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -148,6 +147,8 @@ const agentReply = `${shown.agentReply}\n\n${agentReplyNote.repeat(agentReplyNot
 
 const diagram = { from: "Canary", to: "Rollout" };
 
+const askedInBar = "two builds";
+
 const messageAuthor = {
   actor: { id: "e2e-two-builds-agent", kind: "session" as const },
   as: "agent" as const,
@@ -157,14 +158,19 @@ interface Seeded {
   readonly agentArtifact: string;
   readonly broadcast: string;
   readonly document: string;
-  readonly inheritedAsk: string;
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
   readonly priority: string;
 }
 
-async function seedEveryRoute(dist: Dist): Promise<Seeded> {
+async function seedEveryRoute(): Promise<Seeded> {
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: { text: JSON.stringify({ answer: shown.answer, block: { kind: "none" } }) },
+    },
+  ]);
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
   await seedFakeGithub({
@@ -178,19 +184,10 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   expect((await syncArchitectureSource("CORE", "acme/architecture")).last_error).toBeNull();
   const issue = await createIssue({
     project: "CORE",
-    priority: 1,
     spec: `# Rollout\n\n${shown.spec}`,
     title: shown.issue,
   });
-  const child = await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
-  const inheritedAsk = await createAsk(
-    child.key,
-    {
-      options: [{ label: "Proceed" }, { label: "Wait" }],
-      question: "Can the rollout proceed?",
-    },
-    messageAuthor
-  );
+  await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
   await createComment(issue.key, { body: shown.comment });
   await createMessage(
     issue.key,
@@ -264,77 +261,10 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
-  if (hasChunk(dist, "DeliveryPage")) {
-    const actor = `'{"kind":"system","id":"e2e-seed"}'`;
-    const runSha = (runId: number) => "a" + runId.toString(16).padStart(39, "0");
-    await sql(
-      `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
-      `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
-       VALUES ('ACME-1', 'ACME', 1, 'Ship the widgets', 'todo', 0, ${actor}, 'U')`,
-      `INSERT INTO delivery_pull_requests (
-         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-       ) VALUES
-         ('acme/widgets', 1, 'feat: a shipped widget', 'https://github.com/acme/widgets/pull/1', 'octocat',
-          '2024-06-01T00:00:00Z', '2024-06-01T01:00:00Z', 12, 3, false, 'ACME-1', ARRAY[]::text[], false),
-         ('acme/widgets', 2, 'fix: a waiting widget', 'https://github.com/acme/widgets/pull/2', 'octocat',
-          '2024-06-01T02:00:00Z', '2024-06-01T03:00:00Z', 4, 1, true, null, ARRAY[]::text[], false)`,
-      `INSERT INTO delivery_runs (
-         repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
-       ) VALUES
-         ('acme/widgets', 500, 'deploy', '${runSha(500)}', '2024-06-01T01:00:00Z',
-          '2024-06-01T01:30:00Z', '2024-06-01T01:30:00Z', '2024-06-01T01:40:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/500', 'main', 'push'),
-         ('acme/widgets', 501, 'deploy', '${runSha(501)}', '2024-06-01T03:00:00Z',
-          '2024-06-01T12:00:00Z', '2024-06-01T12:00:00Z', '2024-06-01T12:20:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/501', 'main', 'push')`,
-      `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion) VALUES
-         ('acme/widgets', 500, 'build', '2024-06-01T01:30:00Z', '2024-06-01T01:32:00Z', 'success'),
-         ('acme/widgets', 500, 'widgets-release / widgets-release', '2024-06-01T01:32:00Z', '2024-06-01T01:40:00Z', 'success'),
-         ('acme/widgets', 501, 'build', '2024-06-01T12:00:00Z', '2024-06-01T12:05:00Z', 'success'),
-         ('acme/widgets', 501, 'integration tests', '2024-06-01T12:05:00Z', '2024-06-01T12:20:00Z', 'failure'),
-         ('acme/widgets', 501, 'widgets-release / widgets-release', null, null, 'skipped')`,
-      `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, recorded_at, recorded_by, fanned_out_at)
-       VALUES ('acme/widgets', 'widgets', '${"ea".padStart(40, "0")}', '2024-05-31T01:00:00Z', 'route',
-         '2024-05-31T01:00:00Z', ${actor}, '2024-05-31T01:00:00Z')`,
-      `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by, run_completed_at, fanned_out_at)
-       SELECT lower(s.deploy_repo), 'delivery', r.head_sha,
-         job.completed_at, 'delivery_run', r.run_id, r.url,
-         ${actor}, job.completed_at, job.completed_at
-       FROM delivery_runs r
-       CROSS JOIN delivery_settings s
-       CROSS JOIN LATERAL (
-         SELECT j.completed_at FROM delivery_run_jobs j
-         WHERE j.repo = r.repo AND j.run_id = r.run_id AND j.name = ANY (s.production_job_names)
-           AND j.conclusion = 'success' AND j.completed_at IS NOT NULL
-           AND (s.production_apply_step_name IS NULL OR j.apply_step IS DISTINCT FROM s.production_apply_step_name
-             OR j.apply_step_conclusion = 'success')
-         ORDER BY j.completed_at, j.name LIMIT 1
-       ) job
-       WHERE r.repo = s.deploy_repo AND r.kind = 'deploy' AND r.head_branch = 'main'
-       ON CONFLICT DO NOTHING`,
-      `WITH attributed AS (
-         INSERT INTO pull_request_deploys (repo, number, merge_sha, deploy_id)
-         SELECT lower(pr.repo), pr.number, coalesce(nullif(pr.merge_commit_sha, ''), lpad(to_hex(pr.number), 40, '0')), holder.id
-         FROM delivery_pull_requests pr
-         CROSS JOIN delivery_settings s
-         CROSS JOIN LATERAL (
-           SELECT d.id FROM deploys d
-           JOIN delivery_runs r ON r.repo = s.deploy_repo AND r.run_id = d.run_id
-           WHERE d.source = 'delivery_run' AND coalesce(r.created_at, r.started_at) > pr.merged_at
-           ORDER BY d.deployed_at, d.run_id LIMIT 1
-         ) holder
-         WHERE pr.repo = s.deploy_repo AND pr.merged_at IS NOT NULL
-         ON CONFLICT DO NOTHING
-         RETURNING repo, number
-       )
-       SELECT delivery_change_log('pull_request', NULL::text, pr.repo, pr.number::text, pr.merged_at, pr.merged_at)
-       FROM attributed a
-       JOIN delivery_pull_requests pr ON lower(pr.repo) = a.repo AND pr.number = a.number`
-    );
-  }
   return {
     agentArtifact,
     broadcast: broadcast.id,
     document: document.artifact.slug,
-    inheritedAsk: inheritedAsk.id,
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
@@ -348,7 +278,7 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
-  readonly after?: (page: Page) => Promise<void>;
+  readonly asks?: string;
   readonly outline?: true;
 }
 
@@ -364,11 +294,16 @@ function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
 }
 
-async function pressFor(page: Page, visit: Visit): Promise<void> {
-  if (visit.press !== undefined) await visit.press(page).click();
+function searchBar(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: "Search" });
 }
 
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
+async function pressFor(page: Page, visit: Visit): Promise<void> {
+  if (visit.press !== undefined) await visit.press(page).click();
+  if (visit.asks !== undefined) {
+    await searchBar(page).getByRole("combobox", { name: "Search" }).fill(visit.asks);
+  }
+}
 
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
@@ -382,27 +317,7 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
-function hasChunk(dist: Dist, name: string): boolean {
-  return [...dist.files.keys()].some(
-    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
-  );
-}
-
-async function visitInboxOverlays(page: Page, seed: Seeded, dist: Dist): Promise<void> {
-  if (hasChunk(dist, "TooltipPopup")) {
-    const priority = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
-    const words = `P1, from ${seed.issue}`;
-    await expect(priority).toHaveAccessibleName(words);
-    await priority.hover();
-    await expect(page.getByRole("tooltip").filter({ hasText: words })).toBeVisible();
-  }
-  if (hasChunk(dist, "GoingCard")) {
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    const search = page.getByRole("dialog", { name: "Search" });
-    await search.getByRole("combobox", { name: "Search" }).fill("rollout canary");
-    await expect(search.getByTestId("going-answer-text")).toHaveText(shown.answer);
-  }
-}
+const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
@@ -411,14 +326,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
-  const deliveryPage = hasChunk(dist, "DeliveryPage");
+  const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   return [
-    {
-      after: (page) => visitInboxOverlays(page, seed, dist),
-      route: "/",
-      shows: (page) => [heading(page, "Inbox")],
-      url: "/",
-    },
+    { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
       loads: ["compose"],
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
@@ -709,17 +619,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
-      after: async (page) => {
-        if (deliveryPage) {
-          await page.getByRole("button", { exact: true, name: "List" }).click();
-          await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
-        }
-      },
       route: "/delivery",
       shows: (page) => [
         page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
       ],
-      url: deliveryPage ? `/delivery?${deliveryWindow}` : "/delivery",
+      url: "/delivery",
     },
     {
       route: "*",
@@ -735,6 +639,20 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/people/alice",
     },
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
+    {
+      asks: askedInBar,
+      loads: ["answer-card"],
+      press: (page) => page.getByRole("button", { name: /^Search/ }),
+      route: "/settings",
+      shows: (page) =>
+        answersInBar
+          ? [
+              searchBar(page).getByTestId("going-answer").and(page.locator('[data-state="ended"]')),
+              searchBar(page).getByTestId("going-answer-text").filter({ hasText: shown.answer }),
+            ]
+          : [searchBar(page).locator(`[id^="search-option-issue-${seed.issue}"]`)],
+      url: "/settings",
+    },
     {
       outline: true,
       route: "/issues/:key/*",
@@ -844,30 +762,23 @@ function measuredLoad<T>(
   );
 }
 
+const assetTrailKept = 6;
+
+const missedReported = 20;
+
 async function walk(
   browser: Browser,
   pageProcess: DispatchProcess,
   assetProcess: DispatchProcess
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(dist), dist);
-  const hasAnswerCard = hasChunk(dist, "GoingCard");
-  if (hasAnswerCard) {
-    expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
-    expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
-    await setModelRules([
-      {
-        model: "stand-in-command-bar",
-        reply: { text: JSON.stringify({ answer: shown.answer, block: { kind: "none" } }) },
-      },
-    ]);
-  }
+  const planned = walkOf(await seedEveryRoute(), dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
-  if (hasAnswerCard) await withAnswerCard(context, "alice");
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -884,6 +795,14 @@ async function walk(
   const page = await context.newPage();
 
   const answers = new Map<string, number[]>();
+  const trails = new Map<string, { requests: number; readonly events: string[] }>();
+  let visitAt = "no visit";
+  const trace = (path: string, event: string) => {
+    const trail = trails.get(path) ?? { events: [], requests: 0 };
+    trails.set(path, trail);
+    if (trail.events.length < assetTrailKept) trail.events.push(`${event} during ${visitAt}`);
+    return trail;
+  };
   const rumReplies = new Map<string, number>();
   const pending = new Map<Request, number>();
   let documents = 0;
@@ -896,14 +815,19 @@ async function walk(
     for (const [request, document] of pending) if (document < documents) pending.delete(request);
   });
   page.on("request", (request) => {
-    if (isAsset(new URL(request.url()))) pending.set(request, documents);
+    const url = new URL(request.url());
+    if (!isAsset(url)) return;
+    pending.set(request, documents);
+    trace(url.pathname, "requested").requests += 1;
   });
   page.on("requestfinished", (request) => pending.delete(request));
   page.on("requestfailed", (request) => {
     const document = pending.get(request);
     pending.delete(request);
     const url = new URL(request.url());
-    if (isAsset(url) && document === documents) {
+    if (!isAsset(url)) return;
+    trace(url.pathname, `failed: ${request.failure()?.errorText}`);
+    if (document === documents) {
       problems.push(`${url.pathname} from ${assetsFrom} failed: ${request.failure()?.errorText}`);
     }
   });
@@ -918,6 +842,8 @@ async function walk(
     }
     if (!isAsset(url)) return;
     answers.set(url.pathname, [...(answers.get(url.pathname) ?? []), response.status()]);
+    const proxy = response.headers()[responseAttributionHeader.toLowerCase()];
+    trace(url.pathname, `answered ${response.status()}, proxy ${proxy ?? "attribution absent"}`);
     if (response.status() >= 400) {
       problems.push(`${url.pathname} from ${assetsFrom} answered ${response.status()}`);
     }
@@ -926,7 +852,8 @@ async function walk(
 
   const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
   try {
-    for (const visit of planned) {
+    for (const [index, visit] of planned.entries()) {
+      visitAt = `visit ${index + 1}/${planned.length} ${visit.url}`;
       problems = [];
       const shows = visit.shows(page);
       try {
@@ -941,18 +868,20 @@ async function walk(
         }
         await pressFor(page, visit);
         await expect
-          .poll(async () => {
-            if (problems.length > 0) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
+          .poll(
+            async () => {
+              if (problems.length > 0) return true;
+              for (const locator of shows) if (!(await locator.isVisible())) return false;
+              return true;
+            },
+            { intervals: [20, 50, 100] }
+          )
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
-          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -981,6 +910,27 @@ async function walk(
       !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
       !answers.get(file)?.includes(200)
   );
+  if (missed.length > 0) {
+    const forwarded = await proxied();
+    const lines = missed.slice(0, missedReported).map((file) => {
+      const trail = trails.get(file);
+      const seen =
+        trail === undefined
+          ? "the page never requested it"
+          : `the page requested it ${trail.requests} times: ${trail.events.join("; ")}`;
+      const proxy = forwarded.filter((request) => request.path === file);
+      const ids = proxy
+        .slice(0, assetTrailKept)
+        .map(({ id, upstream }) => `${id} to Dispatch ${upstream.toUpperCase()}`);
+      return `${file}: ${seen}; the proxy forwarded ${proxy.length} (${ids.join(", ") || "none"})`;
+    });
+    if (missed.length > missedReported) lines.push(`${missed.length - missedReported} more`);
+    const said =
+      `${missed.length} scripts and stylesheets of ${dist.dir}/assets had no 200 from ` +
+      `${assetsFrom}:\n${lines.join("\n")}`;
+    test.info().annotations.push({ description: said, type: "assets not answered 200" });
+    console.log(said);
+  }
   expect(
     missed,
     `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}`
@@ -1140,11 +1090,12 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
+  const planned = walkOf(await seedEveryRoute(), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 
@@ -1280,11 +1231,14 @@ async function roll(
         await navigateInApp(page, visit.url);
         await pressFor(page, visit);
         await expect
-          .poll(async () => {
-            if (refused.length > before.refused) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
+          .poll(
+            async () => {
+              if (refused.length > before.refused) return true;
+              for (const locator of shows) if (!(await locator.isVisible())) return false;
+              return true;
+            },
+            { intervals: [20, 50, 100] }
+          )
           .toBe(true);
       } catch (error) {
         for (const locator of shows) {

@@ -8,11 +8,13 @@ import json
 import os
 import select
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest import mock
 
@@ -43,6 +45,21 @@ def wrapped_cli(env=CLI_ENV, data=CLI_DATA):
         rule(f"{CLI}:legion_test_inner", "go_test_binary", env, data),
         rule(f"{CLI}:legion_test", "service_test", {}, []),
     ])
+
+
+class StepPackagesTest(unittest.TestCase):
+    def test_resolves_an_import_path_from_go_list(self):
+        package = "example.org/project/database"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            database = root / "database"
+            database.mkdir()
+            command = ["go", "-C", ".", "list", "-find", "-f", "{{.Dir}}", package]
+            result = subprocess.CompletedProcess(command, 0, stdout=f"{database}\n")
+            with chdir(root), mock.patch.object(subprocess, "run", return_value=result) as go:
+                groups = fixtures.step_packages([{"dir": ".", "packages": [package]}])
+            self.assertEqual([call.args[0] for call in go.call_args_list], [command])
+        self.assertEqual(groups, [{package: "//database"}])
 
 
 class FixtureLabelsTest(unittest.TestCase):
@@ -133,6 +150,63 @@ class SuppliedFixtureTest(unittest.TestCase):
                     exported = env.split(b"=", 1)[1][:-1]
                     self.assertEqual([os.fsencode(call.args[0]) for call in stat.call_args_list], [exported])
                     self.assertEqual([os.fsencode(call.args[0]) for call in access.call_args_list], [exported])
+
+    def supplied_env(self, key, value, root):
+        package = "//"
+        binding = fixtures.FixtureBinding(
+            variables={key: ("//:fixture",)},
+            supplied={key: fixtures.SuppliedFixture(value, [package])},
+            targets=[],
+            errors=[],
+        )
+        errors = []
+        env = fixtures.step_env(binding, {}, root, errors, "")
+        return env, errors
+
+    def test_rejects_a_supplied_relative_path_that_escapes_runfiles(self):
+        key = "LEGION_TEST_POSTGRES16"
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp)
+            root = parent / "runfiles"
+            root.mkdir()
+            executable = parent / "postgres"
+            executable.touch(mode=0o755)
+            env, errors = self.supplied_env(key, "../postgres", root)
+        self.assertEqual(env, b"")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("does not name usable files", errors[0])
+
+    def test_accepts_both_executables_in_a_gh_pilot_override(self):
+        key = "GH_PILOT_TEST_BIN"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            programs = [root / "pilot", root / "helper"]
+            for path in programs:
+                path.touch(mode=0o755)
+            value = os.pathsep.join(map(str, programs))
+            env, errors = self.supplied_env(key, value, root)
+            self.assertEqual(errors, [])
+            self.assertEqual(env, os.fsencode(f"{key}={value}\0"))
+            programs[1].chmod(0o644)
+            env, errors = self.supplied_env(key, value, root)
+        self.assertEqual(env, b"")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("does not name usable files", errors[0])
+
+    def test_uses_the_working_directory_when_no_bazel_root_exists(self):
+        key = "LEGION_TEST_POSTGRES16"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            executable = root / "postgres"
+            executable.touch(mode=0o755)
+            # Keep this case about choosing the root, not about validating relative paths.
+            with chdir(root), mock.patch.object(
+                fixtures, "supplied_fixture_paths", return_value=[executable]
+            ) as candidates:
+                env, errors = self.supplied_env(key, "postgres", None)
+            candidates.assert_called_once_with(key, "postgres", ["//"], root)
+        self.assertEqual(errors, [])
+        self.assertEqual(env, os.fsencode(f"{key}=postgres\0RUNFILES_DIR={root}\0"))
 
 
 FAKE_BAZEL = """\
@@ -429,6 +503,138 @@ class BuildOutputsTest(unittest.TestCase):
         self.assertIn(self.servers[0], self.alive, "the step killed a process that is not the Bazel server")
         self.assertTrue(any(str(self.servers[0]) in notice and "--output_base" in notice for notice in notices),
                         notices)
+
+    def test_recovers_a_fixture_after_the_aggregate_query_times_out(self):
+        target = self.targets[0]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            output = root / "fixture"
+            output.touch()
+            queries = []
+
+            def bazel(argv, **_):
+                if argv[1] == "info":
+                    return subprocess.CompletedProcess(argv, 0, stdout=f"{root}\n")
+                if "--output=starlark" in argv:
+                    queries.append("aggregate")
+                    raise subprocess.TimeoutExpired(argv, 1)
+                if "--output=files" in argv and argv[-1] == target:
+                    queries.append("per-target")
+                    return subprocess.CompletedProcess(argv, 0, stdout="fixture\n")
+                self.fail(f"unexpected Bazel call: {argv}")
+
+            with mock.patch.object(fixtures, "run_build", return_value=0), \
+                    mock.patch.object(subprocess, "run", side_effect=bazel):
+                paths, output_base = fixtures.build_outputs(["bazel"], [], [target], [])
+        self.assertEqual(queries, ["aggregate", "per-target"])
+        self.assertEqual(paths, {target: output})
+        self.assertEqual(output_base, root)
+
+
+class StopServerTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.pid = 317
+        pid_file = self.root / "server" / "server.pid.txt"
+        pid_file.parent.mkdir()
+        pid_file.write_text(str(self.pid))
+        self.pid_file = pid_file
+        self.notices = []
+        self.shutdown = self.enterContext(mock.patch.object(subprocess, "run"))
+        self.shutdown.side_effect = subprocess.TimeoutExpired(["bazel", "shutdown"], 1)
+        self.kill = self.enterContext(mock.patch.object(os, "kill"))
+        self.command_line = self.enterContext(mock.patch.object(Path, "read_bytes", autospec=True))
+        self.command_line.return_value = os.fsencode(f"bazel\0--output_base={self.root}\0")
+
+    def test_does_not_inspect_a_stale_pid_after_shutdown_returns(self):
+        self.shutdown.side_effect = None
+        self.shutdown.return_value = subprocess.CompletedProcess(["bazel", "shutdown"], 0)
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            fixtures.stop_server(["bazel"], self.root, self.notices)
+        read.assert_not_called()
+        self.command_line.assert_not_called()
+        self.kill.assert_not_called()
+
+    def test_does_not_signal_a_process_if_the_shutdown_command_cannot_start(self):
+        self.shutdown.side_effect = FileNotFoundError("bazel")
+        fixtures.stop_server(["bazel"], self.root, self.notices)
+        self.kill.assert_not_called()
+
+    def test_leaves_an_invalid_pid_file_alone_after_shutdown_times_out(self):
+        self.pid_file.write_text("not a PID")
+        fixtures.stop_server(["bazel"], self.root, self.notices)
+        self.command_line.assert_not_called()
+        self.kill.assert_not_called()
+
+    def test_reports_that_it_killed_nothing_when_the_pid_disappears(self):
+        self.command_line.side_effect = FileNotFoundError("cmdline")
+        fixtures.stop_server(["bazel"], self.root, self.notices)
+        self.command_line.assert_called_once_with(Path(f"/proc/{self.pid}/cmdline"))
+        self.kill.assert_not_called()
+        self.assertEqual(len(self.notices), 1)
+        self.assertIn(f"killed nothing: process {self.pid}", self.notices[0])
+
+    def test_tolerates_the_matching_server_exiting_before_the_signal(self):
+        self.kill.side_effect = ProcessLookupError(self.pid)
+        fixtures.stop_server(["bazel"], self.root, self.notices)
+        self.command_line.assert_called_once_with(Path(f"/proc/{self.pid}/cmdline"))
+        self.kill.assert_called_once_with(self.pid, signal.SIGKILL)
+        self.assertEqual(self.notices, [])
+
+
+class PrepareTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.evidence = self.root / "evidence"
+        self.evidence.mkdir()
+        self.enterContext(chdir(self.root))
+
+    def prepare(self, steps, helper=""):
+        with mock.patch.object(fixtures, "downloader_flags", return_value=[]):
+            fixtures.prepare(self.evidence, {"steps": steps}, helper)
+
+    def test_does_not_query_a_go_package_without_a_bazel_build_file(self):
+        (self.root / "go_only").mkdir()
+        (self.root / "go_only" / "go_only.go").write_text("package go_only\n")
+        with mock.patch.object(fixtures.RuleGraph, "load", return_value=fixtures.RuleGraph(())) as load:
+            self.prepare([{"dir": ".", "packages": ["./go_only"]}])
+        load.assert_not_called()
+        self.assertEqual(json.loads((self.evidence / "1.routes").read_text()), {"./go_only": None})
+
+    def test_exports_the_nats_image_helper_only_for_a_daemon_step(self):
+        key = "LEGION_TEST_POSTGRES16"
+        label = "//fixtures:postgres"
+        helper = self.root / "tools" / "natsimage"
+        output = self.root / "postgres"
+        output.touch(mode=0o755)
+        records = []
+        steps = []
+        for package in ("daemon", "envoy"):
+            directory = self.root / "packages" / package
+            directory.mkdir(parents=True)
+            (directory / "BUILD.bazel").touch()
+            records.append(rule(f"//packages/{package}:test", "go_test",
+                                {key: f"$(rlocationpath {label})"}, [label]))
+            steps.append({"dir": f"packages/{package}", "packages": ["."]})
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(fixtures.RuleGraph, "load", return_value=fixtures.RuleGraph(records)), \
+                mock.patch.object(fixtures, "build_outputs", return_value=({label: output}, self.root)):
+            os.environ.pop(key, None)
+            self.prepare(steps, str(helper))
+        expected = os.fsencode(f"{key}=postgres\0RUNFILES_DIR={self.root}\0")
+        self.assertEqual((self.evidence / "1.env").read_bytes(),
+                         expected + b"LEGION_TEST_NATS_IMAGE_HELPER=tools/natsimage\0")
+        self.assertEqual((self.evidence / "2.env").read_bytes(), expected)
+
+    def test_records_an_environment_write_failure_and_prepares_the_next_step(self):
+        blocked = self.evidence / "1.env"
+        blocked.mkdir()
+        self.prepare([{"script": "exit 0"}, {"script": "exit 0"}])
+        errors = json.loads((self.evidence / "1.fixtures.json").read_text())["errors"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Could not prepare the fixture environment", errors[0])
+        self.assertIn(str(blocked), errors[0])
+        self.assertEqual((self.evidence / "2.env").read_bytes(), b"")
 
 
 class NoticesTest(unittest.TestCase):
