@@ -433,9 +433,6 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 		kept = `pinned.version is not null or (placed_parent.state_held is distinct from $3 and ` + placing.parentHeld(`placed.to_kind`, `placed.to_id`) + `)`
 	}
 	issue := standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, placing)
-	if placing != nil {
-		issue = `case when ` + standingEndpointsHeldSQL(`placed.to_kind`, `placed.to_id`, placing) + ` then ` + issue + ` end`
-	}
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when `+kept+` then placed.to_kind end,
