@@ -1772,8 +1772,8 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 const liveSocketPattern = accesslog.LiveSocketRoute
 
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{}, s.socketGate(liveSocketPattern,
-		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
+	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{}, trackTransactions(s.socketGate(liveSocketPattern,
+		s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
@@ -1951,8 +1951,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // that resolution has returned (liveUpgradeResolvedKey). The resolution is the caller gate's
 // (socketGate), and liveSocketViewer signals it before it reads the caller's viewer, so the checks run
 // beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it.
-// A document socket's checks start once decideDocumentSocketCaller has resolved its caller and
-// decided what admits it, before the gate reads its viewer (documentSocketViewer) and its room's
+// A document socket's checks start once its caller gate has resolved its caller
+// (refuseDocumentSocketCredential) and decideDocumentSocketCaller has decided who the socket is,
+// before the sight gate reads its viewer (documentSocketViewer) and its room's
 // project (seenDocumentSocket), so they run beside those reads. A check that closes the socket
 // while any of these reads waits cancels it, and the upgrade is refused with what the check
 // found, its refusal as a request is refused, or 500 where it had no answer in time
