@@ -125,5 +125,19 @@ func supersedeOwnershipCases() []supersedeCraftedCase {
 		tests: map[string]supersedeTest{"0003_new.up.sql": supersedeSharedTableProof()},
 		want:  []string{"index public.old_unique", "constraint public.t.old_unique"},
 	})
+	indexFiles := map[string]string{
+		"0001_rows.up.sql": "create table t(id text primary key, body text);",
+		"0002_old.up.sql":  "create index old_body on t(body); create index old_id on t(id);",
+	}
+	indexFiles["0003_new.up.sql"] = supersedeDirective("0002_old.up.sql", indexFiles["0002_old.up.sql"]) + "select 1;"
+	cases = append(cases, supersedeCraftedCase{
+		name:  "two leftover indexes can each be removed concurrently",
+		files: indexFiles,
+		entries: map[string]supersedecases.Entry{"0003_new.up.sql": {Objects: []supersedecases.Object{
+			{Name: "index public.old_body", RemoveSQL: "drop index concurrently if exists old_body", Reason: "The non-unique index refuses no write."},
+			{Name: "index public.old_id", RemoveSQL: "drop index concurrently if exists old_id", Reason: "The non-unique index refuses no write."},
+		}}},
+		tests: map[string]supersedeTest{"0003_new.up.sql": supersedeSharedTableProof()},
+	})
 	return cases
 }

@@ -50,6 +50,7 @@ The three share one module, which pins their dependency versions, and one image;
   A release that holds only the superseded file refuses that text before serving rather than starting without the objects it reads.
   Dispatch judges these records at readiness too when a separate migrate step owns schema changes.
   Deferred index builds cannot be either side of a superseding pair.
+  The store's superseding-migration comparison and the baseline upgrade proof share the catalog and dependency-ordered removal audit in `internal/dispatch/store/dbcompare`; only the store comparison supplies provenance from its applied histories.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

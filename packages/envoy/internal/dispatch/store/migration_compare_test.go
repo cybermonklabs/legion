@@ -215,10 +215,6 @@ func firstRowDifference(ctx context.Context, deployed, fresh pgmigrate.Querier, 
 	return ""
 }
 
-// applyStatements runs each of statements in an Exec of its own, outside any transaction, as an
-// operator's psql runs a down file split at each semicolon outside a literal, a quoted identifier
-// and a comment (pgmigrate.Statements): 11 of the set's down files drop an index concurrently,
-// which Postgres refuses inside a transaction block. The error names the statement that failed.
 func applyStatements(ctx context.Context, conn *pgx.Conn, statements []string) error {
 	for _, statement := range statements {
 		if _, err := conn.Exec(ctx, statement); err != nil {

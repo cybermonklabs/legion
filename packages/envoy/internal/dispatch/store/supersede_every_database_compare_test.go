@@ -41,7 +41,7 @@ type supersedeHistoryResult struct {
 	history         string
 	complete        bool
 	impossible      bool
-	beforeL, afterL map[int]supersedeCatalog
+	beforeL, afterL map[int]dbcompare.Catalog
 	err             error
 }
 
@@ -449,18 +449,18 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 		}
 	}
 	slices.SortFunc(steps, func(a, b pgmigrate.Migration) int { return a.Version - b.Version })
-	beforeL, afterL := map[int]supersedeCatalog{}, map[int]supersedeCatalog{}
+	beforeL, afterL := map[int]dbcompare.Catalog{}, map[int]dbcompare.Catalog{}
 	result.beforeL, result.afterL = beforeL, afterL
 	for _, m := range steps {
 		li := slices.IndexFunc(pairs, func(pair supersedePairCase) bool { return pair.old.Version == m.Version })
 		ni := slices.IndexFunc(pairs, func(pair supersedePairCase) bool { return pair.next.Version == m.Version })
 		if li >= 0 {
-			if beforeL[m.Version], err = readSupersedeCatalog(ctx, store.Pool); err != nil {
+			if beforeL[m.Version], err = dbcompare.ReadCatalog(ctx, store.Pool); err != nil {
 				return history, err
 			}
 		}
 		var preN *Store
-		var preCatalog supersedeCatalog
+		var preCatalog dbcompare.Catalog
 		if ni >= 0 {
 			if !skipped[ni] && pairs[ni].proof.oldRows != nil {
 				if err := pairs[ni].proof.oldRows(ctx, store.Pool.pool); err != nil {
@@ -468,7 +468,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 				}
 			}
 			if !skipped[ni] {
-				if preCatalog, err = readSupersedeCatalog(ctx, store.Pool); err != nil {
+				if preCatalog, err = dbcompare.ReadCatalog(ctx, store.Pool); err != nil {
 					return history, err
 				}
 			}
@@ -512,7 +512,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 			return history, fmt.Errorf("impossible mix declaration is false: L %s ran with L %s skipped; N %s must support that history", m.Name, requiredSkipped, pairs[li].next.Name)
 		}
 		if li >= 0 {
-			if afterL[m.Version], err = readSupersedeCatalog(ctx, store.Pool); err != nil {
+			if afterL[m.Version], err = dbcompare.ReadCatalog(ctx, store.Pool); err != nil {
 				return history, err
 			}
 			if proof := pairs[li].proof; proof.oldRows != nil {
@@ -526,7 +526,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 		}
 		pair := pairs[ni]
 		if !skipped[ni] {
-			post, err := readSupersedeCatalog(ctx, store.Pool)
+			post, err := dbcompare.ReadCatalog(ctx, store.Pool)
 			if err != nil {
 				result.fail(err)
 				if preN != nil {

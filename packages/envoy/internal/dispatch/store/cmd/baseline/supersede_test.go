@@ -500,9 +500,13 @@ func TestTheBaselineUpgradeCombinesOnlyDisjointLostCells(t *testing.T) {
 						"first_value": new("first"), "second_value": new("second"), "payload": new("control"),
 					}}},
 			}}}
-			findings := upgrade(t, allowed, func(c scratchDatabase) { execOn(t, c.url, "delete from lost_cells where id = 1") })
-			if !hasFinding(findings, "normalization", "lost_cells") {
-				t.Fatalf("an absent row and a value in that row were accepted:%s", findingsOf(findings))
+			var change func(scratchDatabase)
+			if tc.superseder == firstNew {
+				change = func(c scratchDatabase) { execOn(t, c.url, "delete from lost_cells where id = 1") }
+			}
+			findings := upgrade(t, allowed, change)
+			if !hasFinding(findings, "normalization", "duplicate", "lost_cells") {
+				t.Fatalf("an absent row and a value in that row were accepted or failed for another reason:%s", findingsOf(findings))
 			}
 		})
 	}
@@ -513,4 +517,50 @@ func TestTheBaselineUpgradeCombinesOnlyDisjointLostCells(t *testing.T) {
 			t.Fatalf("disjoint declarations hid an unlisted value:%s", findingsOf(findings))
 		}
 	})
+}
+
+func TestTheBaselineUpgradeRemovesEachLinkedLeftoverBeforeItsOwner(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	server := testServer(t)
+	const oldColumn, oldIndex = "0002_old_column.up.sql", "0003_old_index.up.sql"
+	const newColumn, newIndex = "20261211000000_new_column.up.sql", "20261212000000_new_index.up.sql"
+	setup := crafted{"0001_rows.up.sql": "create table linked_rows(id integer primary key, body text); insert into linked_rows values (1, 'seed');"}
+	source := setup.with(crafted{
+		oldColumn: "alter table linked_rows add column legacy text;",
+		oldIndex:  "-- pgmigrate:non-transactional\ncreate index concurrently if not exists linked_legacy on linked_rows(legacy);",
+	})
+	repo := newScratchRepo(t)
+	from := repo.commit(source)
+	repo.setMain(from)
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: from, release: from, cut: 1, version: cutVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := source.with(crafted{
+		newColumn:                "-- pgmigrate:supersedes " + oldColumn + " sha256:" + pgmigrate.Checksum([]byte(source[oldColumn])) + "\nselect 1;",
+		newIndex:                 "-- pgmigrate:supersedes " + oldIndex + " sha256:" + pgmigrate.Checksum([]byte(source[oldIndex])) + "\nselect 1;",
+		baselineName(cutVersion): text,
+	})
+	head := files.load(t)
+	baseline := migration(t, head, baselineName(cutVersion))
+	released := migrated(t, server, source)
+	c0, err := readVersionRows(ctx, released.url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateWithTexts(t, released.url, files); err != nil {
+		t.Fatal(err)
+	}
+	fresh1, fresh2 := migrated(t, server, files), migrated(t, server, files)
+	allowed := map[string]supersedecases.Entry{
+		newColumn: {Objects: []supersedecases.Object{{Name: "column public.linked_rows.legacy", RemoveSQL: "alter table linked_rows drop column if exists legacy", Reason: "The head uses only id and body."}}},
+		newIndex: {
+			Objects: []supersedecases.Object{{Name: "index public.linked_legacy", RemoveSQL: "drop index if exists linked_legacy", Reason: "The non-unique index refuses no writes."}},
+			Needs:   []supersedecases.Need{{Landed: oldIndex, Requires: oldColumn}},
+		},
+	}
+	if findings := compareUpgrade(ctx, &testLog{t: t}, released.url, c0, nil, fresh1.url, fresh2.url, source.load(t), baseline, head, allowed); len(findings) != 0 {
+		t.Fatalf("a linked column and its separately listed index were refused:%s", findingsOf(findings))
+	}
 }

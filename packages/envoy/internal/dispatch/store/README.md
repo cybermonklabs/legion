@@ -203,6 +203,8 @@ The schema from before N must be back, and every version row but N's must be unc
 The comparison then deletes N's version row if the script left it, and applies N again with Dispatch's runner.
 
 The upgrade half of `baseline prove` removes the same listed objects from the databases that it compares.
+Both comparisons use the same dependency-ordered removal and catalog audit.
+Before removing anything, the baseline proof requires each listed object to stand in exactly one of the upgraded and fresh databases.
 Where the release that it migrates first holds L and the baseline's source commit does not hold N, the entry's `Baseline` states each remaining difference:
 
 - `Rows` holds a `RowDifference` for each row or value that L destroyed or overwrote by mistake, with its `Reason`.

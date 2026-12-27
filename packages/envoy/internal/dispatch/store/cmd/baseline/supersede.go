@@ -32,6 +32,7 @@ func upgradeSupersedeEntries(source, head []pgmigrate.Migration, recorded map[in
 }
 
 func normalizeUpgradeSupersedes(ctx context.Context, databases []string, entries []supersedecases.Entry) error {
+	var items []dbcompare.Leftover
 	seen := map[string]bool{}
 	for _, entry := range entries {
 		for _, object := range entry.Objects {
@@ -39,36 +40,40 @@ func normalizeUpgradeSupersedes(ctx context.Context, databases []string, entries
 				return fmt.Errorf("duplicate listed leftover %s", object.Name)
 			}
 			seen[object.Name] = true
-			var changed [2]bool
-			for i, databaseURL := range databases {
-				var before string
-				var err error
-				if i < len(changed) {
-					before, err = dbcompare.SchemaDump(ctx, databaseURL)
-					if err != nil {
-						return err
-					}
-				}
-				conn, err := connect(ctx, databaseURL)
-				if err != nil {
-					return err
-				}
-				err = dbcompare.NormalizeSuperseded(ctx, conn, []supersedecases.Entry{{Objects: []supersedecases.Object{object}}})
-				_ = conn.Close(ctx)
-				if err != nil {
-					return err
-				}
-				if i < len(changed) {
-					after, err := dbcompare.SchemaDump(ctx, databaseURL)
-					if err != nil {
-						return err
-					}
-					changed[i] = before != after
-				}
-			}
-			if changed[0] == changed[1] {
-				return fmt.Errorf("listed leftover %s does not differ between the applied-L and skipped-L databases", object.Name)
-			}
+			items = append(items, dbcompare.Leftover{Object: object})
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	var catalogs [2]dbcompare.Catalog
+	for i := range catalogs {
+		conn, err := connect(ctx, databases[i])
+		if err != nil {
+			return err
+		}
+		catalogs[i], err = dbcompare.ReadCatalog(ctx, conn)
+		_ = conn.Close(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	for _, item := range items {
+		_, applied := catalogs[0][item.Object.Name]
+		_, skipped := catalogs[1][item.Object.Name]
+		if applied == skipped {
+			return fmt.Errorf("listed leftover %s does not differ between the applied-L and skipped-L databases", item.Object.Name)
+		}
+	}
+	for _, databaseURL := range databases {
+		conn, err := connect(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		err = dbcompare.RemoveLeftovers(ctx, conn, items, nil)
+		_ = conn.Close(ctx)
+		if err != nil {
+			return err
 		}
 	}
 	return nil
