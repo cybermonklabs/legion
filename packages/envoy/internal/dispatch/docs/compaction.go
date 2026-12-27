@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const compactTail = 2 * time.Minute
@@ -107,12 +109,21 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 	return p.lockRoom(ctx, room, true, pool, func(*pgxpool.Conn) error { return nil })
 }
 
+// compactionReadTimeout is the longest that one compaction reads and folds a document's history. It holds no lock that a
+// write waits for.
+const compactionReadTimeout = 5 * time.Minute
+
 func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
+	ctx, cancel := context.WithTimeout(ctx, compactionReadTimeout)
+	defer cancel()
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.AllowIdle(ctx, tx, compactionReadTimeout); err != nil {
+		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)
+	}
 	query, argument := rule.foldPointSQL()
 	var point *int64
 	if err := tx.QueryRow(ctx, query, room, argument).Scan(&point); err != nil {

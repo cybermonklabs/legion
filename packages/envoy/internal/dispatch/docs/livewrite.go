@@ -196,7 +196,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 	case write.rebuilt:
 		fork, updates = crdt.New(forkOptions(write.clientID)...), write.updates[write.rebuiltAt:]
 	case write.cold:
-		loaded, err := s.persistence.Load(ctx, write.artifactID)
+		loaded, err := s.loadForWrite(ctx, write.artifactID)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 		}
@@ -282,8 +282,16 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 	return fork, nil
 }
 
+func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded persistence.LoadResult, err error) {
+	err = whileLoading(ctx, func() (err error) {
+		loaded, err = s.persistence.Load(ctx, artifactID)
+		return err
+	})
+	return loaded, err
+}
+
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes int64) (*crdt.Doc, error) {
-	loaded, err := s.persistence.Load(ctx, write.artifactID)
+	loaded, err := s.loadForWrite(ctx, write.artifactID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
@@ -399,7 +407,7 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	var treeErr error
 	var unstored []byte
 	behind, stale := false, false
-	err = s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	err = s.apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
 			stale = true
 			return

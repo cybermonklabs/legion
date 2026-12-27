@@ -46,7 +46,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
 	}
 	var validationErr error
-	loaded, err := s.persistence.Load(ctx, artifactID)
+	loaded, err := s.loadForWrite(ctx, artifactID)
 	switch {
 	case errors.Is(err, ErrDocumentUnloadable):
 		validationErr = err

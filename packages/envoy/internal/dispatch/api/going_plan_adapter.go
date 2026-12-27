@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
@@ -24,6 +25,9 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		plan *goingplan.Plan
 	)
 	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+		if err := store.AllowIdle(ctx, tx, goingCallTime); err != nil {
+			return 0, err
+		}
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return 0, refused

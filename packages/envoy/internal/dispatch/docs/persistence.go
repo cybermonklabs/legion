@@ -101,6 +101,16 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
 	}
+	limited, cancel := context.WithTimeout(ctx, coldReadTimeout)
+	defer cancel()
+	stamp, err := p.loadStoredWithin(limited, room, use)
+	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+		return DocumentStamp{}, fmt.Errorf("%w: load a stored document within %s: %w: %w", ErrServiceUnavailable, coldReadTimeout, limited.Err(), err)
+	}
+	return stamp, err
+}
+
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return DocumentStamp{}, err
@@ -110,6 +120,9 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 		return DocumentStamp{}, fmt.Errorf("begin document load: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.AllowIdle(ctx, tx, coldReadTimeout); err != nil {
+		return DocumentStamp{}, fmt.Errorf("begin document load: %w", err)
+	}
 	stored, err := readStoredLog(ctx, tx, room)
 	if err != nil {
 		return DocumentStamp{}, err

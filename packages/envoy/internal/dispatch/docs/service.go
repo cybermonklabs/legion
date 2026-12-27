@@ -362,7 +362,7 @@ func (s *Service) prepareSuppressedPersistence(room string) *suppressSlot {
 func (s *Service) applyCaptured(ctx context.Context, room string, origin any, mutate func(*crdt.Doc) error) ([][]byte, error) {
 	var updates [][]byte
 	var mutationErr error
-	err := s.srv.Apply(ctx, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	err := s.apply(ctx, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		unsubscribe := doc.OnUpdate(func(update []byte, updateOrigin any) {
 			if updateOrigin == origin {
 				updates = append(updates, append([]byte(nil), update...))
@@ -1805,6 +1805,9 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 	}
 }
 
+// deletedRoomCloseTimeout is how long the close of a deleted document's room may hold the document's lock.
+const deletedRoomCloseTimeout = time.Minute
+
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	if err := s.CloseDeletedRoom(ctx, artifactID); err != nil && ctx.Err() == nil {
 		s.log().Error("dispatch: close the editor room of a removed document", "artifact", artifactID, "error", err)
@@ -1833,7 +1836,13 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 		return err
 	case !owner.Removed && !owner.Retired:
 		return nil
-	case owner.Removed:
+	}
+	ctx, cancel := s.clock.WithTimeout(ctx, deletedRoomCloseTimeout)
+	defer cancel()
+	if err := store.AllowIdle(ctx, tx, deletedRoomCloseTimeout); err != nil {
+		return err
+	}
+	if owner.Removed {
 		s.closeDeletedRoomSockets(artifactID)
 	}
 	return s.Evict(ctx, artifactID)

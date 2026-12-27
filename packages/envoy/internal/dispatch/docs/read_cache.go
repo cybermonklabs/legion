@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -60,7 +61,29 @@ func readBudgetFor(memoryLimit int64) int64 {
 	return memorybudget.Share(memoryLimit, ColdReadBudgetMin, ColdReadBudgetMax)
 }
 
+// coldReadTimeout is the longest that one load of a stored document takes, its wait for a connection and for a fold slot
+// included. A load that it ends answers ErrServiceUnavailable, and says nothing against the document's room.
 var coldReadTimeout = 60 * time.Second
+
+// whileLoading runs load, a wait for one load of a stored document, which ends within coldReadTimeout. Where ctx carries a
+// write's transaction, that transaction may sit idle meanwhile. It runs on the write's own goroutine: a load that several
+// readers share may not touch the transaction of one of them.
+func whileLoading(ctx context.Context, load func() error) error {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return load()
+	}
+	return store.AllowIdleDuring(ctx, tx, coldReadTimeout, load)
+}
+
+// apply is srv.Apply for a caller whose ctx can carry a write's transaction. srv.Apply loads a room that it does not hold.
+func (s *Service) apply(ctx context.Context, room string, use func(*crdt.Doc, func(func(*crdt.Transaction)))) error {
+	run := func() error { return s.srv.Apply(ctx, room, use) }
+	if s.srv.GetDoc(room) != nil {
+		return run()
+	}
+	return whileLoading(ctx, run)
+}
 
 type documentRead struct {
 	artifactID string
@@ -292,19 +315,26 @@ func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp Docum
 		}
 		return fold, err
 	})
-	select {
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
-	case result := <-flight:
-		if result.Err != nil {
-			if errors.Is(result.Err, ErrDocumentUnloadable) {
-				return nil, nil, result.Err
+	var fold coldFold
+	err := whileLoading(ctx, func() error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case result := <-flight:
+			if result.Err != nil {
+				if errors.Is(result.Err, ErrDocumentUnloadable) {
+					return result.Err
+				}
+				return fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
 			}
-			return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
+			fold = result.Val.(coldFold)
+			return nil
 		}
-		fold := result.Val.(coldFold)
-		return fold.read, fold.tree, fold.treeErr
+	})
+	if err != nil {
+		return nil, nil, err
 	}
+	return fold.read, fold.tree, fold.treeErr
 }
 
 func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold coldFold, err error) {

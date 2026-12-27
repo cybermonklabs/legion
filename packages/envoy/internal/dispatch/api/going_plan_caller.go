@@ -30,6 +30,10 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
+	if err := store.AllowIdle(ctx, tx, goingCallTime); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
 	return tx, nil
 }
 

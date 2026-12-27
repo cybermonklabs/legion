@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type goingReviewInput struct {
@@ -142,11 +143,16 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+	ctx, cancel := context.WithTimeout(ctx, goingCallTime)
+	defer cancel()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := store.AllowIdle(ctx, tx, goingCallTime); err != nil {
+		return nil, err
+	}
 	login := model.CanonicalLogin(person.ID)
 	state, until, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
