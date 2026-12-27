@@ -1,14 +1,13 @@
 kind: Added
 body: |-
-  A followed-topic wake from Envoy resumes the released role in a new pod and gives its wake
-  the same priority as a direct message. Earlier listeners do not report this wake. Phase workers
-  can still count on the backstop for a topic wait.
+  A followed-topic report from Envoy marks the session's claim, giving a queued launch the same
+  pacing priority as a direct message. Earlier listeners do not report this event.
 
   The daemon may ship first. The listener change reaches production only once every listener
   sharing the interest bucket runs it. To roll back the project's daemon, stop it and run the SQL
   under "Rolling back the release that wakes a role on a followed topic" in `docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md`
   before starting the earlier version. The SQL rewrites that project's unfinished `followed_topic`
-  starts to `agent_message` so the earlier daemon can decode them and wake the same claims.
+  starts to `agent_message` for the earlier daemon.
 time: 2026-12-01T10:37:34Z
 custom:
     Issue: INFRA-6975
