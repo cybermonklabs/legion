@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/session-moves/assign", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/session-moves/assign", Caller: callerRule{Kind: callerSessionMoveConsumer}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: "Record the next Sandbox for a session. The token's service-account subject and issuer must match " +
 			"an entry in DISPATCH_SESSION_MOVE_CONSUMERS. Use the generation from the watch record, not the request time. " +

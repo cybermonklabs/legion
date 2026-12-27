@@ -2,7 +2,7 @@
 title: Release engineering
 parent: legion
 depends_on: {daemon: build, envoy: build}
-paths: [.github, bazel, bazel/ci_tools.bzl, BUILD.bazel, MODULE.bazel, MODULE.bazel.lock, .bazelrc, .bazelversion, tools/ci-retire, tools/quality, tools/models, tools/moves, packages/dispatch/BUILD.bazel, packages/envoy/internal/tests3/BUILD.bazel, tools/testservices, tools/testkeys, tests/models]
+paths: [.github, bazel, bazel/ci_tools.bzl, BUILD.bazel, MODULE.bazel, MODULE.bazel.lock, .bazelrc, .bazelversion, tools/quality, tools/models, tools/moves, packages/dispatch/BUILD.bazel, packages/envoy/internal/tests3/BUILD.bazel, tools/testservices, tools/testkeys, tests/models]
 ---
 
 The worker image also holds `agent-secrets`, and the Listener image also holds `agent-secrets` and `envoy-infra`.
