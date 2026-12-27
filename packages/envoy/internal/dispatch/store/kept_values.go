@@ -5,6 +5,8 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 type forWritesKey struct{}
@@ -45,9 +47,19 @@ func setUpForWrites(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	}
 	if err != nil {
 		if conn.IsClosed() {
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: a connection closed while it was readied for the kept list values, and the pool drops it", "error", err)
+			}
 			return false, nil
 		}
 		slog.Warn("dispatch: a connection was not readied for the kept list values ahead of its first write, which does that itself", "error", err)
 	}
 	return true, nil
+}
+
+// resetSession is pgmigrate.ResetSession for a connection of the pool. The reset drops the tables
+// that setUpForWrites made, so the connection has to be readied again before its next write.
+func resetSession(ctx context.Context, conn *pgx.Conn) error {
+	delete(conn.PgConn().CustomData(), keptValuesSetUpKey)
+	return pgmigrate.ResetSession(ctx, conn)
 }
