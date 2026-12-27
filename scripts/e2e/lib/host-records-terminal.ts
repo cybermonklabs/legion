@@ -29,7 +29,7 @@ async function promptRoute(scenarios: Scenarios, host: Host, route: "idle-asUser
   let busy: string | undefined;
   if (route === "composer") {
     busy = await startBusyTurn(scenarios, host);
-    const current = await scenarios.relay.heldTurn(host.id);
+    const current = await scenarios.relay.heldTurn(host);
     const stopped = await scenarios.relay.interrupt(host.id, current.frame.turnId);
     assert.equal(stopped.outcome, "stopped", `The Stop before the composer route did not stop the turn: ${JSON.stringify(stopped)}`);
     scenarios.model.release(busy);

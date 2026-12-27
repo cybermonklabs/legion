@@ -63,6 +63,7 @@ export class Host {
   readonly agentFile: string = "scripts/e2e/lib/host-records-agent.ts";
   readonly podSetup: string = "mkdir -p /proof/claude; cp /opt/legion/claude-code/package*.json /proof/claude/; cd /proof/claude && npm ci --ignore-scripts --no-audit --no-fund && ";
   podEnvironment(): string[] { return [`LEGION_CLAUDE_SESSION_ID=${this.id}`, "CLAUDE_CONFIG_DIR=/proof/session/config"]; }
+  launchedAt = 0;
   constructor(readonly rig: Rig, readonly model: Model, readonly dir: string, readonly placement: "local" | "pod", readonly terminal = false, id: string = randomUUID(), run: string = randomUUID(), sharedRoot?: string) {
     this.run = run;
     this.id = id;
@@ -107,6 +108,7 @@ export class Host {
   }
   async start(resume = false, plugin = this.rig.plugin, waitForRegistration = true): Promise<void> {
     this.generation += 1;
+    this.launchedAt = Date.now();
     const ended = waitForRegistration ? await registeredProcess(this.rig.listener, this.id) : undefined;
     try {
       if (this.placement === "local") {

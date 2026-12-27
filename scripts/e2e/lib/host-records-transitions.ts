@@ -42,7 +42,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     scenarios.model.hold(busy1);
     await host.prompt(busy1);
     await until("the busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy1)) ? true : undefined);
-    const turn1 = await scenarios.relay.heldTurn(host.id);
+    const turn1 = await scenarios.relay.heldTurn(host);
 
     const sessionWords = tag("stop-keep-session");
     const commentWords = tag("stop-keep-comment");
@@ -86,7 +86,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     scenarios.model.hold(busy2);
     await host.prompt(busy2);
     await until("the second busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy2)) ? true : undefined);
-    const turn2 = await scenarios.relay.heldTurn(host.id);
+    const turn2 = await scenarios.relay.heldTurn(host);
     await host.control("read", "unavailable");
     const envoyOnlyWords = tag("stop-envoy-only");
     const envoyOnlyFloor = scenarios.relay.deliveries.length;
@@ -154,7 +154,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
       scenarios.model.hold(busy);
       await term.prompt(busy);
       await until("the terminal busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy)) ? true : undefined);
-      const turn = await scenarios.relay.heldTurn(term.id);
+      const turn = await scenarios.relay.heldTurn(term);
       const from = jsonl(await term.file("events")).length;
       await term.control(...control);
       const words = tag(`stop-${name}`);

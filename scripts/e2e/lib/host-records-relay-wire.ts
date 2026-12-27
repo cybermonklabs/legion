@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { connect, headers as natsHeaders, StringCodec, type NatsConnection } from "nats";
 import { record, until, type Json } from "./host-records-runtime";
-import type { Rig } from "./host-records-host";
+import type { Host, Rig } from "./host-records-host";
 
 const HELD_TURN_MS = 1_000;
 const codec = StringCodec();
@@ -55,11 +55,12 @@ export class Relay {
   }
   /**
    * The turn whose request the model holds. A start can run turns of its own before it, which have ended once the
-   * model has that request, but their frames can still be on the way.
+   * model has that request, but their frames can still be on the way. A process that was killed never says that its
+   * turn ended, so only the frames since the last launch count.
    */
-  heldTurn(session: string): Promise<Json> {
+  heldTurn({ id, launchedAt }: Pick<Host, "id" | "launchedAt">): Promise<Json> {
     return until("the held turn", () => {
-      const latest = this.turns.findLast((row) => row.session === session && row.frame.kind === "turn");
+      const latest = this.turns.findLast((row) => row.session === id && row.at >= launchedAt && row.frame.kind === "turn");
       const settled = latest !== undefined && Date.now() - latest.at >= HELD_TURN_MS;
       return settled && latest.frame.running === true && latest.frame.stoppable === true ? latest : undefined;
     });
