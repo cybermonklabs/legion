@@ -24,7 +24,7 @@ const (
 	eventFedPassRunID     = 7002
 )
 
-var eventFedFailedURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", rulesRepo, eventFedWorkflowRunID, eventFedFailedRunID)
+var eventFedFailedURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", rulesRepoEvent, eventFedWorkflowRunID, eventFedFailedRunID)
 
 func eventFedFailedRun() map[string]any {
 	return map[string]any{
@@ -32,12 +32,12 @@ func eventFedFailedRun() map[string]any {
 		"started_at": eventFedStartedAt, "completed_at": eventFedCompletedAt,
 		"html_url": eventFedFailedURL, "details_url": eventFedFailedURL,
 		"output":      map[string]any{"title": eventFedFailedTitle, "summary": nil},
-		"app":         map[string]any{"id": rulesActionsApp, "slug": rulesActionsAppSlug},
+		"app":         map[string]any{"id": rulesActionsAppEvent, "slug": rulesActionsAppSlugEvent},
 		"check_suite": map[string]any{"id": int64(eventFedSuiteID)},
 	}
 }
 
-var eventFedAttempt = rulesWorkflowRun{
+var eventFedAttempt = rulesWorkflowRunEvent{
 	ID: eventFedWorkflowRunID, CheckSuiteID: eventFedSuiteID, Path: ".github/workflows/ci.yaml", Event: "pull_request",
 	RunAttempt: 1, RunStartedAt: "2026-12-18T09:54:00Z", Conclusion: "failure",
 }
@@ -80,7 +80,7 @@ type eventFedReads struct {
 	text     string
 }
 
-func (s *rulesServer) readEventFed(t *testing.T, issue, id string) eventFedReads {
+func (s *rulesServerEvent) readEventFed(t *testing.T, issue, id string) eventFedReads {
 	t.Helper()
 	asJSON := s.dispatch(t, "results", "--issue", issue, "--json")
 	if asJSON.code != 0 {
@@ -100,7 +100,7 @@ func (s *rulesServer) readEventFed(t *testing.T, issue, id string) eventFedReads
 	}
 }
 
-func (s *rulesServer) agentRead(t *testing.T, path string) string {
+func (s *rulesServerEvent) agentRead(t *testing.T, path string) string {
 	t.Helper()
 	answer := s.process.send(t, http.MethodGet, path, "", http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
 	if answer.status != http.StatusOK {
@@ -144,9 +144,9 @@ func requireEventFed(t *testing.T, reads eventFedReads, head string, want eventF
 			t.Fatalf("%s gives check %s no ci member, want %s (%s) at %s", surface.reader, surface.check.BlockID, want.state, want.ciCase, head)
 		}
 		t.Logf("%s: check %s reads ci %s (%s) at %s, result %q: %s", surface.reader, surface.check.BlockID, ci.State, ci.Case, ci.Commit, ci.Result, ci.Detail)
-		if ci.Run != eventFedJob || ci.State != want.state || ci.Case != want.ciCase || ci.Commit != head || ci.Repo != rulesRepo || ci.Result != want.result {
+		if ci.Run != eventFedJob || ci.State != want.state || ci.Case != want.ciCase || ci.Commit != head || ci.Repo != rulesRepoEvent || ci.Result != want.result {
 			t.Errorf("%s gives check %s ci %+v, want run %s, %s (%s) at %s of %s with result %q",
-				surface.reader, surface.check.BlockID, *ci, eventFedJob, want.state, want.ciCase, head, rulesRepo, want.result)
+				surface.reader, surface.check.BlockID, *ci, eventFedJob, want.state, want.ciCase, head, rulesRepoEvent, want.result)
 		}
 		for _, words := range want.detail {
 			if !strings.Contains(ci.Detail, words) {
@@ -174,13 +174,13 @@ func requireEventFed(t *testing.T, reads eventFedReads, head string, want eventF
 	return first
 }
 
-func (s *rulesServer) requireStoredEventFed(t *testing.T, issue, head string, subject model.PassStandsSubject) {
+func (s *rulesServerEvent) requireStoredEventFed(t *testing.T, issue, head string, subject model.PassStandsSubject) {
 	t.Helper()
-	want := rulesCheckState{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles}
+	want := rulesCheckStateEvent{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles}
 	if subject.CI != nil {
 		want.CICase = subject.CI.Case
 	}
-	s.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: head, Check: "c1", Want: want})
+	s.requireStoredStates(t, rulesStateWantEvent{Issue: issue, Repo: rulesRepoEvent, Head: head, Check: "c1", Want: want})
 }
 
 // TestTheResultsCommandReadsCIFromTheEventFedRecord: the result of check c1 (ci_check unit-tests) at
@@ -204,7 +204,7 @@ func (s *rulesServer) requireStoredEventFed(t *testing.T, issue, head string, su
 // the record (the observed text fails); actor.id written as the App's number (the actor fails).
 func TestTheResultsCommandReadsCIFromTheEventFedRecord(t *testing.T) {
 	t.Parallel()
-	server := startRulesServer(t)
+	server := startRulesServerEvent(t)
 	const (
 		project    = "RCE"
 		mainCommit = "3663000000000000000000000000000000000c00"
@@ -212,15 +212,15 @@ func TestTheResultsCommandReadsCIFromTheEventFedRecord(t *testing.T) {
 		quietHead  = "3663000000000000000000000000000000000c08"
 	)
 	server.github.setMain(mainCommit, "app_id: 15368\n")
-	server.project(t, project, rulesRepo)
+	server.project(t, project, rulesRepoEvent)
 	server.importFrom(t, project)
-	checks := rulesCheckBlock("c1", fmt.Sprintf("ci_check=%q ", eventFedJob), "The unit tests pass at the head.")
+	checks := rulesCheckBlockEvent("c1", fmt.Sprintf("ci_check=%q ", eventFedJob), "The unit tests pass at the head.")
 	var quiet string
 
 	t.Run("a failed run fed whole through the CI lane reads failed on every surface and in the stored state", func(t *testing.T) {
 		issue := server.issue(t, project, "A failed run from the CI lane reads failed", "", checks)
-		server.openPullRequest(t, issue, rulesRepo, 7, failedHead)
-		server.listener.postWholeHead(t, rulesRepo, failedHead, 7, []map[string]any{eventFedFailedRun()}, eventFedAttempt)
+		server.openPullRequest(t, issue, rulesRepoEvent, 7, failedHead)
+		server.listener.postWholeHead(t, rulesRepoEvent, failedHead, 7, []map[string]any{eventFedFailedRun()}, eventFedAttempt)
 		reads := server.readEventFed(t, issue, "c1")
 		result := fmt.Sprintf("ci-run:%d", eventFedFailedRunID)
 		subject := requireEventFed(t, reads, failedHead, eventFedWant{
@@ -245,8 +245,8 @@ func TestTheResultsCommandReadsCIFromTheEventFedRecord(t *testing.T) {
 				t.Errorf("%s gives c1 the results %+v, want among them %s", surface.reader, surface.check.Results, result)
 			case derived.Verdict != "fail" || derived.Role != "ci" || derived.CommitSHA != failedHead:
 				t.Errorf("%s gives %s as a %s of role %q at %s, want a fail of role ci at %s", surface.reader, result, derived.Verdict, derived.Role, derived.CommitSHA, failedHead)
-			case derived.Actor.Kind != "github_app" || derived.Actor.ID != rulesActionsAppSlug:
-				t.Errorf("%s gives %s the actor %s %s, want github_app %s", surface.reader, result, derived.Actor.Kind, derived.Actor.ID, rulesActionsAppSlug)
+			case derived.Actor.Kind != "github_app" || derived.Actor.ID != rulesActionsAppSlugEvent:
+				t.Errorf("%s gives %s the actor %s %s, want github_app %s", surface.reader, result, derived.Actor.Kind, derived.Actor.ID, rulesActionsAppSlugEvent)
 			case !derived.CreatedAt.Equal(completed):
 				t.Errorf("%s gives %s the time %s, want the run's completion %s", surface.reader, result, derived.CreatedAt.Format(time.RFC3339), eventFedCompletedAt)
 			case derived.Observed != observed:
@@ -263,8 +263,8 @@ func TestTheResultsCommandReadsCIFromTheEventFedRecord(t *testing.T) {
 
 	t.Run("a head no CI-lane message reached reads unread on every surface, never the pass GitHub holds there", func(t *testing.T) {
 		quiet = server.issue(t, project, "A head no CI event reached reads unread", "", checks)
-		server.github.setRuns(rulesRepo, quietHead, rulesCheckRun(eventFedPassRunID, eventFedJob, "success", rulesActionsApp, rulesActionsAppSlug))
-		server.openPullRequest(t, quiet, rulesRepo, 8, quietHead)
+		server.github.setRuns(rulesRepoEvent, quietHead, rulesCheckRunEvent(eventFedPassRunID, eventFedJob, "success", rulesActionsAppEvent, rulesActionsAppSlugEvent))
+		server.openPullRequest(t, quiet, rulesRepoEvent, 8, quietHead)
 		reads := server.readEventFed(t, quiet, "c1")
 		subject := requireEventFed(t, reads, quietHead, eventFedWant{
 			state: "unread", ciCase: "read_failed", detail: []string{"no row of the head"},
@@ -277,7 +277,7 @@ func TestTheResultsCommandReadsCIFromTheEventFedRecord(t *testing.T) {
 	})
 
 	t.Run("once the pass reaches the record through the CI lane, every surface reads it at the same head", func(t *testing.T) {
-		server.serveHead(t, rulesRepo, quietHead, 8, rulesCheckRun(eventFedPassRunID, eventFedJob, "success", rulesActionsApp, rulesActionsAppSlug))
+		server.serveHead(t, rulesRepoEvent, quietHead, 8, rulesCheckRunEvent(eventFedPassRunID, eventFedJob, "success", rulesActionsAppEvent, rulesActionsAppSlugEvent))
 		reads := server.readEventFed(t, quiet, "c1")
 		subject := requireEventFed(t, reads, quietHead, eventFedWant{
 			state: "pass", ciCase: "success", result: fmt.Sprintf("ci-run:%d", eventFedPassRunID),

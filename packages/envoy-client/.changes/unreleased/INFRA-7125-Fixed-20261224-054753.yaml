@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The CI result command no longer starts an attempt inside the time it keeps for its last attempt: not a retry of a write, and not the first attempt after a wait for Dispatch's token check, whenever its client was built. A write that Dispatch answered with no route ends with that answer, or as an unsettled write where an earlier attempt may have landed.
+time: 2026-12-24T05:47:53Z
+custom:
+    Issue: INFRA-7125

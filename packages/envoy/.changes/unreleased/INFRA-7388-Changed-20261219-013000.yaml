@@ -40,11 +40,61 @@ body: |-
     where earlier attempts are not recorded, and a re-run of the job in the newest workflow run or
     a new head for two suites of one workflow file.
   - A competing run not yet completed holds the name `not_completed`.
-  In event mode the facts come from Dispatch's stored CI evidence, and results sends GitHub no
-  request for them. An incomplete head reads `unread`; the read does not request a whole head.
-  When the operator switches to event mode, the merge bot's gate judges each check from the
-  stored CI record at the pull request's head. Missing or incomplete evidence cannot pass the
-  gate. A run counts only for its named App when a check specifies one.
+  In legacy serving, the default, the facts come from the listener's CI record, and the results
+  read sends GitHub no request for them and lists no workflow runs. At an open pull request's
+  current head, a check whose GitHub Actions suite's event is missing from the record reads
+  `unread` (`read_failed`) until the CI reconcile fills it. At a closed or former head, only facts
+  that can change the answer are needed. A check whose record's runs are not whole reads `unread`
+  in the stored state. Where a writer's results read lists a GitHub Actions run whose suite has no
+  run in the record at an open pull request's current head, it asks the reconcile for a whole read
+  (`pull_request_heads.ci_read_whole_sha`), every such head of the read in one statement
+  (`delivery.RequestCIWholeReads`), as the settler asks for every head of a settle. A read-only
+  caller's read stores nothing. A parent's pull request read through a fork (`read_via`), whose CI
+  both reads take from the fork's record, is read whole in the fork with the fork's token, its own
+  give-up notwithstanding: the reconcile writes the fork's record under the parent row's lock and
+  head guard, marks the issues that hold the parent's pull request and clears the request, and
+  drops a request whose read no later read mends, such as a fork the App is not installed on
+  either. A record a webhook makes again after the bucket dropped the one
+  before starts whole with only the runs written since, so the CI record watch and the settler
+  leave a head's recorded expiry that has passed as it is, and the CI reconcile reads such a head
+  whole even where its record carries it; only that read, once its writes landed, moves the expiry
+  on. The runs of a whole read of a head also go into the head's record under each other case
+  spelling of the repository's name that the bucket holds, so a record that a build before this one
+  wrote no longer keeps the head not whole. A running record without a webhook mark stays unread
+  even when that repair updates a marked record under another spelling.
+  In legacy serving the merge bot's gate reads each check CI proves at the head it judges from the
+  listener's record of each of the issue's pull requests there, through the settler's reader, in
+  place of the merge window's lists of the pull request's checks, and still asks GitHub for no
+  check run there. A run of another App that the window lists as successful no longer passes a
+  check at the gate. Where the record is missing, overflowed, not whole or lacks a needed suite's
+  facts, the check fails with the case and reason `record_undecided`, which replaces
+  `snapshot_undecided`, and the results stay read, so a lower pull request that conflicts is
+  judged. The merge bot keeps no window answer that such a check decided, so the window reads the
+  issue's results again until the record decides it.
+  A kept answer ends once a CI record its read folded is written or one spelling reaches the
+  bucket's MaxAge, the record of a merged or body-claimed pull request at the commit included: each
+  process that runs the merge window watches the CI bucket's record keys, reading no record, and
+  versions the folded records by the bucket stream's creation time and each spelling's revision, so
+  every process gives one version for the same records. The settler's read of a head leaves a
+  spelling past the bucket's MaxAge out of its fold from the same moment, before the server
+  removes it. An answer is kept only while the watch's local generation stayed unchanged across its
+  results read. Before the watch has read every record, after a start, a connection gap or a
+  detected bucket replacement, the window certifies no completed input.
+  A record gap is never `read_failed` at the gate; a failed read of the record stays
+  `read_failed`. The gate reads the record at the judged pull request's head alone, the one subject
+  it takes. It logs each check the record cannot decide at INFO, and each `ambiguous` one whose
+  suite's earlier attempts the record does not hold,
+  with the fact the record lacks (`dispatch: merge gate: the listener's CI record cannot decide a
+  check`); each check a failed read decides, with the read and its cause (`dispatch: merge gate: a
+  read that failed decides a check, so the issue's results are not read`); and, for each read at a
+  head, the watches of a head's keys and gets of a key that the record's reader sent
+  (`dispatch: merge gate: read the listener's CI record at a head`). The window's snapshot no
+  longer carries `StatusContexts`, and `Bot.Results` and `GateReader.ResultsAt` take no checks.
+  The merge window's pass line (`dispatch: merge window pass`) carries `judgement`, the merge bot
+  judgement the pass drew, 0 where it drew none.
+  In event mode the results read, the settler and the gate apply the same selection to
+  Dispatch's stored CI record instead, and a results read there requests no whole head.
+  While a release rolls, a process of the build before this one decides as before.
 time: 2026-12-19T01:30:00Z
 custom:
     Issue: INFRA-7388

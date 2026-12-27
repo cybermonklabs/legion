@@ -27,6 +27,8 @@ type IssueResults struct {
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
+	RecordUndecided    []string
+	RecordKeys         []string
 	CI                 *OwnCI
 }
 

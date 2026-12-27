@@ -597,7 +597,7 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return err
 	}
 	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
-		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.",
+		"Complete this step: Legion records a defect of the issue, which the issue's next change carries, and the step goes on as after a pass. Send no failed_tasks unless this step reads another task's work and that work failed.",
 		pull, head, s.walk.Task, []string{s.walk.Task})
 	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }

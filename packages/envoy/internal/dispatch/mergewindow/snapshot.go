@@ -53,7 +53,8 @@ type SnapshotPullRequest struct {
 // that read found the repository private (Snapshot.Private), the deployment's approval check
 // (Snapshot.ApprovalCheck), the heads of its open merge groups, its merge queue as the last
 // recorded read of it found it, front first, and when that read began (QueueReadAt, nil before
-// the first), its pull requests, and the issues they name.
+// the first), the CI serving mode of the read (Snapshot.EventCIEvidence), its pull requests, and
+// the issues they name.
 type SnapshotInput struct {
 	Repo                      string
 	ReadAt                    *time.Time
@@ -63,6 +64,7 @@ type SnapshotInput struct {
 	Rules                     BranchRules
 	Private                   bool
 	ApprovalCheck             ApprovalCheck
+	EventCIEvidence           bool
 	MergeGroups               []string
 	Queue                     []QueueEntry
 	QueueReadAt               *time.Time
@@ -88,7 +90,7 @@ type SnapshotInput struct {
 // positions disagree (queueDisorder), the check the tail removal makes too.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
-		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
+		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA, EventCIEvidence: in.EventCIEvidence,
 		RequiredChecks: in.RequiredChecks, Rules: in.Rules, Private: in.Private, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
 		GitHubReadinessCompleteAt: in.GitHubReadinessCompleteAt,
 		PullRequests:              make([]PullRequest, len(in.PullRequests)),

@@ -215,6 +215,9 @@ function commandHost(
   env: Readonly<Record<string, string>>,
   nearest: (names: readonly string[]) => string | undefined
 ): string | undefined {
+  if (env.LEGION_CODEX_THREAD_FILE !== undefined || env.LEGION_CODEX_PANE_RECEIPT !== undefined) {
+    return "codex";
+  }
   const inherited =
     (env.DISPATCH_HOST !== undefined && env.DISPATCH_HOST !== "codex") ||
     env.CLAUDE_CODE_CHILD_SESSION === "1";

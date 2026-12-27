@@ -351,9 +351,39 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	}
 }
 
+func stepGuidanceAfterMarker(t *testing.T, role claim.Role, at phase.Phase, sections int) string {
+	t.Helper()
+	const issue, task = "LEGION-208", "task-guidance-control"
+	sup, _ := newOutboxSupervisor(t, podUpdateProject, t.TempDir())
+	token := mustClaimToken(t, issue, role)
+	m := launchedClaimAs(t, sup, issue, issue, role, "ses-guidance-control", token)
+	registered, ok := sup.deps.Conns.Conn(token)
+	conn, fakeConn := registered.(*fake.Conn)
+	if !ok || !fakeConn {
+		t.Fatal("the task guidance control has no fake connection")
+	}
+	handleAll(t, m, supervise.RequestDeliver{Claim: token, Task: task, Phase: at,
+		Generation: 1, Entry: 1, PhaseAssignment: true, PhaseAssignmentEntry: 1})
+	return phasePromptGuidance(t, conn.Prompts(), task, sections)
+}
+
+func phasePromptGuidance(t *testing.T, prompts []fake.Prompt, task string, sections int) string {
+	t.Helper()
+	if len(prompts) != 1 {
+		t.Fatalf("the control task was sent %+v, want one prompt", prompts)
+	}
+	guidance, ok := strings.CutPrefix(prompts[0].Message, task)
+	if !ok || !strings.HasPrefix(guidance, "\n\n**") ||
+		strings.Count(guidance, "\n\n**") != sections || strings.Count(guidance, "\n") != 2*sections {
+		t.Fatalf("the control task was sent as %q, want %q followed by %d guidance sections", prompts[0].Message, task, sections)
+	}
+	return guidance
+}
+
 func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
+	guidance := phasePromptGuidance(t, rig.conn.Prompts(), "Test it.", 7)
 	rig.workTheTask()
 	rig.report("subagent")
 
@@ -392,14 +422,15 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 		t.Fatalf("after the sentence's turn the tester holds %+v, want the testing phase's resume task", held)
 	}
 	prompts = rig.conn.Prompts()
-	if sent := prompts[len(prompts)-1]; sent.DeliveryID != held.ID || sent.Message != resume {
-		t.Fatalf("the resume task was sent as %+v, want it as it was queued: the record was told", sent)
+	if sent := prompts[len(prompts)-1]; sent.DeliveryID != held.ID || sent.Message != resume+guidance {
+		t.Fatalf("the resume task was sent as %+v, want it under %s with testing guidance and no relaunch sentence", sent, held.ID)
 	}
 }
 
 func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
+	guidance := phasePromptGuidance(t, rig.conn.Prompts(), "Test it.", 7)
 	rig.workTheTask()
 	rig.report("subagent")
 
@@ -431,9 +462,11 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 		t.Fatalf("the tester was sent %+v once the turn ended, want the resume task alone", prompts[sentBefore:])
 	}
 	sent := prompts[sentBefore]
-	if sent.DeliveryID != held.ID || !strings.HasPrefix(sent.Message, "Your previous process ended because the process died") ||
-		!strings.Contains(sent.Message, "Each subagent that you started stopped with that process.") ||
-		!strings.HasSuffix(sent.Message, "\n\n"+resume) {
+	body, guided := strings.CutSuffix(sent.Message, guidance)
+	notice, task, separated := strings.Cut(body, "\n\n")
+	if sent.DeliveryID != held.ID || !guided || !separated || task != resume ||
+		!strings.HasPrefix(notice, "Your previous process ended because the process died") ||
+		!strings.Contains(notice, "Each subagent that you started stopped with that process.") {
 		t.Fatalf("the resume task was sent as %+v, want it under %s behind the relaunch's sentence", sent, held.ID)
 	}
 }
@@ -448,6 +481,7 @@ func (r *readyWorkerRig) dueNow() {
 func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
+	guidance := phasePromptGuidance(t, rig.conn.Prompts(), "Test it.", 7)
 	ctx := context.Background()
 	rig.sup.store = rig.st
 	operatorAPI := api.NewServer("127.0.0.1", 8437, api.Options{
@@ -512,8 +546,10 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 		t.Fatalf("the resumed tester was sent %+v, want the phase's task alone", prompts[before:])
 	}
 	held, sent := rig.claim().Pending, prompts[before]
+	body, guided := strings.CutSuffix(sent.Message, guidance)
+	notice, task, separated := strings.Cut(body, "\n\n")
 	if held == nil || held.Relaunch() || held.Interrupted || held.Phase != phase.Testing || held.ID != sent.DeliveryID ||
-		!strings.HasSuffix(sent.Message, "\n\n"+held.Task) {
+		held.Task == "" || !guided || !separated || task != held.Task {
 		t.Fatalf("the resumed tester was sent %+v holding %+v, want the testing phase's task behind the stop's sentence", sent, held)
 	}
 	for _, says := range []string{
@@ -522,7 +558,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 		"Each subagent that you started stopped with that process.",
 		"Then continue the task.",
 	} {
-		if !strings.Contains(sent.Message, says) {
+		if !strings.Contains(notice, says) {
 			t.Errorf("the phase's task was sent as %q, want it to say %q", sent.Message, says)
 		}
 	}

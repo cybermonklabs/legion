@@ -278,6 +278,7 @@ func TestMicroVMLauncherReceivesOnlyOperatorMetadataInputs(t *testing.T) {
 }
 
 func TestMicroVMLauncherDoesNotGiveASeparateControllerTheWorkerGoogleAccount(t *testing.T) {
+	t.Parallel()
 	const account = "guest-worker@example-project.iam.gserviceaccount.com"
 	for _, separate := range []bool{true, false} {
 		opts := goldenOptions()

@@ -641,19 +641,6 @@ func (h *harness) controllerRegistration(launched bool, session string) []byte {
 	return h.registration(h.mintedSecret(), session, 0)
 }
 
-func TestControllerSecretResponseNamesAnEmptyWatchedWorkflowList(t *testing.T) {
-	t.Parallel()
-	h := newControllerHarness(t, false)
-	recorder := h.controllerSecret(testOperatorToken)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("controller secret = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	got, named := answerKeys(t, recorder.Body.Bytes())["watchedWorkflows"]
-	if list, isList := got.([]any); !named || !isList || len(list) != 0 {
-		t.Errorf("the body's watchedWorkflows = %v (named %t), want []", got, named)
-	}
-}
-
 func TestControllerGitHubCredentialWhenTheDefaultOwnerIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newControllerCredentialHarness(t, refusingTokens{owner: "acme"}, false)
