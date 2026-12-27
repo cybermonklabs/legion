@@ -78,8 +78,6 @@ const REFUSED_TEXTS: Readonly<Record<string, Refusal>> = {
   "task-form-typed-plan_task": POINTER_REFUSED,
 };
 
-// A decision's `shaped` points only at a block of its own issue, and this document's names CORE-1,
-// so the server stores it only as the project's first issue.
 const FIRST_ISSUE_DOCUMENT = "awaited-save-decision";
 
 const DRAWN_AT_BOTH_WINDOWS = [

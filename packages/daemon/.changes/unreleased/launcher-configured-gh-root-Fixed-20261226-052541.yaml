@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A single-role launcher refreshes GitHub credentials in its configured directory, so its next start can read the refreshed credential. Namespaced launchers continue to update only their own slot’s files.'
+time: 2026-12-26T05:25:41Z
+custom:
+    Issue: INFRA-7290
