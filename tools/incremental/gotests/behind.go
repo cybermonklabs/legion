@@ -88,9 +88,10 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 var ofTests = regexp.MustCompile(`(^|[\s'"])--?(bench\w*|cover\w*|cpu|exec|failfast|fuzz\w*|parallel|run|short|shuffle|skip|timeout)(=\S*|[\s'"]|$)`)
 
 // compiles says why the compiler refuses the test binary. It refuses more than go/types does, such as a //go:embed where
-// embed is not imported, and then go test runs no test at all. The go command keeps each package that it compiled.
+// embed is not imported, and then go test runs no test at all. The go command keeps each package that it compiled. It is not
+// to ask git for the state of the tree, which writes a lock file into .git.
 func compiles(ctx context.Context, root, path string, f flags) error {
-	_, err := command(ctx, root, "go", append(append([]string{"list", "-test", "-export", "-f", `{{""}}`}, f.args()...), path)...)
+	_, err := command(ctx, root, "go", append(append([]string{"list", "-test", "-export", "-buildvcs=false", "-f", `{{""}}`}, f.args()...), path)...)
 	return err
 }
 
@@ -171,6 +172,12 @@ func stamps(ctx context.Context, root string, questions []question) map[string]s
 		case q.kind == "own" && q.of == kindNames:
 			for _, file := range indexFiles(ctx, q.name) {
 				add(file)
+				// Each git status makes a lock file in this directory, so its times say nothing.
+				if info, err := os.Stat(file); err == nil && info.IsDir() {
+					same := stampOf(info)
+					same.size, same.changed = 0, time.Time{}
+					out[file], out[file+" itself"] = same, same
+				}
 			}
 		}
 	}

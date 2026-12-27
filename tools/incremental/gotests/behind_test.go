@@ -270,6 +270,44 @@ func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
 	}
 }
 
+// Whoever asks git for the state of the tree makes a lock file in .git, and the go command does so for the version that it
+// writes into a program. That is no edit, or no analysis would ever hold.
+func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("there is no git here")
+	}
+	root := project(t)
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("add", ".")
+	git("-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "all")
+	git("status")
+	a := &analysed{rests: []question{own(kindNames, root)}}
+	a.stamps = stamps(t.Context(), root, a.rests)
+	git("status")
+	if !a.holds(t.Context(), root) {
+		t.Error("git status counts as an edit")
+	}
+	if err := compiles(t.Context(), root, ".", flags{}); err != nil {
+		t.Fatal(err)
+	}
+	if !a.holds(t.Context(), root) {
+		t.Error("the look whether the binary compiles counts as an edit")
+	}
+	if err := os.WriteFile(filepath.Join(root, "new.h"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "new.h")
+	if a.holds(t.Context(), root) {
+		t.Error("a new file of the repository counts as no edit")
+	}
+}
+
 // Here Go's own test logger reports to the hook, also what the hook does itself. A file that the hook makes
 // is no look of a test, and the hook must not wait for a lock that it holds.
 func TestTheRecordersOwnFileIsInNoRecord(t *testing.T) {
