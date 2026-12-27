@@ -5269,7 +5269,7 @@ script's header describes in full:
   `person-2` made a restricted member on `P01`'s access list alone in that template
   (`limited_caller`), so the filtered groups have a caller who may read fewer issues than it may
   not (`limited-caller.log`); then
-  `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` of `cmd/dispatch` against the
+  `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` of `cmd/dispatch`, with its parts 2 and 3, against the
   Job's own PostgreSQL 18, its captured fixtures in `continuation-fixtures.tgz` (the place section
   10's test runs where the issue pod cannot compile it); then `stack.sh reset` and
   `loadgen continuation-cost`, below; then the run's updates of `issues` and how many of them were
@@ -5461,7 +5461,7 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    row) and a reading of `relpages` and `relallvisible` of `issues` (`summary.json`'s
    `filtered_groups[].issues_pages_at_start`). Step 1 plans them (`planFilteredGroups` in
    `continuation_filters.go`; `summary.json`'s `filters`), and each keeps its own limit, 250 but
-   where the text names 50.
+   where the text names another.
    For each list and each of `sort=status` and `sort=rank` (`filtered-<list>-<sort>-<filter>`),
    each filter: `open=true`; `label=` of the label most issues hold; `priority=` of the level most
    issues resolve to (the route's own totals of 0 to 3); `priority=none`; every level and `none`
@@ -5481,7 +5481,8 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    (`filtered-root-project-<sort>-ancestor`), in `sort=status` and `sort=rank`; `key=` of 250
    issues at `limit=50`; and, on the largest list, the filters that a list without
    `continuation=true` reads by walking the parent chain, `route_status=no_holder` with that `priority=` and with that
-   `advances=` at `limit=50`, and that `ancestor=` with each at `limit=250`. With
+   `advances=` at `limit=50`, `pinned=true` with each at `limit=5`, since the seed pins 40 issues for
+   its caller, and that `ancestor=` with each at `limit=250`. With
    `-limited-token-file` and `-limited-caller`, the last groups send `priority=` of that level and
    `priority=none` on the largest list as that caller (`filtered-limited-<filter>`).
    A first page that does not answer within the client's 2 minutes counts against its group, which
@@ -5492,8 +5493,8 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    Right after each group of a time window, and of a filter that a list without
    `continuation=true` reads by walking the parent chain, the run sends its request once without
    `continuation=true` (`total-<form>`) and keeps that `total` (`total_without_continuation`): the
-   plain list reads a window from `issues`, and priorities and advances beside `route_status` from
-   the parent chain, where a continued list reads `issue_list_times` and the stored membership
+   plain list reads a window from `issues`, and priorities and advances beside `route_status` or
+   `pinned=true` from the parent chain, where a continued list reads `issue_list_times` and the stored membership
    (`readPlainTotal`).
    Then, for each `updated_from` and `closed_from`, alone or with the label, whose `sort=status`
    group on the largest list holds at least half of its issues, one more filtered group of that window,

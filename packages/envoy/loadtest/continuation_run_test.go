@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -598,27 +599,19 @@ grant insert on index_builds to copy_probe;`)
 			t.Fatal(err)
 		}
 		defer func() { _ = observer.Close(ctx) }()
-		deadline := time.Now().Add(15 * time.Second)
-		for {
-			var waiting bool
-			if err := observer.QueryRow(ctx, `select exists(select from pg_locks
-  where relation = 'issues'::regclass and mode = 'ShareUpdateExclusiveLock' and not granted)`).Scan(&waiting); err != nil {
-				t.Fatal(err)
-			}
-			if waiting {
-				break
-			}
+		testwait.Eventually(t, "the index build to wait on the concurrent-build lock", func() bool {
 			select {
 			case got := <-done:
 				t.Fatalf("index build did not acquire the concurrent-build lock: %v\n%s", got.err, got.out)
 			default:
 			}
-			if time.Now().After(deadline) {
-				_ = tx.Rollback(ctx)
-				t.Fatal("index build did not wait on the concurrent-build lock")
+			var waiting bool
+			if err := observer.QueryRow(ctx, `select exists(select from pg_locks
+  where relation = 'issues'::regclass and mode = 'ShareUpdateExclusiveLock' and not granted)`).Scan(&waiting); err != nil {
+				t.Fatal(err)
 			}
-			time.Sleep(10 * time.Millisecond)
-		}
+			return waiting
+		})
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}

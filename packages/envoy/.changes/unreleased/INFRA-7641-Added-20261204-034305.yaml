@@ -27,8 +27,8 @@ body: |-
   before. The kept keys are compressed by `lz4` where the server offers it. A continued list takes
   each filter of the two lists, the Board's `q`, `open_asks`, `unread`, `claim` and `roots` among
   them, whose issues its first page reads as sets rather than one issue at a time. `priority=` and
-  `advances=` beside `route_status` read the stored membership in a continued first page, where a
-  list read without `continuation=true` walks each issue's parent chain.
+  `advances=` beside `route_status` or `pinned=true` read the stored membership in a continued first
+  page, where a list read without `continuation=true` walks each issue's parent chain.
   The key statement of a first page with `continuation=true` reads `advances=none&advances=any`
   (without `own=true`) and `priority=` of every level with `none` as no filter, since each keeps
   every issue its reader may read; a list read without `continuation=true` tests each issue against

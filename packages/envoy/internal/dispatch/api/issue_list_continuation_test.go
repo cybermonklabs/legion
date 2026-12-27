@@ -596,6 +596,19 @@ func keyStatementName(prefix string, pinned, priority, advances, own, routes boo
 	return name + "_continued"
 }
 
+func storedKeyStatementName(prefix string, pinned, drops, routes bool) string {
+	name := prefix
+	for _, part := range []struct {
+		set  bool
+		name string
+	}{{pinned, "_pinned"}, {true, "_stored"}, {drops, "_drops"}, {routes, "_routes"}} {
+		if part.set {
+			name += part.name
+		}
+	}
+	return name + "_continued"
+}
+
 func isKeyStatementName(name string) bool {
 	for _, order := range v2Orders {
 		if base, ok := strings.CutSuffix(name, order.name()); ok && order != v2OrderStatus {
@@ -770,13 +783,66 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // of the stored rows its row's side names (requireStoredPrioritySide). No statement reads a
 // summary of a key past the page: no statement but the read by key names a summary term, and the
 // read by key's own rows read through issues_pkey (issueScanReport's page_item scans) are at most
-// the page's length.
+// the page's length. Eight tests read the rows, each on a corpus of its own: this one and its parts
+// 2 to 8 (firstPageWalkedParts, firstPageStoredParts), so that none holds Bazel's 60 s case cap.
+// Each holds the rows to the builder.
 func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 0)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart2(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 1)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart3(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 2)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart4(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 3)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart5(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 4)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart6(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 5)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart7(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 6)
+}
+
+func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart8(t *testing.T) {
+	t.Parallel()
+	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 7)
+}
+
+// The rows that read the stored membership need a corpus whose fills are done, and the others one
+// whose fills are not, so each part reads rows of one of the two kinds and seeds one corpus.
+const (
+	firstPageWalkedParts = 5
+	firstPageStoredParts = 3
+)
+
+func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part int) {
 	roster := &fakeRoster{}
 	listenerURL := newFakeListenerServer(t, roster)
 	database := storetest.Open(t)
 	corpus := newContinuationCorpus(t, database)
+	storedPart, turn, parts := false, part, firstPageWalkedParts
+	if part >= firstPageWalkedParts {
+		storedPart, turn, parts = true, part-firstPageWalkedParts, firstPageStoredParts
+		recordV2ChainFills(t, database, true)
+	}
 	roster.set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, listenerURL)
 	texts := builtV2IssueListTexts(rig.served)
@@ -893,14 +959,13 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		}
 	}
 	for _, on := range []struct {
-		path, route, project, name string
+		path, route, project, prefix string
 	}{
-		{"/api/v2/issues", "GET /api/v2/issues", "", "plain_stored_continued"},
-		{"/api/v2/projects/" + corpus.PublicProject + "/issues", "GET /api/v2/projects/{key}/issues", corpus.PublicProject, "plain_project_stored_continued"},
+		{"/api/v2/issues", "GET /api/v2/issues", "", "plain"},
+		{"/api/v2/projects/" + corpus.PublicProject + "/issues", "GET /api/v2/projects/{key}/issues", corpus.PublicProject, "plain_project"},
 	} {
 		for _, form := range forms[1:] {
-			for _, routes := range []bool{false, true} {
-				name := on.name
+			for _, set := range []struct{ pinned, routes bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
 				query := url.Values{"limit": {strconv.Itoa(limit)}}
 				if form.priority {
 					query.Set("priority", strconv.Itoa(int(corpus.level)))
@@ -911,24 +976,25 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				if form.own {
 					query.Set("own", "true")
 				}
-				if routes {
-					name = strings.Replace(name, "_continued", "_routes_continued", 1)
+				if set.pinned {
+					query.Set("pinned", "true")
+				}
+				if set.routes {
 					query.Set("route_status", model.RouteLive)
 				}
 				keep := func(m storedIssueMeta) bool {
-					return (on.project == "" || m.Project == on.project) && (!routes || corpus.live(m)) &&
+					return (on.project == "" || m.Project == on.project) && (!set.pinned || corpus.pinned[m.Key]) && (!set.routes || corpus.live(m)) &&
 						(!form.priority || oracleResolvesTo(corpus.issues, m.Key, corpus.level)) &&
 						(!form.advances || oracleAdvances(corpus.issues, corpus.stated, m.Key, advanced, form.own))
 				}
-				rows = append(rows, row{
-					name: name, label: " " + query.Encode(), path: on.path, route: on.route, query: query, limit: limit,
-					routeStatus: routes, stored: true, keep: keep,
-				})
-				if form.priority {
+				for _, drops := range []bool{false, true} {
+					if drops && !form.priority {
+						continue
+					}
 					rows = append(rows, row{
-						name: strings.Replace(name, "_stored_", "_stored_drops_", 1), label: " " + query.Encode(),
+						name: storedKeyStatementName(on.prefix, set.pinned, drops, set.routes), label: " " + query.Encode(),
 						path: on.path, route: on.route, query: query, limit: limit,
-						routeStatus: routes, stored: true, drops: true, keep: keep,
+						routeStatus: set.routes, stored: true, drops: drops, keep: keep,
 					})
 				}
 			}
@@ -1010,11 +1076,6 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 		}
 	}
-	storedDatabase := storetest.Open(t)
-	newContinuationCorpus(t, storedDatabase)
-	recordV2ChainFills(t, storedDatabase, true)
-	storedRig := newContinuationRig(t, storedDatabase, listenerURL)
-
 	for _, o := range []struct {
 		order   v2Order
 		sort    string
@@ -1025,7 +1086,9 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		{v2OrderRankReversed, "-rank", func(a, b storedIssueMeta) int { return oracleCompareRank(b, a) }},
 	} {
 		for _, r := range slices.Clone(rows) {
-			if (r.name != "plain_index_continued" && r.name != "plain_project_index_continued" && r.name != "ancestor_continued") || r.label != "" {
+			unfiltered := (r.name == "plain_index_continued" || r.name == "plain_project_index_continued" || r.name == "ancestor_continued") && r.label == ""
+			pinnedStored := r.name == storedKeyStatementName("plain", true, false, false) || r.name == storedKeyStatementName("plain_project", true, false, false)
+			if !unfiltered && !pinnedStored {
 				continue
 			}
 			r.name += o.order.name()
@@ -1073,16 +1136,16 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			t.Errorf("the key statement %s has a row on %d route(s), want at least %d", name, len(routesOf[name]), wantRoutes)
 		}
 	}
-	for _, r := range rows {
+	mine := slices.DeleteFunc(rows, func(r row) bool { return r.stored != storedPart })
+	for at := turn; at < len(mine); at += parts {
+		r := mine[at]
 		t.Run(r.name+" on "+r.path+r.label, func(t *testing.T) {
-			rig, database := rig, database
 			if r.stored {
-				rig, database = storedRig, storedDatabase
-				storedRig.served.prioritySide = prioritySideKeep
+				rig.served.prioritySide = prioritySideKeep
 				if r.drops {
-					storedRig.served.prioritySide = prioritySideDrop
+					rig.served.prioritySide = prioritySideDrop
 				}
-				defer func() { storedRig.served.prioritySide = prioritySideOfStatistics }()
+				defer func() { rig.served.prioritySide = prioritySideOfStatistics }()
 			}
 			want := oracleKeys(corpus.issues, r.keep)
 			if r.compare != nil {
@@ -3117,9 +3180,7 @@ func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage,
 // issues_rank_list_order, forward or backward. Its negative control runs the same generic-plan
 // EXPLAIN on the lean plain form (plain_continued, which names columns no index holds) without
 // the pins and verifies that the planner picks a Seq Scan on issues (failing
-// requireContinuedIndexPlan). It also logs the plans and execution times of an ancestor= key
-// statement on a small subtree under the pins and without them, recording the evidence behind
-// leaving ancestor= unpinned.
+// requireContinuedIndexPlan).
 func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3146,17 +3207,6 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 		t.Fatalf("acquire connection: %v", err)
 	}
 	defer conn.Release()
-
-	executionTime := func(t *testing.T, raw []byte) float64 {
-		t.Helper()
-		var top []struct {
-			ExecutionTime float64 `json:"Execution Time"`
-		}
-		if err := json.Unmarshal(raw, &top); err != nil || len(top) != 1 {
-			t.Fatalf("parse Execution Time: err=%v len=%d", err, len(top))
-		}
-		return top[0].ExecutionTime
-	}
 
 	for _, row := range []struct {
 		name, keyName, wantIndex, route, path string
@@ -3200,13 +3250,14 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 		if !ok {
 			t.Fatalf("builder wrote no key statement plain_continued")
 		}
-		args := []any{
-			[]string{}, []string{}, "", (*time.Time)(nil), []string{}, false,
-			[]int16{}, false, (*time.Time)(nil), (*time.Time)(nil),
-			[]string{}, false, false, false, false, "", "", (*time.Time)(nil),
-			viewerArg, 40,
-			uuid.NewString(), model.CanonicalLogin(corpus.Member), "GET /api/v2/issues", "", strings.Repeat("0", 64),
+		rig := newContinuationRig(t, database, newFakeListenerServer(t, &fakeRoster{}))
+		answer := rig.get(t, corpus.Member, "/api/v2/issues?continuation=true&limit=40&open=true")
+		at := slices.IndexFunc(answer.statements, func(s speedStatement) bool { return s.sent == text })
+		if at < 0 {
+			t.Fatalf("a first page with open=true sent no plain_continued: status=%d", answer.resp.Code)
 		}
+		args := slices.Clone(answer.statements[at].arguments)
+		args[len(args)-issueContinuationRowArguments] = uuid.NewString()
 		params, literals := sqlParamsAndLiterals(t, args)
 		plan := explaintest.AnalyzedGenericPlan(t, ctx, conn, "continued_lean_control", text, params, literals)
 		t.Logf("negative control (plain_continued, generic plan without pins):\n%s", explaintest.Outline(t, plan))
@@ -3219,46 +3270,6 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 			t.Errorf("requireContinuedIndexPlan passed the unpinned lean plain form")
 		} else {
 			t.Logf("the check fails the negative control, as it must:\n  %s", strings.Join(failures.failures, "\n  "))
-		}
-	})
-
-	t.Run("measurement: ancestor key statement under pins vs without pins", func(t *testing.T) {
-		text, ok := builtV2IssueListTexts(&server{})["ancestor_continued"]
-		if !ok {
-			t.Fatalf("builder wrote no key statement ancestor_continued")
-		}
-		args := []any{
-			[]string{}, []string{}, "", (*time.Time)(nil), []string{}, false,
-			[]int16{}, false, (*time.Time)(nil), (*time.Time)(nil),
-			[]string{}, false, false, false, false, "", "", (*time.Time)(nil),
-			viewerArg, corpus.ThreeBelowRoot, 40,
-			uuid.NewString(), model.CanonicalLogin(corpus.Member), "GET /api/v2/issues", "", strings.Repeat("0", 64),
-		}
-		for _, mode := range []struct {
-			name     string
-			settings []string
-		}{
-			{"without pins", nil},
-			{"under pins", pins},
-		} {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin (%s): %v", mode.name, err)
-			}
-			for _, s := range mode.settings {
-				if _, err := tx.Exec(ctx, s); err != nil {
-					_ = tx.Rollback(ctx)
-					t.Fatalf("%s (%s): %v", s, mode.name, err)
-				}
-			}
-			var raw []byte
-			if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+text, args...).Scan(&raw); err != nil {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("explain ancestor_continued (%s): %v", mode.name, err)
-			}
-			_ = tx.Rollback(ctx)
-			plan := explaintest.OnePlan(t, raw)
-			t.Logf("ancestor_continued (%s, Execution Time %.3f ms):\n%s", mode.name, executionTime(t, raw), explaintest.Outline(t, plan))
 		}
 	})
 }

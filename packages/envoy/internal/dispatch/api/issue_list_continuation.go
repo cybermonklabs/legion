@@ -296,18 +296,18 @@ func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 		issueContinuedKeyWrite(param, limit, order, false)
 }
 
-func issueStoredContinuedV2Query(oneProject bool, order v2Order, drops, routes bool) string {
+func issueStoredContinuedV2Query(oneProject, pinned bool, order v2Order, drops, routes bool) string {
+	param, _, _, pinnedJoin := issueFilteredParameters(v2IssueFilterSet{}, pinned)
 	columns := issueContinuedColumns
 	if routes {
 		columns = issueFilteredRouteColumns
 	}
 	with := issueChainFilterTermsV2Stored(drops) + `, ` +
-		issueContinuedFiltered("issues i", "", columns, `where `+issuePlainProjectFilterV2(oneProject)+`
+		issueContinuedFiltered("issues i", pinnedJoin, columns, `where `+issuePlainProjectFilterV2(oneProject)+`
 		  and `+issuePlainStoredFilterArmsOver(drops, issueListArmsOverSets))
 	if routes {
 		return issueFilteredRoutesText(with, order)
 	}
-	param := nextParameters(issueListFiltersV2WithAccessParameters)
 	limit := param()
 	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, true)
 }

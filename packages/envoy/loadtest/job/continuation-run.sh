@@ -22,7 +22,8 @@
 #                     serving index stays as it is.
 #                     With CONTINUATION_SQL_BEFORE, its SQL file then runs on the seeded template (the
 #                     SQL hooks, below). Then
-#                     TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer of cmd/dispatch
+#                     TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer of cmd/dispatch, with
+#                     its parts 2 and 3,
 #                     at the head, against the Job's own PostgreSQL 18 (an initdb of its own, started
 #                     with the settings of CI's Postgres services), with ISSUE_CONTINUATION_CAPTURE_DIR,
 #                     so the fixtures it captures reach the bucket too: the place the tester runs
@@ -62,8 +63,7 @@
 #                     dispatch (the SQL hooks, below). The
 #                     stack's PostgreSQL log, whose checkpoints the judge names on each group they
 #                     fell in, then goes to pg-log.tar.gz, before the verdict.
-#   negative-control  the same as cost, its SQL hooks among it, without the built-server test and the
-#                     write phases, after
+#   negative-control  the same as cost, its SQL hooks among it, without the built-server test, after
 #                     `git apply` of job/continuation-negative-control.patch onto the cloned head
 #                     before anything is built: a later page reads its key rows from chunk 0 (a
 #                     prefix read). The patch is checked first (git apply --check), and a patch that
@@ -423,6 +423,7 @@ gs_object='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)+$'
 pg_bin=/usr/lib/postgresql/18/bin
 continuation_healthz=1800
 built_test=TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer
+built_tests=("$built_test" "${built_test}Part2" "${built_test}Part3")
 test_name='^Test[A-Za-z0-9_]+$'
 api_rel=packages/envoy/internal/dispatch/api
 cmd_rel=packages/envoy/cmd/dispatch
@@ -819,17 +820,22 @@ apply_negative_control() {
 }
 
 run_built_test() {
-  local rc=0
+  local rc=0 names name verdict
+  names=$(IFS='|' && printf '%s' "${built_tests[*]}")
   start_test_pg
   mkdir -p -- "$out/continuation-fixtures"
   (cd -- "$src/packages/envoy" && DISPATCH_TEST_DATABASE_URL=$test_db \
     ISSUE_CONTINUATION_CAPTURE_DIR=$out/continuation-fixtures GOWORK=off \
-    go test -count=1 -v -timeout "$test_timeout" -run "^$built_test\$" ./cmd/dispatch/) >"$out/built-test.log" 2>&1 || rc=$?
+    go test -count=1 -v -timeout "$test_timeout" -run "^($names)\$" ./cmd/dispatch/) >"$out/built-test.log" 2>&1 || rc=$?
   upload "$out/built-test.log"
   tar -C "$out" -czf "$out/continuation-fixtures.tgz" continuation-fixtures
   upload "$out/continuation-fixtures.tgz"
-  built_verdict=$(test_verdict "$out/built-test.log" "$built_test")
-  note "$built_test: $built_verdict (go test exited $rc)"
+  built_verdict=PASS
+  for name in "${built_tests[@]}"; do
+    verdict=$(test_verdict "$out/built-test.log" "$name")
+    note "$name: $verdict (go test exited $rc)"
+    [ "$verdict" = PASS ] || [ "$built_verdict" = FAIL ] || built_verdict=$verdict
+  done
   stop_test_pg
 }
 

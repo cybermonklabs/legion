@@ -75,7 +75,7 @@ func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request
 	total, ok := f.totals[r.URL.Path]
 	query := r.URL.Query()
 	limit, err := strconv.Atoi(query.Get("limit"))
-	if !ok || err != nil || limit != continuationLimit && limit != continuationSmallLimit {
+	if !ok || err != nil || !slices.Contains([]int{continuationLimit, continuationSmallLimit, continuationPinnedLimit}, limit) {
 		f.strangers = append(f.strangers, r.RequestURI)
 		http.NotFound(w, r)
 		return
@@ -2133,10 +2133,10 @@ func TestTheContinuationFirstPageGroupsRequireEachFirstPageToMakeAContinuation(t
 
 // TestTheContinuationCostRefusesAGroupThatWouldTimeNothingBeforeAnyTiming holds the count of the
 // groups' keys (countFilteredGroups) and the compression of the kept keys (requireLZ4Keys): a run
-// whose key= group holds no more keys than its own limit of 50, whose open_asks= group holds one
-// page, whose unread= group keeps the whole list, or whose kept keys are not lz4, ends before its
-// first timed request with a harness failure that names each such group with its keys, and
-// summary.json keeps the counts. A run that expects no total, on a copy of production's data, names
+// whose key= group holds no more keys than its own limit of 50, or whose pinned= groups no more
+// than theirs of 5, whose open_asks= group holds one page, whose unread= group keeps the whole
+// list, or whose kept keys are not lz4, ends before its first timed request with a harness failure
+// that names each such group with its keys, and summary.json keeps the counts. A run that expects no total, on a copy of production's data, names
 // the groups that are too small and goes on, and refuses the others alike.
 func TestTheContinuationCostRefusesAGroupThatWouldTimeNothingBeforeAnyTiming(t *testing.T) {
 	for _, c := range []struct {
@@ -2158,6 +2158,12 @@ func TestTheContinuationCostRefusesAGroupThatWouldTimeNothingBeforeAnyTiming(t *
 			}
 			return keepsFewerUnreadAndUnclaimed(query, total)
 		}, []string{"filtered-issues-status-open-asks holds 250 keys, no more than its limit of 250", "filtered-project-rank-open-asks holds 250 keys"}},
+		{"pinned= at its own limit", false, false, func(query url.Values, total int) int {
+			if query.Has("pinned") {
+				return 5
+			}
+			return keepsFewerUnreadAndUnclaimed(query, total)
+		}, []string{"filtered-issues-status-pinned-priority holds 5 keys, no more than its limit of 5", "filtered-issues-status-pinned-advances holds 5 keys"}},
 		{"unread= of the whole list", false, true, func(_ url.Values, total int) int { return total },
 			[]string{"filtered-project-status-unread holds 500 keys, no fewer than the 500 of its list with no filter", "filtered-issues-rank-claim-unclaimed holds 600 keys"}},
 		{"keys not lz4", true, true, keepsFewerUnreadAndUnclaimed, []string{"issue_continuation_keys.keys is compressed by pglz, not lz4"}},

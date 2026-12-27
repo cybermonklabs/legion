@@ -262,8 +262,31 @@ func builtTotalText(total *int) string {
 // and the table synced. It also proves each refusal of a continued list, the 1 s sweep's deletion
 // of expired rows, access loss between pages, and the changed_after rel="next" cursor link. When
 // ISSUE_CONTINUATION_CAPTURE_DIR is set, it also captures the load client and judge fixtures there.
+// Parts 2 and 3 take the walks of the lists between them, each on a server and a database of its
+// own, so that none holds Bazel's 60 s case cap; this one takes everything else.
 func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T) {
 	t.Parallel()
+	v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t, 0)
+}
+
+func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart2(t *testing.T) {
+	t.Parallel()
+	v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t, 1)
+}
+
+func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart3(t *testing.T) {
+	t.Parallel()
+	v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t, 2)
+}
+
+const v2ContinuationWalkParts = 2
+
+func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part int) {
+	once := func(name string, run func(*testing.T)) {
+		if part == 0 {
+			t.Run(name, run)
+		}
+	}
 	ctx := context.Background()
 	captureDir := os.Getenv(issueContinuationCaptureDirEnv)
 	if captureDir != "" {
@@ -338,12 +361,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		t.Helper()
 		return process.send(t, method, path, body, asUser(login))
 	}
-	for n := 1; n < len(walkSeed.all); n += 2 {
-		key := walkSeed.all[n]
-		if ans := sendAs(t, owner, http.MethodPost, "/api/v1/issues/"+key+"/asks", `{"question":"Which way?"}`); ans.status != http.StatusCreated {
-			t.Fatalf("ask an open question on %s: %s", key, ans)
-		}
-	}
 	sendWithUA := func(t *testing.T, login, userAgent, path string) httpAnswer {
 		t.Helper()
 		header := asUser(login)
@@ -368,7 +385,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		{"GET /api/v2/projects/{key}/issues", "/api/v2/projects/" + walkSeed.project + "/issues", url.Values{}},
 	}
 
-	t.Run("without continuation=true both routes send no rel=next and write no row", func(t *testing.T) {
+	once("without continuation=true both routes send no rel=next and write no row", func(t *testing.T) {
 		for _, route := range walkRoutes {
 			for _, extra := range []string{"", "&continuation=false"} {
 				q := url.Values{}
@@ -393,7 +410,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	})
 
-	t.Run("a list that fits one page with continuation=true sends no rel=next and writes no row", func(t *testing.T) {
+	once("a list that fits one page with continuation=true sends no rel=next and writes no row", func(t *testing.T) {
 		for _, route := range walkRoutes {
 			q := url.Values{}
 			for k, v := range route.query {
@@ -418,7 +435,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	})
 
-	t.Run("a cut token is refused 403 AS_OF_TOKEN_NOT_SERVED on first and later pages of both routes", func(t *testing.T) {
+	once("a cut token is refused 403 AS_OF_TOKEN_NOT_SERVED on first and later pages of both routes", func(t *testing.T) {
 		whoami := sendBroker(t, "/api/v1/whoami")
 		if whoami.status != http.StatusOK || !strings.Contains(string(whoami.body), cutAt.Format(time.RFC3339)) {
 			t.Fatalf("cut token whoami control: %s, want 200 naming %s", whoami, cutAt.Format(time.RFC3339))
@@ -463,7 +480,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		"continuation-capture/400",
 		"continuation-capture/410",
 	}
-	t.Run("capture first, later, last pages and one 400", func(t *testing.T) {
+	once("capture first, later, last pages and one 400", func(t *testing.T) {
 		first := sendWithUA(t, member, capturedUAs[0], "/api/v2/issues?project="+walkSeed.project+"&limit=50&continuation=true")
 		p1 := builtPage(t, "capture first page", first)
 		if len(p1.Items) != 50 || p1.Total == nil || *p1.Total != len(walkSeed.all) {
@@ -497,7 +514,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		captureResponse(t, "refused-400", bad400)
 	})
 
-	t.Run("changed_after link on both routes", func(t *testing.T) {
+	once("changed_after link on both routes", func(t *testing.T) {
 		readUntil := func(t *testing.T, target string, want func(builtIssuePage) bool) (httpAnswer, builtIssuePage) {
 			t.Helper()
 			var last httpAnswer
@@ -560,6 +577,14 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			t.Fatalf("complete empty project changed_after page carried rel=\"next\" %q, want none", links)
 		}
 	})
+
+	// Each ask appends events, which would move the horizon the changed_after pages above end at.
+	for n := 1; n < len(walkSeed.all); n += 2 {
+		key := walkSeed.all[n]
+		if ans := sendAs(t, owner, http.MethodPost, "/api/v1/issues/"+key+"/asks", `{"question":"Which way?"}`); ans.status != http.StatusCreated {
+			t.Fatalf("ask an open question on %s: %s", key, ans)
+		}
+	}
 
 	var mintedReadOnly struct {
 		Token string `json:"token"`
@@ -851,17 +876,26 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	arrangeWindow := func(t *testing.T, param string) (time.Time, []windowWrite) {
 		t.Helper()
 		const atTheEdge = 16
-		times := walkTimes(t)
-		var open, closed []walkIssueTimes
-		for _, it := range times {
-			switch {
-			case it.key == walkSeed.root:
-			case it.closedAt == nil:
-				open = append(open, it)
-			default:
-				closed = append(closed, it)
+		openAndClosed := func() (open, closed []walkIssueTimes) {
+			for _, it := range walkTimes(t) {
+				switch {
+				case it.key == walkSeed.root:
+				case it.closedAt == nil:
+					open = append(open, it)
+				default:
+					closed = append(closed, it)
+				}
+			}
+			return open, closed
+		}
+		open, closed := openAndClosed()
+		for n := len(closed); n < atTheEdge && n < len(open); n++ {
+			key := open[len(open)-1-n].key
+			if ans := sendAs(t, owner, http.MethodPatch, "/api/v1/issues/"+key, `{"status":"done"}`); ans.status != http.StatusOK {
+				t.Fatalf("close %s: %s", key, ans)
 			}
 		}
+		open, closed = openAndClosed()
 		if len(open) < 2 || len(closed) < atTheEdge {
 			t.Fatalf("%s holds %d open and %d closed issues besides its root, want 2 and %d", walkSeed.project, len(open), len(closed), atTheEdge)
 		}
@@ -974,7 +1008,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	}
 
-	t.Run("each of the Board's filters leaves out an issue of the project", func(t *testing.T) {
+	once("each of the Board's filters leaves out an issue of the project", func(t *testing.T) {
 		list := "/api/v2/projects/" + walkSeed.project + "/issues?limit=250"
 		whole := builtPage(t, list, readAsMember(t, list)).keys()
 		for _, board := range boardCases {
@@ -989,7 +1023,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	})
 
-	t.Run("advances= and advances= with own=true read different lists", func(t *testing.T) {
+	once("advances= and advances= with own=true read different lists", func(t *testing.T) {
 		lists := map[string][]string{}
 		for _, own := range []string{"", "&own=true"} {
 			target := "/api/v2/projects/" + walkSeed.project + "/issues?limit=250&advances=" + url.QueryEscape(walkSeed.advances) + own
@@ -1004,9 +1038,65 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		t.Logf("advances= keeps %d issues and with own=true %d", len(lists[""]), len(lists["&own=true"]))
 	})
 
-	for _, wc := range walkCases {
+	once("negative control: offset paging with the same writer repeats or skips a key", func(t *testing.T) {
+		const limit = 25
+		listTarget := "/api/v2/issues?project=" + walkSeed.project
+		whole := builtPage(t, "whole before offset walk", readAsMember(t, continuationTargetWith(t, listTarget, "limit", "250")))
+		kept := whole.keys()
+		writer := &walkWriterState{
+			filters:    url.Values{"project": {walkSeed.project}},
+			listTarget: listTarget,
+			kept:       whole.Items,
+			sendRead:   readAsMember,
+		}
+		var got []string
+		for offset := 0; ; offset += limit {
+			ans := readAsMember(t, fmt.Sprintf("%s&limit=%d&offset=%d", listTarget, limit, offset))
+			page := builtPage(t, fmt.Sprintf("offset %d", offset), ans)
+			got = append(got, page.keys()...)
+			if len(page.Items) < limit {
+				break
+			}
+			if !writerDone(writer) {
+				mutateBetweenPages(t, writer, len(got))
+			}
+		}
+		if !writerDone(writer) {
+			t.Fatalf("offset walk ended before every writer change ran: status=%q rank=%q created=%q closed=%q",
+				writer.statusMoved, writer.rankMoved, writer.created, writer.closed)
+		}
+		seen := map[string]int{}
+		for _, k := range got {
+			seen[k]++
+		}
+		var repeated, skipped []string
+		for k, count := range seen {
+			if count > 1 {
+				repeated = append(repeated, k)
+			}
+		}
+		for _, k := range kept {
+			if seen[k] == 0 {
+				skipped = append(skipped, k)
+			}
+		}
+		if len(repeated) == 0 && len(skipped) == 0 {
+			t.Fatalf("offset paging with concurrent writer neither repeated nor skipped any of %d keys", len(kept))
+		}
+		t.Logf("offset negative control: repeated=%v skipped=%v", repeated, skipped)
+	})
+
+	for at, wc := range walkCases {
+		if part == 0 || at%v2ContinuationWalkParts != part-1 {
+			continue
+		}
 		for _, route := range walkRoutes {
 			t.Run("walk "+wc.name+" on "+route.name, func(t *testing.T) {
+				// The writer moves an issue to triage, which must stand inside the pages already read, so
+				// the issues that earlier walks left there would leave a later walk no place to move to.
+				if _, err := database.Pool.Exec(context.Background(), `update issues set status = 'todo' where project_key = $1 and status = 'triage'`, walkSeed.project); err != nil {
+					t.Fatalf("empty triage: %v", err)
+				}
 				q := url.Values{}
 				for k, v := range route.query {
 					q[k] = slices.Clone(v)
@@ -1122,7 +1212,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	}
 
-	t.Run("walk ref= of a number that names two issues on GET /api/v2/issues", func(t *testing.T) {
+	once("walk ref= of a number that names two issues on GET /api/v2/issues", func(t *testing.T) {
 		list := "/api/v2/issues?ref=" + url.QueryEscape(walkNumber)
 		statusOf := func(key, status string) {
 			if ans := sendAs(t, owner, http.MethodPatch, "/api/v1/issues/"+key, `{"status":"`+status+`"}`); ans.status != http.StatusOK {
@@ -1149,7 +1239,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	})
 
-	t.Run("negative control: without the update trigger of issue_list_times each window walk differs from its list read whole", func(t *testing.T) {
+	once("negative control: without the update trigger of issue_list_times each window walk differs from its list read whole", func(t *testing.T) {
 		const trigger = "issues_issue_list_times_update"
 		triggerDefinition := func() (string, error) {
 			var definition string
@@ -1248,55 +1338,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	})
 
-	t.Run("negative control: offset paging with the same writer repeats or skips a key", func(t *testing.T) {
-		const limit = 25
-		listTarget := "/api/v2/issues?project=" + walkSeed.project
-		whole := builtPage(t, "whole before offset walk", readAsMember(t, continuationTargetWith(t, listTarget, "limit", "250")))
-		kept := whole.keys()
-		writer := &walkWriterState{
-			filters:    url.Values{"project": {walkSeed.project}},
-			listTarget: listTarget,
-			kept:       whole.Items,
-			sendRead:   readAsMember,
-		}
-		var got []string
-		for offset := 0; ; offset += limit {
-			ans := readAsMember(t, fmt.Sprintf("%s&limit=%d&offset=%d", listTarget, limit, offset))
-			page := builtPage(t, fmt.Sprintf("offset %d", offset), ans)
-			got = append(got, page.keys()...)
-			if len(page.Items) < limit {
-				break
-			}
-			if !writerDone(writer) {
-				mutateBetweenPages(t, writer, len(got))
-			}
-		}
-		if !writerDone(writer) {
-			t.Fatalf("offset walk ended before every writer change ran: status=%q rank=%q created=%q closed=%q",
-				writer.statusMoved, writer.rankMoved, writer.created, writer.closed)
-		}
-		seen := map[string]int{}
-		for _, k := range got {
-			seen[k]++
-		}
-		var repeated, skipped []string
-		for k, count := range seen {
-			if count > 1 {
-				repeated = append(repeated, k)
-			}
-		}
-		for _, k := range kept {
-			if seen[k] == 0 {
-				skipped = append(skipped, k)
-			}
-		}
-		if len(repeated) == 0 && len(skipped) == 0 {
-			t.Fatalf("offset paging with concurrent writer neither repeated nor skipped any of %d keys", len(kept))
-		}
-		t.Logf("offset negative control: repeated=%v skipped=%v", repeated, skipped)
-	})
-
-	t.Run("each refusal on the built server", func(t *testing.T) {
+	once("each refusal on the built server", func(t *testing.T) {
 		issuesPath := "/api/v2/issues"
 		paPath := "/api/v2/projects/" + corpus.PublicProject + "/issues"
 		pbPath := "/api/v2/projects/" + corpus.PrivateProject + "/issues"
@@ -1585,7 +1627,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		requireRefusal(t, 18, "project route token after losing project", member, pbList.target, http.StatusNotFound, apicode.ProjectNotFound)
 	})
 
-	t.Run("capture access-log lines for first, later, last, 400 and 410", func(t *testing.T) {
+	once("capture access-log lines for first, later, last, 400 and 410", func(t *testing.T) {
 		wantField := []string{
 			"continuation=" + accesslog.ContinuationFirst,
 			"continuation=" + accesslog.ContinuationLater,
