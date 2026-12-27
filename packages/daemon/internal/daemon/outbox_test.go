@@ -106,6 +106,54 @@ func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.
 	}
 }
 
+func personHandoverRun(t *testing.T) (*outboxDispatch, func() error) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2}, fenced: true}
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	return client, func() error { return runner.execute(context.Background(), row) }
+}
+
+func staysInTriageWithOneTodo(t *testing.T, client *outboxDispatch) {
+	t.Helper()
+	if todos := slices.DeleteFunc(slices.Clone(client.landed), func(status string) bool { return status != "todo" }); len(todos) != 1 || client.issue.Status != "triage" {
+		t.Fatalf("Dispatch took the statuses %v and shows LEGION-208 %s; want one todo and the person's triage to stand", client.landed, client.issue.Status)
+	}
+}
+
+func TestAPersonsHandoverWritesNoTodoOverAMoveThePersonMadeBetweenItsReadAndItsWrite(t *testing.T) {
+	t.Parallel()
+	client, run := personHandoverRun(t)
+	client.beforeWrite = func() {
+		client.beforeWrite = nil
+		client.moved("todo")
+		client.moved("triage")
+	}
+
+	if err := run(); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	staysInTriageWithOneTodo(t, client)
+}
+
+func TestAPersonsHandoverWritesNoSecondTodoOnceItsLandedTodoLostItsAnswer(t *testing.T) {
+	t.Parallel()
+	client, run := personHandoverRun(t)
+	client.lostAnswer = errors.New("read tcp 10.0.0.7:443: connection reset by peer")
+
+	if err := run(); err == nil {
+		t.Fatal("execute: nil error, want the lost answer of the todo that landed")
+	}
+	client.lostAnswer = nil
+	client.moved("triage")
+	if err := run(); err != nil {
+		t.Fatalf("execute again: %v", err)
+	}
+	staysInTriageWithOneTodo(t, client)
+}
+
 func TestOutboxFinishesMessageAlreadyPostedBeforeCrash(t *testing.T) {
 	t.Parallel()
 	row, err := record.NewOutboxRow("LEGION-208", record.MessagePost{Body: "Pull request checks are blocked."}, time.Now())
@@ -154,6 +202,10 @@ type outboxDispatch struct {
 	eventsErr        error
 	afters           []int64
 	issueRead        func()
+	fenced           bool
+	landed           []string
+	beforeWrite      func()
+	lostAnswer       error
 }
 
 type markedWrite struct {
@@ -195,11 +247,30 @@ func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Is
 func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.statuses = append(d.statuses, status)
 	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
+	if d.fenced {
+		return d.fencedStatusWrite(issue, status)
+	}
 	if d.statusApplied {
 		d.issue.Status = status
 		d.issue.LastSeq++
 	}
 	return dispatch.Issue{}, d.statusErr
+}
+
+func (d *outboxDispatch) fencedStatusWrite(read dispatch.Issue, status string) (dispatch.Issue, error) {
+	if d.beforeWrite != nil {
+		d.beforeWrite()
+	}
+	if read.LastSeq != d.issue.LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED"}
+	}
+	d.moved(status)
+	return d.issue, d.lostAnswer
+}
+
+func (d *outboxDispatch) moved(status string) {
+	d.issue.Status, d.issue.LastSeq = status, d.issue.LastSeq+1
+	d.landed = append(d.landed, status)
 }
 
 func (d *outboxDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
