@@ -756,8 +756,8 @@ func TestTheFilteredKindsDeclareTheBoundsTheirAllowancesAndCostsGive(t *testing.
 		passFraction        float64
 		rowCost, windowCost time.Duration
 	}{
-		{"document", meaningFilteredDocumentAllowance, meaningFilteredDocumentPassFraction, meaningFilteredDocumentRowCost, meaningFilteredDocumentWindowCost},
-		{"comment", meaningFilteredCommentAllowance, meaningFilteredCommentPassFraction, meaningFilteredCommentRowCost, meaningFilteredCommentWindowCost},
+		{"document", meaningFilteredDocumentAllowance, meaningFilteredDocumentPassFraction, 404 * time.Microsecond, 5 * time.Microsecond},
+		{"comment", meaningFilteredCommentAllowance, meaningFilteredCommentPassFraction, 108 * time.Microsecond, 7 * time.Microsecond},
 	} {
 		kind, found := store.MeaningGraphKindOf(row.key)
 		if !found {

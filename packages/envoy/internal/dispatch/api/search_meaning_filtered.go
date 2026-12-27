@@ -14,12 +14,8 @@ import (
 const (
 	meaningFilteredDocumentAllowance    = time.Second
 	meaningFilteredDocumentPassFraction = 3.0 / 4
-	meaningFilteredDocumentRowCost      = 404 * time.Microsecond
-	meaningFilteredDocumentWindowCost   = 5 * time.Microsecond
 	meaningFilteredCommentAllowance     = 4 * time.Second
 	meaningFilteredCommentPassFraction  = 7.0 / 8
-	meaningFilteredCommentRowCost       = 108 * time.Microsecond
-	meaningFilteredCommentWindowCost    = 7 * time.Microsecond
 )
 
 type meaningFilteredBudget struct {

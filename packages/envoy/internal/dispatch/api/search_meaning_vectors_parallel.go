@@ -49,7 +49,6 @@ const meaningArmsExportFailedLine = "dispatch search: exporting the meaning tran
 const (
 	meaningItemSavepoint = "savepoint meaning_item"
 	meaningItemRelease   = "release savepoint meaning_item"
-	meaningItemUndo      = "rollback to savepoint meaning_item"
 )
 
 const meaningArmsLockWait = 50 * time.Millisecond
