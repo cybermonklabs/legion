@@ -57,6 +57,9 @@ type Host interface {
 	// are for the daemon's record of the models, and a program that cannot tell calls neither.
 	Answered(provider, model string)
 	SetModel(provider, model string)
+	// UsedTool is one tool call, once its arguments are whole. The daemon compares the arguments of
+	// calls to see an agent that repeats itself, so a call without them would look like the last.
+	UsedTool(id, name string, args json.RawMessage)
 }
 
 // Turns runs the turns of one session. The bridge never calls Session.Prompt or Session.Steer
