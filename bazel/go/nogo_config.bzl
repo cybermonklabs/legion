@@ -1,7 +1,7 @@
 """The config of //bazel/go:nogo.
 
-This file loads nothing. Bazel counts every file that a rule's own file loads as part of the rule, and
-//bazel/go:nogo checks the Go packages, so an edit of a file loaded here would select all of them.
+This file loads nothing. Bazel counts every file that a rule's own file loads as part of the rule, so an
+edit of a file loaded here would change //bazel/go:nogo, and the ci job would lint every Go package.
 """
 
 _ENVOY_FILES = {"^packages/envoy/": "packages/envoy, the module whose code rules these are"}
