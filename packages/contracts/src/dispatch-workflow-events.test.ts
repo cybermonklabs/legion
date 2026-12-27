@@ -6,6 +6,7 @@ import {
   DispatchEventSchema,
   PlanRecordedPayloadSchema,
   StepRecordedPayloadSchema,
+  type PlanRecordedPayload,
 } from "./dispatch-api-events";
 
 type Captured = readonly { readonly payload: Readonly<Record<string, unknown>> }[];
@@ -41,12 +42,17 @@ for (const [type, events, schema] of [
 }
 
 test("a plan event retains the tasks that deliver separately", () => {
-  const payload = {
-    ...plans[1].payload,
+  const { source, ...plan } = plans[1].payload;
+  if (source !== "default" && source !== "owner") {
+    throw new Error(`invalid captured plan source: ${source}`);
+  }
+  const payload: PlanRecordedPayload = {
+    ...plan,
+    source,
     merging_tasks: ["default"],
     changed: ["merging_tasks"],
   };
-  expect(PlanRecordedPayloadSchema.parse(payload).merging_tasks).toEqual(["default"]);
+  expect(PlanRecordedPayloadSchema.parse(payload)).toEqual(payload);
   expect(PlanRecordedPayloadSchema.safeParse({ ...payload, merging_tasks: [1] }).success).toBe(false);
   expect(PlanRecordedPayloadSchema.parse(plans[1].payload)).not.toHaveProperty("merging_tasks");
 });
