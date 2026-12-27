@@ -289,9 +289,7 @@
       "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
       "splice": {
         "at": "ses_d",
-        "bytes": [
-          255
-        ]
+        "bytes": [255]
       },
       "refusal": "malformed"
     },
@@ -325,10 +323,7 @@
       "encoded": "{\"protocol\":2,\"note\":\"ab\"}",
       "splice": {
         "at": "ab",
-        "bytes": [
-          97,
-          255
-        ]
+        "bytes": [97, 255]
       },
       "refusal": "malformed"
     },
@@ -1042,12 +1037,7 @@
       "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"malformed\"}",
       "splice": {
         "at": "malformed",
-        "bytes": [
-          109,
-          97,
-          108,
-          255
-        ]
+        "bytes": [109, 97, 108, 255]
       }
     },
     {

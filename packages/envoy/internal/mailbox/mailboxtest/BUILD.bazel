@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "mailboxtest",
+    srcs = [
+        "store.go",
+        "suite.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/mailbox/mailboxtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/mailbox",
+        "//packages/envoy/internal/testwait",
+    ],
+)

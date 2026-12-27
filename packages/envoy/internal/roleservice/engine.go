@@ -2,30 +2,48 @@ package roleservice
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const (
-	// actLimit is how long an act may run after it began. A move of a group waits longer than this
-	// before the other side serves.
-	actLimit = 30 * time.Second
-	// writeTries is how often an act decides again because another write came first.
-	writeTries = 5
-)
+// writeTries is how often an act decides again because another write came first.
+const writeTries = 5
 
-// Engine answers calls from the stores of one connection.
+// laterUnreadable is the wait of a caller whose request is no call about a role. It is a sign of
+// releases in the wrong order, so the caller keeps its role.
+const laterUnreadable = time.Minute
+
+var errContended = errors.New("another write of the lease came first each time")
+
+// Options are what an engine has beside its stores.
+type Options struct {
+	Now     func() time.Time
+	Logger  *slog.Logger
+	Metrics *metrics.Registry
+}
+
+// Engine answers calls from the stores of one connection. Any number of engines can work on the same
+// stores at one time.
 type Engine struct {
 	stores Stores
 	now    func() time.Time
 	logger *slog.Logger
+	groups *groups
+	mail   *mailbox.Box
 }
 
-// New is an engine on these stores. Its clock is now.
-func New(stores Stores, now func() time.Time, logger *slog.Logger) *Engine {
-	return &Engine{stores: stores, now: now, logger: logger}
+// New is an engine on these stores.
+func New(stores Stores, options Options) *Engine {
+	return &Engine{
+		stores: stores, now: options.Now, logger: options.Logger,
+		groups: newGroups(stores.Groups, options.Now),
+		mail:   newMail(stores, options),
+	}
 }
 
 // facts are what a decision about a role needs, with the revisions of the lease and of the key.
@@ -37,12 +55,12 @@ type facts struct {
 // read collects the facts of a role. The key of a suspended role is read where it stands for a lease,
 // and for an act that ends the key. A presence or a mark that cannot be read stays unknown, since only
 // the rules know whether anything rests on it.
-func (e *Engine) read(ctx context.Context, role rolelease.Role, endsKey bool) (facts, error) {
+func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, endsKey bool) (facts, error) {
 	lease, revision, err := e.lease(ctx, role)
 	if err != nil {
 		return facts{}, err
 	}
-	f := facts{Facts: rolelease.Facts{Lease: lease}, lease: revision}
+	f := facts{Facts: rolelease.Facts{Lease: lease, LeasesLostAt: group.LeasesLostAt}, lease: revision}
 	if endsKey || lease.None() {
 		if f.Key, f.key, err = e.suspendedRole(ctx, role); err != nil {
 			return facts{}, err
@@ -66,6 +84,15 @@ func (e *Engine) public(ctx context.Context) rolelease.Public {
 	return func(project string) rolelease.Answer { return e.stores.Projects.Public(ctx, project) }
 }
 
-func (e *Engine) undecided(ctx context.Context, call, role string, err error) {
-	e.logger.ErrorContext(ctx, "role call not decided", "call", call, "role", role, "error", err)
+// later is the wait in the answer of a call that is not decided. The other side of a group answers so
+// all day, which is no fault.
+func (e *Engine) later(ctx context.Context, call, role string, err error) uint64 {
+	if !errors.Is(err, ErrListenerServes) && !errors.Is(err, errMoving) {
+		e.logger.ErrorContext(ctx, "role call not decided", "call", call, "role", role, "error", err)
+	}
+	wait := rolelease.RetryAfter
+	if errors.Is(err, rolelease.ErrNoRole) {
+		wait = laterUnreadable
+	}
+	return uint64(wait.Milliseconds())
 }

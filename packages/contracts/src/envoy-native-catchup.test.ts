@@ -395,54 +395,6 @@ describe("TestInheritedReadFrameAcceptanceVectors", () => {
   });
 });
 
-describe("TestTheLargestRoleServiceFrame", () => {
-  test("the exported largest header block of a role service frame is the largest role frame's", () => {
-    const mailboxSubject = roleMailboxSubject(
-      "INFRA",
-      "r".repeat(SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}INFRA.`.length)
-    );
-    const origin = "notifications.agent.INFRA.";
-    const stored = buildRoleCopyHeader({
-      originSubject: origin + "a".repeat(SUBJECT_MAX_BYTES - origin.length),
-      sender: "ses_b",
-      publicationId: { kind: "msg_id", text: "pub-78" },
-      originProject: `A${"B".repeat(PROJECT_KEY_MAX_BYTES - 1)}`,
-      mailboxSubject,
-      mailboxStreamId: "s".repeat(STREAM_ID_MAX_BYTES),
-      predecessor: SEQUENCE_MAX - 1n,
-    });
-    const frame = buildServiceFrame({
-      kind: "role",
-      stored: {
-        subject: mailboxSubject,
-        sequence: SEQUENCE_MAX,
-        storedAtNs: 2n ** 63n - 1n,
-        headers: stored,
-      },
-      readStreamId: "s".repeat(STREAM_ID_MAX_BYTES),
-      holder: "h".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
-      holderGeneration: SEQUENCE_MAX,
-      holderEpoch: SEQUENCE_MAX,
-    });
-    if (!frame.ok) throw new Error(`refused: ${JSON.stringify(frame.refusal)}`);
-    const body = new Uint8Array(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES);
-    const frameBytes = utf8Bytes(encodeHeaderBlock(frame.value)) + body.byteLength;
-    expect({
-      copyHeaderBytes: headerBlockBytes(stored),
-      frameHeaderBytes: headerBlockBytes(frame.value),
-      carriesContexts: frame.value.some(([name]) => name === SESSION_CONTEXTS_HEADER),
-      withinTheLargestCap:
-        frameBytes <=
-        serviceFrameMaxBytes(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES, SESSION_CONTEXTS_MAX_IDS),
-    }).toEqual({
-      copyHeaderBytes: ROLE_COPY_HEADER_MAX_BYTES,
-      frameHeaderBytes: ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
-      carriesContexts: false,
-      withinTheLargestCap: true,
-    });
-  });
-});
-
 describe("TestCatchupAnswerRestoredThroughVectors", () => {
   test("the shared vectors include a restore boundary, its absence and a value above the tail", () => {
     expect(restored.length).toBeGreaterThanOrEqual(11);

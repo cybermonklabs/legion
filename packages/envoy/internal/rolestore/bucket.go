@@ -62,6 +62,10 @@ func (b *Bucket) listed(ctx context.Context, key string) (bus.SubjectRead, error
 		"KV_"+b.kv.Bucket(), "$KV."+b.kv.Bucket()+"."+key, unreadableWriter)
 }
 
+func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {
+	return atLeader(ctx, func(ctx context.Context) ([]string, error) { return b.kv.StoredKeys(ctx, filter, 0) })
+}
+
 func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
 	_, err := b.kv.UpdateWithin(ctx, key, value, read)
 	return landed(err)

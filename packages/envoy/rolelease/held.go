@@ -26,8 +26,11 @@ type Mark struct {
 	Stands Answer
 	// EndedAt is when the last mark ended, zero if no trace of one is left.
 	EndedAt time.Time
-	// Number and Sees are those of a standing mark: its number, and the projects that it lists.
+	// The rest is that of a standing mark: its number, which starts again with each actor, the projects
+	// that it lists, and the subject where the session's owner reads.
 	Number uint64
+	Actor  string
+	Lane   string
 	Sees   native.Visibility
 }
 
@@ -41,7 +44,10 @@ type Facts struct {
 	// Mark and Presence are those of the session and the process that Named names.
 	Mark     Mark
 	Presence Presence
-	Now      time.Time
+	// LeasesLostAt is when the leases of the role's group were last lost, zero for never. ReadHolder
+	// alone looks at it.
+	LeasesLostAt time.Time
+	Now          time.Time
 }
 
 // Held is who holds a role now, for everybody but the session that a key of a suspended role names.

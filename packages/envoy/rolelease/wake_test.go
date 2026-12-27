@@ -1,6 +1,7 @@
 package rolelease_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,9 @@ func unplaced(u rolelease.Unread) rolelease.Unread {
 }
 
 func TestWhoIsToldThatMailWaits(t *testing.T) {
-	kinds := map[string]rolelease.NudgeKind{
-		"push": rolelease.NudgePush, "owner": rolelease.NudgeOwner, "role": rolelease.NudgeRole, "nobody": rolelease.NudgeNone,
+	kinds := map[string][]rolelease.NudgeKind{
+		"push": {rolelease.NudgePush}, "owner": {rolelease.NudgeOwner}, "role": {rolelease.NudgeRole}, "nobody": nil,
+		"both": {rolelease.NudgeOwner, rolelease.NudgePush},
 	}
 	lines := map[string][]string{
 		"no lease":                            {"role"},
@@ -39,8 +41,8 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 		"handed back 299 s ago, live":         {"push"},
 		"handed back 300 s ago, live":         {"role"},
 		"suspended":                           {"owner"},
-		"suspended, seen now":                 {"owner"},
-		"suspended, presence unread":          {"owner"},
+		"suspended, seen now":                 {"both"},
+		"suspended, presence unread":          {"both"},
 		"suspended, handed back 1 h ago":      {"owner"},
 		"mark ended just now":                 {"role"},
 		"mark unknown, live":                  {"push"},
@@ -57,24 +59,26 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 		"key and lease of one, suspended":     {"owner"},
 	}
 	table(t, []string{"a message of the role's project"}, lines, func(t *testing.T, f rolelease.Facts, _, want string) {
-		n := rolelease.NextNudge(f, []rolelease.Unread{unread("c1", 7, "ACME")}, private, secret)
-		if n.Kind != kinds[want] {
-			t.Fatalf("%+v, want %s", n, want)
-		}
-		wantNudge := rolelease.Nudge{Kind: n.Kind, ID: n.ID}
-		switch want {
-		case "push":
-			wantNudge.Role, wantNudge.Epoch, wantNudge.Session, wantNudge.Context = architect.Key(), oldEpoch, "s1", ctxA
-		case "owner":
-			wantNudge.Session, wantNudge.Since = "s1", ago(7*minute)
-			if _, _, err := native.ParseLaneMsgID(n.ID); err != nil {
-				t.Error(err)
+		f.Mark.Lane = "notifications.envoy.ownerwake.owner"
+		nudges := rolelease.Nudges(f, []rolelease.Unread{unread("c1", 7, "ACME")}, private, secret)
+		var got []rolelease.NudgeKind
+		for _, n := range nudges {
+			got = append(got, n.Kind)
+			want := rolelease.Nudge{Kind: n.Kind, ID: n.ID}
+			switch n.Kind {
+			case rolelease.NudgePush:
+				want.Role, want.Epoch, want.Session, want.Context = architect.Key(), oldEpoch, "s1", ctxA
+			case rolelease.NudgeOwner:
+				want.Session, want.Lane, want.Since = "s1", f.Mark.Lane, ago(7*minute)
+			case rolelease.NudgeRole:
+				want.Role = architect.Key()
 			}
-		case "role":
-			wantNudge.Role = architect.Key()
+			if n != want || (n.ID == "") != (n.Kind == rolelease.NudgePush) || n.Kind == rolelease.NudgeOwner && !strings.HasPrefix(n.ID, "envoy-roles:") {
+				t.Errorf("%+v, want %+v", n, want)
+			}
 		}
-		if n != wantNudge || (n.ID != "") != (want == "owner" || want == "role") {
-			t.Errorf("%+v, want %+v", n, wantNudge)
+		if !slices.Equal(got, kinds[want]) {
+			t.Errorf("%+v, want %s", nudges, want)
 		}
 	})
 }
@@ -85,7 +89,7 @@ func TestWhichMessageWakes(t *testing.T) {
 	hidden, shown := unread("hidden", 9, "ACME", "CORE"), unread("shown", 5, "ACME")
 	markSaysNothing := func(f *rolelease.Facts) { f.Mark.Sees = native.Visibility{} }
 	at := func(f rolelease.Facts, id string) string {
-		return rolelease.NextNudge(f, []rolelease.Unread{{ID: id, Copy: rolelease.CopyRecord{Placed: true}}}, private, secret).ID
+		return rolelease.Nudges(f, []rolelease.Unread{{ID: id, Copy: rolelease.CopyRecord{Placed: true}}}, private, secret)[0].ID
 	}
 	for _, row := range []struct {
 		what   string
@@ -95,24 +99,27 @@ func TestWhichMessageWakes(t *testing.T) {
 		kind   rolelease.NudgeKind
 		first  string
 	}{
-		{"nothing waits", facts(leaseless()), nil, private, rolelease.NudgeNone, ""},
+		{"nothing waits", facts(leaseless()), nil, private, 0, ""},
 		{"nobody holds the role: the first one", facts(leaseless()), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "hidden"},
-		{"one that nobody can ever see", facts(leaseless()), []rolelease.Unread{unplaced(hidden)}, private, rolelease.NudgeNone, ""},
+		{"one that nobody can ever see", facts(leaseless()), []rolelease.Unread{unplaced(hidden)}, private, 0, ""},
 		{"behind one that nobody can ever see", facts(leaseless()), []rolelease.Unread{unplaced(hidden), shown}, private, rolelease.NudgeRole, "shown"},
-		{"the live holder does not see it", facts(heldBy(), seen(0)), []rolelease.Unread{hidden}, private, rolelease.NudgeNone, ""},
+		{"the live holder does not see it", facts(heldBy(), seen(0)), []rolelease.Unread{hidden}, private, 0, ""},
 		{"the live holder sees the second one", facts(heldBy(), seen(0)), []rolelease.Unread{hidden, shown}, private, rolelease.NudgePush, ""},
 		{"nobody can say whether the live holder sees it", facts(heldBy(), seen(0)), []rolelease.Unread{hidden}, nobodyKnows, rolelease.NudgePush, ""},
 		{"nobody knows what the live holder sees", facts(unknownSight, seen(0)), []rolelease.Unread{hidden}, private, rolelease.NudgePush, ""},
-		{"nobody knows the live holder's context", facts(noContext, seen(0)), []rolelease.Unread{shown}, private, rolelease.NudgeNone, ""},
-		{"the holder that is gone does not see it", facts(heldBy()), []rolelease.Unread{hidden}, private, rolelease.NudgeNone, ""},
+		{"nobody knows the live holder's context", facts(noContext, seen(0)), []rolelease.Unread{shown}, private, 0, ""},
+		{"the holder that is gone does not see it", facts(heldBy()), []rolelease.Unread{hidden}, private, 0, ""},
 		{"the holder that is gone sees the second one", facts(heldBy()), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "shown"},
-		{"the mark does not list it", facts(heldBy(), suspended), []rolelease.Unread{hidden}, private, rolelease.NudgeNone, ""},
+		{"the mark does not list it", facts(heldBy(), suspended), []rolelease.Unread{hidden}, private, 0, ""},
 		{"the mark lists the second one", facts(heldBy(), suspended), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeOwner, "shown"},
 		{"the mark does not list a public one", facts(heldBy(), suspended), []rolelease.Unread{hidden}, everyoneSees, rolelease.NudgeOwner, "hidden"},
-		{"nobody can say whether the marked one sees it", facts(heldBy(), suspended), []rolelease.Unread{hidden}, nobodyKnows, rolelease.NudgeNone, ""},
-		{"nobody knows what the mark lists", facts(heldBy(), suspended, markSaysNothing), []rolelease.Unread{shown}, private, rolelease.NudgeNone, ""},
+		{"nobody can say whether the marked one sees it", facts(heldBy(), suspended), []rolelease.Unread{hidden}, nobodyKnows, 0, ""},
+		{"nobody knows what the mark lists", facts(heldBy(), suspended, markSaysNothing), []rolelease.Unread{shown}, private, 0, ""},
 	} {
-		n := rolelease.NextNudge(row.f, row.mail, row.public, secret)
+		var n rolelease.Nudge
+		if nudges := rolelease.Nudges(row.f, row.mail, row.public, secret); len(nudges) > 0 {
+			n = nudges[0]
+		}
 		if n.Kind != row.kind {
 			t.Errorf("%s: %+v", row.what, n)
 		}
@@ -126,7 +133,7 @@ func TestAWakeIsRepeatedEachHourAndAfterACrash(t *testing.T) {
 	wake := func(change func(f *rolelease.Facts), id string, key []byte) string {
 		f := facts(heldBy(), seen(10*minute))
 		change(&f)
-		return rolelease.NextNudge(f, []rolelease.Unread{unread(id, 7, "ACME")}, private, key).ID
+		return rolelease.Nudges(f, []rolelease.Unread{unread(id, 7, "ACME")}, private, key)[0].ID
 	}
 	none := func(*rolelease.Facts) {}
 	first := wake(none, "c1", secret)

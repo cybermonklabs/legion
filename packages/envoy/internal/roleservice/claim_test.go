@@ -3,7 +3,6 @@ package roleservice_test
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -47,7 +46,7 @@ func TestOneOfManyClaimsWins(t *testing.T) {
 		world.Seen(by.Session, "p")
 		stores := world.Stores()
 		stores.Leases = readTogether{stores.Leases, &first, sync.OnceFunc(first.Done)}
-		engine := roleservice.New(stores, world.Now, slog.New(slog.DiscardHandler))
+		engine := world.EngineOn(stores)
 		go func() { answers <- engine.Claim(t.Context(), by, soft("p")) }()
 	}
 	held := 0
@@ -181,14 +180,14 @@ func TestNothingIsDecidedOnARecordThatCannotBeRead(t *testing.T) {
 			world := storetest.NewWorld(time.Now())
 			stores := world.Stores()
 			hide(&stores)
-			engine := roleservice.New(stores, world.Now, slog.New(slog.DiscardHandler))
+			engine := world.EngineOn(stores)
 			by, hard := agent("ses_a"), soft("p1")
 			hard.Mode = native.RoleClaimModeHard
 			if got := engine.Claim(t.Context(), by, hard); got.Result != native.RoleClaimResultUnavailable || got.RetryAfterMs == 0 {
 				t.Errorf("Claim = %+v, want unavailable", got)
 			}
-			if got := engine.ReadHolder(t.Context(), by, native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"}); got.Result != native.LeaseResultUnavailable {
-				t.Errorf("ReadHolder = %+v, want unavailable", got)
+			if got, err := engine.ReadHolder(t.Context(), by, native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"}); err != nil || got.Result != native.LeaseResultUnavailable {
+				t.Errorf("ReadHolder = %+v (%v), want unavailable", got, err)
 			}
 			ask := native.RoleReleaseRequest{Mode: native.RoleReleaseModeRelease, HeldRole: native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: 1}}
 			if got := engine.Release(t.Context(), by, ask); got.Result != native.RoleEndResultUnavailable {
@@ -198,5 +197,58 @@ func TestNothingIsDecidedOnARecordThatCannotBeRead(t *testing.T) {
 				t.Errorf("a lease was written: %+v (%v)", record, err)
 			}
 		})
+	}
+}
+
+func TestOnlyTheSideThatServesDecides(t *testing.T) {
+	service, listener, moving := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}, roleservice.Group{}
+	inSmall := map[string]bool{"ACME.reviewer": true}
+	for _, row := range []struct {
+		what     string
+		groups   roleservice.Groups
+		behind   time.Duration
+		claims   bool
+		reads    bool
+		listener bool
+	}{
+		{"its small group is with the service", roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}, 0, true, true, false},
+		{"its small group is with the listener", roleservice.Groups{Small: listener, Rest: service, InSmall: inSmall}, 0, false, false, true},
+		{"it is in the rest", roleservice.Groups{Small: listener, Rest: service}, 0, true, true, false},
+		{"its group moves", roleservice.Groups{Small: moving, Rest: service, InSmall: inSmall}, 0, false, false, false},
+		{"the store's clock is 10 s behind", roleservice.Groups{Small: service, Rest: service}, 10 * time.Second, true, true, false},
+		{"the store's clock is further behind", roleservice.Groups{Small: service, Rest: service}, 10*time.Second + 1, false, true, false},
+		{"the store's clock is further ahead", roleservice.Groups{Small: service, Rest: service}, -10*time.Second - 1, false, true, false},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			world := storetest.NewWorld(time.Now())
+			world.Serve(row.groups)
+			world.StoreBehind(row.behind)
+			engine := world.Engine()
+			want := native.RoleClaimResultUnavailable
+			if row.claims {
+				want = native.RoleClaimResultHeld
+			}
+			if got := engine.Claim(t.Context(), agent("ses_a"), soft("p1")); got.Result != want {
+				t.Errorf("Claim = %+v, want %s", got, want)
+			}
+			got, err := engine.ReadHolder(t.Context(), agent("ses_a"), native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"})
+			if errors.Is(err, roleservice.ErrListenerServes) != row.listener || err == nil && (got.Result != native.LeaseResultUnavailable) != row.reads {
+				t.Errorf("ReadHolder = %+v (%v)", got, err)
+			}
+		})
+	}
+}
+
+func TestAnAnswerAboutTheGroupsCountsForTenSeconds(t *testing.T) {
+	world := storetest.NewWorld(time.Now())
+	engine := world.Engine()
+	claim := func() string { return engine.Claim(t.Context(), agent("ses_a"), soft("p1")).Result }
+	first := claim()
+	world.Serve(roleservice.Groups{})
+	world.Pass(10*time.Second - 1)
+	within := claim()
+	world.Pass(1)
+	if after := claim(); first != native.RoleClaimResultHeld || within != native.RoleClaimResultHeld || after != native.RoleClaimResultUnavailable {
+		t.Errorf("claims = %s, within 10 seconds %s, after them %s", first, within, after)
 	}
 }

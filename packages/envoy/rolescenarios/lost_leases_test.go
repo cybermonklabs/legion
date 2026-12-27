@@ -1,7 +1,6 @@
 package rolescenarios
 
 import (
-	"log/slog"
 	"testing"
 	"time"
 
@@ -47,16 +46,23 @@ func TestAHolderClaimsAgainAfterItsLeaseWasLost(t *testing.T) {
 			}
 			t.Cleanup(lose)
 
-			world := storetest.NewWorld(time.Now())
 			agent := rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: "ses_agent", Projects: []string{"ACME"}}
+			claim := native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p1", Mode: native.RoleClaimModeSoft}
+			read := native.RoleLeaseReadRequest{Role: claim.Role, Project: claim.Project}
+			world := storetest.NewWorldOn(time.Now)
+			holder := func(e *roleservice.Engine) native.RoleLeaseRead {
+				got, err := e.ReadHolder(ctx, agent, read)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
 			world.Seen(agent.Session, "p1")
 			engine := func() *roleservice.Engine {
 				stores := world.Stores()
 				stores.Leases = leases()
-				return roleservice.New(stores, time.Now, slog.New(slog.DiscardHandler))
+				return world.EngineOn(stores)
 			}
-			claim := native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p1", Mode: native.RoleClaimModeSoft}
-			read := native.RoleLeaseReadRequest{Role: claim.Role, Project: claim.Project}
 
 			before := engine()
 			first := before.Claim(ctx, agent, claim)
@@ -72,7 +78,7 @@ func TestAHolderClaimsAgainAfterItsLeaseWasLost(t *testing.T) {
 			if gap {
 				noteGap(t, client, config.Bucket, rolelease.Role{Project: claim.Project, Name: claim.Role})
 			}
-			if got := after.ReadHolder(ctx, agent, read); got.Result != native.LeaseResultNoLease {
+			if got := holder(after); got.Result != native.LeaseResultNoLease {
 				t.Fatalf("after the loss the role is read as %+v, want no lease", got)
 			}
 			release := native.RoleReleaseRequest{Mode: native.RoleReleaseModeRelease,
@@ -84,7 +90,7 @@ func TestAHolderClaimsAgainAfterItsLeaseWasLost(t *testing.T) {
 			if second.Result != native.RoleClaimResultHeld || second.HolderEpoch <= first.HolderEpoch {
 				t.Fatalf("the claim after the loss = %+v, want an epoch above %d", second, first.HolderEpoch)
 			}
-			if got := after.ReadHolder(ctx, agent, read); got.Result != native.LeaseResultLease || got.HolderEpoch != second.HolderEpoch || got.Holder.Session != agent.Session {
+			if got := holder(after); got.Result != native.LeaseResultLease || got.HolderEpoch != second.HolderEpoch || got.Holder.Session != agent.Session {
 				t.Fatalf("then the role is read as %+v", got)
 			}
 			if got := after.Release(ctx, agent, release); got.Result != native.RoleEndResultSuperseded {

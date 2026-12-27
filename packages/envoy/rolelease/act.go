@@ -1,6 +1,9 @@
 package rolelease
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import (
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/sessiontiming"
+)
 
 // Standing says whether a session may act as the holder of a role.
 type Standing uint8
@@ -36,10 +39,17 @@ func MayAct(f Facts, by Caller, epoch uint64) Standing {
 	return StandingUnknown
 }
 
-// ReadHolder says who holds the role. A holder whose session the caller may not see is no lease, and
-// so is a role that a key keeps for the caller's own session.
+// ReadHolder says who holds the role. To a session, a holder whose session it may not see is no lease,
+// and so is a role that a key keeps for the session itself.
+//
+// A daemon and Dispatch take "no lease" as "nobody has claimed the role". So no holder is hidden from
+// them, a daemon asks about the projects of its own token alone, and until the agents at work have
+// claimed again after a loss of the leases, a role without one is unavailable.
 func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 	later := native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: retryAfterMs}
+	if by.Kind == CallerDaemon {
+		public = func(string) Answer { return No }
+	}
 	switch by.Sees(f.Lease.Role.Project, public) {
 	case No:
 		return native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}
@@ -47,6 +57,12 @@ func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 		return later
 	}
 	none := native.RoleLeaseRead{Result: native.LeaseResultNoLease}
+	if by.Kind != CallerSession {
+		by.SeesAll = true
+		if f.Now.Sub(f.LeasesLostAt) < sessiontiming.LiveWindow {
+			none = later
+		}
+	}
 	switch h := f.Held(); {
 	case h.Holds == No && f.Lease.None(), h.ByKey && h.Holder.Session == by.Session:
 		return none

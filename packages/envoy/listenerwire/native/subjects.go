@@ -146,7 +146,8 @@ func RoleCallSubject(verb, sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+verb+".session.", sid, ctx)
 }
 
-// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads every held role.
+// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads the held roles that
+// the service serves.
 func RoleHoldersSubject(identity string) (string, error) {
 	if !ValidSubjectToken(identity) {
 		return "", fmt.Errorf("native: identity %q is not one subject token", identity)

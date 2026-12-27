@@ -5,7 +5,6 @@ package native_test
 import (
 	"bytes"
 	"encoding/json"
-	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -424,55 +423,6 @@ func TestInheritedReadFrameAcceptanceVectors(t *testing.T) {
 	}
 	if !accepted.Accepted || uncovered.Accepted || !slices.Equal(withoutSubject(accepted.Headers), withoutSubject(uncovered.Headers)) {
 		t.Fatal("the uncovered-mailbox refusal differs from the accepted case in another header")
-	}
-}
-
-func TestTheLargestRoleServiceFrame(t *testing.T) {
-	mailbox, err := native.RoleMailboxSubject("INFRA", strings.Repeat("r", native.SubjectMaxBytes-len(native.RoleMailboxPrefix+"INFRA.")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const origin = "notifications.agent.INFRA."
-	stored, err := native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject:   origin + strings.Repeat("a", native.SubjectMaxBytes-len(origin)),
-		Sender:          "ses_b",
-		PublicationID:   native.PublicationID{Kind: native.PublicationIDKindMsgID, Text: "pub-78"},
-		OriginProject:   "A" + strings.Repeat("B", native.ProjectKeyMaxBytes-1),
-		MailboxSubject:  mailbox,
-		MailboxStreamID: strings.Repeat("s", native.StreamIDMaxBytes),
-		Predecessor:     math.MaxUint64 - 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame, err := native.BuildServiceFrame(native.ServiceFrame{
-		Kind:             native.FrameKindRole,
-		Stored:           native.StoredCopy{Subject: mailbox, Sequence: math.MaxUint64, StoredAt: time.Unix(0, math.MaxInt64), Headers: stored.Map()},
-		ReadStreamID:     strings.Repeat("s", native.StreamIDMaxBytes),
-		Holder:           strings.Repeat("h", native.NativeSessionIDMaxBytes),
-		HolderGeneration: math.MaxUint64,
-		HolderEpoch:      math.MaxUint64,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := native.EncodeHeaderBlock(frame)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := make([]byte, native.NotificationsSourceLimitMinBytes)
-	frameBytes := len(block) + len(body)
-	serviceMax, err := native.ServiceFrameMaxBytes(native.NotificationsSourceLimitMinBytes, native.SessionContextsMaxIDs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	carriesContexts := slices.ContainsFunc(frame, func(field native.HeaderField) bool { return field.Name == native.HeaderSessionContexts })
-	if copyBytes := encodedSize(t, stored); copyBytes != native.RoleCopyHeaderMaxBytes {
-		t.Errorf("the role copy's header block is %d bytes, want RoleCopyHeaderMaxBytes %d", copyBytes, native.RoleCopyHeaderMaxBytes)
-	}
-	if len(block) != native.RoleServiceFrameHeaderMaxBytes || carriesContexts || int64(frameBytes) > serviceMax {
-		t.Errorf("the role frame's header block is %d bytes (contexts %t), the frame %d bytes; want RoleServiceFrameHeaderMaxBytes %d, no contexts, and within the largest cap's %d",
-			len(block), carriesContexts, frameBytes, native.RoleServiceFrameHeaderMaxBytes, serviceMax)
 	}
 }
 

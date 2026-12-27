@@ -3,60 +3,126 @@ package storetest
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/mailbox/mailboxtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// World is every store of the role service in memory, with a clock that a test moves.
+// World is every store of the role service in memory, with a clock that a test moves. The service
+// serves both groups.
 type World struct {
-	Leases, Links Bucket
+	Leases, Links, Outcomes Bucket
+	Mail                    *mailboxtest.Store
 
 	mu       sync.Mutex
-	now      time.Time
-	presence map[[2]string]time.Time
+	clock    func() time.Time
+	passed   time.Duration
+	groups   roleservice.Groups
+	behind   time.Duration
+	presence map[roleservice.Process]time.Time
 	since    time.Time
 	marks    map[string]rolelease.Mark
-	private  map[string]rolelease.Answer
+	public   map[string]rolelease.Answer
+	notices  []Notice
+	pushes   []Notice
+	wait     time.Duration
+	taken    map[string]int
 }
 
-// NewWorld starts at this time, with a store of presences that is an hour old.
-func NewWorld(now time.Time) *World {
-	return &World{
-		now: now, since: now.Add(-time.Hour), presence: map[[2]string]time.Time{},
-		marks: map[string]rolelease.Mark{}, private: map[string]rolelease.Answer{},
+// Notice is a message that the service sent on its own. ID is empty for one that nobody keeps.
+type Notice struct {
+	Subject, ID string
+	Body        []byte
+}
+
+const (
+	mailRoom  = 10_000
+	maxAnswer = 1 << 20
+)
+
+// NewWorld starts at this time, which stands until Pass moves it. The store of presences is an hour old.
+func NewWorld(now time.Time) *World { return NewWorldOn(func() time.Time { return now }) }
+
+// NewWorldOn is a world whose time runs with clock.
+func NewWorldOn(clock func() time.Time) *World {
+	w := &World{
+		clock: clock, since: clock().Add(-time.Hour), presence: map[roleservice.Process]time.Time{},
+		marks: map[string]rolelease.Mark{}, public: map[string]rolelease.Answer{}, taken: map[string]int{},
 	}
+	w.groups.Small.Side, w.groups.Rest.Side = roleservice.SideService, roleservice.SideService
+	w.Mail = mailboxtest.NewStore(w.Now, mailRoom)
+	return w
 }
 
 // Engine is an engine on this world. Each call gives another one on the same stores.
-func (w *World) Engine() *roleservice.Engine {
-	return roleservice.New(w.Stores(), w.Now, slog.New(slog.DiscardHandler))
+func (w *World) Engine() *roleservice.Engine { return w.EngineOn(w.Stores()) }
+
+// EngineOn is an engine on these stores with the clock of this world.
+func (w *World) EngineOn(stores roleservice.Stores) *roleservice.Engine {
+	return roleservice.New(stores, roleservice.Options{Now: w.Now, Logger: slog.New(slog.DiscardHandler), Metrics: metrics.New()})
 }
 
 func (w *World) Stores() roleservice.Stores {
-	return roleservice.Stores{Leases: &w.Leases, Links: &w.Links, Presence: presences{w}, Marks: marks{w}, Projects: projects{w}}
+	return roleservice.Stores{
+		Leases: &w.Leases, Links: &w.Links, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
+		Groups: groups{w}, Presence: presences{w}, Marks: marks{w}, Projects: projects{w}, Notices: notices{w}, Budget: budget{w},
+	}
 }
 
 func (w *World) Now() time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.now
+	return w.time()
 }
+
+func (w *World) time() time.Time { return w.clock().Add(w.passed) }
 
 // Pass moves the clock.
 func (w *World) Pass(d time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.now = w.now.Add(d)
+	w.passed += d
+}
+
+// Serve sets who serves the roles. The store's clock is the engine's, less what StoreBehind says.
+func (w *World) Serve(groups roleservice.Groups) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.groups = groups
+}
+
+// StoreBehind sets how far the store's clock is behind the engine's.
+func (w *World) StoreBehind(d time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.behind = d
 }
 
 // Seen writes the presence of a process now.
 func (w *World) Seen(session, process string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.presence[[2]string{session, process}] = w.now
+	w.presence[roleservice.Process{Session: session, ID: process}] = w.time()
+}
+
+// Gone deletes the presence of a process.
+func (w *World) Gone(session, process string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.presence, roleservice.Process{Session: session, ID: process})
+}
+
+// LosePresence makes the store of presences again, empty.
+func (w *World) LosePresence() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.since, w.presence = w.time(), map[roleservice.Process]time.Time{}
 }
 
 // Mark sets the suspend mark of a session.
@@ -70,7 +136,45 @@ func (w *World) Mark(session string, mark rolelease.Mark) {
 func (w *World) Private(project string, public rolelease.Answer) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.private[project] = public
+	w.public[project] = public
+}
+
+// Exhaust makes each send wait this long for its budget.
+func (w *World) Exhaust(wait time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.wait = wait
+}
+
+// Taken is how many sends a session was charged.
+func (w *World) Taken(session string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.taken[session]
+}
+
+// Notices are the stored messages in order, each id once.
+func (w *World) Notices() []Notice {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.notices)
+}
+
+// Pushes are the messages that nobody keeps.
+func (w *World) Pushes() []Notice {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.pushes)
+}
+
+type groups struct{ *World }
+
+func (w groups) Read(context.Context) (roleservice.Groups, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	answer := w.groups
+	answer.StoreTime = w.time().Add(-w.behind)
+	return answer, nil
 }
 
 type presences struct{ *World }
@@ -78,7 +182,17 @@ type presences struct{ *World }
 func (w presences) Read(_ context.Context, session, process string) (rolelease.Presence, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return rolelease.Presence{Read: true, Seen: w.presence[[2]string{session, process}], Since: w.since}, nil
+	return rolelease.Presence{Read: true, Seen: w.presence[roleservice.Process{Session: session, ID: process}], Since: w.since}, nil
+}
+
+func (w presences) Known(context.Context) (map[roleservice.Process]bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	known := map[roleservice.Process]bool{}
+	for process := range w.presence {
+		known[process] = true
+	}
+	return known, nil
 }
 
 type marks struct{ *World }
@@ -92,13 +206,51 @@ func (w marks) Read(_ context.Context, session string) (rolelease.Mark, error) {
 	return rolelease.Mark{Stands: rolelease.No}, nil
 }
 
+func (w marks) Standing(context.Context) (map[string]rolelease.Mark, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	standing := maps.Clone(w.marks)
+	maps.DeleteFunc(standing, func(_ string, mark rolelease.Mark) bool { return mark.Stands != rolelease.Yes })
+	return standing, nil
+}
+
 type projects struct{ *World }
 
 func (w projects) Public(_ context.Context, project string) rolelease.Answer {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if public, ok := w.private[project]; ok {
+	if public, ok := w.public[project]; ok {
 		return public
 	}
 	return rolelease.Yes
+}
+
+type notices struct{ *World }
+
+func (w notices) Store(_ context.Context, subject, id string, body []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !slices.ContainsFunc(w.notices, func(n Notice) bool { return n.ID == id }) {
+		w.notices = append(w.notices, Notice{Subject: subject, ID: id, Body: slices.Clone(body)})
+	}
+	return nil
+}
+
+func (w notices) Push(_ context.Context, subject string, body []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.pushes = append(w.pushes, Notice{Subject: subject, Body: slices.Clone(body)})
+	return nil
+}
+
+type budget struct{ *World }
+
+func (w budget) Take(_ context.Context, session string) (time.Duration, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.wait > 0 {
+		return w.wait, nil
+	}
+	w.taken[session]++
+	return 0, nil
 }

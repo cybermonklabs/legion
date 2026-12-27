@@ -80,7 +80,9 @@ func TestWhoHoldsTheRole(t *testing.T) {
 
 func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 	works := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("CORE") })
-	service := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", SeesAll: true}
+	dispatch := rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}
+	daemon := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"ACME"}}
+	elsewhere := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"CORE"}}
 	for _, row := range []struct {
 		what   string
 		lease  rolelease.Lease
@@ -90,7 +92,10 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 	}{
 		{"a session of its project", heldBy(), session("s2", "ACME"), private, native.LeaseResultLease},
 		{"a session that works elsewhere", works, session("s2", "ACME"), private, native.LeaseResultNoLease},
-		{"a service", works, service, private, native.LeaseResultLease},
+		{"Dispatch", works, dispatch, private, native.LeaseResultLease},
+		{"the daemon of the project", works, daemon, private, native.LeaseResultLease},
+		{"the daemon of the project, and nobody holds it", leaseless(), daemon, private, native.LeaseResultNoLease},
+		{"the daemon of another project", heldBy(), elsewhere, everyoneSees, native.LeaseResultNotAllowed},
 		{"who does not see the role's project", heldBy(), session("s2", "CORE"), private, native.LeaseResultNotAllowed},
 		{"who does not see it, and nobody holds it", leaseless(), session("s2", "CORE"), private, native.LeaseResultNotAllowed},
 		{"while nobody can say", heldBy(), session("s2", "CORE"), nobodyKnows, native.LeaseResultUnavailable},
@@ -98,6 +103,29 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 		read := rolelease.ReadHolder(facts(row.lease), row.by, row.public)
 		if read.Result != row.want || read.Holder != nil && row.want != native.LeaseResultLease {
 			t.Errorf("%s: %+v", row.what, read)
+		}
+	}
+}
+
+func TestALostLeaseIsNoWordOnTheRoleUntilItsAgentCanHaveClaimedAgain(t *testing.T) {
+	daemon := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"ACME"}}
+	for _, row := range []struct {
+		what  string
+		by    rolelease.Caller
+		lost  time.Time
+		lease rolelease.Lease
+		want  native.LeaseResult
+	}{
+		{"a daemon within one live window", daemon, ago(300*time.Second - 1), leaseless(), native.LeaseResultUnavailable},
+		{"a daemon after it", daemon, ago(300 * time.Second), leaseless(), native.LeaseResultNoLease},
+		{"a daemon, of a role that is claimed again", daemon, ago(minute), heldBy(), native.LeaseResultLease},
+		{"a daemon, of a role that was released since", daemon, ago(minute), released(ago(0), time.Time{}), native.LeaseResultLease},
+		{"a session, which claims again on this word", session("s1", "ACME"), ago(minute), leaseless(), native.LeaseResultNoLease},
+	} {
+		f := facts(row.lease)
+		f.LeasesLostAt = row.lost
+		if read := rolelease.ReadHolder(f, row.by, private); read.Result != row.want {
+			t.Errorf("%s: %+v, want %s", row.what, read, row.want)
 		}
 	}
 }

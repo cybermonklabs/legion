@@ -5,6 +5,7 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -30,6 +31,41 @@ func (b *Bucket) Read(_ context.Context, key string) (roleservice.Record, error)
 	record := b.records[key]
 	record.Value = bytes.Clone(record.Value)
 	return record, nil
+}
+
+// Keys matches one trailing ".*" or ">", as the filters of the role service have it.
+func (b *Bucket) Keys(_ context.Context, filter string) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var keys []string
+	for key, record := range b.records {
+		if record.Found && matches(filter, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+func matches(filter, key string) bool {
+	if prefix, ok := strings.CutSuffix(filter, ">"); ok {
+		return strings.HasPrefix(key, prefix) && key != prefix
+	}
+	prefix, wild := strings.CutSuffix(filter, "*")
+	rest, ok := strings.CutPrefix(key, prefix)
+	return ok && (wild && rest != "" && !strings.Contains(rest, ".") || !wild && rest == "")
+}
+
+// All makes the bucket a roleservice.HeldLeases that never lags.
+func (b *Bucket) All(context.Context) (map[string][]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	all := map[string][]byte{}
+	for key, record := range b.records {
+		if record.Found {
+			all[key] = bytes.Clone(record.Value)
+		}
+	}
+	return all, nil
 }
 
 func (b *Bucket) Write(_ context.Context, key string, value []byte, read uint64) (bool, error) {
