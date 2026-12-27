@@ -26,7 +26,8 @@ import (
 
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := bustest.Connect(t, testnats.URL(t))
+	url := testnats.URL(t)
+	conn := bustest.Connect(t, url)
 	return conn, conn.Close
 }
 
