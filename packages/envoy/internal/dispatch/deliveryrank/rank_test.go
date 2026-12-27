@@ -151,7 +151,7 @@ func TestTheCommittedOrderIsOneOrderForEveryInputOrder(t *testing.T) {
 		t.Fatalf("%d input orders of four issues, want 24: the test sorted nothing", len(inputs))
 	}
 	for _, keys := range inputs {
-		if got := data.inRankOrder(keys); !slices.Equal(got, want) {
+		if got := data.inAdmissionOrder(keys); !slices.Equal(got, want) {
 			t.Errorf("the committed order of the input %v = %v, want %v: the eligible active CORE-3 first at its rank (R48), then the rest by own rank (R58), the same for every input order",
 				keys, got, want)
 		}

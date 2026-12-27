@@ -75,7 +75,7 @@ func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 	if got := asked.Load(); got != 1 {
 		t.Fatalf("the boot asked Dispatch for the committed order of CAPTURE %d times, want once", got)
 	}
-	if holders := slotHolders(t, w); !slices.Equal(holders, committed[:1]) {
+	if holders := slotHolders(t, pool); !slices.Equal(holders, committed[:1]) {
 		t.Fatalf("the boot granted the one slot to %v, want %v, first in Dispatch's committed order %v (R58): the boot takes the order before it admits, so neither key order (CAPTURE-1) nor board rank (CAPTURE-2, of %v) takes the slot",
 			holders, committed[:1], committed, roots)
 	}
@@ -145,7 +145,7 @@ func TestTheBootGoesOnWhenDispatchCannotReadTheCommittedOrder(t *testing.T) {
 			if got := asked.Load(); got != 1 {
 				t.Fatalf("the boot asked Dispatch for the committed order %d times, want once", got)
 			}
-			if holders := slotHolders(t, w); !slices.Equal(holders, tc.want[:1]) {
+			if holders := slotHolders(t, pool); !slices.Equal(holders, tc.want[:1]) {
 				t.Fatalf("the boot granted the one slot to %v, want %v of the order %v (R58)", holders, tc.want[:1], tc.want)
 			}
 			if line := startingLine(t, w); !slices.Equal(line, tc.want[1:]) {
@@ -197,25 +197,10 @@ func TestTheRelistGrantsAFreeSlotOnlyOnceItHoldsTheRelistedEligibility(t *testin
 	if left := w.reconcileIssues(t.Context(), issueReconcileOnGap, nil); left.all || len(left.issues) != 0 {
 		t.Fatalf("the relist left %+v owed, want it done", left)
 	}
-	if holders := slotHolders(t, w); !slices.Equal(holders, []string{ready}) {
+	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{ready}) {
 		t.Fatalf("after the relist the slot is held by %v, want %s: %s is first in Dispatch's committed order, but the relisted listing says it is not eligible, so the free slot goes to the next eligible root (R58), not by the eligibility from before the relist",
 			holders, ready, blocked)
 	}
-}
-
-func slotHolders(t *testing.T, w *workflowRuntime) []string {
-	t.Helper()
-	var holders []string
-	if err := store.TransactWith(t.Context(), w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		slots, err := w.records.Slots(ctx, tx)
-		for _, slot := range slots {
-			holders = append(holders, slot.Issue)
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("read the slots: %v", err)
-	}
-	return holders
 }
 
 func bootRuntimeOn(t *testing.T, pool *store.Pool, serve http.HandlerFunc) *workflowRuntime {

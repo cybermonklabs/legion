@@ -12,6 +12,7 @@
         "admission.rank.revision"
       ],
       "removeKeyPaths": [
+        "admission.blocked.*.cycle",
         "admission.rank.readAt",
         "admission.rank.unread",
         "admission.rank.unread.reason",

@@ -2,6 +2,9 @@
   "answers": [
     {
       "answer": "state",
+      "addKeyPaths": [
+        "admission.blocked.*.cycle"
+      ],
       "addValues": {
         "admission.held.*.reason": [
           "root_merge_read"
