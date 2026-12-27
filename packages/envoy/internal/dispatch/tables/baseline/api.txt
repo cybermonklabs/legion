@@ -30,6 +30,7 @@ dynamic func graphExcerptBlockTexts sites=1 writes=
 dynamic func hydrateCommentSides sites=1 writes=
 dynamic func indexedCheckBlock sites=1 writes=
 dynamic func latestIssueEventActor sites=1 writes=
+dynamic func legionBoardPopulation.describe sites=1 writes=
 dynamic func legionManagedStatusBy sites=1 writes=
 dynamic func legionManagedStatusOfRow sites=1 writes=
 dynamic func lensChildrenBatch sites=2 writes=
@@ -59,6 +60,7 @@ dynamic func queryOwnerComments sites=1 writes=
 dynamic func queryProjectControllerMatch sites=1 writes=
 dynamic func querySources sites=1 writes=
 dynamic func queueApprovalFacts sites=2 writes=
+dynamic func queueApprovalGates sites=1 writes=
 dynamic func queueArtifactDetails sites=1 writes=
 dynamic func queueArtifactHeads sites=1 writes=
 dynamic func queueAskRewrites sites=1 writes=
@@ -247,7 +249,7 @@ dynamic func widenAfterRollback sites=1 writes=
 dynamic func writeDesignGates sites=1 writes=
 dynamic func writeInboxThreadMarks sites=1 writes=
 dynamic func writeIssueClaim sites=1 writes=
-import package . sites=208 writes=
+import package . sites=207 writes=
 owner decl advanceSuggestionCursor sites=1 writes=suggestion_outcome_cursor,write_suggestions
 owner decl clearMarkHookStatement sites=1 writes=artifact_deletions
 owner decl deleteMarkHookStatement sites=1 writes=artifact_deletions
@@ -330,7 +332,6 @@ owner func server.deleteSpecSource sites=1 writes=spec_sources
 owner func server.editCommentAs sites=2 writes=comment_mentions,comments
 owner func server.editMessageAs sites=1 writes=messages
 owner func server.finishDefinition sites=1 writes=definitions
-owner func server.firstToWarn sites=1 writes=delivery_run_warnings
 owner func server.handAskOn sites=1 writes=asks
 owner func server.handBackApprovalAsk sites=1 writes=asks
 owner func server.insertMessageDeliveryAttempt sites=1 writes=message_deliveries
@@ -603,6 +604,7 @@ place decl touchedSuggestionRules sites=1 writes=
 place decl touchedSuggestions sites=1 writes=
 place decl unlinkedArtifactRead sites=1 writes=
 place decl userAgentStatesQuery sites=1 writes=
+place decl verificationDocumentOfReadQuery sites=1 writes=
 place decl versionOfTextStatement sites=1 writes=
 place func AgentListener.call sites=1 writes=
 place func AgentListener.goingRunStopped sites=1 writes=
@@ -775,7 +777,6 @@ place func pooledOwnerRead sites=1 writes=
 place func postBodyHistoryStep sites=1 writes=
 place func postIsDeleted sites=1 writes=
 place func premortemChecks sites=1 writes=
-place func prepareResultCarry sites=1 writes=
 place func priorityReadBatch sites=1 writes=
 place func probeRelatedCandidates sites=1 writes=
 place func projectNamedPeople sites=1 writes=
@@ -971,7 +972,6 @@ place func server.embeddingProjectKeysFilled sites=2 writes=
 place func server.eventLogUnbrokenThrough sites=1 writes=
 place func server.eventSeesUnknownReplySource sites=2 writes=
 place func server.finishDefinition sites=1 writes=definitions
-place func server.firstToWarn sites=1 writes=delivery_run_warnings
 place func server.getArchitectureSource sites=1 writes=
 place func server.getArchitectureTree sites=1 writes=
 place func server.getCIVerification sites=1 writes=
@@ -1206,7 +1206,6 @@ place func server.requireMessageV2 sites=1 writes=
 place func server.requireProjectIssue sites=1 writes=
 place func server.requireProjectIssues sites=1 writes=
 place func server.requireResultV2 sites=1 writes=
-place func server.requireSessionGroupV2 sites=1 writes=
 place func server.requireThreadV2 sites=1 writes=
 place func server.resolveCheck sites=1 writes=
 place func server.resolveSuggestionProject sites=2 writes=

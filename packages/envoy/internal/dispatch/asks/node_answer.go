@@ -70,15 +70,10 @@ func NodeAnswerColumnIn(table, ask string) string {
 		where f.asserted) end`
 }
 
-const NodeValueBeforeAsk = `(select f.to_id from (` + graphstore.CurrentTupleDistinct + `t.kind` +
-	graphstore.CurrentTupleColumns + `t.to_id, t.asserted` + graphstore.CurrentTupleFrom + `graph_tuples` +
-	graphstore.CurrentTupleWhere + `t.from_kind = '` + graphstore.KindAsk + `' and t.from_id = `
-const NodeValueBeforeKind = `.id::text and t.kind = '`
-const NodeValueAfterKind = `' and t.to_kind = '` + graphstore.KindValue + `'` +
-	graphstore.CurrentTupleOrder + `t.kind` + graphstore.CurrentTupleNewest + `) f where f.asserted offset 0)`
-
 func NodeValueOf(ask, kind string) string {
-	return NodeValueBeforeAsk + ask + NodeValueBeforeKind + kind + NodeValueAfterKind
+	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+			`' and t.to_kind = '`+graphstore.KindValue+`'`) + `) f where f.asserted offset 0)`
 }
 
 func NodeRelationOf(ask, kind string) string {
@@ -87,18 +82,9 @@ func NodeRelationOf(ask, kind string) string {
 			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
 }
 
-const NodeStatePrefix = `case when `
-const NodeStateBeforeRow = `.node_kind is null then `
-const NodeStateBeforeValue = `.state else coalesce(`
-const NodeStateAfterValue = `, '` + StateOpen + `') end`
-
-// AliasedNodeState is NodeStateOf for an ask named a.
-const AliasedNodeState = NodeStatePrefix + `a` + NodeStateBeforeRow + `a` + NodeStateBeforeValue +
-	NodeValueBeforeAsk + `a` + NodeValueBeforeKind + graphstore.TupleAnswerState + NodeValueAfterKind + NodeStateAfterValue
-
 func NodeStateOf(ask string) string {
-	return NodeStatePrefix + ask + NodeStateBeforeRow + ask + NodeStateBeforeValue +
-		NodeValueOf(ask, graphstore.TupleAnswerState) + NodeStateAfterValue
+	return `case when ` + ask + `.node_kind is null then ` + ask + `.state else coalesce(` +
+		NodeValueOf(ask, graphstore.TupleAnswerState) + `, '` + StateOpen + `') end`
 }
 
 func NodeAnswerTextOf(ask string) string {

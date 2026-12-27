@@ -10,9 +10,9 @@ import (
 )
 
 var windowIssueFacts = store.NewStatement("delivery.windowIssueFacts", `
-	with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTerms+`
+	with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTermsText+`
 	select i.key, i.status = 'backlog', `+refs.IssuePriorityResolved+`
-	from issues i `+refs.IssuePriorityJoin+` where i.key = any($1)`, store.Read)
+	from issues i `+refs.IssuePriorityJoinText+` where i.key = any($1)`, store.Read)
 var windowClaimedHeads = store.NewStatement("delivery.windowClaimedHeads", `select c.repo, c.number, c.head_sha, h.head_ref, c.checked_at, c.event_at, c.in_repo
 	from merge_bot_claimed_heads($1, $2, $3::int[], $4) c
 	join pull_request_heads h on h.repo = c.repo and h.number = c.number order by c.number`, store.Read)

@@ -100,7 +100,10 @@ var windowStateAnswer = store.NewStatement("delivery.windowStateAnswer", `update
 	where repo = $1 and number = $2 and ($4 = any(unread) or unread_causes ? $4)`, store.Write)
 var windowParkableReads = store.NewStatement("delivery.windowParkableReads", `select l.number from pull_request_link_reads l where l.repo = lower($1) and l.due_at < 'infinity'
 	and not exists (select from pull_request_heads h where lower(h.repo) = l.repo and h.number = l.number and h.state in ('open', 'merged'))`, store.Read)
-var windowHeadsLock = store.NewStatement("delivery.windowHeadsLock", refs.PullRequestHeadsLock, store.Lock)
+var windowHeadsLock = store.NewStatement("delivery.windowHeadsLock", `
+	select pg_advisory_xact_lock(key)
+	from (select distinct `+refs.PullRequestHeadLockKeyPrefix+"$1"+refs.PullRequestHeadLockKeySuffix+` as key
+		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`, store.Lock)
 var windowLinkReadsPark = store.NewStatement("delivery.windowLinkReadsPark", `with locked as materialized (
 	select l.number from pull_request_link_reads l where l.repo = lower($1) and l.due_at < 'infinity'
 	and not exists (select from pull_request_heads h where lower(h.repo) = l.repo and h.number = l.number and h.state in ('open', 'merged'))

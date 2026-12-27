@@ -1,13 +1,9 @@
 package store
 
-const (
-	CanonicalUUIDPrefix = `(case when `
-	CanonicalUUIDMiddle = ` ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (`
-	CanonicalUUIDSuffix = `)::uuid end)`
-)
+const canonicalUUIDForm = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
 
 func CanonicalUUID(text string) string {
-	return CanonicalUUIDPrefix + text + CanonicalUUIDMiddle + text + CanonicalUUIDSuffix
+	return `(case when ` + text + ` ~ '` + canonicalUUIDForm + `' then (` + text + `)::uuid end)`
 }
 
 func CastableUUID(text string) string {

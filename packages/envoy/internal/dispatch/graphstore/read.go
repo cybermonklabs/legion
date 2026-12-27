@@ -17,25 +17,15 @@ import (
 
 const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted`
 
-const (
-	CurrentTupleDistinct = `select distinct on (`
-	CurrentTupleColumns  = `) `
-	CurrentTupleFrom     = `
-			from `
-	CurrentTupleWhere = ` t
-			where `
-	CurrentTupleOrder = `
-			order by `
-	CurrentTupleNewest = `, t.seq desc`
-)
-
 func CurrentTupleRead(relation, columns, narrow string) string {
 	return CurrentTupleReadIn(`graph_tuples`, relation, columns, narrow)
 }
 
 func CurrentTupleReadIn(table, relation, columns, narrow string) string {
-	return CurrentTupleDistinct + relation + CurrentTupleColumns + columns + CurrentTupleFrom + table +
-		CurrentTupleWhere + narrow + CurrentTupleOrder + relation + CurrentTupleNewest
+	return `select distinct on (` + relation + `) ` + columns + `
+			from ` + table + ` t
+			where ` + narrow + `
+			order by ` + relation + `, t.seq desc`
 }
 
 func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {

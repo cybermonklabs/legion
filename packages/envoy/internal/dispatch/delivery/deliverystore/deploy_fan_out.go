@@ -26,11 +26,11 @@ var liveCheckIssues = store.NewStatement("delivery.liveCheckIssues", `with recur
 		where r.check_subject in ('production', 'graph')
 			and (r.check_program = $1 or r.check_program = '')
 			and not exists (select 1 from check_result_retractions x where x.result_id = r.id)
-	), `+refs.IssueRepoTerms+`
+	), `+refs.IssueRepoTermsText+`
 	select i.key
 	from issues i `+refs.IssueRepoJoin+`
 	where i.key in (select key from subjects)
-		and not `+refs.IssueRepoTooDeep+` and lower(`+refs.IssueRepoResolved+`) = lower($2)
+		and not `+refs.IssueRepoTooDeepText+` and lower(`+refs.IssueRepoResolvedText+`) = lower($2)
 	order by i.key
 	limit $4`, store.Read)
 

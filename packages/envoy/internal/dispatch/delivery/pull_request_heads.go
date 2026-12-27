@@ -445,7 +445,7 @@ func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
 }
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
+// (refs.PullRequestHeadLockKeyOf), held to tx's end: a writer outside this package that must not write
 // while the pull request's head moves takes it before it reads the row, and a head write waits for
 // it, so either that writer's read and write come before the move or the move comes before its
 // read.

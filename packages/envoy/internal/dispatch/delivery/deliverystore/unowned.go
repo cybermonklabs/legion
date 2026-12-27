@@ -21,7 +21,7 @@ const openP0Descent = `with recursive p0 as (
 	select ` + p0Columns + `, 0 as depth from issues c where ` + doneP0Predicate + `
 	union all
 	select ` + p0Columns + `, d.depth + 1 from p0 d join issues c on c.parent_key = d.key
-	where ` + refs.IssueInheritingDescentWhere + `
+	where ` + refs.IssueInheritingDescentText + `
 ) `
 
 var UnownedP0 = store.NewStatement("delivery.unownedP0", openP0Descent+`select key, title from p0 where `+unownedP0Rule+` order by project_key, number`, store.Read)

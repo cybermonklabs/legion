@@ -96,7 +96,6 @@ untyped func Store.updateMerge sites=1 writes=
 untyped func consumeStartedHalfTx sites=2 writes=
 untyped func insertHalfDropsTx sites=1 writes=
 untyped func lockRunnerPosition sites=3 writes=
-untyped func lockStagingPullRequests sites=1 writes=
 untyped func lockStagingStarts sites=1 writes=
 untyped func nextStagingCooldownCount sites=1 writes=
 untyped func readStagingCooldown sites=3 writes=

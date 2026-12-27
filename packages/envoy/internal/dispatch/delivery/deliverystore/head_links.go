@@ -21,12 +21,12 @@ const pullRequestLinksEnd = `) l
 	where parsed.part is not null and parsed.part[2] not in ('.', '..')`
 const pullRequestLinksQuery = pullRequestLinksBegin + storedIssueLinkURLs + pullRequestLinksEnd
 const linkedHeadJoin = `join pull_request_heads h on lower(h.repo) = lower(l.repo) and h.number = l.number`
-const linkedPullRequestTerms = `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
+const linkedPullRequestTerms = `subjects as (select $1::text as key), ` + refs.IssueRepoTermsText + `,
 	linked_pulls as materialized (
 		select link.repo as repo, link.number, link.url
 		from (` + pullRequestLinksQuery + `) link
 		join issues i on i.key = $1 ` + refs.IssueRepoJoin + `
-		where not coalesce(not ` + refs.IssueRepoTooDeep + ` and lower(` + refs.IssueRepoResolved + `) = lower(link.repo), false)
+		where not coalesce(not ` + refs.IssueRepoTooDeepText + ` and lower(` + refs.IssueRepoResolvedText + `) = lower(link.repo), false)
 	)`
 const proposedLinkedPullsTerm = `linked_pulls as materialized (
 	select link.repo as repo, link.number, link.url

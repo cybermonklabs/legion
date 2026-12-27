@@ -24,7 +24,7 @@ var attributionBeforeStatement = store.NewStatement("delivery.attributionBefore"
 	from (select $1::text as repo, $2::int as number) pr
 	`+followedHeadJoinPR+`
 	`+ownerRowJoinPR, store.Read)
-var lockHeadLinkReadStatement = store.NewStatement("delivery.lockHeadLinkRead", refs.PullRequestHeadLock, store.Lock)
+var lockHeadLinkReadStatement = store.NewStatement("delivery.lockHeadLinkRead", `select pg_advisory_xact_lock(`+refs.PullRequestHeadLockKeyPrefix+"$1"+refs.PullRequestHeadLockKeySuffix+`) from (values ($2::bigint)) pr(number)`, store.Lock)
 var deleteReopenedDeliveryStatement = store.NewStatement("delivery.deleteReopenedDelivery", `delete from delivery_pull_requests where lower(repo) = lower($1) and number = $2 and coalesce(merge_event_at, merged_at) < $3`, store.Write)
 var rekeyFormerHeadsStatement = store.NewStatement("delivery.rekeyFormerHeads", `select check_states_rekey_former_heads($1, $2, $3)`, store.Write)
 var dropHeadStatement = store.NewStatement("delivery.dropHead", `delete from pull_request_heads where repo = $1 and number = $2`, store.Write)

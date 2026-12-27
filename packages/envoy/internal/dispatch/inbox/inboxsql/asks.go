@@ -144,6 +144,9 @@ func askedOfPersonLookup() string {
 		"(select p.default_assignee from projects p where p.key = "+askOwnerProjectByLookup+")")
 }
 
+// replacedOnce is text with its one old replaced by replacement. A fragment it is built from that no
+// longer holds old exactly once is a change this package must answer, so it panics as the package
+// loads, naming both, rather than build a read that names an alias nobody joined.
 func replacedOnce(text, old, replacement string) string {
 	if count := strings.Count(text, old); count != 1 {
 		panic(fmt.Sprintf("inboxsql: %q holds %q %d times, want once", text, old, count))
@@ -176,17 +179,12 @@ end`
 var AskReadColumns = AskRowColumns + `, lr.author, lr.created_at, ` + WaitingOnExpression +
 	` as waiting_on, ` + AskedOfPersonExpression + ` as waiting_on_person, ` + asks.NodeAnswerColumn("a") + ` as node_answer`
 
-const askRowOpenSuffix = `.state = '` + asks.StateOpen + `'`
-const askNodeOpenSuffix = ` = '` + asks.StateOpen + `'`
-
-// AliasedAskOpen is AskOpenOf for an ask named a.
-const AliasedAskOpen = `a` + askRowOpenSuffix + ` and ` + asks.AliasedNodeState + askNodeOpenSuffix
-
-// AskOpenOf checks both row and node state. The row predicate uses asks_open to pick candidates.
+// AskOpenOf checks both the row and node state. The row predicate (AskRowOpenOf) uses the
+// asks_open partial index to select candidates; the node state decides whether the ask is open.
 // During a rolling release, an older process can answer an ask on its row before catch-up updates
 // the node, so the row predicate must also exclude answered asks.
 func AskOpenOf(ask string) string {
-	return AskRowOpenOf(ask) + ` and ` + asks.NodeStateOf(ask) + askNodeOpenSuffix
+	return AskRowOpenOf(ask) + ` and ` + asks.NodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
 }
 
 // AskRowOpenOf is AskOpenOf's row predicate alone: the ask's own row says it is open, which the
@@ -194,7 +192,7 @@ func AskOpenOf(ask string) string {
 // it to pick its candidates and then AskOpenOf in full on the rows it kept (package inbox's
 // count of the reader's waiting asks), since the node state costs a probe of graph_tuples per ask.
 func AskRowOpenOf(ask string) string {
-	return ask + askRowOpenSuffix
+	return ask + `.state = '` + asks.StateOpen + `'`
 }
 
 // AskReadFrom is AskRowFrom with the three joins AskedOfPersonExpression reads beside the ask

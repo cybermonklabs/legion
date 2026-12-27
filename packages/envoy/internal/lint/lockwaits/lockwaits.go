@@ -242,7 +242,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/push/pushstore/subscriptions.go":                  {"LockWaits", "lockPerson"},
 	"internal/dispatch/refs/excerpts.go":                                 {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                              {"queueStateLock"},
-	"internal/dispatch/refs/pull_request_lock.go":                        {"PullRequestHeadLock", "PullRequestHeadsLock"},
+	"internal/dispatch/refs/pull_request_lock.go":                        {"PullRequestHeadsLock"},
 	"internal/dispatch/store/accessrule/access_rule.go":                  {"lockSessionOwnersSQL"},
 	"internal/dispatch/store/cursor_fill.go":                             {"lockPriorityMembers", "lockPriorityMembersQuery"},
 	"internal/dispatch/store/github_link_flow.go":                        {"lockPendingLink"},

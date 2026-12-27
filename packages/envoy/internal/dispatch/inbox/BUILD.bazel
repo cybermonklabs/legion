@@ -39,9 +39,11 @@ go_test(
         "statement_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/inbox/inbox_test.tsv",
+    # After its tests pass, the database-skip count over this run's log, as api_test's.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":inbox"],
     race = "on",  # keep
+    # Its tests open their databases on a Postgres of their own (bazel/postgres:server).
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/access",

@@ -16,14 +16,14 @@ const AttributionCandidateBound = 25
 // AttributionInputsUnread selects rows without a complete, current attribution input read.
 const AttributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale)`
 
-const attributionHeldHere = `coalesce(not ` + refs.IssueRepoTooDeep + ` and lower(` + refs.IssueRepoResolved + `) = lower(c.pr_repo), false)`
+const attributionHeldHere = `coalesce(not ` + refs.IssueRepoTooDeepText + ` and lower(` + refs.IssueRepoResolvedText + `) = lower(c.pr_repo), false)`
 const attributionCitedAndKeysHeld = `cited_held as materialized (
 	with recursive cited as (
 		select distinct src.repo as pr_repo, src.number as pr_number, u.n, l.issue_key as key
 		from batch src cross join lateral unnest(src.attribution_cited_issues) with ordinality u(url, n)
 		cross join lateral unnest(array[lower(u.url)]) s(spelling)
 		join issue_external_links l on lower(l.url) = s.spelling
-	), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
+	), subjects as (select distinct key from cited), ` + refs.IssueRepoTermsText + `
 	select c.pr_repo, c.pr_number,
 		pg_catalog.array_agg(c.key order by c.n, c.key collate "C") as keys,
 		pg_catalog.array_agg(c.n order by c.n, c.key collate "C") as ns
@@ -34,10 +34,10 @@ const attributionCitedAndKeysHeld = `cited_held as materialized (
 	with recursive named as (
 		select distinct src.repo as pr_repo, src.number as pr_number, u.key
 		from batch src cross join lateral unnest(src.attribution_branch_keys || src.attribution_title_keys || src.attribution_commit_keys) u(key)
-	), subjects as (select distinct key from named), ` + refs.IssueRepoTerms + `
+	), subjects as (select distinct key from named), ` + refs.IssueRepoTermsText + `
 	select n.pr_repo, n.pr_number, pg_catalog.array_agg(n.key) as keys
 	from named n join issues i on i.key = n.key ` + refs.IssueRepoJoin + `
-	where coalesce(not ` + refs.IssueRepoTooDeep + ` and lower(` + refs.IssueRepoResolved + `) = lower(n.pr_repo), false)
+	where coalesce(not ` + refs.IssueRepoTooDeepText + ` and lower(` + refs.IssueRepoResolvedText + `) = lower(n.pr_repo), false)
 	group by n.pr_repo, n.pr_number
 )`
 const attributionCandidatesTerms = `candidates as (
@@ -69,7 +69,7 @@ const attributionCandidatesTerms = `candidates as (
 	) f on true
 )`
 const attributionRowTerms = attributionCitedAndKeysHeld + `, ` + attributionCandidatesTerms + `,
-	subjects as (select distinct key from candidates where key is not null), ` + refs.IssueRepoTerms
+	subjects as (select distinct key from candidates where key is not null), ` + refs.IssueRepoTermsText
 
 const followedHeadJoinPR = `left join lateral (
 	select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at
@@ -148,7 +148,7 @@ var resolvedCandidatesStatement = store.NewStatement("delivery.resolvedCandidate
 		where pr.attribution_title_keys is not null
 	), `+attributionRowTerms+`
 	select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(repo.owned, ''),
-		coalesce(lower(repo.owned) = lower(c.pr_repo), false), `+refs.IssueRepoTooDeep+`
+		coalesce(lower(repo.owned) = lower(c.pr_repo), false), `+refs.IssueRepoTooDeepText+`
 	from candidates c left join issues i on i.key = c.key `+refs.IssueRepoJoin+`
 	order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`, store.Read)
 
