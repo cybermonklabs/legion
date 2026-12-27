@@ -188,7 +188,8 @@ func (c *contextLink) endRequest(token string, p *pendingRequest) {
 	}
 }
 
-// endRequests ends every request in flight on the context's connection, which is gone.
+// endRequests ends every request in flight of the context's run: its connection is gone, or the
+// context starts again on it.
 func (c *contextLink) endRequests() {
 	clear(c.pending)
 	clear(c.slots)
