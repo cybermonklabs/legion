@@ -100,8 +100,8 @@ func newBody(name, message string) ErrorBody {
 // form's names. A code the form's version does not answer is the server's own mistake, answered
 // 500 INTERNAL with the site that wrote it logged (RenderCode); so are the zero code, a frame code
 // and a code that takes its status from the call (WriteAt). message is written as it is given: a
-// caller never puts the text of an error in it that is not its own (the errortext analyzer holds
-// this). r is nil only where no request exists.
+// caller never puts the text of an error in it that is not its own. r is nil only where no request
+// exists.
 func Write(w http.ResponseWriter, r *http.Request, form Form, code apicode.Code, message string) {
 	WriteAt(w, r, form, code, 0, message)
 }

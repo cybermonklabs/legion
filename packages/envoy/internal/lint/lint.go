@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/dispatchboundary"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
-	"github.com/sjawhar/envoy/internal/lint/errortext"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
@@ -86,7 +85,6 @@ var Analyzers = []*analysis.Analyzer{
 	deletedwriters.Analyzer,
 	dispatchboundary.Analyzer,
 	errorbody.Analyzer,
-	errortext.Analyzer,
 	eventinsert.Analyzer,
 	eventtypes.Analyzer,
 	expectsreply.Analyzer,

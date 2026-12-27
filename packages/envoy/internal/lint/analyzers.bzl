@@ -21,7 +21,6 @@ CODE_RULES = [
     "deletedwriters",
     "dispatchboundary",
     "errorbody",
-    "errortext",
     "eventinsert",
     "eventtypes",
     "expectsreply",

@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Dispatch now writes each JSON refusal through one writer, `apirefusal`, and keeps every refusal code string in `apicode`.
-  The `errorbody` and `errortext` analyzers run in CI and refuse a refusal that another function writes, and a refusal that copies the text of an error.
+  The `errorbody` analyzer runs in CI and refuses a refusal that another function writes.
   A test holds each `/api/v2` handler to the `Refusals` that its route declares.
   The access log line of a request that Dispatch answers with a refusal has a `code` field.
   The field holds the refusal code that the response body names, for example `NOT_FOUND`, and on `/api/v1` it holds the `/api/v1` name of the code.
