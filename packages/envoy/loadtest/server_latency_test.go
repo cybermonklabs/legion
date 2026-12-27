@@ -244,6 +244,29 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		}
 	})
 
+	t.Run("each reader refuses a line that lacks a field it needs", func(t *testing.T) {
+		line := []string{"time=2026-12-09T10:00:00.5Z", `msg="dispatch: request"`, "method=GET", "route=/api/v1/references/questions", "status=200",
+			"elapsed_ms=12", "db_ms=4", "db_wait_ms=1", "caller_kind=user", "caller=person-0@loadtest.test", "user_agent=Go-http-client/1.1"}
+		for _, reader := range []struct {
+			name   string
+			need   requestFields
+			fields []string
+		}{
+			{"latency", latencyFields, []string{"time", "method", "route", "status", "elapsed_ms", "db_ms", "db_wait_ms", "user_agent"}},
+			{"identity", identityFields, []string{"time", "method", "route", "status", "caller_kind", "caller", "user_agent"}},
+		} {
+			if _, err := parseRequestLine(strings.Join(line, " "), reader.need); err != nil {
+				t.Fatalf("%s: the whole line is refused: %v", reader.name, err)
+			}
+			for _, field := range reader.fields {
+				short := slices.DeleteFunc(slices.Clone(line), func(f string) bool { return strings.HasPrefix(f, field+"=") })
+				if _, err := parseRequestLine(strings.Join(short, " "), reader.need); err == nil || err.Error() != "no "+field {
+					t.Errorf("%s: a line without %s gave %v, want the refusal %q", reader.name, field, err, "no "+field)
+				}
+			}
+		}
+	})
+
 	t.Run("latency limits", func(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
