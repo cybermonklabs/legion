@@ -2,9 +2,11 @@ import { GITHUB_TOPIC_PREFIX, legacyAgentSubject, topicForms } from "@legion/con
 import {
   AGENT_INPUT_IN_FAMILY,
   AGENT_INPUT_MALFORMED,
-  brokerWakeSubject,
+  DISPATCH_AGENT_PREFIX,
+  ENVOY_BROKER_WAKE_PREFIX,
   ENVOY_NOTICE_PREFIX,
   parseAgentInputSubject,
+  parseMergeStateSubject,
   type TokenAnswer,
   tokenAnswerScopePermits,
 } from "@legion/contracts/envoy-native";
@@ -53,17 +55,22 @@ export function sameItem(a: AcceptedFrame, b: AcceptedFrame): boolean {
   );
 }
 
-/** Whether `subject` addresses session `session` itself: its agent input, its broker wake, a notice
- *  to it or its own topic. */
-function addresses(subject: string, session: string): boolean {
+/** The per-session forms that name a project before the session. */
+const PROJECT_LANES = [ENVOY_NOTICE_PREFIX, DISPATCH_AGENT_PREFIX];
+
+/** What `subject` names as the one session whose own mail it is, undefined where it is no session's
+ *  alone. A subject under a per-session prefix that is not well formed names no session's id. */
+function laneSession(subject: string): string | undefined {
   const input = parseAgentInputSubject(subject);
-  if (input.class === AGENT_INPUT_IN_FAMILY) return input.input.session === session;
-  if (input.class === AGENT_INPUT_MALFORMED) return false;
-  return (
-    subject === brokerWakeSubject(session) ||
-    (subject.startsWith(ENVOY_NOTICE_PREFIX) && subject.endsWith(`.${session}`)) ||
-    topicForms(subject).includes(legacyAgentSubject(session))
-  );
+  if (input.class === AGENT_INPUT_IN_FAMILY) return input.input.session;
+  if (input.class === AGENT_INPUT_MALFORMED) return "";
+  if (subject.startsWith(ENVOY_BROKER_WAKE_PREFIX)) {
+    return subject.slice(ENVOY_BROKER_WAKE_PREFIX.length);
+  }
+  const prefix = PROJECT_LANES.find((each) => subject.startsWith(each));
+  if (prefix === undefined) return parseMergeStateSubject(subject)?.sid;
+  const [, ...session] = subject.slice(prefix.length).split(".");
+  return session.join(".");
 }
 
 /**
@@ -72,9 +79,9 @@ function addresses(subject: string, session: string): boolean {
  * Otherwise the view's token decides, and a copy whose access the library cannot tell counts as not
  * permitted: a GitHub copy, whose repository only catch-up can look up, and a copy of a project
  * outside the token whose visibility it does not know. A permitted copy is admitted from the
- * context's own mailbox, and from another where it addresses the mailbox's session, names the
- * context or matches a topic the registration accepts; an ended session's mailbox gives direct
- * mail alone.
+ * context's own mailbox, and from another where it is the own mail of the mailbox's session, names
+ * the context or matches a topic the registration accepts. The own mail of another session is never
+ * admitted, whatever topic matches it, and an ended session's mailbox gives direct mail alone.
  */
 export function viewAdmits({ accepted, context }: HeldItem, view: HeldView): boolean {
   if (!isAcceptedCopy(accepted)) return true;
@@ -87,7 +94,9 @@ export function viewAdmits({ accepted, context }: HeldItem, view: HeldView): boo
   if (!permitted) return false;
   if (frame.subject === view.mailbox) return true;
   const owner = frame.mailbox_session ?? view.session;
-  if (addresses(origin_subject, owner)) return true;
+  const lane = laneSession(origin_subject);
+  if (lane !== undefined) return lane === owner;
+  if (topicForms(origin_subject).includes(legacyAgentSubject(owner))) return true;
   return (
     owner === view.session &&
     (session_contexts?.includes(view.context) === true ||

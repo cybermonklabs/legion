@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { agentSubject, dispatchIssueSubject } from "@legion/contracts";
 import {
   CATCHUP_REPLAY_HEADER,
+  dispatchAgentSubject,
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITIONS_BUCKET,
   encodeEnvoyNativePosition,
@@ -139,9 +140,11 @@ const HELD = {
   "the new registration names no topic of theirs": widened("held-unfollowed"),
   "the mailbox stream was replaced": widened("held-replaced"),
   "both are direct mail": widened("held-direct"),
+  "both are Dispatch's copies for the session": widened("held-dispatch"),
   "the connection was lost and came back before": widened("held-reconnected"),
 } as const;
 const VIEW_AGAIN = scoped("held-view-again", ALPHA);
+const READ_AGAIN = scoped("held-read-again", ALPHA);
 const DEAD = {
   "stored late": widened("dead-late"),
   "never sent": widened("dead-lost"),
@@ -732,7 +735,9 @@ const STILL_THERE = widened("held-still-there");
           },
         });
         const direct = what === "both are direct mail" || what.startsWith("the new access");
-        const topic = direct ? {} : { originSubject: TOPIC };
+        const topic = direct
+          ? {}
+          : { originSubject: what.includes("Dispatch") ? dispatchAgentSubject(ALPHA, sid) : TOPIC };
         const waits = await waiting(on, o, ALPHA, topic);
         const queued = await store(o, "queued behind it", ALPHA, topic);
         const later = await store(o, "later", BRAVO);
@@ -803,6 +808,35 @@ const STILL_THERE = widened("held-still-there");
         return p.activated !== true && p.read_seq === 0;
       });
       waitsStill = false;
+      await until("the later mail", () => {
+        if (on.clock.pending().some((timer) => timer.ms === periods.hostRetryMs)) {
+          on.clock.advance(periods.hostRetryMs);
+        }
+        return shown(on.host, sid).includes(later.digest);
+      });
+      expect(shown(on.host, sid)).toEqual([waits, queued, later].map((copy) => copy.digest));
+    });
+
+    test("(7, a read of the same view) a heartbeat's tail check starts a read while a message waits for its agent, and the stream no longer has the copy queued behind it: the host gets both, in stored order before the later mail", async () => {
+      const { sid } = READ_AGAIN.user;
+      const on = await begin(READ_AGAIN);
+      const waits = await waiting(on, READ_AGAIN, ALPHA);
+      const queued = await store(READ_AGAIN, "queued behind it", ALPHA);
+      await took(on, queued);
+      await remove(queued);
+      const later = await store(READ_AGAIN, "later", ALPHA);
+      await took(on, later);
+      const reads = () => service.requestsOf("catchup", READ_AGAIN.user);
+      const before = reads().length;
+      on.clock.advance(periods.heartbeatMs);
+      await until("the tail check's read answered", () =>
+        reads()
+          .slice(before)
+          .some(({ answer }) => answer !== undefined)
+      );
+      await requestsAnswered(on.clock, periods);
+      await took(on);
+      on.host.waitOn(undefined);
       await until("the later mail", () => {
         if (on.clock.pending().some((timer) => timer.ms === periods.hostRetryMs)) {
           on.clock.advance(periods.hostRetryMs);
