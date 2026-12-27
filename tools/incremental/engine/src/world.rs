@@ -12,8 +12,8 @@ use std::fs::{self, File, FileType, Metadata};
 use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What stands before the target of a symbolic link in a list.
 pub const LINK: &[u8] = b"link ";
@@ -57,10 +57,136 @@ impl Stamp {
         }
     }
 
-    fn since(&self, moment: SystemTime) -> bool {
-        let since = moment.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let since = (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()));
-        self.changed >= since || self.modified >= since
+    /// Whether anything of it changed at or after this time. The other time says nothing, because anybody can set it.
+    fn since(&self, time: SystemTime) -> bool {
+        let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        self.changed >= (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
+    }
+}
+
+/// A moment from which on something is watched.
+#[derive(Clone, Copy, Debug)]
+pub struct Moment {
+    /// What changed before it has an earlier time in its file system.
+    time: SystemTime,
+    clock: Instant,
+}
+
+impl Moment {
+    /// The moment that is now, for which the file system gives this time.
+    pub fn now(time: SystemTime) -> Self {
+        Self { time, clock: Instant::now() }
+    }
+
+    /// The earlier of two.
+    pub fn min(self, other: Self) -> Self {
+        if self.clock <= other.clock { self } else { other }
+    }
+
+    /// Whether the clock of the file times was put back since then, so that a later change can have an earlier time.
+    fn is_lost(&self) -> bool {
+        SystemTime::now() + TICK < self.time + self.clock.elapsed()
+    }
+}
+
+/// How something is since a [`Moment`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Since {
+    /// It is the same, and was all the time.
+    Same,
+    /// Nobody can tell.
+    CannotTell,
+    /// It changed.
+    Changed,
+}
+
+/// Follows a path, and sees by the times of each part whether it led to another place since a moment.
+struct Walk {
+    moment: Moment,
+    /// Whether the answer to the question was looked up at that moment and is the same now.
+    is_known: bool,
+    links: u32,
+    is: Since,
+}
+
+impl Walk {
+    fn see(&mut self, is: Since) {
+        self.is = self.is.max(is);
+    }
+
+    fn changed(&self, there: &Metadata) -> bool {
+        Stamp::of(there).since(self.moment.time)
+    }
+
+    /// Where the path ends, if something is there. A link at the end is followed where `to_the_end` says so.
+    fn follow(&mut self, mut at: PathBuf, path: &Path, to_the_end: bool) -> Option<PathBuf> {
+        let mut parts = path.components().peekable();
+        while let Some(part) = parts.next() {
+            let name = match part {
+                Component::Normal(name) => name,
+                Component::RootDir => {
+                    at = PathBuf::from("/");
+                    continue;
+                }
+                Component::ParentDir => {
+                    at.pop();
+                    continue;
+                }
+                Component::CurDir | Component::Prefix(_) => continue,
+            };
+            let is_made_up = is_made_up(&at);
+            let entries = is_made_up || fs::symlink_metadata(&at).is_ok_and(|there| self.changed(&there));
+            at.push(name);
+            let there = match fs::symlink_metadata(&at) {
+                Ok(there) => there,
+                Err(error) => {
+                    let is_absent = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+                    if !is_absent || entries && !self.is_known {
+                        self.see(Since::CannotTell);
+                    }
+                    return None;
+                }
+            };
+            if there.is_symlink() {
+                if self.changed(&there) && !is_made_up {
+                    self.see(Since::Changed);
+                }
+                if parts.peek().is_none() && !to_the_end {
+                    return Some(at);
+                }
+                let to = fs::read_link(&at).ok().filter(|_| self.links > 0);
+                let Some(to) = to else {
+                    self.see(Since::CannotTell);
+                    return None;
+                };
+                self.links -= 1;
+                at.pop();
+                at = self.follow(at, &to, true)?;
+            } else if there.is_dir() && !is_made_up && self.changed(&there) {
+                // A new entry gives a directory two equal times. A new name for the directory gives it only one.
+                if (there.ctime(), there.ctime_nsec()) != (there.mtime(), there.mtime_nsec()) {
+                    self.see(Since::Changed);
+                } else if entries && !self.is_known {
+                    self.see(Since::CannotTell);
+                }
+            }
+        }
+        Some(at)
+    }
+
+    /// Looks at the content of what is at a place: a file, or a directory with all below it.
+    fn all(&mut self, at: &Path) {
+        let there = fs::symlink_metadata(at);
+        let Ok(there) = there else { return self.see(Since::CannotTell) };
+        if self.changed(&there) {
+            return self.see(Since::Changed);
+        }
+        if there.is_dir() {
+            match names(at) {
+                Ok(entries) => entries.iter().for_each(|entry| self.all(&entry.path())),
+                Err(_) => self.see(Since::CannotTell),
+            }
+        }
     }
 }
 
@@ -85,6 +211,19 @@ impl World {
         self.root.join(path)
     }
 
+    /// Whether this is one of these questions.
+    pub fn answers(question: &Question) -> bool {
+        !matches!(
+            question,
+            Question::Output(..)
+                | Question::Made(())
+                | Question::Units(_)
+                | Question::Asks(_)
+                | Question::MayKeep(_)
+                | Question::Own(..)
+        )
+    }
+
     /// Today's answer, or `None` where the question is not one of these.
     pub fn answer(&self, question: &Question) -> Option<Answer> {
         let found = match question {
@@ -96,12 +235,11 @@ impl World {
             Question::Variable(name) => return Some(variable(name)),
             Question::Program(name) => self.program(name),
             Question::Output(..)
+            | Question::Made(())
             | Question::Units(_)
             | Question::Asks(_)
             | Question::MayKeep(_)
-            | Question::Own(..) => {
-                return None;
-            }
+            | Question::Own(..) => return None,
         };
         Some(match found {
             Ok(text) => Answer::Found(text),
@@ -110,37 +248,58 @@ impl World {
         })
     }
 
-    /// Whether what the question asks may have changed at or after this moment, as far as the times of files show it.
-    pub fn changed_since(&self, question: &Question, moment: SystemTime) -> bool {
-        match question {
-            Question::File(path) | Question::Dir(path) => changed(&self.place(path), moment, false),
-            Question::Link(path) => {
-                fs::symlink_metadata(self.place(path)).is_ok_and(|there| Stamp::of(&there).since(moment))
-            }
-            Question::DirWithout(..) => false,
-            Question::Tree(path) => changed(&self.place(path), moment, true),
-            _ => false,
+    /// How what the question asks is since a moment. `is_known` says that its answer was looked up at that moment and is the
+    /// same now. Then this can say [`Since::Same`] of what came and went again, where no time shows it: a file that is not
+    /// there, a name in [`Question::DirWithout`], and what the kernel makes up when it is read.
+    pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
+        let mut walk = Walk { moment, is_known, links: 40, is: Since::Same };
+        if moment.is_lost() {
+            return if matches!(question, Question::Variable(_)) { Since::Same } else { Since::CannotTell };
         }
+        match question {
+            Question::Variable(_) => {}
+            Question::Link(path) => drop(walk.follow(self.root.clone(), Path::new(path), false)),
+            Question::File(path) | Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => {
+                if let Some(at) = walk.follow(self.root.clone(), Path::new(path), true) {
+                    self.look(question, &at, &mut walk);
+                }
+            }
+            Question::Program(name) => {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                for dir in std::env::split_paths(&path) {
+                    let Some(at) = walk.follow(self.root.clone(), &dir.join(name), true) else { continue };
+                    self.look(question, &at, &mut walk);
+                    if fs::metadata(&at).is_ok_and(|there| there.is_file() && runs(&there)) {
+                        break;
+                    }
+                }
+            }
+            _ => walk.see(Since::CannotTell),
+        }
+        walk.is
     }
 
-    /// Whether the times of what the question asks say nothing, because the kernel makes it up when it is read. Then only
-    /// its content can be compared.
-    pub fn has_no_times(&self, question: &Question) -> bool {
-        match question {
-            Question::File(path) | Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => {
-                is_made_up(&self.place(path))
+    fn look(&self, question: &Question, at: &Path, walk: &mut Walk) {
+        let Ok(there) = fs::symlink_metadata(at) else { return walk.see(Since::CannotTell) };
+        if is_made_up(at) {
+            if !walk.is_known {
+                walk.see(Since::CannotTell);
             }
-            _ => false,
+        } else if matches!(question, Question::Tree(_)) {
+            walk.all(at);
+        } else if walk.changed(&there) {
+            match question {
+                Question::DirWithout(..) if walk.is_known => {}
+                Question::DirWithout(..) => walk.see(Since::CannotTell),
+                Question::File(_) | Question::Program(_) if there.is_dir() => {}
+                _ => walk.see(Since::Changed),
+            }
         }
     }
 
     /// Whether this content is at this path.
     pub fn has(&self, path: &str, there: &str) -> bool {
-        let question = match kind_of(there).0 {
-            Kind::Tree => Question::Tree(path.to_owned()),
-            Kind::File | Kind::Program => Question::File(path.to_owned()),
-        };
-        self.answer(&question) == Some(Answer::Found(there.to_owned()))
+        self.answer(&question_of(path, there)) == Some(Answer::Found(there.to_owned()))
     }
 
     fn file(&self, path: &Path) -> io::Result<String> {
@@ -153,7 +312,8 @@ impl World {
             return Ok(content.clone());
         }
         let content = content(path, &mut |object| object.digest())?;
-        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(SystemTime::now() - TICK) && !is_made_up(path) {
+        let is_made_up = || path.canonicalize().is_ok_and(|path| is_made_up(&path));
+        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(SystemTime::now() - TICK) && !is_made_up() {
             self.seen.borrow_mut().insert(path.to_owned(), (stamp, content.clone()));
         }
         Ok(content)
@@ -217,6 +377,14 @@ pub fn kind_of(content: &str) -> (Kind, &str) {
         (Some(digest), _) => (Kind::Tree, digest),
         (None, Some(digest)) => (Kind::Program, digest),
         (None, None) => (Kind::File, content),
+    }
+}
+
+/// The question to which this content of a path is the answer.
+pub fn question_of(path: &str, content: &str) -> Question {
+    match kind_of(content).0 {
+        Kind::Tree => Question::Tree(path.to_owned()),
+        Kind::File | Kind::Program => Question::File(path.to_owned()),
     }
 }
 
@@ -331,15 +499,8 @@ fn kind(there: FileType) -> &'static str {
     }
 }
 
-/// Whether a path, with its links followed, is in one of the trees that the kernel makes up. It forgets such a file when
-/// memory is short, and gives it a new time when somebody looks it up again.
+/// Whether a path is in one of the trees that the kernel makes up. It forgets such a file when memory is short, and gives it
+/// a new time when somebody looks it up again.
 fn is_made_up(path: &Path) -> bool {
-    let path = path.canonicalize();
-    path.is_ok_and(|path| ["/proc", "/sys"].iter().any(|tree| path.starts_with(tree)))
-}
-
-fn changed(path: &Path, moment: SystemTime, below: bool) -> bool {
-    let Ok(there) = fs::metadata(path) else { return false };
-    Stamp::of(&there).since(moment) && !is_made_up(path)
-        || below && names(path).is_ok_and(|entries| entries.iter().any(|entry| changed(&entry.path(), moment, true)))
+    ["/proc", "/sys"].iter().any(|tree| path.starts_with(tree))
 }

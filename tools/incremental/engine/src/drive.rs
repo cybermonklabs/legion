@@ -37,7 +37,10 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
     let mut before = BTreeMap::new();
     let ends = loop {
         let number = engine.store().withdrawn()?.number;
-        let mut ends = Drive::new(engine, wanted, jobs).settle()?;
+        let mut ends = Drive::new(engine, wanted, jobs).settle().inspect_err(|_| {
+            // What ended has a result, whatever went wrong after it.
+            let _ = engine.rescue();
+        })?;
         for (unit, end) in ends.iter_mut().filter(|(_, end)| matches!(end, End::Kept(_))) {
             if let Some(ran) = before.remove(unit) {
                 *end = ran;
@@ -80,13 +83,12 @@ pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String,
         }
         for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
             let is = match verdict {
-                Verdict::Keep { observed_by, .. } => match engine.give(&unit.unit)? {
-                    Verdict::Run(why) => Now::Runs(why),
-                    _ => Now::Holds(observed_by),
-                },
+                Verdict::Keep { observed_by, .. } => {
+                    engine.settle(&unit.unit);
+                    Now::Holds(observed_by)
+                }
                 Verdict::Restore { .. } => Now::Restores,
                 Verdict::Run(why) => Now::Runs(why),
-                Verdict::CannotRun(why) => Now::Waits(why),
             };
             if matches!(is, Now::Holds(_)) {
                 if unit.makes {
@@ -106,14 +108,16 @@ pub struct Rerun {
     pub unit: String,
     /// The outputs that its record has.
     pub kept: BTreeMap<String, Kept>,
-    /// The outputs of the new run. There are none where it failed.
+    /// The outputs of the new run.
     pub now: BTreeMap<String, Kept>,
+    /// Why the new run failed, where it did.
+    pub failed: Option<String>,
     /// What the new run asked and the record does not have. One of these may be what the record misses.
     pub new: Vec<Question>,
 }
 
 /// Runs up to `count` of these units again that hold now, and gives how many ran and which gave something else. Such a
-/// unit gives another result for the same answers, or its record misses something.
+/// unit gives another result for the same answers, or its record misses something. That record is withdrawn.
 pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) -> Result<(usize, Vec<Rerun>)> {
     let holds = status(engine, wanted)?.into_iter().filter(|(_, now)| matches!(now, Now::Holds(_)));
     let holds: Vec<String> = holds.map(|(unit, _)| unit).collect();
@@ -122,37 +126,23 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
     let first = since.subsec_nanos() as usize % step;
     let sample: Vec<String> = holds.into_iter().skip(first).step_by(step).take(count).collect();
     let before: Vec<Rc<Record>> = sample.iter().filter_map(|unit| engine.used(unit)).collect();
-    let why = Why::Excluded("a check runs it again".to_owned());
-    let mut queue = sample.iter();
-    let mut open = 0;
-    let mut now = BTreeMap::new();
-    loop {
-        while open < jobs.max(1)
-            && engine.can_ask()
-            && let Some(unit) = queue.next()
-        {
-            engine.start(vec![(unit.clone(), why.clone())])?;
-            open += 1;
-        }
-        if open == 0 {
-            break;
-        }
-        match engine.event(None)? {
-            Some(Heard::Ended { unit, ended, .. }) => {
-                let outputs = engine.outputs(&unit).filter(|_| ended == Ended::Done).cloned();
-                now.insert(unit, outputs.unwrap_or_default());
-            }
-            Some(Heard::Done(_)) => open -= 1,
-            _ => {}
-        }
-    }
-    engine.close()?;
+    engine.force(sample.iter().cloned());
+    let ends = if sample.is_empty() { Ok(BTreeMap::new()) } else { drive(engine, &sample, jobs) };
+    engine.force([]);
+    let mut ends = ends?;
     let mut differ = Vec::new();
     for (unit, record) in sample.iter().zip(before) {
-        let now = now.remove(unit).unwrap_or_default();
-        if now != record.outputs {
+        let failed = match ends.remove(unit) {
+            Some(end) if end.is_good() => None,
+            Some(End::Failed(_, why) | End::CannotRun(why)) => Some(why),
+            _ => Some("it did not run".to_owned()),
+        };
+        let now = engine.outputs(unit).filter(|_| failed.is_none()).cloned().unwrap_or_default();
+        if failed.is_some() || now != record.outputs {
             let new = engine.store().records(unit).first().map(|new| engine.store().new_questions(&record, new));
-            differ.push(Rerun { unit: unit.clone(), kept: record.outputs.clone(), now, new: new.unwrap_or_default() });
+            engine.withdraw(&record, "a check ran the unit again, and it gave something else")?;
+            let (unit, kept, new) = (unit.clone(), record.outputs.clone(), new.unwrap_or_default());
+            differ.push(Rerun { unit, kept, now, failed, new });
         }
     }
     Ok((sample.len(), differ))
@@ -194,6 +184,8 @@ struct Drive<'a, 'b> {
     decided: HashMap<String, usize>,
     count: usize,
     queue: Vec<(Unit, Why)>,
+    /// The units of a request that took too long, and that nobody knows to be the one that did.
+    alone: BTreeSet<String>,
     open: HashMap<u64, Open>,
 }
 
@@ -209,6 +201,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             decided: HashMap::new(),
             count: 0,
             queue: Vec::new(),
+            alone: BTreeSet::new(),
             open: HashMap::new(),
         }
     }
@@ -296,7 +289,6 @@ impl<'a, 'b> Drive<'a, 'b> {
                     self.queue.push((unit, why));
                     continue;
                 }
-                Verdict::CannotRun(why) => End::CannotRun(why),
                 Verdict::Keep { observed_by, .. } => End::Kept(observed_by),
                 Verdict::Restore { observed_by, .. } => End::Restored(observed_by),
             };
@@ -327,17 +319,41 @@ impl<'a, 'b> Drive<'a, 'b> {
         Ok(())
     }
 
+    /// The places in the queue of the units that go in one request, for the first such group that fits. Units of one asker
+    /// go together, but not those with a limit to their time and those without.
+    fn group(&self, fits: impl Fn(usize) -> bool) -> Option<BTreeSet<usize>> {
+        let mut seen = BTreeSet::new();
+        for (place, (unit, _)) in self.queue.iter().enumerate() {
+            let is_alone = |unit: &Unit| unit.asker.is_none() || self.alone.contains(&unit.unit);
+            if !is_alone(unit) && !seen.insert((&unit.asker, unit.time_ms.is_some())) {
+                continue;
+            }
+            let is_with = |other: &Unit| {
+                let of_one = (&other.asker, other.time_ms.is_some()) == (&unit.asker, unit.time_ms.is_some());
+                other.unit == unit.unit || !is_alone(unit) && !is_alone(other) && of_one
+            };
+            let group = self.queue.iter().enumerate().skip(place).filter(|(_, (other, _))| is_with(other));
+            let (places, beside): (BTreeSet<usize>, Vec<Option<usize>>) =
+                group.map(|(place, (unit, _))| (place, unit.beside)).unzip();
+            if fits(beside.into_iter().flatten().min().unwrap_or(usize::MAX)) {
+                return Some(places);
+            }
+        }
+        None
+    }
+
     /// Fills the free places.
     fn start(&mut self) -> Result<()> {
         while self.open.len() < self.jobs && self.engine.can_ask() {
             let running = self.open.values().flat_map(|open| &open.units).map(|(unit, _)| unit);
             let most = running.filter_map(|unit| unit.beside).min().unwrap_or(usize::MAX);
-            let fits = |unit: &Unit| self.open.len() < most.min(unit.beside.unwrap_or(usize::MAX)).max(1);
-            let Some(place) = self.queue.iter().position(|(unit, _)| fits(unit)) else { return Ok(()) };
-            let units = match self.queue[place].0.asker.clone() {
-                None => vec![self.queue.remove(place)],
-                asker => self.queue.extract_if(.., |(unit, _)| unit.asker == asker).collect(),
-            };
+            let Some(places) = self.group(|group| self.open.len() < most.min(group).max(1)) else { return Ok(()) };
+            let mut place = 0;
+            let units = self.queue.extract_if(.., |_| {
+                place += 1;
+                places.contains(&(place - 1))
+            });
+            let units: Vec<(Unit, Why)> = units.collect();
             let time = units.iter().map(|(unit, _)| unit.time_ms).sum::<Option<u64>>();
             let id = self.engine.start(units.iter().map(|(unit, why)| (unit.unit.clone(), why.clone())).collect())?;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
@@ -400,8 +416,12 @@ impl<'a, 'b> Drive<'a, 'b> {
         let now = Instant::now();
         for open in std::mem::take(&mut self.open).into_values() {
             let is_late = open.until.is_some_and(|until| until <= now);
+            let is_one = open.units.len() == 1;
             for (unit, why) in open.units {
-                if is_late {
+                if is_late && !is_one {
+                    self.alone.insert(unit.unit.clone());
+                    self.queue.push((unit, why));
+                } else if is_late {
                     let took = unit.time_ms.unwrap_or_default();
                     self.end(&unit, End::Failed(why, format!("it took longer than its {took} ms")))?;
                 } else {

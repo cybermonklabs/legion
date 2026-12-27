@@ -114,6 +114,10 @@ fn main() {
             let units = json!([{"unit": "a"}, {"unit": "b"}, {"unit": "c"}, {"unit": "d", "needs": ["a"]}]);
             serve(&units, side_by_side);
         }
+        "late" => {
+            let one = |name: &str| json!({"unit": name, "asker": "P", "time_ms": 300});
+            serve(&json!([one("slow"), one("quick"), {"unit": "free", "asker": "P"}]), slow);
+        }
         "slow" => serve(&json!([{"unit": "slow", "time_ms": 300}, {"unit": "quick"}, {"unit": "beside"}]), slow),
         "beside" => {
             let units = json!([{"unit": "a"}, {"unit": "alone", "beside": 1}, {"unit": "b"}, {"unit": "c"}]);

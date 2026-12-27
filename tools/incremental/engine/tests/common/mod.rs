@@ -55,6 +55,11 @@ impl Scratch {
         Engine::new(World::new(self.path("")), self.store(), Some(plugin), Maker::default()).unwrap()
     }
 
+    /// An engine for a host that gives all answers.
+    pub fn engine_of_host<'a>(&self) -> Engine<'a> {
+        Engine::new(World::new(self.path("")), self.store(), None, Maker::default()).unwrap()
+    }
+
     /// Settles all units with a new engine.
     pub fn drive(&self, plugin: &mut Closures) -> BTreeMap<String, End> {
         drive(&mut self.engine(plugin), &[], 4).unwrap()

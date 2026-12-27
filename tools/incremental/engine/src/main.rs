@@ -21,7 +21,7 @@ usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
-       incremental-engine collect --store <dir> [--days <n>]
+       incremental-engine collect --store <dir> [--days <n>] [--drop-refused]
 
 run       settles the units, or all where none is given, and what they need
 status    says of each unit whether it holds now, and why not, and runs nothing
@@ -30,7 +30,7 @@ check     asks the plug-in all that the kept answers spare it, and prints each a
 show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
-collect   removes records that are older than 30 days or were replaced 16 times, and outputs that no record names
+collect   removes records that nobody used for 30 days or that were replaced 16 times, and outputs that no record names
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work.";
@@ -45,6 +45,7 @@ struct Options {
     why: String,
     days: u64,
     rerun: usize,
+    drop_refused: bool,
     units: Vec<String>,
     plugin: Vec<OsString>,
 }
@@ -68,6 +69,7 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--days") => {
                 options.days = text(value()?)?.parse().map_err(|_| Error::new("--days needs a number"))?;
             }
+            Some("--drop-refused") => options.drop_refused = true,
             Some("--rerun") => {
                 options.rerun = text(value()?)?.parse().map_err(|_| Error::new("--rerun needs a number"))?;
             }
@@ -144,7 +146,8 @@ fn check(options: &Options) -> Result<bool> {
     }
     let (units, reruns) = rerun(&mut engine, &options.units, options.rerun, options.jobs)?;
     for one in &reruns {
-        println!("{}", json!({"unit": one.unit, "kept": one.kept, "now": one.now, "new": one.new}));
+        let one = json!({"unit": one.unit, "kept": one.kept, "now": one.now, "failed": one.failed, "new": one.new});
+        println!("{one}");
     }
     drop(engine);
     plugin.end()?;
@@ -232,12 +235,24 @@ fn withdraw(options: &Options) -> Result<()> {
         Withdrawal::Off { .. } => Withdrawal::Off { why: options.why.clone() },
         Withdrawal::On => Withdrawal::On,
     };
-    println!("{}", open(options)?.1.withdraw(&withdrawal)?);
+    let (_, store) = open(options)?;
+    let withdrawal = match withdrawal {
+        Withdrawal::Record { id, why } => {
+            let record = store.record(&id).ok_or_else(|| Error::new(format!("the store has no record {id}")))?;
+            Withdrawal::Record { id: record.first().to_owned(), why }
+        }
+        other => other,
+    };
+    println!("{}", store.withdraw(&withdrawal)?);
     Ok(())
 }
 
 fn collect(options: &Options) -> Result<()> {
-    let collected = open(options)?.1.collect(Duration::from_secs(options.days * 24 * 60 * 60))?;
+    let (_, mut store) = open(options)?;
+    if options.drop_refused {
+        store.drop_refused()?;
+    }
+    let collected = store.collect(Duration::from_secs(options.days * 24 * 60 * 60))?;
     println!("removed {} files of records and {} objects", collected.records, collected.objects);
     Ok(())
 }

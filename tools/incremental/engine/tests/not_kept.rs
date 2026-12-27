@@ -506,9 +506,8 @@ fn an_answer_whose_file_changed_right_after_the_plugin_read_it() {
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     scratch.drive(&mut plugin);
     edit.set(true);
-    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the edit came after the answer");
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_for(&ends["u"], &question), "{ends:?}");
+    assert!(ran_for(&ends["u"], &question), "all is looked at again, because the file changed: {ends:?}");
 }
 
 #[test]
@@ -545,6 +544,8 @@ fn a_record_or_a_layer_of_another_version_of_the_plugin() {
     plugin.version = "2";
     let ends = scratch.drive(&mut plugin);
     assert!(ran_without(&ends["u"], "closures 1 made it, and this is closures 2"), "{ends:?}");
+    assert_eq!(plugin.times(&question), 1, "a new version is not asked what an old one asked");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     assert_eq!(plugin.times(&question), 2);
 }
 
@@ -570,7 +571,10 @@ fn a_file_that_the_kernel_makes_up_is_compared_by_its_content_alone() {
         let scratch = Scratch::new();
         known.set(first);
         let mut plugin = Closures::new(vec![unit("moving"), unit("steady")], answer, run);
-        scratch.drive(&mut plugin);
+        // A file that nobody looked at before the run counts only from the second run on.
+        for _ in 0..if first { 1 } else { 2 } {
+            scratch.drive(&mut plugin);
+        }
         let ends = scratch.drive(&mut plugin);
         assert_eq!(ends["steady"], KEPT, "{ends:?}");
         assert!(ran_for(&ends["moving"], &moving) || ran_without(&ends["moving"], "changed while"), "{ends:?}");
