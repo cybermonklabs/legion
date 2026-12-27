@@ -76,15 +76,27 @@ recorded_as_test = analysistest.make(
 )
 
 def _nogo_choice_impl(ctx):
-    out = ctx.actions.declare_file(ctx.label.name + ".label")
-    ctx.actions.write(out, str(ctx.attr.nogo.label) + "\n")
+    # What the build itself asks of a nogo: rules_go runs it where it has an executable
+    # (go/private/actions/archive.bzl, "nogo != None and nogo.executable != None"), and
+    # @rules_go//:default_nogo is an empty filegroup, which has none. The second line says whether
+    # the chosen one is the project's own, by the target :nogo_by_race ends at rather than by a
+    # name, so that renaming it leaves this neither green nor red by accident.
+    chosen = ctx.attr.nogo[DefaultInfo].files_to_run
+    ours = ctx.attr.ours[DefaultInfo].files_to_run
+    out = ctx.actions.declare_file(ctx.label.name + ".choice")
+    ctx.actions.write(out, "%s\n%s\n" % (
+        "runs" if chosen.executable else "checks nothing",
+        "the project's own analysers" if chosen.executable == ours.executable else "another nogo",
+    ))
     return [DefaultInfo(files = depset([out]))]
 
-# What //bazel/go:nogo resolves to in the configuration this target is built in.
 nogo_choice = rule(
     implementation = _nogo_choice_impl,
-    attrs = {"nogo": attr.label(default = "//bazel/go:nogo")},
-    doc = "The label of the nogo the configuration takes, for the two rows of nogo_choice_test.",
+    attrs = {
+        "nogo": attr.label(default = "//bazel/go:nogo"),
+        "ours": attr.label(default = "//bazel/go:nogo_by_race"),
+    },
+    doc = "Whether the nogo of this configuration runs, and whether it is the project's own.",
 )
 
 def _nogo_impl(ctx):
@@ -92,7 +104,7 @@ def _nogo_impl(ctx):
     written = [action.content for action in analysistest.target_actions(env) if action.mnemonic == "FileWrite"]
     asserts.equals(env, 1, len(written), "nogo_choice writes one file")
     if written:
-        asserts.equals(env, ctx.attr.want + "\n", written[0], "the nogo this configuration takes")
+        asserts.equals(env, ctx.attr.want + "\n", written[0], "the nogo of this configuration")
     return analysistest.end(env)
 
 _NOGO_ATTRS = {"want": attr.string(mandatory = True)}
