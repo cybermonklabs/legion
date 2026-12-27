@@ -1,7 +1,6 @@
 package rechook
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -43,8 +42,7 @@ func (s *seenSet) list() []Seen {
 var unheldSeen seenSet
 
 // Saw notes that the calling goroutine looked at something outside the process. It goes to the record
-// that the goroutine holds, as a mark does, or to what belongs to no test. What this package itself looks
-// at is left out, and so is what no test holds and stands in or above the directory of the marks.
+// that the goroutine holds, as a mark does, or to what belongs to no test.
 //
 // A relative path is noted once for each directory that the process was in so far (Moved). An os.Root that
 // was opened before the process moved still reads from the first directory, and the logger gives its name as
@@ -125,9 +123,6 @@ func saw(one Seen) {
 			}
 		}
 	}
-	if one[0] != "getenv" && ours(one[1]) {
-		return
-	}
 	if unheldSeen.add(one) && started.Load() {
 		raw.mu.Lock()
 		defer raw.mu.Unlock()
@@ -138,13 +133,6 @@ func saw(one Seen) {
 			stop(err)
 		}
 	}
-}
-
-// ours says whether this package looks at a path itself as it makes the file of this process: that file, its
-// directory and those above it. It holds raw.mu then, and no record. It names each without ".." or a double
-// slash, so another name is somebody else's, also where it begins with the same directory.
-func ours(name string) bool {
-	return filepath.Clean(name) == name && (name == raw.dir || strings.HasPrefix(name, raw.dir+"/") || strings.HasPrefix(raw.dir, strings.TrimSuffix(name, "/")+"/"))
 }
 
 // everSeen is what the test of r saw, and the tests under it, and each test above it itself up to now, which

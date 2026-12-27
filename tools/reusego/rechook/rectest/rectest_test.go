@@ -296,9 +296,6 @@ func init() {
 	if os.Getenv("RECTEST_LOOK_FIRST") != "" {
 		rechook.Saw("getenv", "BEFORE_ANY_TEST")
 	}
-	for _, name := range strings.Fields(os.Getenv("RECTEST_LOOK_AT")) {
-		rechook.Saw("open", name)
-	}
 }
 
 // A subtest cannot depend on what the test above it looks at once the subtest has ended.
@@ -351,51 +348,29 @@ func TestRecordedLookingFromElsewhere(t *testing.T) {
 	rechook.Saw("stat", "etc/hosts")
 }
 
-// The hook writes its file while it holds a lock, and a look at that file that went into the file would wait
-// for the same lock. It knows its own files by their directory, also where that is given as a relative path.
-// A test that looks there made a look like any other.
-func TestTheHooksOwnFilesAreLeftOutHoweverTheirDirectoryIsNamed(t *testing.T) {
+// The first line of the marks is written when the first test ends, and that test can have moved the process.
+func TestTheMarksStandWhereTheProcessStartedToLookForTheirDirectory(t *testing.T) {
 	here, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, form := range []string{"absolute", "relative", "with a dot in it"} {
-		t.Run(form, func(t *testing.T) {
-			parent := t.TempDir()
-			dir, given := filepath.Join(parent, "marks"), filepath.Join(parent, "marks")
-			switch form {
-			case "relative":
-				if given, err = filepath.Rel(here, dir); err != nil {
-					t.Fatal(err)
-				}
-			case "with a dot in it":
-				given = parent + "/./marks"
-			}
-			other, beside := filepath.Join(parent, "other"), dir+"/../beside"
-			var unheld, held [][2]string
-			for _, l := range childIn(t, dir, "^TestRecordedLookingAtTheMarks$", true, "LEGION_RECORD_RAW="+given,
-				"RECTEST_LOOK_AT="+strings.Join([]string{dir, dir + "/1.jsonl", parent, other, beside}, " "), "RECTEST_MARKS="+dir) {
-				if l.Kind == "unattributed" {
-					unheld = append(unheld, l.Seen...)
-				} else {
-					held = append(held, l.Seen...)
-				}
-			}
-			slices.SortFunc(unheld, func(a, b [2]string) int { return strings.Compare(a[1], b[1]) })
-			if want := [][2]string{{"open", beside}, {"open", other}}; !slices.Equal(unheld, want) {
-				t.Errorf("no test saw %q, want %q", unheld, want)
-			}
-			if want := [][2]string{{"open", dir + "/data.txt"}}; !slices.Equal(held, want) {
-				t.Errorf("the test saw %q, want %q", held, want)
-			}
-		})
+	dir := filepath.Join(t.TempDir(), "above", "marks")
+	given, err := filepath.Rel(here, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := childIn(t, dir, "^TestRecordedMoving$", true, "LEGION_RECORD_RAW="+given)
+	if !slices.ContainsFunc(lines, func(l line) bool { return l.Kind == "test" }) {
+		t.Errorf("the marks hold no test: %+v", lines)
 	}
 }
 
-func TestRecordedLookingAtTheMarks(t *testing.T) {
+func TestRecordedMoving(t *testing.T) {
 	childOnly(t)
+	if err := os.Chdir("/"); err != nil {
+		t.Fatal(err)
+	}
 	rectest.Start(marks, t)
-	rechook.Saw("open", os.Getenv("RECTEST_MARKS")+"/data.txt")
 }
 
 func TestRecordedLooking(t *testing.T) {
