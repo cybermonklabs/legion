@@ -4,10 +4,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGroupRecordsReadBackAsWritten(t *testing.T) {
-	const started, lost, restored = 1798387200123, 1798387100000, 1798387000000
+	started, lost, restored := time.UnixMilli(1798387200123).UTC(), time.UnixMilli(1798387100000).UTC(), time.UnixMilli(1798387000000).UTC()
 	for _, tc := range []struct {
 		name, key, text string
 		group           Group
@@ -44,8 +45,8 @@ func TestGroupRecordsReadBackAsWritten(t *testing.T) {
 
 func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 	const (
-		small = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"roles":["reviewer"]}`
-		rest  = `{"v":1,"side":"moving","from":"listener","started_at":7,"leases_lost_at":null,"restored_at":null}`
+		small = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"roles":["ACME.reviewer"]}`
+		rest  = `{"v":1,"side":"moving","from":"listener","started_at":1798387200123,"leases_lost_at":null,"restored_at":null}`
 	)
 	for _, tc := range []struct{ name, key, text, old, new string }{
 		{"another version", GroupSmall, small, `"v":1`, `"v":2`},
@@ -55,17 +56,21 @@ func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 		{"no restored_at", GroupSmall, small, `"restored_at":null,`, ``},
 		{"no leases_lost_at", GroupSmall, small, `"leases_lost_at":null,`, ``},
 		{"a time of 0", GroupSmall, small, `"restored_at":null`, `"restored_at":0`},
-		{"a time before 1970", GroupSmall, small, `"restored_at":null`, `"restored_at":-1`},
-		{"a time as text", GroupSmall, small, `"restored_at":null`, `"restored_at":"7"`},
+		{"a time in seconds", GroupSmall, small, `"restored_at":null`, `"restored_at":1798387200`},
+		{"a time in microseconds", GroupSmall, small, `"restored_at":null`, `"restored_at":1798387200123456`},
+		{"a time as text", GroupSmall, small, `"restored_at":null`, `"restored_at":"1798387200123"`},
 		{"an unknown side", GroupSmall, small, `"listener"`, `"dispatch"`},
 		{"a side that leaves one while it does not move", GroupSmall, small, `"from":null`, `"from":"service"`},
 		{"a move that leaves no side", GroupRest, rest, `"from":"listener"`, `"from":null`},
 		{"a move that leaves itself", GroupRest, rest, `"from":"listener"`, `"from":"moving"`},
-		{"a move with no start", GroupRest, rest, `"started_at":7`, `"started_at":null`},
-		{"the small group with no roles field", GroupSmall, small, `,"roles":["reviewer"]`, ``},
-		{"the small group with null roles", GroupSmall, small, `["reviewer"]`, `null`},
-		{"a role that is no claim key", GroupSmall, small, `"reviewer"`, `"group.rest"`},
-		{"a role under the project that its name says", GroupSmall, small, `"reviewer"`, `"ACME.legion-acme-acme-12-architect"`},
+		{"a move with no start", GroupRest, rest, `"started_at":1798387200123`, `"started_at":null`},
+		{"the small group with no roles field", GroupSmall, small, `,"roles":["ACME.reviewer"]`, ``},
+		{"the small group with null roles", GroupSmall, small, `["ACME.reviewer"]`, `null`},
+		{"a role that is no claim key", GroupSmall, small, `"ACME.reviewer"`, `"group.rest"`},
+		{"a role of no project", GroupSmall, small, `"ACME.reviewer"`, `"reviewer"`},
+		{"a role of no project that says so", GroupSmall, small, `"ACME.reviewer"`, `"_.reviewer"`},
+		{"a role under another project than its name says", GroupSmall, small, `"ACME.reviewer"`, `"OTHER.legion-acme-acme-12-architect"`},
+		{"a role under the project that its name says", GroupSmall, small, `"ACME.reviewer"`, `"ACME.legion-acme-acme-12-architect"`},
 		{"roles in the other group", GroupRest, rest, `"restored_at":null`, `"restored_at":null,"roles":[]`},
 		{"the key of no group", "group.other", rest, ``, ``},
 		{"a claim", GroupSmall, small, small, `{"holder_session_id":"ses_a"}`},
@@ -88,7 +93,7 @@ func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 		{"no side", GroupSmall, Group{}},
 		{"a move with no start", GroupSmall, Group{Side: GroupMoving, From: GroupListener}},
 		{"a role with a space", GroupSmall, Group{Side: GroupListener, Roles: []string{"a b"}}},
-		{"roles in the other group", GroupRest, Group{Side: GroupListener, Roles: []string{"reviewer"}}},
+		{"roles in the other group", GroupRest, Group{Side: GroupListener, Roles: []string{"ACME.reviewer"}}},
 	} {
 		if text, err := EncodeGroup(bad.key, bad.group); err == nil {
 			t.Errorf("EncodeGroup of %s = %s, want a refusal", bad.name, text)

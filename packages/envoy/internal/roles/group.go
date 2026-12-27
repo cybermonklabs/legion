@@ -6,6 +6,9 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The keys of the two records that say who serves a role, beside the claims in bus.RoleClaimBucket.
@@ -25,20 +28,20 @@ const (
 	GroupService  GroupSide = "service"
 )
 
-// Group is the record under GroupSmall or GroupRest. Each time is in Unix milliseconds, 0 for none.
+// Group is the record under GroupSmall or GroupRest. Each time is whole milliseconds, zero for none.
 type Group struct {
 	Side GroupSide
 	// From is the side that a group in GroupMoving leaves, empty for any other.
 	From GroupSide
 	// StartedAt is when the move that is not finished yet began. The last step of a move, which comes
 	// after the change of Side, ends it.
-	StartedAt int64
+	StartedAt time.Time
 	// LeasesLostAt is when the leases were last lost or started empty. No message is lost with them.
-	LeasesLostAt int64
+	LeasesLostAt time.Time
 	// RestoredAt is when the mailboxes or the links were last restored or made again.
-	RestoredAt int64
+	RestoredAt time.Time
 	// Roles are the claim keys of GroupSmall's roles, empty for GroupRest: a role that GroupSmall does
-	// not name belongs to GroupRest.
+	// not name belongs to GroupRest. A person writes this list, so each key names a project.
 	Roles []string
 }
 
@@ -65,27 +68,42 @@ func (g Group) check(key string) error {
 		return fmt.Errorf("side %s leaves %q", g.Side, g.From)
 	case !settled && g.From != GroupListener && g.From != GroupService:
 		return fmt.Errorf("a move leaves no side: %q", g.From)
-	case !settled && g.StartedAt == 0:
+	case !settled && g.StartedAt.IsZero():
 		return fmt.Errorf("a move with no start")
-	case min(g.StartedAt, g.LeasesLostAt, g.RestoredAt) < 0:
-		return fmt.Errorf("a time before 1970")
 	case key == GroupRest && len(g.Roles) > 0:
 		return fmt.Errorf("%s names roles", GroupRest)
 	}
+	for _, at := range []time.Time{g.StartedAt, g.LeasesLostAt, g.RestoredAt} {
+		if year := at.Year(); !at.IsZero() && (year < 2020 || year > 2100) {
+			return fmt.Errorf("%s is no time of this system, so its unit is wrong", at.UTC().Format(time.DateTime))
+		}
+	}
 	for _, role := range g.Roles {
-		if !ValidClaimKey(role) {
+		claim, err := contracts.RoleClaimOf(role)
+		switch {
+		case err != nil:
+			return err
+		case !ValidClaimKey(role) || claim.Key != role:
 			return fmt.Errorf("%q is no claim key of a role", role)
+		case claim.Project == contracts.NoProject:
+			return fmt.Errorf("role %q names no project", role)
 		}
 	}
 	return nil
 }
 
-func orNull[T comparable](value T) *T {
-	var none T
-	if value == none {
+func milliseconds(at time.Time) *int64 {
+	if at.IsZero() {
 		return nil
 	}
-	return &value
+	return new(at.UnixMilli())
+}
+
+func atMilliseconds(ms *int64) time.Time {
+	if ms == nil {
+		return time.Time{}
+	}
+	return time.UnixMilli(*ms).UTC()
 }
 
 func orZero[T any](value *T) T {
@@ -102,8 +120,11 @@ func EncodeGroup(key string, g Group) ([]byte, error) {
 		return nil, fmt.Errorf("role group %s: %w", key, err)
 	}
 	wire := groupWire{
-		V: groupVersion, Side: g.Side, From: orNull(g.From),
-		StartedAt: orNull(g.StartedAt), LeasesLostAt: orNull(g.LeasesLostAt), RestoredAt: orNull(g.RestoredAt),
+		V: groupVersion, Side: g.Side,
+		StartedAt: milliseconds(g.StartedAt), LeasesLostAt: milliseconds(g.LeasesLostAt), RestoredAt: milliseconds(g.RestoredAt),
+	}
+	if g.From != "" {
+		wire.From = &g.From
 	}
 	if key == GroupSmall {
 		wire.Roles = &g.Roles
@@ -123,7 +144,7 @@ func DecodeGroup(key string, raw []byte) (Group, error) {
 	}
 	g := Group{
 		Side: wire.Side, From: orZero(wire.From),
-		StartedAt: orZero(wire.StartedAt), LeasesLostAt: orZero(wire.LeasesLostAt), RestoredAt: orZero(wire.RestoredAt),
+		StartedAt: atMilliseconds(wire.StartedAt), LeasesLostAt: atMilliseconds(wire.LeasesLostAt), RestoredAt: atMilliseconds(wire.RestoredAt),
 		Roles: orZero(wire.Roles),
 	}
 	written, err := EncodeGroup(key, g)

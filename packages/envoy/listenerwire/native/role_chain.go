@@ -13,9 +13,9 @@ type RoleChainRequest struct {
 }
 
 type RoleChainRow struct {
-	Successor    string
-	Predecessor  string
-	State        string
+	Successor   string
+	Predecessor string
+	State       string
 }
 
 type RoleChainAnswer struct {
