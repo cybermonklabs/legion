@@ -154,9 +154,10 @@ The three share one module, which pins their dependency versions, and one image;
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), and so can Dispatch, whose grant builds on the listener's `notifications.>` (`natsgrant.Dispatch`) and which stores a person's message on the three-token agent subject, so the header proves where a message was first published only against publishers that are neither listeners nor Dispatch.
   The header alone stops no copy: where only it takes a copy past the server's max payload, the listener stores the copy without it, with a WARN line and a count.
-  In the same way the relay sends a frame without its scope subject where only that line makes it too large and the socket judges the copy alike without it.
+  In the same way the relay sends a frame without its scope subject where only that line makes it too large.
   The one exception is a header that names a project or repository the copy's own role and topic do not: the listener then stores no copy, tells the session the message names as its sender, and holds back no message behind it.
-  A missing header permits nothing: a reader judges such a copy by the subject it is stored on.
+  The relay keeps the line for such a header, and for a copy stored on a per-session form, so the session gets the too-large notice instead.
+  A missing header or line permits nothing: a reader judges such a copy by the subject it is stored on, so a Dispatch direct message of no project that is handed over without either reaches no successor that a project rule limits.
   No reader takes an origin that is malformed or holds a wildcard, so the publish route refuses such a role topic, and the role lane ends a message that a client published by hand on a subject with a literal `*` or `>`, which nats-server allows.
 
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
