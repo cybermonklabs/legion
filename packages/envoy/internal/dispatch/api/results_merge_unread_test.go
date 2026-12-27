@@ -76,8 +76,50 @@ func TestARefusedMergeStateReachesTheGetWithItsRefusal(t *testing.T) {
 	}
 	coldReadEach(t, rig, c.b, func(read coldRead) {
 		coldNoSends(t, read)
-		coldStands(t, read, "k5", atM1, c.m1, "unknown", "repository_unreadable")
+		coldStands(t, read, "k5", atM1, c.m1, "unknown", "pull_request_or_branch_not_found")
 		coldCause(t, read, causeWant{dependency: "a merged pull request", errorPart: "GitHub refused",
 			fields: map[string]any{"repo": coldRepo, "number": float64(number), "earlier_log_id": repair}})
+	})
+}
+
+// TestARefusedCompareNamesTheCommitGitHubDoesNotHave: issue B's only merge is #51 at M1, and the
+// store holds that main holds X, a commit GitHub does not have, so k5's pass at X rests on whether X
+// holds M1. A writer's read sends the compare of X with M1 once; GitHub answers 404, and the read
+// places X unknown for commit_not_found. A writer's settle that GitHub refuses the same way stores
+// the refusal, and each later read places X unknown for commit_not_found, names the pair with the
+// settle's read as earlier_log_id, and sends nothing. It fails where a compare's 404, which GitHub
+// also answers for a repository the App can read, is named repository_unreadable.
+func TestARefusedCompareNamesTheCommitGitHubDoesNotHave(t *testing.T) {
+	t.Parallel()
+	const (
+		x      = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
+		settle = "the-settle-that-github-refused"
+	)
+	rig := newColdRig(t)
+	c := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true})
+	ctx, pool := t.Context(), rig.database.Pool
+	before := time.Now().Add(-time.Hour)
+	if err := delivery.RecordDefaultBranch(ctx, pool, coldRepo, coldBranch, before, "pull_request"); err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.RecordCommitOnBranch(ctx, pool, coldRepo, coldBranch, x, true, "", before); err != nil {
+		t.Fatal(err)
+	}
+	atX := rig.recordKeyless(t, c.b, "k5", x)
+	read := rig.read(t, rig.server(t, nil), coldRoutes[0].path(c.b), coldWriter, "the writer's read of "+c.b+" before any settle")
+	if compares := coldCompares(read.sent); len(compares) != 1 || compares[0].Path != coldComparePath(coldRepo, x, c.m1) {
+		t.Errorf("%s sent the compares %s, want the one compare of %s with %s", read.what, coldRequestsText(compares), x, c.m1)
+	}
+	coldStands(t, read, "k5", atX, x, "unknown", "commit_not_found")
+	pair := delivery.MissingFact{Kind: delivery.FactHolds, Repo: coldRepo, Commit: x, Merge: c.m1}
+	writer := server{deps: rig.server(t, nil).rig.deps}
+	if err := writer.factReads().Resolve(delivery.WithReadID(ctx, settle), pair); !errors.Is(err, delivery.ErrFactRefused) {
+		t.Fatalf("resolve %s: %v, want a refusal", pair, err)
+	}
+	coldReadEach(t, rig, c.b, func(read coldRead) {
+		coldNoSends(t, read)
+		coldStands(t, read, "k5", atX, x, "unknown", "commit_not_found")
+		coldCause(t, read, causeWant{dependency: "a merge a commit holds", errorPart: "GitHub refused",
+			fields: map[string]any{"repo": coldRepo, "commit": x, "merge": c.m1, "earlier_log_id": settle}})
 	})
 }

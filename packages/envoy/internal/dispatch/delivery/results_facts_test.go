@@ -543,6 +543,91 @@ func TestResolveStoresARefusalAndNoUnreadRow(t *testing.T) {
 	}
 }
 
+// GitHub's refusal of a fact's read proves one of three things, and Resolve stores which in the
+// fact's home: the App cannot read the repository (a 403, or no installation), the pull request or
+// branch does not exist (the pull request's 404, or no branch of the name), or a commit of a compare
+// is not in the repository (the compare's 404, which GitHub answers for a readable repository too).
+func TestResolveStoresWhatEachRefusalProves(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		tip    = "9191919191919191919191919191919191919191"
+		commit = "9292929292929292929292929292929292929292"
+		merge  = "9393939393939393939393939393939393939393"
+	)
+	pulls := MissingFact{Kind: FactCommitPulls, Repo: repo, Commit: commit}
+	pull := MissingFact{Kind: FactPullRequest, Repo: repo, Number: 91}
+	onBranch := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit}
+	holds := MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}
+	for _, tc := range []struct {
+		name      string
+		fact      MissingFact
+		storedTip bool
+		path      string
+		status    int
+		want      string
+	}{
+		{"a commit's pull requests answered 403", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusForbidden, "repository_unreadable"},
+		{"a pull request answered 404", pull, false, "/repos/acme/widgets/pulls/91", http.StatusNotFound, "pull_request_or_branch_not_found"},
+		{"a pull request answered 403", pull, false, "/repos/acme/widgets/pulls/91", http.StatusForbidden, "repository_unreadable"},
+		{"a branch GitHub does not have", onBranch, false, "/repos/acme/widgets/git/ref/heads/main", http.StatusNotFound, "pull_request_or_branch_not_found"},
+		{"an on-branch compare answered 404", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusNotFound, "commit_not_found"},
+		{"an on-branch compare answered 403", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusForbidden, "repository_unreadable"},
+		{"a merge-hold compare answered 404", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusNotFound, "commit_not_found"},
+		{"a merge-hold compare answered 403", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusForbidden, "repository_unreadable"},
+		{"a merge-hold read of a repository with no installation", holds, false, "", 0, "repository_unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if tc.storedTip {
+				mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now())
+			}
+			fake := newFakeGitHub(t)
+			if tc.path == "" {
+				fake.answerInstallation(repo, http.StatusNotFound)
+			} else {
+				fake.handle("GET "+tc.path, func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, http.StatusText(tc.status), tc.status)
+				})
+			}
+			reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+			if err := reads.Resolve(WithReadID(ctx, "repair-91"), tc.fact); !errors.Is(err, ErrFactRefused) {
+				t.Fatalf("resolve %s: %v, want a refusal", tc.fact, err)
+			}
+			if got := storedRefusal(t, ctx, pool, tc.fact); got != tc.want {
+				t.Errorf("the stored refusal of %s = %q, want %q", tc.fact, got, tc.want)
+			}
+		})
+	}
+}
+
+func storedRefusal(t *testing.T, ctx context.Context, pool *store.Pool, fact MissingFact) string {
+	t.Helper()
+	var query string
+	args := []any{fact.Repo}
+	switch fact.Kind {
+	case FactCommitPulls:
+		query, args = `select unread_reason, refusal from commit_pull_coverage where repo = lower($1) and sha = $2`, append(args, fact.Commit)
+	case FactPullRequest:
+		query, args = `select unread_reason, refusal from pull_request_merge_unread where repo = lower($1) and number = $2`, append(args, fact.Number)
+	case FactOnBranch:
+		query, args = `select unread_reason, refusal from branch_commit_reads where repo = lower($1) and branch = $2 and sha = $3`, append(args, fact.Branch, fact.Commit)
+	case FactHolds:
+		query, args = `select unread_reason, refusal from commit_holds_unread where repo = lower($1) and commit_sha = $2 and merge_sha = $3`, append(args, fact.Commit, fact.Merge)
+	default:
+		t.Fatalf("no home of %s keeps a refusal", fact)
+	}
+	var reason, refusal *string
+	if err := pool.QueryRow(ctx, query, args...).Scan(&reason, &refusal); err != nil {
+		t.Fatalf("read the stored refusal of %s: %v", fact, err)
+	}
+	if reason == nil || *reason != string(ReadRefused) {
+		t.Fatalf("the home of %s holds the reason %v, want %s", fact, reason, ReadRefused)
+	}
+	return valueOf(refusal)
+}
+
 func TestASuccessfulReadMovesTheUnreadPairIntoCommitHolds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
