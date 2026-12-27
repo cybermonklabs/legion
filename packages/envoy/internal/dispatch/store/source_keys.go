@@ -40,7 +40,7 @@ func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchPr
 	if len(sources) == 0 {
 		return nil, nil
 	}
-	if err := RequireOwnerRule(ctx, OwnerFillsCopiedSources); err != nil {
+	if err := checkOwnerRule(ctx, OwnerFillsCopiedSources); err != nil {
 		return nil, err
 	}
 	ctx = WithSystemWork(WithoutBeforeCommit(asof.WithoutCut(ctx)))

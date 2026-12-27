@@ -47,8 +47,8 @@ type Ledger struct {
 	sealed         bool
 	batch          *store.WriteBatch
 	afterWrites    []WriteStep
-	owner          ledgerOwner
-	ownerDocuments map[string]ledgerOwner
+	repair         ownerRepair
+	ownerDocuments map[string]ownerRepair
 	artifacts      map[string]refs.DocumentAddress
 	issues         map[string]struct{}
 	rooms          map[string]*pendingRoom
@@ -111,14 +111,14 @@ func (l *Ledger) AfterWrites(step WriteStep) error {
 	return nil
 }
 
-type ledgerOwner struct {
+type ownerRepair struct {
 	rule   store.OwnerRule
 	hidden bool
 }
 
 // AsOwner keeps deferred writes under the rule of a repair. Its caller runs immediate
-// statements through store.AsOwner and must not return hidden repair data. seen says whether the
-// writer sees the repaired documents; if not, the ledger reports none of their events.
+// statements through store.AsOwner and must not return hidden repair data. seen is whether the
+// request's caller reads the repaired issue: the commit names the repair's events to it only then.
 func (l *Ledger) AsOwner(rule store.OwnerRule, seen bool, repair func() error) error {
 	if l.tx == nil {
 		return errUnjoined
@@ -126,14 +126,14 @@ func (l *Ledger) AsOwner(rule store.OwnerRule, seen bool, repair func() error) e
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	before := l.owner
-	l.owner = ledgerOwner{rule: rule, hidden: !seen}
-	defer func() { l.owner = before }()
+	before := l.repair
+	l.repair = ownerRepair{rule: rule, hidden: !seen}
+	defer func() { l.repair = before }()
 	return repair()
 }
 
 func (l *Ledger) ownerStep(step WriteStep) WriteStep {
-	rule := l.owner.rule
+	rule := l.repair.rule
 	if rule == "" {
 		return step
 	}
@@ -144,19 +144,19 @@ func (l *Ledger) ownerStep(step WriteStep) WriteStep {
 }
 
 func (l *Ledger) ownerDocument(artifactID string) {
-	if l.owner.rule == "" {
+	if l.repair.rule == "" {
 		return
 	}
 	if l.ownerDocuments == nil {
-		l.ownerDocuments = make(map[string]ledgerOwner)
+		l.ownerDocuments = make(map[string]ownerRepair)
 	}
-	l.ownerDocuments[artifactID] = l.owner
+	l.ownerDocuments[artifactID] = l.repair
 }
 
 func (l *Ledger) withDocumentOwner(artifactID string, write func() error) error {
-	before := l.owner
-	l.owner = l.ownerDocuments[artifactID]
-	defer func() { l.owner = before }()
+	before := l.repair
+	l.repair = l.ownerDocuments[artifactID]
+	defer func() { l.repair = before }()
 	return write()
 }
 
@@ -231,7 +231,7 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 
 func eventSink(ctx context.Context) func(model.Event) {
 	ledger := ledgerFrom(ctx)
-	hidden := ledger != nil && ledger.owner.hidden
+	hidden := ledger != nil && ledger.repair.hidden
 	return func(event model.Event) {
 		if ledger != nil && !hidden {
 			ledger.events = append(ledger.events, event)

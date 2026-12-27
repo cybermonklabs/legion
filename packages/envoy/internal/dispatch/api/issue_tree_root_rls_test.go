@@ -2,23 +2,26 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func requireTreeSnapshotViewerReads(t *testing.T, census *routeViewerCensus) {
+func requireTreeSnapshotViewerReads(t *testing.T, census *routeViewerCensus, attempts int) {
 	t.Helper()
 	ordinary, snapshots := census.resolutions()
-	if ordinary != 1 || len(snapshots) == 0 {
-		t.Fatalf("tree resolved %d ordinary viewers across %d content snapshots, want one ordinary viewer and a content snapshot", ordinary, len(snapshots))
+	if ordinary != attempts || len(snapshots) == 0 {
+		t.Fatalf("tree resolved %d ordinary viewers across %d content snapshots, want %d, one for each attempt, and a content snapshot", ordinary, len(snapshots), attempts)
 	}
 	for index, reads := range snapshots {
 		if reads != 1 {
@@ -103,7 +106,7 @@ func TestIssueTreeContentSnapshotsRequireReadableRoots(t *testing.T) {
 			seedExec(t, rig.database, "restore the reader's public root before the gate", `update projects set visibility='public' where key=$1`, privateTestProject)
 			visible, census := read(snapshotReader, root, test.query)
 			requireTaken(t, "authorized reader's tree", visible, http.StatusOK)
-			requireTreeSnapshotViewerReads(t, census)
+			requireTreeSnapshotViewerReads(t, census, 1)
 			if nodes := decodeBody[branchPageTestAnswer](t, visible).Nodes; !slices.ContainsFunc(nodes, func(node branchPageTestNode) bool { return node.ID == test.want }) {
 				t.Fatalf("authorized tree omitted %s: %s", test.want, visible.Body.String())
 			}
@@ -114,7 +117,7 @@ func TestIssueTreeContentSnapshotsRequireReadableRoots(t *testing.T) {
 			if !hook.ran.Load() {
 				t.Fatal("the reader did not lose its root between the ordinary viewer read and the content snapshot")
 			}
-			requireTreeSnapshotViewerReads(t, census)
+			requireTreeSnapshotViewerReads(t, census, 2)
 			missing, _ := read(snapshotReader, missingIssue, test.query)
 			requireTreeRootMissing(t, revoked, missing)
 			hidden, _ := read(snapshotReader, root, test.query)
@@ -131,11 +134,77 @@ func TestIssueTreeContentSnapshotsRequireReadableRoots(t *testing.T) {
 			}
 			control, census := read(brokerTestPerson, root, ownerQuery)
 			requireTaken(t, "owner's tree after revocation", control, http.StatusOK)
-			requireTreeSnapshotViewerReads(t, census)
+			requireTreeSnapshotViewerReads(t, census, 1)
 			if nodes := decodeBody[branchPageTestAnswer](t, control).Nodes; !slices.ContainsFunc(nodes, func(node branchPageTestNode) bool { return node.ID == test.want }) {
 				t.Fatalf("owner's tree omitted %s: %s", test.want, control.Body.String())
 			}
 		})
+	}
+}
+
+func TestTheTreeOfAMissingIssueAnswersEachFormInItsOwnWords(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	hidden := rig.issue(t, privateTestProject, "An issue with work below it", nil)
+	child := rig.issue(t, privateTestProject, "Its child", map[string]any{"parent": hidden})
+	rig.issue(t, privateTestProject, "Its grandchild", map[string]any{"parent": child})
+	visible := rig.issue(t, brokerTestProject, "An issue that stays public", nil)
+	comment := createThreadComment(t, rig.handler, hidden, map[string]any{"body": "A comment"}, brokerTestPerson)
+	awaitBackgroundWrites(t, rig.served)
+	read := func(key string, query url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.serve(newDispatchRequest(t, http.MethodGet, "/api/v2/issues/"+key+"/tree?"+query.Encode(), nil, snapshotReader))
+	}
+	children := read(hidden, url.Values{"kind": {"issue"}})
+	requireTaken(t, "the children of the hidden issue while it is public", children, http.StatusOK)
+	nodes := decodeBody[branchPageTestAnswer](t, children).Nodes
+	if len(nodes) != 1 || nodes[0].ChildrenCursor == nil {
+		t.Fatalf("the child has no cursor of its own children: %s", children.Body)
+	}
+	cursor := *nodes[0].ChildrenCursor
+	forms := []struct {
+		name   string
+		query  url.Values
+		status int
+		code   string
+		view   string
+	}{
+		{name: "the plain form", status: http.StatusNotFound, code: "NOT_FOUND"},
+		{name: "a branch", query: url.Values{"branch": {comment.ID}}, status: http.StatusNotFound, code: "NOT_FOUND"},
+		{name: "its child issues", query: url.Values{"kind": {"issue"}}, status: http.StatusNotFound, code: "NOT_FOUND"},
+		{name: "the root as its branch", query: url.Values{"branch": {missingIssue}}, status: http.StatusOK},
+		{name: "older comments", query: url.Values{"comments_before": {comment.CreatedAt.UTC().Format(threadActivityTime) + "," + comment.ID}}, status: http.StatusOK},
+		{name: "the plan", query: url.Values{"view": {"plan"}}, status: http.StatusOK, view: "plan"},
+		{name: "child issues by the cursor of another issue", query: url.Values{"kind": {"issue"}, "branch": {child}, "cursor": {cursor}}, status: http.StatusBadRequest, code: "INVALID_QUERY"},
+	}
+	for _, form := range forms {
+		answer := read(missingIssue, form.query)
+		if form.status == http.StatusOK {
+			want, err := json.Marshal(displaymodel.IssueTreeRead{Issue: missingIssue, View: form.view, Nodes: []displaymodel.IssueTreeNode{},
+				DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if answer.Code != form.status || strings.TrimSpace(answer.Body.String()) != string(want) {
+				t.Errorf("%s of a missing issue: %d %s, want 200 %s", form.name, answer.Code, answer.Body, want)
+			}
+			continue
+		}
+		if code, _ := refusalOf(t, answer); answer.Code != form.status || code != form.code {
+			t.Errorf("%s of a missing issue: %d %s, want %d %s", form.name, answer.Code, answer.Body, form.status, form.code)
+		}
+	}
+	takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+	for _, form := range forms {
+		if form.query.Get("cursor") == "" {
+			requireTreeRootMissing(t, read(hidden, form.query), read(missingIssue, form.query))
+			continue
+		}
+		answer := read(visible, form.query)
+		if code, _ := refusalOf(t, answer); answer.Code != form.status || code != form.code || strings.Contains(answer.Body.String(), privateTestProject) {
+			t.Errorf("a visible issue by the cursor of a hidden one: %d %s, want %d %s without its key", answer.Code, answer.Body, form.status, form.code)
+		}
 	}
 }
 
@@ -161,7 +230,7 @@ func TestIssueTreeChildHelperRequiresReadableRootWithoutSightGate(t *testing.T) 
 	if refusalCodeOf(err) != "ISSUE_NOT_FOUND" || len(answer.Nodes) != 0 {
 		t.Fatalf("direct child helper answered %+v, %v; want ISSUE_NOT_FOUND before walking the readable branch %s and grandchild %s", answer, err, child, grandchild)
 	}
-	requireTreeSnapshotViewerReads(t, census)
+	requireTreeSnapshotViewerReads(t, census, 1)
 }
 
 func TestIssueTreeCursorStillRefusesChangedSnapshotViewer(t *testing.T) {
@@ -211,7 +280,7 @@ func TestIssueTreeCursorStillRefusesChangedSnapshotViewer(t *testing.T) {
 			if code, _ := refusalOf(t, answer); answer.Code != http.StatusBadRequest || code != "INVALID_QUERY" || !hook.ran.Load() {
 				t.Fatalf("cursor after the snapshot viewer changed: %d %s; revocation ran=%t, want INVALID_QUERY", answer.Code, answer.Body.String(), hook.ran.Load())
 			}
-			requireTreeSnapshotViewerReads(t, census)
+			requireTreeSnapshotViewerReads(t, census, 2)
 			control := rig.serve(newDispatchRequest(t, http.MethodGet, path, nil, snapshotReader))
 			requireTaken(t, "readable root's fresh first page", control, http.StatusOK)
 			if len(decodeBody[branchPageTestAnswer](t, control).Nodes) == 0 {

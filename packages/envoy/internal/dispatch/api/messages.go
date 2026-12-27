@@ -67,9 +67,8 @@ type agentConversationRead struct {
 }
 
 func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createMessageInput
@@ -797,7 +796,7 @@ func messageTarget(target *string) string {
 }
 
 func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
+	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -824,11 +823,6 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (messageRead, bool) {
-	_, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return messageRead{}, false
-	}
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
@@ -860,7 +854,11 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 		if !read.hasSession(named) {
-			replaced, err := s.threadReplacedSession(r, read, named)
+			caller, _, ok := s.admittedCaller(w, r)
+			if !ok {
+				return messageRead{}, false
+			}
+			replaced, err := s.threadReplacedSession(r, read, named, caller)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return messageRead{}, false
@@ -876,21 +874,21 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	return read, true
 }
 
-func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string) (string, error) {
+func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
 	route := messageTarget(read.Message.Target)
 	target, err := model.ParseRoute(route)
 	if err != nil || target.Kind != "session" {
 		return "", nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return "", err
-	}
 	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
 		return "", nil
 	}
 	actor.Kind, actor.ID = "session", session
-	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, s.callerPrincipal(r))
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return "", err
+	}
+	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, principal)
 	if err != nil || !resolution.allows(route) {
 		return "", err
 	}

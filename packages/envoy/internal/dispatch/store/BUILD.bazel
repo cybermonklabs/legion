@@ -9,6 +9,8 @@ ISOLATED = {
 
 # keep
 ISSUE_POLICY = [
+    "TestARequestIsRefusedWhereItsRoleCannotBeTaken",
+    "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
     "TestAStatementUnderAViewerCostsOneRoundTrip",
     "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",

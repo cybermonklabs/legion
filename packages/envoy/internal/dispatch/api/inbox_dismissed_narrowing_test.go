@@ -162,13 +162,14 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 	defer connection.Release()
 
 	var rows float64
-	for _, arm := range []struct{ name, sql string }{
-		{"Reply", myRepliesDismissedPageQuery},
-		{"Agent", myAgentDismissedRowsQuery},
+	for _, arm := range []struct {
+		name  string
+		forms []string
+	}{
+		{"Reply", []string{myRepliesDismissedPageQuery, refs.ReadPastHiddenParents(myRepliesDismissedPageQuery)}},
+		{"Agent", []string{myAgentDismissedRowsQuery}},
 	} {
-		index := slices.IndexFunc(sent, func(statement dismissedScaleSent) bool {
-			return statement.sql == arm.sql || statement.sql == refs.ReadPastHiddenParents(arm.sql)
-		})
+		index := slices.IndexFunc(sent, func(statement dismissedScaleSent) bool { return slices.Contains(arm.forms, statement.sql) })
 		if index == -1 {
 			t.Fatalf("%s did not send the %s page statement", name, arm.name)
 		}

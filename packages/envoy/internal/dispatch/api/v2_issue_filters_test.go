@@ -2802,8 +2802,6 @@ func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) floa
 	return total
 }
 
-// v2TextsForAReaderWhoHidesRows names, for each text that has one, the text the server sends in its
-// place for a reader who may not see every issue, as no reader of AccessTree may.
 func v2TextsForAReaderWhoHidesRows() map[string]string {
 	names := map[string]string{}
 	for key := range v2IssueListBuiltByKey {

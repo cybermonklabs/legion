@@ -8,8 +8,10 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-	Method:     http.MethodPost, Pattern: "/api/v1/projects/{key}/artifacts/{slug}/versions", Auth: authAny,
+	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
+	Method:      http.MethodPost,
+	Pattern:     "/api/v1/projects/{key}/artifacts/{slug}/versions",
+	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightPath,
 	Description: "Name the current version of a project document, by slug or unambiguous filename. A retired document, which only its slug finds, is 409 DOCUMENT_RETIRED, as POST /api/v1/artifacts/{id}/versions answers it.",
 	Handler:     (*server).createNamedVersion,

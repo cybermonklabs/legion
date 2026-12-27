@@ -80,15 +80,28 @@ type issueWriter struct {
 }
 
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
-	caller, human, err := s.optionalActor(r)
+	return s.writerBy(r, supplied, s.recordedActor)
+}
+
+// judgedWriter is requestWriter for a gate: it records no use of the session, since the gate may
+// still refuse the request.
+func (s *server) judgedWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
+	return s.writerBy(r, supplied, judgedActor)
+}
+
+func (s *server) writerBy(r *http.Request, supplied *model.Actor, resolve func(*http.Request, model.Actor, bool, *model.Actor) (model.Actor, error)) (issueWriter, error) {
+	caller, human, ok := admittedCallerOf(r)
+	if !ok {
+		return issueWriter{}, errNoAdmittedCaller
+	}
+	actor, err := resolve(r, caller, human, supplied)
 	if err != nil {
 		return issueWriter{}, err
 	}
-	actor, err := s.recordedActor(r, caller, human, supplied)
+	callerProject, _, err := s.callerProject(r)
 	if err != nil {
 		return issueWriter{}, err
 	}
-	callerProject, _ := s.callerProject(r)
 	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, nil
 }
 

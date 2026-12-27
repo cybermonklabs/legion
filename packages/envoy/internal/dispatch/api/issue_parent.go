@@ -379,7 +379,6 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
-	var counted []string
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 		with recursive up as (
@@ -395,21 +394,16 @@ func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) e
 			from issues i join down d on i.parent_key = d.key
 			where d.depth <= $3
 		)
-		select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0),
-			array(select parent_key from up where parent_key is not null union all select key from down)
-	`, parent, child, parentDepthCap).Scan(&above, &below, &counted)
+		select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0)
+	`, parent, child, parentDepthCap).Scan(&above, &below)
 	}); err != nil {
 		return err
 	}
 	if above+below <= parentDepthCap {
 		return nil
 	}
-	hidden, err := hiddenIssueKeys(ctx, tx, counted)
-	if err != nil {
-		return err
-	}
 	depth := strconv.Itoa(above+below) + " links"
-	if above > parentDepthCap || below > parentDepthCap || len(hidden) > 0 {
+	if above > parentDepthCap || below > parentDepthCap || viewerHidesRows(ctx) {
 		depth = "more than " + parentDepthCapSQL + " links"
 	}
 	if child == "" {

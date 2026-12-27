@@ -70,7 +70,7 @@ func TestTheInboxAndItsCountsNameNoHiddenRequester(t *testing.T) {
 	named := func() bool {
 		t.Helper()
 		request := withPerson(brokerRequest(t, http.MethodGet, "/api/v1/me/asks/by-session", nil, "", ""), outsider)
-		rows, err := rig.served.readInboxCountRows(request.WithContext(rig.asCaller(t, model.BrowserActor(outsider))), inboxCountRowsOfSessions, "", outsider)
+		rows, err := rig.served.readInboxCountRows(withAdmittedCaller(t, rig.served, request.WithContext(rig.asCaller(t, model.BrowserActor(outsider)))), inboxCountRowsOfSessions, "", outsider)
 		if err != nil {
 			t.Fatal(err)
 		}

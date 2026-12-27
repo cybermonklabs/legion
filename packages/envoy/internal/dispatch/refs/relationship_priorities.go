@@ -16,8 +16,12 @@ func IssuePriorityReadTerms(subjects, resolved string) string {
 
 // ReadPastHiddenParents gives a statement that resolves priorities with IssuePriorityTerms the form
 // for a reader who may not see every issue. A reader who sees every issue is sent the statement as
-// it is, so its plan does not depend on the other form.
+// it is, so its plan does not depend on the other form. A statement that does not hold those terms
+// would read on without the priorities from above a hidden parent, so it is refused.
 func ReadPastHiddenParents(statement string) string {
+	if !strings.Contains(statement, IssuePriorityTerms) {
+		panic("refs: a statement for a reader who may not see every issue resolves no priority with IssuePriorityTerms")
+	}
 	return strings.ReplaceAll(statement, IssuePriorityTerms, issueReaderPriorityTerms)
 }
 

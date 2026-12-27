@@ -1030,7 +1030,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 							}
 							if caller == "restricted-member" && (drive.route.Sight == sightProjectSettings ||
 								(drive.route.Sight == sightOpenOnly || drive.route.Sight == sightUntilPrivate) &&
-									(!sessions || len(drive.route.OAuthScopes) == 0)) {
+									(!sessions || len(drive.route.Caller.scopes()) == 0)) {
 								if answers[0].Code != http.StatusForbidden || gateRefusalOf(answers[0]).Code != apicode.RestrictedMember.Name() {
 									t.Fatalf("the restricted drive answers %d %s, want 403 RESTRICTED_MEMBER", answers[0].Code, answers[0].Body)
 								}

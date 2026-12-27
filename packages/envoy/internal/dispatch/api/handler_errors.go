@@ -143,6 +143,9 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	if startsAgain(r) {
+		return
+	}
 	err = s.uploadRefusal(err)
 	closed := accesslog.ClosedByClient(w, err)
 	var formRefusal *specFormRefusal

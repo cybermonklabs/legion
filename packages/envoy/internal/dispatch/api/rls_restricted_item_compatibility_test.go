@@ -38,14 +38,10 @@ var compatibilityHiddenCases = map[compatibilityHiddenTuple]compatibilityHiddenC
 	{http.MethodPost, "/api/v2/search-records/{id}/opened-hits", "POST /api/v2/search-records/{id}/opened-hits", "restricted-member", true, false}:  {"search_records", http.StatusForbidden, "SEARCH_RECORD_NOT_YOURS"},
 	{http.MethodPost, "/api/v2/search-records/{id}/opened-hits", "POST /api/v2/search-records/{id}/opened-hits", "restricted-member", true, true}:   {"search_records", http.StatusForbidden, "SEARCH_RECORD_NOT_YOURS"},
 
-	{http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept", "restricted-member", false, false}: {"messages", http.StatusForbidden, "ACCEPT_FORBIDDEN"},
-	{http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept", "restricted-member", false, true}:  {"messages", http.StatusForbidden, "ACCEPT_FORBIDDEN"},
-	{http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept", "restricted-member", true, false}:  {"messages", http.StatusOK, ""},
-	{http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept", "restricted-member", true, true}:   {"messages", http.StatusOK, ""},
+	{http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept", "restricted-member", true, false}: {"messages", http.StatusOK, ""},
+	{http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept", "restricted-member", true, true}:  {"messages", http.StatusOK, ""},
 
-	{http.MethodPut, "/api/v2/messages/{id}/deliveries/{attempt}/state", "PUT /api/v2/messages/{id}/deliveries/{attempt}/state", "restricted-member", false, false}: {"messages", http.StatusForbidden, "ACCEPT_FORBIDDEN"},
-	{http.MethodPut, "/api/v2/messages/{id}/deliveries/{attempt}/state", "PUT /api/v2/messages/{id}/deliveries/{attempt}/state", "restricted-member", false, true}:  {"messages", http.StatusForbidden, "ACCEPT_FORBIDDEN"},
-	{http.MethodPut, "/api/v2/messages/{id}/deliveries/{attempt}/state", "PUT /api/v2/messages/{id}/deliveries/{attempt}/state", "restricted-member", true, false}:  {"messages", http.StatusOK, ""},
+	{http.MethodPut, "/api/v2/messages/{id}/deliveries/{attempt}/state", "PUT /api/v2/messages/{id}/deliveries/{attempt}/state", "restricted-member", true, false}: {"messages", http.StatusOK, ""},
 
 	{http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "PATCH /api/v2/me/marks/{kind}/{id}: message", "restricted-member", false, false}:                               {"messages", http.StatusOK, ""},
 	{http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "PATCH /api/v2/me/marks/{kind}/{id}: message dismissed as the page drew it", "restricted-member", false, false}: {"messages", http.StatusOK, ""},

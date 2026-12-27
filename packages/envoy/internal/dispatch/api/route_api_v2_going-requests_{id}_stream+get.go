@@ -12,7 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph, store.OwnerReadsGoingReplayEvidence},
-		Method:     http.MethodGet, Pattern: "/going-requests/{id}/stream", Auth: authAny, Versions: onlyV2,
+		Method:     http.MethodGet, Pattern: "/going-requests/{id}/stream", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightOwn,
 		Read: readEntry{Writes: readWritesState, AsOf: asOfNoHistory,
 			WriteNote: "When a run is a second past its ends_at without a terminal frame, the reader attempts to insert the deadline error frame into going_events; the write does nothing if another writer ended the run first."},

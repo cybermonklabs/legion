@@ -41,7 +41,7 @@ func ciOKDerived(t *testing.T, served *server, issue string, check displaymodel.
 	t.Helper()
 	checks := []displaymodel.CheckBlock{check}
 	ctx := store.WithSystemWork(t.Context())
-	reader := newComparisonReader(ctx, served, noCommitNamed, map[string]repositoryAnswer{})
+	reader := newComparisonReader(served, noCommitNamed, false, map[string]repositoryAnswer{})
 	reader.learn(ctx, checks)
 	if _, err := served.deriveCIResults(ctx, reader, issue, checks, nil); err != nil {
 		t.Fatalf("derive the CI results of %s: %v", issue, err)

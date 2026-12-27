@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -62,9 +63,6 @@ type askFollowersRead struct {
 }
 
 func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	askID, err := parseAskID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -219,25 +217,25 @@ func (s *server) askFollowerActor(w http.ResponseWriter, r *http.Request, caller
 		return caller.actor, true
 	}
 	asTheSession, sessionErr := s.bearerSessionActor(r, caller.actor, caller.named)
-	switch {
-	case sessionErr == nil && asTheSession.ID == sessionID:
-		return asTheSession, true
-	case caller.person:
+	if caller.person && (sessionErr != nil || asTheSession.ID != sessionID) {
 		acting, ok := s.actingPerson(w, r)
 		if !ok {
 			return model.Actor{}, false
 		}
 		return s.actSessionFromBody(w, r, acting, caller.named)
-	default:
-		if sessionErr != nil {
-			s.writeHandlerError(w, r, sessionErr)
-			return model.Actor{}, false
-		}
-		writeError(w, r, apicode.FollowerForbidden,
-			"a session may follow or unfollow only itself; acting for another session needs the person scope")
+	}
+	switch {
+	case sessionErr != nil:
+		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
+	case asTheSession.ID != sessionID:
+		s.writeHandlerError(w, r, errFollowerOfAnotherSession)
 		return model.Actor{}, false
 	}
+	return asTheSession, true
 }
+
+var errFollowerOfAnotherSession = errors.New("api: a follower write reached its handler acting as a session other than the path's, which its caller rule refuses")
 
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
@@ -407,9 +405,8 @@ func followerCallerOf(actor model.Actor, human bool) followerCaller {
 }
 
 func (s *server) readFollowerCaller(w http.ResponseWriter, r *http.Request) (followerCaller, bool) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return followerCaller{}, false
 	}
 	caller := followerCallerOf(actor, human)

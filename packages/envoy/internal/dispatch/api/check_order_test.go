@@ -125,7 +125,7 @@ func TestAStoredAnswerReadAgainAsARefusalKeepsItsHeadersUntilAProjectIsPrivate(t
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	const pattern, id = "/test/read-again/writes", "00000000-0000-4000-8000-0000000c0de0"
 	route := apiRoute{
-		routeRow: routeRow{Method: http.MethodPost, Pattern: pattern, Reread: func(_ *server, w http.ResponseWriter, r *http.Request, _ string, _ int, _ []byte) {
+		routeRow: routeRow{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, Reread: func(_ *server, w http.ResponseWriter, r *http.Request, _ string, _ int, _ []byte) {
 			writeError(w, r, apicode.NotFound, "not found")
 		}},
 		Version: apiV2,
@@ -133,10 +133,10 @@ func TestAStoredAnswerReadAgainAsARefusalKeepsItsHeadersUntilAProjectIsPrivate(t
 	limit, tooLarge := routeBody(http.MethodPost, pattern)
 	route.BodyLimit = routeBodyLimit{limit, tooLarge}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, rig.served.routeContext(rig.served.keyedWrites(route, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(http.MethodPost+" "+pattern, rig.served.routeContext(rig.served.gateCallerScopes(route, rig.served.keyedWrites(route, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Location", "/api/v2/comments/"+id)
 		WriteJSON(w, http.StatusCreated, map[string]string{"id": id, "body": "A post."})
-	})))
+	}))))
 	send := func() *httptest.ResponseRecorder {
 		return keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 1}, brokerTestPerson, "read-again")
 	}

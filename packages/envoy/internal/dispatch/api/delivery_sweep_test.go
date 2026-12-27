@@ -406,12 +406,14 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 //
 // The sweep itself sends nothing in this build: it settles what nothing can send, and the one
 // attempt that is owed is adopted by the outbox's intent pass and sent by the relay beside the
-// server, which is what the wait below is for (dispatch://INFRA-7343).
+// server, which is what the wait below is for (dispatch://INFRA-7343). That outbox starts once the
+// attempts stand: it adopts when it takes its hold, and then once a minute, when the live claim
+// would have lapsed too.
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
 	at := newRestampAtFirstRead("message_deliveries")
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at, relay: true})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -474,7 +476,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	if err := served.background().SettleDeliveries(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	wakeTheRelay(t, database)
+	relayBesideOnce(t, database)
 	want := []string{owed + ":steer"}
 	keys := testwait.Until(t, "the relay to send the one attempt a dead process owed", func() ([]string, bool) {
 		sent := keysOf(sends)

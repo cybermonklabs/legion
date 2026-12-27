@@ -76,9 +76,8 @@ type shape struct {
 	// person's ask.
 	mine bool
 	// narrowed is a request that names an issue or an artifact, which reads no agent conversation.
-	narrowed bool
-	askIDs   bool
-	// hidesRows is Request.HidesRows.
+	narrowed  bool
+	askIDs    bool
 	hidesRows bool
 }
 
@@ -478,7 +477,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		st.text += `,
 	       ` + column
 	}
-	if sh.hidesRows {
+	if sh.hidesRows && !st.counting {
 		st.text = refs.ReadPastHiddenParents(st.text)
 	}
 	st.args = b.args

@@ -665,7 +665,7 @@ func keyedReplayVisibleAnswer(t *testing.T, tour *routeTour, route apiRoute, req
 	denied := map[string]bool{}
 	checked := 0
 	tour.served.routeContext(func(_ http.ResponseWriter, r *http.Request) {
-		r = tour.served.withResolvedCaller(r)
+		r = withAdmittedCaller(t, tour.served, r)
 		r, viewer, resolved, err := tour.served.requestViewerOf(r)
 		if err != nil || !resolved {
 			t.Fatalf("resolve the revoked caller for the authorization oracle: resolved=%v error=%v", resolved, err)

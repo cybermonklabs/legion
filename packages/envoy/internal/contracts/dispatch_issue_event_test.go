@@ -24,6 +24,16 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"id":"1","reply_block":{"text":"","node":"comment/2#b2","block_id":"b2"},"body":"A reply"}`,
 		},
 		{
+			name: "issue with a name written twice", kind: "issue.updated",
+			hidden:    `{"key":"PUB-1","forced":{"past":["PUB-2"],"reason":"first","reason":"second","past":["PRIV-2"]},"key":"PUB-1"}`,
+			untouched: `{"key":"PUB-1","forced":{"past":[],"reason":"second"}}`,
+		},
+		{
+			name: "comment with a name written twice", kind: "comment.created",
+			hidden:    `{"reply_block_projects":["PRIV"],"reply_block":{"text":"One","text":"Two","node":"comment/2#b2","node":"comment/2#b2"},"id":"1","id":"1"}`,
+			untouched: `{"reply_block":{"text":"","node":"comment/2#b2"},"id":"1"}`,
+		},
+		{
 			name: "result", kind: "result.recorded",
 			hidden:    `{"result":"passed","issue":"PRIV-1","check":"unit"}`,
 			untouched: `{"result":"passed","check":"unit"}`,

@@ -148,7 +148,7 @@ func openStartupProbe(t *testing.T) *startupProbe {
 	execFixture(t, ctx, probe.system, "make the issues table", `create table public.projects (key text primary key, visibility text not null); insert into public.projects values ('PUB', 'public'), ('PRIV', 'private');
 		create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
 		create table public.issues (key text not null, project_key text not null); insert into public.issues values ('PUB-1', 'PUB'), ('PRIV-1', 'PRIV')`)
-	if _, err := probe.system.MigrateVersions(ctx, nil, []int{20261225163000, 20261225163001, 20261225194950}); err != nil {
+	if _, err := probe.system.MigrateVersions(ctx, nil, []int{20261225163000, 20261225163001, 20261225163005, 20261225194950}); err != nil {
 		t.Fatal(err)
 	}
 	return probe

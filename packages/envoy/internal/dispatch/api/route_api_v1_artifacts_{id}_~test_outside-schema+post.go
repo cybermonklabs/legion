@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	OwnerRules:  []store.OwnerRule{store.OwnerMaintainsDocumentWork},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/{id}/_test/outside-schema",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightPath,
 	Description: "Test hook: write a crafted tree outside the Proof schema.",
 	Handler:     (*server).injectArtifactSchemaFailure,

@@ -194,7 +194,7 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 		request = request.WithContext(viewers[token])
 		request.SetPathValue("key", key)
 		recorder := httptest.NewRecorder()
-		direct(recorder, request)
+		direct(recorder, withAdmittedCaller(t, rig.served, request))
 		return recorder
 	}
 

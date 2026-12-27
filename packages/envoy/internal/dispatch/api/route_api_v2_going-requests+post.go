@@ -12,7 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFillsCopiedSources, store.OwnerFindsCopiedProjects, store.OwnerFindsGoingSources, store.OwnerReadsSearchCandidates, store.OwnerStatesDerivedGraph},
-		Method:     http.MethodPost, Pattern: "/going-requests", Auth: authAny, Versions: onlyV2,
+		Method:     http.MethodPost, Pattern: "/going-requests", Caller: callerRule{Kind: callerAuthor}, Versions: onlyV2,
 		Sight: sightFiltered,
 		Description: fmt.Sprintf("Ask a question of what Dispatch holds: records the question and "+
 			"answers 201 with its run - whose ends_at is the %s "+

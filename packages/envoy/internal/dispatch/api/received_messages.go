@@ -22,14 +22,17 @@ func (s *server) admitReceiver(r *http.Request, route apiRoute) (*http.Request, 
 	if !slices.Contains(route.OwnerRules, store.OwnerAnswersReceivedMessage) {
 		return r, false, nil
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil || !credentialProvesSession(caller) {
-		return r, false, err
+	caller, _, admitted := admittedCallerOf(r)
+	if !admitted {
+		return r, false, errNoAdmittedCaller
+	}
+	if !credentialProvesSession(caller) {
+		return r, false, nil
 	}
 	var received bool
 	ctx := asof.WithoutCut(r.Context())
-	err = store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerAnswersReceivedMessage, func(q store.Queryer) error {
-		return q.QueryRow(ctx, receivedMessageStatement, r.PathValue("id"), caller.ID, delegatedRequest(r)).Scan(&received)
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerAnswersReceivedMessage, func(q store.Queryer) error {
+		return q.QueryRow(ctx, receivedMessageStatement, r.PathValue("id"), caller.ID, caller.Credential != nil && caller.Credential.Delegated).Scan(&received)
 	})
 	if unaddressed(err) {
 		return r, false, nil

@@ -177,7 +177,7 @@ func CheckOrderCases(rows CheckOrderFixture) []CheckOrderCase {
 				follower(parent, "").answers(http.StatusNotFound, "NOT_FOUND"))
 		}
 		add(method+" of a follower of a missing row, /api/v2/asks/",
-			follower("/api/v2/asks/", `{"actor":`+agent+`}`).as("").answers(http.StatusNotFound, "ASK_NOT_FOUND"),
+			follower("/api/v2/asks/", `{"actor":`+agent+`}`).as("").answers(http.StatusForbidden, "FOLLOWER_FORBIDDEN"),
 			follower("/api/v2/asks/", "").answers(http.StatusNotFound, "ASK_NOT_FOUND"))
 	}
 	return cases

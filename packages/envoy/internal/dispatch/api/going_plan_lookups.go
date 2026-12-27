@@ -53,13 +53,13 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
 	credential := person.Credential
 	reader := goingVisibilityActor(person)
-	if caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller); ok {
-		if caller.err != nil {
-			return nil, caller.err
-		}
-		reader = caller.actor
+	var viewer model.Viewer
+	var err error
+	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && !access.ResolvesAlike(carried.caller, reader) {
+		viewer, err = access.Resolve(ctx, q, reader)
+	} else {
+		_, viewer, err = snapshotViewerOf(withRequestViewer(ctx, reader), q)
 	}
-	_, viewer, err := snapshotViewerOf(withRequestViewer(ctx, reader), q)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 		if err != nil {
 			return err
 		}
-		if err := refuseIssueCreateWithoutScope(b.server.deps.IssueCreateScope, b.writer, project, false, false); err != nil {
+		if err := refuseIssueCreateWithoutScope(b.server.deps.IssueCreateScope, b.writer, project, false, false, false); err != nil {
 			return goingPlanPermission(err)
 		}
 		if _, err := refuseP0WithoutScope(ctx, b.q, b.writer, project, args.Priority, nil); err != nil {

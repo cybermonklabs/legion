@@ -60,7 +60,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	if _, err := issueTreeRoot(ctx, tx, key, who, viewer); err != nil {
+	if _, _, err := issueTreeRoot(ctx, tx, key, who, viewer); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
 	project := access.VisibilityArgument(viewer)
@@ -75,7 +75,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 	reader := refs.VisibilityArg(who)
 	after := ""
 	if c := asked.cursor; c != nil {
-		if c.Issue != key || c.Branch != branch {
+		if c.Issue != key || !c.matchesBranch(branch) || c.SourceArtifact != "" {
 			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "cursor does not match this branch: read its first page again")
 		}
 		after = c.Source

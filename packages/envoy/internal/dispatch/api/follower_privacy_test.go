@@ -560,7 +560,7 @@ func TestAFollowerWriteWithTwoFaultsNamesTheFirst(t *testing.T) {
 		}
 	}
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		require("a session acting for another", method, "/api/v2/asks/"+missing, bearer("agent-token", "", another), http.StatusNotFound, "ASK_NOT_FOUND")
+		require("a session acting for another", method, "/api/v2/asks/"+missing, bearer("agent-token", "", another), http.StatusForbidden, "FOLLOWER_FORBIDDEN")
 		require("an id that Dispatch has never seen", method, "/api/v2/asks/"+missing, person, http.StatusNotFound, "ASK_NOT_FOUND")
 		require("a session acting for another", method, "/api/v2/asks/"+ask, bearer("agent-token", "", another), http.StatusForbidden, "FOLLOWER_FORBIDDEN")
 	}

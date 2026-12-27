@@ -29,9 +29,6 @@ type searchOpenedHit struct {
 }
 
 func (s *server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	search := r.PathValue("id")
 	if _, err := uuid.Parse(search); err != nil {
 		writeError(w, r, apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")
