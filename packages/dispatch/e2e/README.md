@@ -511,9 +511,10 @@ The previous-release web targets `e2e_multiprocess_two_builds_1` and
 `e2e_multiprocess_two_builds_2` run the two route walks. The
 `e2e_multiprocess_two_builds_3` suite selects `e2e_multiprocess_two_builds_3_roll_to_a`
 and `e2e_multiprocess_two_builds_3_roll_to_b`. The latter also tests tab focus and the
-404 response for a missing asset. Each target uses the declared Chromium and its
-own PostgreSQL from Bazel's declared binaries. The dashboard tests set up the disk
-stall that the read-mark test needs.
+404 response for a missing asset.
+Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
+Bazel builds the library their Chromium preloads (`:cross-build-chromium-netlink.so`) once, for these targets and the cross-build targets below.
+`//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library that the harness compiles at each start.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -631,11 +632,13 @@ Runs outside Bazel start from an empty database instead.
 The `e2e_multiprocess_two_builds_*` targets require a lazy file unique to each
 declared web build before running Playwright. They then run two current server
 executables with different web distributions and a fresh database. The web
-comparison does not use the earlier-binary archive.
-To supply B's web app outside Bazel:
+comparison does not use the earlier-binary archive. The walk opens the search bar's
+answer card, which needs the stand-in answer model that `DISPATCH_E2E_MODELS=fake`
+turns on. To supply B's web app outside Bazel:
 
 ```bash
-DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
+  bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
@@ -841,6 +844,7 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
 env -u DISPATCH_E2E_BINARY_B \
+  DISPATCH_E2E_MODELS=fake \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess
@@ -2325,7 +2329,8 @@ which this user alone reads and no other run names; the teardown removes it. A m
 `cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
 builds and removes nothing, and stops there only if it cannot read that file:
 `e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
-`cc`, and mounts it into the container read-only.
+`cc`, and mounts it into the container read-only, and `e2e/multiprocess-run.sh` names the one
+Bazel built.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the

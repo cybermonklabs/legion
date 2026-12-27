@@ -2,19 +2,22 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
+parts=(query-graph coverage wrappers names duplicate-runs builds-and-resources)
 group=${1-all}
-if [ "$#" -eq 1 ] && [ "$group" = --parts ]; then
-  printf '%s\n' query-graph coverage wrappers names duplicate-runs builds-and-resources
-  exit 0
-fi
 if [ "$#" -gt 1 ]; then
-  echo "usage: ${0##*/} [--parts | PART]" >&2
+  echo "usage: ${0##*/} [PART]" >&2
   exit 2
 fi
-case $group in
-  all|query-graph|coverage|wrappers|names|duplicate-runs|builds-and-resources) ;;
-  *) printf 'Unknown Go name lists test part: %s\n' "$group" >&2; exit 2 ;;
-esac
+known=
+for part in all "${parts[@]}"; do [ "$group" != "$part" ] || known=1; done
+if [ -z "$known" ]; then
+  printf 'Unknown Go name lists test part: %s\n' "$group" >&2
+  exit 2
+fi
+if [[ ${GO_NAME_LISTS_DECLARED_PARTS-${parts[*]}} != "${parts[*]}" ]]; then
+  printf 'bazel/go/BUILD.bazel declares the parts [%s], and this script has [%s]\n' "$GO_NAME_LISTS_DECLARED_PARTS" "${parts[*]}" >&2
+  exit 1
+fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=bazel/sh/test-lib.sh
@@ -228,7 +231,7 @@ service_part() {
   local name=$1 services=$2
   shift 2
   RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:$name" service_test - - "$pkg:${name}_inner" "$@"
-  rule "$pkg:${name}_run" sh_test - manual "$pkg:${name}_inner"
+  rule "$pkg:${name}_run" sh_binary - ci-service-inner "$pkg:${name}_inner"
   rule "$pkg:${name}_inner" go_test on "ci-inner,manual" "$pkg:all_files" "$@"
 }
 
@@ -237,8 +240,8 @@ timed_service_part() {
   shift 2
   RULE_SERVICE="$pkg:${name}_service" rule "$pkg:$name" timed_service_test - - "$pkg:${name}_service,$pkg:${name}_inner" \
     900 "\$(rootpath :${name}_service)" "$@"
-  RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:${name}_service" service_test - manual "$pkg:${name}_inner" "$@"
-  rule "$pkg:${name}_run" sh_test - manual "$pkg:${name}_inner"
+  RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:${name}_service" service_test_binary - ci-service-inner "$pkg:${name}_inner" "$@"
+  rule "$pkg:${name}_run" sh_binary - ci-service-inner "$pkg:${name}_inner"
   rule "$pkg:${name}_inner" go_test on "ci-inner,manual" "$pkg:all_files" "$@"
 }
 
@@ -1133,6 +1136,24 @@ fi
 
 if [[ $group == all || $group == coverage ]]; then
 
+echo "case: a failed Go discovery fails build-tag coverage before producing flags"
+python_bin=$(python3 -I -c 'import sys; print(sys.executable)')
+mkdir -p "$work/refusing-go"
+cat > "$work/refusing-go/go" <<'SH'
+#!/bin/sh
+printf 'refusing-go: %s\n' "$*" >&2
+exit 7
+SH
+chmod +x "$work/refusing-go/go"
+status=0
+out=$(PATH="$work/refusing-go:$PATH" "$python_bin" "$script_dir/go_build_tags.py" \
+  "$root/packages/daemon" darwin arm64 2>"$work/refusing-go.err") || status=$?
+check "the helper refuses the failed discovery" "$(is "$status" 1)"
+check "the failure produces no build-tag flags" "$(is "$out" "")"
+expected="refusing-go: tool dist list
+go_build_tags.py: in $root/packages/daemon, go tool dist list ... exited 7; its standard error is above"
+check "Go's diagnostic precedes the helper's explanation" "$(is "$(cat "$work/refusing-go.err")" "$expected")"
+
 echo "case: rule 2 fails naming a plugin-pack test the plugin-pack wrapper does not run"
 defaults
 pack_run='^(TestPackOne)$$'
@@ -1926,7 +1947,7 @@ check "names the wrapper skip in the other package" \
 rm "$root/$dir/other_pkg_moves_test.go"
 extra=
 
-echo "case: rule 5 reads a test on two servers as two runs only where each part starts a server the other does not"
+echo "case: rule 5 reads a test on two servers of one package as two runs only where each part starts one the other does not"
 two_servers() {
   extra="$(timed_service_part daemon_pg17_test "$1" -test.run '^(TestB)$$'; service_part daemon_pg18_test "$2" -test.run '^(TestB)$$')"$'\n'
 }
@@ -1941,6 +1962,13 @@ two_servers //bazel/postgres:server //bazel/postgres:server
 run_check same_server
 check "exits 1 where both parts start one server" "$(is "$status" 1)"
 check "names the test and both parts" "$(contains "$out" "$both_run_it")"
+two_servers //bazel/postgres:server //bazel/nats:server
+run_check server_of_another_package
+check "exits 1 where one part starts PostgreSQL and the other NATS" "$(is "$status" 1)"
+check "names the test and both parts" "$(contains "$out" "$both_run_it")"
+two_servers //bazel/postgres:server17,//bazel/nats:server //bazel/postgres:server
+run_check other_server_and_nats
+check "exits 0 where the part on PostgreSQL 17 starts NATS too" "$(is "$status" 0)"
 two_servers //bazel/postgres:server //bazel/postgres:server,//bazel/nats:server
 run_check added_server
 check "exits 1 where one part only adds a server to the other's" "$(is "$status" 1)"
