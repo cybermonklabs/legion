@@ -28,21 +28,22 @@ const (
 	decisionAccount      = "google:fixture@example.iam.gserviceaccount.com"
 )
 
-func decisionFixture(t *testing.T, owner, tier string, tags map[string]string, file string) Inputs {
+// decisionFixture stores decisionApp with tags, and others beside it, and serves them through file.
+func decisionFixture(t *testing.T, owner, tier string, tags map[string]string, file string, others ...memory.Secret) Inputs {
 	t.Helper()
 	stored := policytest.TypeSecret(decisionApp, owner, tier, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS))
 	stored.Tags[policy.TagGitHubOwners] = "acme"
 	for tag, value := range tags {
 		stored.Tags[tag] = value
 	}
-	return decisionFixtureFrom(t, stored, file)
+	return decisionFixtureFrom(t, stored, file, others...)
 }
 
-func decisionFixtureFrom(t *testing.T, stored memory.Secret, file string) Inputs {
+func decisionFixtureFrom(t *testing.T, stored memory.Secret, file string, others ...memory.Secret) Inputs {
 	t.Helper()
 	groups := groupstest.New()
 	groups.Set(decisionGroup, decisionOwner)
-	loader := policytest.Loader(memory.New(stored), decisionService)
+	loader := policytest.Loader(memory.New(append([]memory.Secret{stored}, others...)...), decisionService)
 	loader.Groups = groups
 	loader.Profiles = policytest.Profiles(t, file, decisionService)
 	loader.Configuration.ProjectChecks = true
@@ -50,18 +51,20 @@ func decisionFixtureFrom(t *testing.T, stored memory.Secret, file string) Inputs
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, ok := raw.Secrets[decisionApp]
-	if !ok {
-		t.Fatalf("fixture source %s refused: %+v", decisionApp, raw.Refused)
+	if _, ok := raw.Secrets[decisionApp]; !ok || len(raw.Secrets) != 1+len(others) {
+		t.Fatalf("fixture source %s or one beside it refused: %+v", decisionApp, raw.Refused)
 	}
-	owner := source.Owner
-	if !policy.ValidPersonOwner(owner) && !policy.ValidGroupOwner(owner) {
-		owner = decisionOwner
+	in := Inputs{Inputs: cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles,
+		Sources: make(map[string]policy.Secret), AppIDs: make(map[string]string), Owners: make(map[string]string)},
+		Groups: groups, Served: func(name string) bool { _, stored := raw.Secrets[name]; return stored }}
+	for name, source := range raw.Secrets {
+		owner := source.Owner
+		if !policy.ValidPersonOwner(owner) && !policy.ValidGroupOwner(owner) {
+			owner = decisionOwner
+		}
+		in.Sources[name], in.AppIDs[name], in.Owners[name] = source, "123456", owner
 	}
-	return Inputs{Inputs: cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles,
-		Sources: map[string]policy.Secret{decisionApp: source}, AppIDs: map[string]string{decisionApp: "123456"},
-		Owners: map[string]string{decisionApp: owner}},
-		Groups: groups, Served: func(name string) bool { return name == decisionApp }}
+	return in
 }
 
 func decisionRows(t *testing.T, in Inputs) policyrev.Rows {
@@ -397,26 +400,30 @@ func TestDecisionGateCatchesAppFieldAndByNameScopeChanges(t *testing.T) {
 	}
 }
 
-// The comparison takes today's answer to the github_app field from the broker's own gate. So the
+// The comparison takes today's answer to the github_app field from the broker's own checks. So the
 // converted rows of an App the field serves and of one it refuses must both agree with it, and a permit
 // planted for a refused App must be named as a difference.
 func TestDecisionGateHoldsTheAppFieldToTheBrokersAnswer(t *testing.T) {
 	plain := policytest.ProfilesFile(decisionProfile)
 	const proxied = `{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",` + scopedGitHub
+	other := policytest.TypeSecret("OTHER_APP", decisionOwner, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS))
 	for _, tc := range []struct {
 		name, file string
 		tags       map[string]string
+		others     []memory.Secret
 		want       int
 	}{
-		{"untagged", plain, nil, 0},
-		{"proxy tag alone", policytest.KindsFileOf(declaredKinds, proxied+`}`), map[string]string{policy.TagProxy: "github"}, 0},
+		{"untagged", plain, nil, nil, 0},
+		{"proxy tag alone", policytest.KindsFileOf(declaredKinds, proxied+`}`), map[string]string{policy.TagProxy: "github"}, nil, 0},
 		{"proxy-narrowed", policytest.KindsFileOf(declaredKinds, proxied+`,"proxy":"github","allow":[{"method":"GET","pathPrefix":"/repos/acme/widgets"}]}`),
-			map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, 1},
-		{"project-channels", plain, map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, 1},
-		{"served by its own name", policytest.ProfilesFile(`{"name":"EXAMPLE_LOGIN","source":"EXAMPLE_APP","loginAlias":true}`), nil, 1},
+			map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, nil, 1},
+		{"project-channels", plain, map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, nil, 1},
+		{"served by its own name", policytest.ProfilesFile(`{"name":"EXAMPLE_LOGIN","source":"EXAMPLE_APP","loginAlias":true}`), nil, nil, 1},
+		{"superseded", policytest.ProfilesFile(decisionProfile, strings.Replace(decisionProfile, `"EXAMPLE_READ","source":"EXAMPLE_APP"`, `"EXAMPLE_APP","source":"OTHER_APP"`, 1)),
+			map[string]string{policy.TagSupersededBy: "OTHER_APP"}, []memory.Secret{other}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in := decisionFixture(t, decisionOwner, policy.TierAgent, tc.tags, tc.file)
+			in := decisionFixture(t, decisionOwner, policy.TierAgent, tc.tags, tc.file, tc.others...)
 			in.Legacy.FieldSecrets = []string{decisionApp}
 			in.Legacy.FieldRequesters = []string{decisionService}
 			principals := []policy.Requester{{Person: true, Operator: decisionOwner}, {Holder: "listed-service", Service: decisionService}}
@@ -442,6 +449,31 @@ func TestDecisionGateHoldsTheAppFieldToTheBrokersAnswer(t *testing.T) {
 			found := fieldDifferences(rows)
 			if len(found) != tc.want || tc.want == 1 && (found[0].Before != automaticWord(false) || found[0].After != automaticWord(true)) {
 				t.Fatalf("a planted field permit gave %+v, want %d difference(s)", found, tc.want)
+			}
+		})
+	}
+}
+
+// The applied set still serves an App whose value the run could not use. The run reports that App as
+// unknown with its reason, so a difference in who may use its github_app field would be a false one.
+func TestDecisionGateComparesNoAppFieldOfAnUncheckedApp(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		unserved map[string]string
+	}{
+		{"value malformed", map[string]string{decisionApp: policy.ReasonValueMalformed}},
+		{"value not bound", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(decisionProfile))
+			in.Legacy.FieldSecrets = []string{decisionApp}
+			in.Unserved, in.Served = tc.unserved, func(string) bool { return false }
+			var report Report
+			if err := compareDecisions(t.Context(), in, decisionSnapshot(t, decisionRows(t, in)), []policy.Requester{{Person: true, Operator: decisionOwner}}, &report); err != nil {
+				t.Fatal(err)
+			}
+			if slices.ContainsFunc(report.Differences, func(d Difference) bool { return d.Case.Operation == string(policy.ActionAppField) }) {
+				t.Fatalf("an App the run could not check has a field difference: %+v", report.Differences)
 			}
 		})
 	}

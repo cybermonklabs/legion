@@ -413,8 +413,8 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 		}
 	}
 	compiled := snapshot.Compiled()
-	// Today's answer to the github_app field comes from the broker's own gate for it, under the
-	// deployment's settings. A copy of that rule here could miss a condition the converter misses too.
+	// Today's answer to the github_app field comes from the broker's own checks of it, under the
+	// deployment's settings. A copy of them here could miss a condition the converter misses too.
 	field := &requests.Machine{GitHubAppFieldOff: in.GitHubAppFieldOff, GitHubAppFieldRequesters: in.Legacy.FieldRequesters, GitHubAppFieldSecrets: in.Legacy.FieldSecrets}
 	for _, name := range slices.Sorted(maps.Keys(credentials)) {
 		served := in.Served(name)
@@ -432,8 +432,10 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 				action policy.Action
 				before bool
 			}{
-				// A restricted member is denied every profile, so the route has none to answer them from.
-				{policy.ActionAppField, !r.Restricted && field.AnswersGitHubAppField(in.Set, name, r)},
+				// The set still serves an App whose value the run could not use. Neither side is asked for
+				// it, and the report names the App with its own reason. A restricted member is denied every
+				// profile, so the route has none to answer the field from.
+				{policy.ActionAppField, served && !unserved && !r.Restricted && field.AnswersGitHubAppField(in.Set, name, r)},
 				{"administer", hadSource && administers(in.Groups, tableOwner, r)},
 			} {
 				var after bool

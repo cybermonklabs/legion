@@ -753,6 +753,12 @@ func TestFieldPermitsOnlyForAnAppTheFieldRouteTakes(t *testing.T) {
 			delete(in.Set.Secrets, "EXAMPLE_READ")
 			in.Set.Secrets[testApp] = in.Sources[testApp]
 		}, nil},
+		{"superseded", func(in Inputs) {
+			taken := in.Set.Secrets["EXAMPLE_READ"]
+			taken.Name = testApp
+			taken.Profile = &policy.Profile{Name: testApp, Source: "OTHER_APP", GitHub: taken.Profile.GitHub}
+			in.Set.Secrets[testApp] = taken
+		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := fixture("ada@example.com")
