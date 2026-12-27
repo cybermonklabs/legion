@@ -299,7 +299,7 @@ func rewriteFile(s *source, hook, variable string, stub *testingStub, report *Re
 	var splices []splice
 	for _, d := range codedDecls(s) {
 		skip := func(reason string) {
-			report.Skipped = append(report.Skipped, SkipReport{Name: d.name, File: s.base, Line: s.line(d.decl.Pos()), Reason: reason})
+			report.Skipped = append(report.Skipped, SkipReport{Name: d.name, ID: d.id, File: s.base, Line: s.line(d.decl.Pos()), Reason: reason})
 		}
 		if d.reason != "" {
 			skip(d.reason)

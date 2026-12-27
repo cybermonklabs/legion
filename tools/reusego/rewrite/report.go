@@ -38,8 +38,10 @@ type DeclReport struct {
 // SkipReport is one declaration, or with no Name one whole file, that runs without a trace in the
 // record. The reason "example" is the exception: an example marks its own declaration, but it takes
 // no testing value to start a record from, so its marks belong to no test.
+// ID is its identity as a mark would name it, where it has one.
 type SkipReport struct {
 	Name   string `json:"name,omitempty"`
+	ID     string `json:"id,omitempty"`
 	File   string `json:"file"`
 	Line   int    `json:"line,omitempty"`
 	Reason string `json:"reason"`
