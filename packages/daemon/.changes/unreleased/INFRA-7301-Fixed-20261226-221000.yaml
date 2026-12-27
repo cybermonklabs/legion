@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Daemon tests seed earlier releases' rows in their own schema, give each new plan's tasks their implementer step, leave the hourly goal check out of a drained outbox, and read workers by the claim words the daemon serves.
+  Daemon tests follow a moved project's unfinished start through the move, leave the hourly goal check out of a drained outbox, and read workers by the claim words the daemon serves.
   The controller sandbox test looks for a stopped controller every 50 ms, not once a minute.
 time: 2026-12-26T22:10:00Z
 custom:
