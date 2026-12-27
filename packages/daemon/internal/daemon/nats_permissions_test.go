@@ -373,6 +373,8 @@ func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
 	t.Cleanup(w.closeNATS)
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "CAPTURE-90", Tree: "CAPTURE-90", Project: "CAPTURE", Title: "a tree on sjawhar/legion",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"})
+	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "CAPTURE-3", Tree: "CAPTURE-3", Project: "CAPTURE", Title: "the issue the Dispatch fixture names",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"})
 	return w
 }
 
