@@ -313,10 +313,13 @@ It then drops its original fixpoint and reader so they do not stay alive alongsi
 For the shared-state write rule, it retains the original reached altered bodies and their resolved call targets, not the seed's answers.
 A test's own fixpoint adds values to locations and callees to calls over the seed's, so a test takes the seed's read of a body where its own fixpoint added none to what that read consulted, and reads the body itself otherwise; either way the read is the one the test's own state gives.
 
-A refined test that calls, in its own body and outside a nested function literal, a repository function that another refined test of the binary calls too, takes the one of those functions whose closure in the binary's call graph, past the bodies the seed reaches, holds the most bodies, ties broken by its name.
-A function that two or more tests take gets a layer: a state on the seed in which that function is entered with its parameters empty and the flows are solved, with no round that empties a call or files a candidate.
-A test that calls it reaches it in its own fixpoint, which is flow-insensitive, and the flows are monotone, so the first solution of the test's own fixpoint holds every fact of the layer; the test's own state on the layer therefore settles to the fixpoint its own state on the seed settles to.
-A test whose function got no layer, or that calls none, starts on the seed.
+A refined test is certain to reach each repository function that its body calls by name outside a nested function literal, and each one that such a function calls so in turn.
+Of the functions that two or more refined tests of the binary are certain to reach, the binary gives a layer to those that leave the fewest bodies to solve.
+It takes one function at a time, the one whose layer saves the most, until none saves any: a layer costs the bodies of its function's closure in the binary's call graph, past the bodies the seed reaches, and saves each test that takes it as many, less those of the smaller layer the test had.
+So a test takes the largest of the layers whose function it is certain to reach.
+A layer is a state on the seed in which its function is entered with its parameters empty and the flows are solved, with no round that empties a call or files a candidate.
+A test certain to reach that function enters it in its own fixpoint, which is flow-insensitive, and the flows are monotone, so the first solution of the test's own fixpoint holds every fact of the layer; the test's own state on the layer therefore settles to the fixpoint its own state on the seed settles to.
+A test that takes no layer starts on the seed.
 Each layer reads its own bodies, and the seed's bodies whose seed read does not stand on it, the way the seed reads its bodies, and a test takes a layer's read, else the seed's, where no state above that read's own added to what it consulted.
 A layer is built when the first test that takes it starts, and dropped when the last one ends.
 The tests run grouped by their layer, those on the seed first, so only the layers of the tests in flight are alive at once, and each test's result keeps its own place in the report.

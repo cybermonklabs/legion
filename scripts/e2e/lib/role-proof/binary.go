@@ -311,49 +311,58 @@ func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead
 
 func (b *binary) layer(tests []*funcNode) []int {
 	seed := b.seed()
-	callers := map[*funcNode]int{}
-	calls := make([][]*funcNode, len(tests))
-	for i, test := range tests {
-		calls[i] = b.calledIn(test, seed)
-		for _, h := range calls[i] {
-			callers[h]++
-		}
-	}
 	inSeed := make([]bool, b.p.funcs+1)
 	for _, fn := range seed.reachable() {
 		inSeed[fn.id] = true
 	}
+	calls := map[*funcNode][]*funcNode{}
+	takers := map[*funcNode][]int{}
+	for i, test := range tests {
+		for _, h := range b.certain(test, inSeed, calls) {
+			takers[h] = append(takers[h], i)
+		}
+	}
 	marks := make([]bool, b.p.funcs+1)
 	sizes := map[*funcNode]int{}
-	size := func(h *funcNode) int {
-		if n, ok := sizes[h]; ok {
-			return n
+	var shared []*funcNode
+	for h, tests := range takers {
+		if len(tests) < 2 {
+			continue
 		}
 		reached := b.closure([]*funcNode{h}, marks, inSeed)
 		for _, fn := range reached {
 			marks[fn.id] = false
 		}
 		sizes[h] = len(reached)
-		return len(reached)
+		shared = append(shared, h)
 	}
+	slices.SortFunc(shared, func(x, y *funcNode) int { return cmp.Or(strings.Compare(holderName(x), holderName(y)), x.id-y.id) })
 	picks := make([]*funcNode, len(tests))
-	takers := map[*funcNode]int{}
-	for i := range tests {
-		for _, h := range calls[i] {
-			if callers[h] < 2 {
-				continue
+	for {
+		var best *funcNode
+		most := 0
+		shared = slices.DeleteFunc(shared, func(h *funcNode) bool {
+			saved := -sizes[h]
+			for _, i := range takers[h] {
+				saved += max(0, sizes[h]-sizes[picks[i]])
 			}
-			if best := picks[i]; best == nil || size(h) > size(best) || size(h) == size(best) && holderName(h) < holderName(best) {
-				picks[i] = h
+			if saved > most {
+				best, most = h, saved
 			}
+			return saved <= 0
+		})
+		if best == nil {
+			break
 		}
-		if picks[i] != nil {
-			takers[picks[i]]++
+		for _, i := range takers[best] {
+			if sizes[best] > sizes[picks[i]] {
+				picks[i] = best
+			}
 		}
 	}
 	var helpers []*funcNode
-	for h, n := range takers {
-		if n > 1 {
+	for _, h := range picks {
+		if h != nil && !slices.Contains(helpers, h) {
 			helpers = append(helpers, h)
 		}
 	}
@@ -398,9 +407,30 @@ func (b *binary) layerSummary(tests int) string {
 		count(int(b.layered.Load()), "body", "bodies"), b.mostAlive.Load(), len(b.testLayer), count(tests, "per-test fixpoint", "per-test fixpoints"))
 }
 
-func (b *binary) calledIn(test *funcNode, seed *state) []*funcNode {
+func (b *binary) certain(test *funcNode, skip []bool, calls map[*funcNode][]*funcNode) []*funcNode {
 	var out []*funcNode
-	for _, site := range b.p.template(test).calls {
+	seen := map[*funcNode]bool{test: true}
+	for queue := []*funcNode{test}; len(queue) > 0; {
+		fn := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		called, ok := calls[fn]
+		if !ok {
+			called = b.calledIn(fn)
+			calls[fn] = called
+		}
+		for _, h := range called {
+			if !seen[h] && !skip[h.id] {
+				seen[h] = true
+				out, queue = append(out, h), append(queue, h)
+			}
+		}
+	}
+	return out
+}
+
+func (b *binary) calledIn(fn *funcNode) []*funcNode {
+	var out []*funcNode
+	for _, site := range b.p.template(fn).calls {
 		if site.dynamic || site.iface != nil {
 			continue
 		}
@@ -408,7 +438,7 @@ func (b *binary) calledIn(test *funcNode, seed *state) []*funcNode {
 			if src.obj == nil || src.obj.kind != objFunc {
 				continue
 			}
-			if h := b.p.decls[src.obj.fn]; h != nil && h != test && b.linked[h.pkg] && !seed.reached(h) && !slices.Contains(out, h) {
+			if h := b.p.decls[src.obj.fn]; h != nil && b.linked[h.pkg] && !slices.Contains(out, h) {
 				out = append(out, h)
 			}
 		}
