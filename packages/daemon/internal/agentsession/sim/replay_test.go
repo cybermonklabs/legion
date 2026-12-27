@@ -58,7 +58,7 @@ func newReplayRun(t *testing.T, db *database) *replayRun {
 		t: t, ctx: testwait.Context(t), db: db, tools: newTools(t), gw: newGate(), exg: newGate(),
 		atCommit: map[string][]<-chan submitted{}, atAck: map[string][]<-chan submitted{}, acked: map[string]bool{},
 	}
-	r.m = newMachine(t, &execLog{log: db.log, gate: r.exg}, r.tools)
+	r.m = newMachine(t, &execLog{log: db.exec, gate: r.exg}, r.tools)
 	r.front = newFront(t, r.ctx, &gatewayLog{Log: db.log, gate: r.gw}, "sim-executor")
 	r.sid = r.front.newSession(r.m.work)
 	t.Cleanup(func() {

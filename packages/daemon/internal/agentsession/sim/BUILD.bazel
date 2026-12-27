@@ -81,11 +81,13 @@ go_test(
         "checkpoint_check_test.go",
         "checkpoint_invariant_test.go",
         "launch_model_check_test.go",
+        "model_rules_check_test.go",
         "model_test.go",
         "parentage_check_test.go",
         "parentage_test.go",
         "random_test.go",
         "replay_test.go",
+        "scripted_check_test.go",
         "sim_native_test.go",  # keep
         "sim_parts_test.go",
         "sim_test.go",
@@ -103,8 +105,10 @@ go_test(
     embed = [":sim"],
     embedsrcs = glob([
         "testdata/n7-aggregate/*.itf.json",
+        "testdata/n7-aggregate-fixed/*.itf.json",
         "testdata/n7-launch/*.itf.json",
         "testdata/n7-rows/*.itf.json",
+        "testdata/n7-scripted/*.itf.json",
     ]),  # keep
     gotags = ["simparts"],  # keep
     shared_inner = True,  # keep

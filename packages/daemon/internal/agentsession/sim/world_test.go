@@ -125,8 +125,13 @@ func (r *toolwrapStdin) Read(p []byte) (int, error) {
 var errCrash = errors.New("sim: the process that made this call died")
 
 type database struct {
-	dsn  string
-	log  *sessionlog.PG
+	dsn string
+	log *sessionlog.PG
+	// exec is the log the simulated executor writes through: a fresh login holding
+	// agentsession_executor and nothing else, so the run meets the grants production gives an
+	// executor rather than the owner's rights. A check the owner may run and the executor may
+	// not - the row-share lock the tool-start trigger takes - fails here and nowhere else.
+	exec *sessionlog.PG
 	pool *pgxpool.Pool
 }
 
@@ -142,12 +147,13 @@ func openDatabase(t *testing.T, lease time.Duration) *database {
 	if _, err := log.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	exec := sessionlog.OpenLoginForTest(t, ctx, log, dsn, "agentsession_executor")
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return &database{dsn: dsn, log: log, pool: pool}
+	return &database{dsn: dsn, log: log, exec: exec, pool: pool}
 }
 
 func (db *database) lease(ctx context.Context, sid uuid.UUID) (epoch int64, live bool, err error) {
@@ -462,11 +468,30 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 	return m
 }
 
+// reaperBinary is the legion-toolreap the executor forks tools through. A deployed harness finds
+// it beside its own executable; the simulation runs the executor inside the test binary, where
+// nothing is beside it, so the path is named. ImplA4 measured the alternative at
+// c4565f9ab5d197567bb39863d8a3e9d3c1424481: Run refuses before any fork with "executor: the
+// reaper binary: stat ...: no such file or directory", which is a configuration gap and not a
+// fault of the run.
+func reaperBinary(t *testing.T) string {
+	t.Helper()
+	path := os.Getenv("LEGION_TEST_TOOLREAP")
+	if path == "" {
+		t.Fatal("set LEGION_TEST_TOOLREAP to a built legion-toolreap: the executor forks every tool through it, " +
+			"and the simulation has no release layout to find it in. Build //packages/daemon/cmd/legion-toolreap.")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the reaper binary LEGION_TEST_TOOLREAP names: %v", err)
+	}
+	return path
+}
+
 func (m *machine) start() {
 	m.t.Helper()
 	const executorID = "sim-executor"
 	ex, err := executor.New(executor.Config{
-		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap,
+		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap, Reaper: reaperBinary(m.t),
 		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
