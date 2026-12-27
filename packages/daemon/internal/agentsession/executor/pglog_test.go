@@ -26,6 +26,10 @@ type pgLog struct {
 
 func newTestLog(t *testing.T) *pgLog {
 	t.Helper()
+	// Under Bazel the target supplies a server (services = ["postgres"]), so a missing DSN means
+	// the target has lost it. Skipping there would report every case of this package as passing
+	// with nothing run, which reads identically to a green suite.
+	testdb.RequireUnderBazel(t)
 	ctx := testwait.Context(t)
 	l, err := sessionlog.Open(ctx, testdb.Database(t, "legion_executor"), sessionlog.Config{Lease: time.Hour})
 	if err != nil {
