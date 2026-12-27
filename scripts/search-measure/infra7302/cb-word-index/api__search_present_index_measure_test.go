@@ -274,10 +274,22 @@ func requirePresentIndexDefinition(t *testing.T, ctx context.Context, conn *pgx.
 // a build of the server's own would put its own index back.
 func presentIndexServer(t *testing.T, database *store.Store, embedder embed.Embedder) http.Handler {
 	t.Helper()
+	deps, err := NewDeps(presentIndexInput(t, database, embedder))
+	if err != nil {
+		t.Fatalf("build the present search server: %v", err)
+	}
+	mux := http.NewServeMux()
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
+	return mux
+}
+
+// presentIndexInput is what presentIndexServer builds its server from.
+func presentIndexInput(t *testing.T, database *store.Store, embedder embed.Embedder) DepsInput {
+	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour})
 	shutDownAtEnd(t, documentService)
-	deps, err := NewDeps(DepsInput{
+	return DepsInput{
 		Store:       database,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
@@ -285,13 +297,7 @@ func presentIndexServer(t *testing.T, database *store.Store, embedder embed.Embe
 		Docs:        documentService,
 		Events:      broker,
 		Embedder:    embedder,
-	})
-	if err != nil {
-		t.Fatalf("build the present search server: %v", err)
 	}
-	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
-	return mux
 }
 
 // presentIndexTarget is the request of search in scope.
@@ -669,29 +675,39 @@ func presentIndexExplain(t *testing.T, ctx context.Context, conn *pgx.Conn, sent
 // goes as its text stands over the simple protocol (presentIndexExplainText), which leaves a
 // generic plan's $n for the server.
 func presentIndexTryExplain(ctx context.Context, conn *pgx.Conn, sent presentIndexSent, explain string, args []any) (json.RawMessage, error) {
+	query := explain + strings.TrimRight(strings.TrimSpace(sent.sql), ";")
+	var plan json.RawMessage
+	err := presentIndexReplay(ctx, conn, sent, func() (err error) {
+		if len(args) == 0 {
+			plan, err = presentIndexExplainText(ctx, conn, query)
+			return err
+		}
+		return conn.QueryRow(ctx, query, presentIndexArguments(args)...).Scan(&plan)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+// presentIndexReplay runs read in a transaction that begins as sent's did, makes the settings sent's
+// made before it, bounds a statement at 10 minutes, and rolls back.
+func presentIndexReplay(ctx context.Context, conn *pgx.Conn, sent presentIndexSent, read func() error) error {
 	begin := "begin"
 	settings := sent.setup
 	if len(settings) > 0 && presentIndexControlOf(settings[0].sql) == "begin" {
 		begin, settings = settings[0].sql, settings[1:]
 	}
 	if _, err := conn.Exec(ctx, begin, pgx.QueryExecModeSimpleProtocol); err != nil {
-		return nil, fmt.Errorf("begin: %w", err)
+		return fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _, _ = conn.Exec(context.Background(), "rollback", pgx.QueryExecModeSimpleProtocol) }()
 	for _, setting := range slices.Concat(settings, []presentIndexSent{{sql: "set local statement_timeout = '10min'"}}) {
 		if _, err := conn.Exec(ctx, setting.sql, presentIndexArguments(setting.args)...); err != nil {
-			return nil, fmt.Errorf("setting %q: %w", setting.sql, err)
+			return fmt.Errorf("setting %q: %w", setting.sql, err)
 		}
 	}
-	query := explain + strings.TrimRight(strings.TrimSpace(sent.sql), ";")
-	if len(args) == 0 {
-		return presentIndexExplainText(ctx, conn, query)
-	}
-	var plan json.RawMessage
-	if err := conn.QueryRow(ctx, query, presentIndexArguments(args)...).Scan(&plan); err != nil {
-		return nil, err
-	}
-	return plan, nil
+	return read()
 }
 
 // presentIndexExplainText runs query over the simple protocol through the connection's wire layer,

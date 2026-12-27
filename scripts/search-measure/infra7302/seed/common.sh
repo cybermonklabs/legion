@@ -237,7 +237,8 @@ SQL
 
 # place_measurement copies this check's measurement files into the head's packages: each file named
 # <package>__<file>, such as api__search_present_index_measure_test.go, goes to
-# internal/dispatch/<package>/<file>. Each is built under the measure tag alone.
+# internal/dispatch/<package>/<file>. Each is built under the measure tag, and under any other tag
+# it names where build_test is given that one.
 place_measurement() {
 	local tree=$1 file base package
 	for file in "$here"/*__*_test.go; do
@@ -249,9 +250,9 @@ place_measurement() {
 }
 
 # build_test builds the test binary of package internal/dispatch/$2 of tree $1 under the measure
-# tag, as $3.
+# tag and the tags $4 names, as $3.
 build_test() {
-	(cd "$1/packages/envoy" && go test -c -tags measure -o "$3" "./internal/dispatch/$2") && ls -la "$3"
+	(cd "$1/packages/envoy" && go test -c -tags "measure${4:+,$4}" -o "$3" "./internal/dispatch/$2") && ls -la "$3"
 }
 
 # collect_default_logs copies the API tests' default-logger files into the output, which the API
