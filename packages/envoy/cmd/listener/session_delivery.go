@@ -1030,19 +1030,19 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		}
 		cancelGrace()
 	}
-	detached := false
+	detached, at := false, uint64(0)
 	m.createsMu.Lock()
 	select {
 	case <-creating.done:
 		delete(m.creates, sessionID)
 	default:
-		creating.detached, detached = true, true
+		creating.detached, detached, at = true, true, m.mark()
 	}
 	m.createsMu.Unlock()
 	switch {
 	case detached:
 		outcome := m.consumerAnswer(sessionID, streamID, epoch, creating.start, gap, true, toldResume)
-		outcome.look = &consumerLook{by: lookRegistration, at: m.mark(), steps: append(slices.Clone(steps), create.SentStep())}
+		outcome.look = &consumerLook{by: lookRegistration, at: at, steps: append(slices.Clone(steps), create.SentStep())}
 		return outcome, nil
 	case creating.err != nil:
 		refusal := m.refused(sessionID, lostWaitEnded(ctx, creating.err))

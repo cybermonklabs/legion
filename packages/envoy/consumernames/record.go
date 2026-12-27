@@ -224,9 +224,8 @@ type Server interface {
 }
 
 type Start struct {
-	Seq      uint64
-	Native   Native
-	Replaces bool
+	Seq    uint64
+	Native Native
 }
 
 type CreateFunc func(ctx context.Context, name string, start Start) (*jetstream.ConsumerInfo, error)

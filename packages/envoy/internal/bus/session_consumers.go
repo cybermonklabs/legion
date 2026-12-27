@@ -1294,6 +1294,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 type SessionConsumerCreate struct {
 	Start SessionConsumerStart
 
+	sent         *SentCreate
 	s            *SessionConsumers
 	sessionID    string
 	config       jetstream.ConsumerConfig
@@ -1353,7 +1354,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	}
 	s.applySettings(&config, filters)
 	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq}
-	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
+	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: answer}, s: s, sessionID: sessionID, config: config}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
 	return planned, nil
@@ -1372,17 +1373,18 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
 	takeStep(ctx, c.SentStep())
+	c.sent.sending()
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()
 	if fault != nil {
 		if err := fault(name); err != nil {
-			stepCreateEnded(ctx, nil, err)
+			c.sent.answered(nil, err)
 			return SessionConsumerStart{}, err
 		}
 	}
 	info, err := s.upsert(ctx, name, c.config, "create")
-	stepCreateEnded(ctx, info, err)
+	c.sent.answered(info, err)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}

@@ -247,6 +247,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			sel.Missing = true
 			return sel, nil
 		}
+		n.foundNone(ctx)
 		start, err := n.missingStart(ctx, sel, first, lower)
 		if err != nil {
 			n.observeErr(OperationMissingCurrent, err)
@@ -327,6 +328,12 @@ func (n *Names) safeStart(ctx context.Context, sel Selection) (uint64, error) {
 	return 0, fmt.Errorf("selection of %s names a missing consumer and no safe start is known: %w", sel.Logical, ErrNoSafeStart)
 }
 
+func (n *Names) foundNone(ctx context.Context) {
+	if n.cfg.FoundNone != nil {
+		n.cfg.FoundNone(ctx)
+	}
+}
+
 func (n *Names) missingStart(ctx context.Context, sel Selection, first func(context.Context) (Start, error), lower uint64) (Start, error) {
 	if first != nil && (n.cfg.NativeMissingCurrent || lower > 0) {
 		start, err := first(ctx)
@@ -351,6 +358,7 @@ func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (
 		if err != nil || sel.Record.Current != "" {
 			return sel, sel.Created, err
 		}
+		n.foundNone(ctx)
 		start, err := n.startFor(ctx, sel, req)
 		if err != nil {
 			return sel, false, err
@@ -395,9 +403,6 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 }
 
 func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create CreateFunc, operation Operation) (Selection, error) {
-	if n.cfg.FoundNone != nil {
-		n.cfg.FoundNone(ctx)
-	}
 	record := sel.Record.clone()
 	record.Op = &Op{Kind: OpCreate, Owner: n.cfg.Owner, Candidate: FreshName(n.cfg.Prefix(sel.Logical)), Native: start.Native, CreateWithin: n.cfg.CreateBound, ReservedAt: n.cfg.Now()}
 	record.Start = start.Seq
@@ -442,7 +447,7 @@ func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, op
 	predecessorDeleted, retried := false, false
 	for attempt := 0; ; attempt++ {
 		op := sel.Record.Op
-		start := Start{Seq: sel.Record.Start, Native: op.Native, Replaces: op.Kind == OpReplace}
+		start := Start{Seq: sel.Record.Start, Native: op.Native}
 		info, err := n.boundedCreate(ctx, create, *op, start)
 		switch {
 		case err == nil:

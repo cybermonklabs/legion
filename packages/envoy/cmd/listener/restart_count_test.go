@@ -452,8 +452,11 @@ func restartRows() []restartRow {
 				t.Fatal("the plant did not take: the registration whose create was refused was answered 200")
 			}
 			consumers.SetCreateFault(nil)
-			r.run.listed = &listed
+			r.run.listed, r.run.consumerCreated = &listed, time.Time{}
 			r.restart(t)
+			if !r.run.consumerCreated.Equal(listed.Created) {
+				t.Fatalf("the plant did not take: the relay started on the consumer created at %s, want the listed one, created at %s", r.run.consumerCreated, listed.Created)
+			}
 			if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, listed.Config.FilterSubjects, 0); err != nil || !start.Created {
 				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
 			}
@@ -528,6 +531,36 @@ func restartRows() []restartRow {
 				return nil
 			})
 			r.registers(t)
+		}},
+		{name: "a registration finds none and cannot read the stream, and another process makes the consumer before it tries again", want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			const read = "$JS.API.STREAM.INFO." + bus.Stream
+			gone := r.info(t)
+			r.vanishes(t)
+			other := r.otherProcess(t, r.mode)
+			resumes := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"epoch-1","resume":{"stream_id":%q,"seq":%d}}}`,
+				landedCreateSession, r.streamID(t), gone.AckFloor.Stream)
+			consumers := r.deps.consumers.consumers
+			consumers.SetInfoFault(func(name string) error {
+				if name == gone.Name {
+					consumers.SetInfoFault(nil)
+					r.stall.stallFirst(1, read)
+				}
+				return nil
+			})
+			answered := make(chan int, 1)
+			go func() {
+				answered <- serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", resumes).Code
+			}()
+			dropped := testwait.Next(t, "the registration to read the stream after it found no consumer", &r.stall.dropped, func(request droppedRequest) bool { return request.subject == read })
+			if start, err := other.Ensure(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects, 0); err != nil || !start.Created {
+				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+			}
+			if err := errors.Join(r.admin.Publish(dropped.reply, leaderlessStreamAnswer), r.admin.FlushWithContext(testwait.Context(t))); err != nil {
+				t.Fatalf("answer the stream read: %v", err)
+			}
+			if code := testwait.Receive(t, "the registration to answer", answered); code != http.StatusOK {
+				r.registers(t)
+			}
 		}},
 		{name: "another process stops before its replacement's create, and a registration makes that consumer", only: consumernames.ModeFresh, want: []countedRestart{{reason: other, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			r.stopsElsewhere(t, false)

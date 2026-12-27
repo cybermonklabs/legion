@@ -198,9 +198,6 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 
 func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart, judged *judgedEnd) consumernames.CreateFunc {
 	return func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
-		if !start.Replaces {
-			takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing})
-		}
 		startSeq := start.Seq
 		var bound sessionStreamState
 		clamped := true
@@ -221,18 +218,20 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 		config := s.freshConfig(name, sessionID, startSeq, filters)
 		planned := SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1,
 			LastSeq: bound.lastSeq}
-		takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateSent, Plan: planned})
+		sent := &SentCreate{Plan: planned}
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateSent, Create: sent})
+		sent.sending()
 		s.pendingMu.Lock()
 		fault := s.createFault
 		s.pendingMu.Unlock()
 		if fault != nil {
 			if err := fault(name); err != nil {
-				stepCreateEnded(ctx, nil, err)
+				sent.answered(nil, err)
 				return nil, err
 			}
 		}
 		info, err := s.upsert(ctx, name, config, "create")
-		stepCreateEnded(ctx, info, err)
+		sent.answered(info, err)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 		}
