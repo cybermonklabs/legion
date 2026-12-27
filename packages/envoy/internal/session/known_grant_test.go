@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -81,17 +82,19 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // connection, so its denied request times out instead of returning a permission refusal at once.
 //
 // That the open returns within one attempt's wait is two facts, both read on a store of the row's
-// own whose retry is an hour away. That the open made one attempt and sent nothing else is read from
-// the publishes the server refused that store's connection, in order, up to a mark published once
-// the open returned: the grant carries no subject the open asks on. The store below retries every
-// 100 ms, and its retry's lookups would race the count; its one log line is no count, since a start
+// own whose retry waits on a clock that the test moves only once the grant has arrived. That the open
+// made one attempt and sent nothing else is read from the publishes the server refused that store's
+// connection, in order, up to a mark published once the open returned: the grant carries no subject
+// the open asks on. The store below retries every 100 ms, and its retry's lookups would race the
+// count; its one log line is no count, since a start
 // writes it once however many attempts it makes. That the attempt waits knownBucketOpenWait, and not
 // nats.go's five seconds or the serve wait, is read from the store's open wait and from the wait of
 // the attempt's own JetStream context (knownJetStream), so an attempt without that wait fails the
 // row. The store hands the row that context before the attempt sends anything, and asks through the
 // one the row hands back (withKnownSessionOpenings), which counts each call that sends a request:
 // the attempt's one request must be KeyValue, which takes no wait of its own, so it waits the
-// context's. That wait is this row's subject, so the store is opened with no wait of the test's.
+// context's. That wait is this row's subject, so the store is opened with no open wait of the test's.
+// Once the grant has arrived, a retry opens this store too, whose first open drew no answer.
 // If this test fails because it is brittle, delete it.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
@@ -111,11 +114,16 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	open := make(chan opened, 1)
 	openings := make(chan *countedOpening, 1)
 	unanswered := &lockedWriter{}
+	// The store's other timers fall on whole minutes, so only the retry is due this long after a move.
+	const retryAfter = time.Hour + time.Second
+	retry := clocktest.New(time.Now())
 	go func() {
 		known, err := OpenKnownSessions(t.Context(), counting,
 			WithKnownSessionReplicas(1),
 			WithKnownSessionLogger(slog.New(slog.NewTextHandler(unanswered, nil))),
-			withKnownSessionRetry(time.Hour, time.Hour),
+			WithKnownSessionServeWait(untilGiveUp(t)),
+			WithKnownSessionTimers(retry),
+			withKnownSessionRetry(retryAfter, retryAfter),
 			withKnownSessionOpenings(func(opening nats.JetStreamContext) nats.JetStreamContext {
 				counted := &countedOpening{JetStreamContext: opening}
 				select {
@@ -219,6 +227,22 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	}
 	if opens := strings.Count(logged(), "the known-session bucket is open"); opens != 1 {
 		t.Errorf("the store logged the open %d times, want one line:\n%s", opens, logged())
+	}
+
+	counted.openWait = untilGiveUp(t)
+	testwait.Until(t, "the store whose first open drew no answer to open its bucket by a retry of its own", func() (bool, bool) {
+		if counted.Opened() {
+			return true, true
+		}
+		// The retry is armed only between attempts, so a slow attempt keeps its time.
+		retry.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			due := now.Add(retryAfter)
+			return due, slices.ContainsFunc(armed, due.Equal)
+		})
+		return false, false
+	})
+	if _, ok := counted.Get(denied); !ok {
+		t.Error("the store whose first open drew no answer holds no record of the session written before it opened")
 	}
 }
 

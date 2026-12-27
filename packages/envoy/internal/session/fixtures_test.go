@@ -20,8 +20,10 @@ import (
 
 func givenUpOptions(t testing.TB) []bus.ConnectOption {
 	t.Helper()
+	wait := untilGiveUp(t)
 	return []bus.ConnectOption{
-		bus.WithRequestWait(untilGiveUp(t)),
+		bus.WithStartHangGuard(wait),
+		bus.WithRequestWait(wait),
 		bus.WithClock(givenUpStartClock(t)),
 		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
 	}

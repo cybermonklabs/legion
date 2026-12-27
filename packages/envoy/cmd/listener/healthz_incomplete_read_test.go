@@ -213,7 +213,7 @@ func incompleteReadWatcher(t *testing.T, client *bus.Client, name string, now fu
 	if err := client.JS().PurgeStream("KV_" + bucket); err != nil {
 		t.Fatalf("purge the bucket's stream: %v", err)
 	}
-	handle := bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(kv.Legacy()), kv.WatchHandle(), kv.Streams())
+	handle := bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(t, kv), kv.WatchHandle(), kv.Streams())
 	w := kvwatch.New(name, handle, discardingCache{}, kvwatch.WithNow(now), kvwatch.WithAfterFunc(waits.After),
 		kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)

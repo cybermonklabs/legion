@@ -65,7 +65,7 @@ type leaderUnread struct {
 func newLeaderUnread(t *testing.T, kv bus.KeyValue) *leaderUnread {
 	t.Helper()
 	u := &leaderUnread{window: kvwatchtest.NewWindowWatch(kv.WatchHandle()), now: time.Now()}
-	u.handle = bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(kv.Legacy()), u.window, kv.Streams())
+	u.handle = bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(t, kv), u.window, kv.Streams())
 	t.Cleanup(u.window.LetThrough)
 	return u
 }
