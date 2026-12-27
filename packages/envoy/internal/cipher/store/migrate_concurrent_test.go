@@ -43,6 +43,7 @@ func migrateOneEmptySchemaAtOnce(t *testing.T, round int, isolation string) {
 			t.Fatalf("round %d: open process %d's store: %v", round, i, err)
 		}
 		defer s.Pool.Close()
+		s.SetLockingDeadlineForTest(testDeadline(t))
 		if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 			var got string
 			if err := tx.QueryRow(ctx, "show transaction_isolation").Scan(&got); err != nil {
