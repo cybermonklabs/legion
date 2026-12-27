@@ -25,9 +25,10 @@ import (
 const notificationStreamName = bus.Stream
 
 type natsHealth struct {
-	client   *bus.Client
-	outbox   outboxStatus
-	presence *streamPresence
+	client           *bus.Client
+	outbox           outboxStatus
+	outboxLaneWindow int
+	presence         *streamPresence
 }
 
 type outboxStatus interface {
@@ -37,17 +38,17 @@ type outboxStatus interface {
 type outboxBody struct {
 	OutboxNATS    *bool   `json:"outbox_nats"`
 	OutboxInbox   *string `json:"outbox_inbox"`
-	OutboxShared  *bool   `json:"outbox_inbox_shared"`
 	OutboxRefused *string `json:"outbox_inbox_refused"`
+	OneAtATime    *bool   `json:"outbox_one_at_a_time"`
 }
 
-func outboxProbe(outbox outboxStatus) (ready bool, body outboxBody) {
+func outboxProbe(outbox outboxStatus, laneWindow int) (ready bool, body outboxBody) {
 	if outbox == nil {
 		return true, body
 	}
 	status := outbox.Status()
-	up, inbox, shared := status.Up, replyPathStateName(status.State), status.Shared
-	body.OutboxNATS, body.OutboxInbox, body.OutboxShared = &up, &inbox, &shared
+	up, inbox := status.Up, replyPathStateName(status.State)
+	body.OutboxNATS, body.OutboxInbox, body.OneAtATime = &up, &inbox, new(laneWindow == 1)
 	if refused, ok := status.Settled.(bus.RefusedOutcome); ok {
 		body.OutboxRefused = &refused.Reason
 	}
@@ -231,7 +232,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			connected := nats.client.Connected()
 			natsOK = &connected
 		}
-		outboxReady, outbox := outboxProbe(nats.outbox)
+		outboxReady, outbox := outboxProbe(nats.outbox, nats.outboxLaneWindow)
 		var signInOK, serviceTokensOK *bool
 		if issuers.signIn != nil {
 			discovered := issuers.signIn.Discovered()

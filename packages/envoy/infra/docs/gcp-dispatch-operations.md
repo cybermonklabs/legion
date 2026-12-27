@@ -41,12 +41,12 @@ gives `envoy-dispatch`, and the migrate Job with `migrateStep`, the same `hostna
 `ENVOY_MACHINE_ID`: the outbox's own NATS connection takes its inbox under that grant's machine id.
 An image that reads the setting starts without it too: its outbox then takes the replies to its sends
 under `_INBOX.` and sends one publish at a time, with no fast batch, and `/healthz` reports
-`outbox_inbox_shared` true. With the setting, the hub or broker must grant Dispatch its reply prefix,
+`outbox_one_at_a_time` true. With the setting, the hub or broker must grant Dispatch its reply prefix,
 or Dispatch is not ready, so deploy that grant with or before the component that sets it.
 
 With more than one replica, one step comes before a rollback of the image, on a stream that allows fast batches
 (`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running deployment, and wait until no pod
-with another value is left. Dispatch then sends one publish at a time while the two builds take turns
+with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each. Dispatch then sends one publish at a time while the two builds take turns
 at the outbox.
 
 Both Envoy containers mount the NATS

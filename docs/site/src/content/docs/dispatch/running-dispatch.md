@@ -46,7 +46,7 @@ When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads t
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
 With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` renders it from `hostname`.
-Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one Warn line, and `/healthz` reports `outbox_inbox_shared` `true`.
+Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one Warn line, and `/healthz` reports `outbox_one_at_a_time` `true`.
 Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
 A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet sidecar's, sets
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
@@ -566,7 +566,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_shared":null,"outbox_inbox_refused":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -586,13 +586,14 @@ the outbox's reply path is ready, as `/readyz` reads it:
   `pending` (sent and not yet confirmed), `confirmed` or `refused`, or `null` when NATS is turned
   off. It decides `ok` and readiness only while no outcome has settled, when `pending` is not
   ready.
-- `outbox_inbox_shared` is `true` while `ENVOY_MACHINE_ID` is unset: the inbox is under `_INBOX.`, and
-  the outbox sends one publish at a time, with no fast batch.
 - `outbox_inbox_refused` is the server's refusal of that subscription while a refusal is the last
   settled outcome, or `null` otherwise and when NATS is turned off. While it is set, `/healthz`
   answers `503` with `ok: false`, `/readyz` answers `503`, and the outbox sends nothing. A
   connection that is lost, reconnecting or closed neither sets nor clears it: only a confirmation
   after the connection has connected again does.
+- `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
+  its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1`. It is `null`
+  when NATS is turned off.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.
   It reports a cached result and does not decide `ok` or the status.

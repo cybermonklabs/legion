@@ -12,11 +12,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -66,12 +68,14 @@ func requireNoBatchUnderASharedInbox(t *testing.T, path *bus.ReplyPath) {
 	}
 }
 
-// ENVOY_MACHINE_ID may be unset, and set and cleared between two starts on one database and one
-// stream that allows fast batches. A process without it runs under a grant that lacks the outbox's
-// own inbox: it takes NATS's answers under _INBOX. and sends each publish alone. The grant gets that
-// inbox before the process with the id starts, which sends a lane of 20 events as one fast batch.
-// Each process ends with one event sent and not marked, and the next one stores it once.
-func TestDispatchSendsInOrderWithAndWithoutItsMachineID(t *testing.T) {
+// Three processes take the outbox in turn, on one database and one stream that allows fast batches.
+// The first has no ENVOY_MACHINE_ID and runs under a grant that lacks the outbox's own inbox: it
+// takes NATS's answers under _INBOX. and sends each publish alone. The grant gets that inbox before
+// the second starts, which has the id and sends a lane of 20 events as one fast batch. The third has
+// the id and a lane window of 1, as before a rollback of the image, and sends each publish alone.
+// Each process leaves two events of the lane, one sent and not marked and a later one not sent, and
+// the next stores both once, in order.
+func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-machine-id"
 	server, seed, regrant := outboxInboxServer(t, machine, false)
@@ -90,18 +94,23 @@ func TestDispatchSendsInOrderWithAndWithoutItsMachineID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var written []model.Event
-	for index, row := range []struct{ name, machine string }{
-		{"without the machine id", ""},
-		{"with the machine id", machine},
-		{"without the machine id again", ""},
+	written := laneEvents("T-1", "before", 1)
+	appendEvents(t, database, broker, written)
+	for index, row := range []struct {
+		name, machine string
+		window        int
+		batched       bool
+	}{
+		{name: "without the machine id", window: 200},
+		{name: "with the machine id", machine: machine, window: 200, batched: true},
+		{name: "with the machine id and a lane window of 1", machine: machine, window: 1},
 	} {
 		if !t.Run(row.name, func(t *testing.T) {
 			if row.machine != "" {
 				regrant(true)
 			}
 			proxy := testnats.StartProxy(t, server.URL())
-			inbox, window := outboxReplies(row.machine, 200)
+			inbox, window := outboxReplies(row.machine, row.window)
 			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), inbox, nil)
 			if err != nil {
 				t.Fatalf("dial the outbox's reply path: %v", err)
@@ -109,8 +118,12 @@ func TestDispatchSendsInOrderWithAndWithoutItsMachineID(t *testing.T) {
 			t.Cleanup(path.Close)
 			awaitReplyPath(t, path, "the outbox's inbox confirmed", confirmedAndOpen)
 			shared := row.machine == ""
-			if health := requireOutboxReady(t, database, path, row.name); health["outbox_inbox_shared"] != shared {
-				t.Fatalf("/healthz %s reports outbox_inbox_shared %v, want %t", row.name, health["outbox_inbox_shared"], shared)
+			requireOutboxReady(t, database, path, row.name)
+			body := httptest.NewRecorder()
+			dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path, outboxLaneWindow: window},
+				nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(body, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			if want := fmt.Sprintf(`"outbox_one_at_a_time":%t`, !row.batched); !strings.Contains(body.Body.String(), want) {
+				t.Fatalf("/healthz %s = %s, want %s", row.name, body.Body, want)
 			}
 			if shared {
 				requireNoBatchUnderASharedInbox(t, path)
@@ -121,7 +134,7 @@ func TestDispatchSendsInOrderWithAndWithoutItsMachineID(t *testing.T) {
 				testwait.Until(t, what, func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
 				requireStoredOnceInOrder(t, server.AdminURL, "T-1", written)
 			}
-			sent("the event the process before sent and did not mark, marked")
+			sent("the events that waited at the take sent, so the lane after them commits above the highest id it read")
 			lane := laneEvents("T-1", fmt.Sprintf("run-%d", index), 20)
 			appendEvents(t, database, broker, lane)
 			written = append(written, lane...)
@@ -144,9 +157,9 @@ func TestDispatchSendsInOrderWithAndWithoutItsMachineID(t *testing.T) {
 			switch {
 			case len(replies) != 40:
 				t.Fatalf("the lane went in %d sends, want 40", len(replies))
-			case shared && (len(batches) != 0 || handed):
+			case !row.batched && (len(batches) != 0 || handed):
 				t.Fatalf("the lane went in batches %v, a run handed to the bus as a batch %t; want each publish alone", batches, handed)
-			case !shared && (len(batches) != 1 || !handed):
+			case row.batched && (len(batches) != 1 || !handed):
 				t.Fatalf("the lane went in batches %v, want one fast batch of 40", batches)
 			}
 			info, err := js.StreamInfo(bus.Stream)
@@ -154,15 +167,26 @@ func TestDispatchSendsInOrderWithAndWithoutItsMachineID(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+1)
-			left := laneEvents("T-1", fmt.Sprintf("left-%d", index), 1)
-			appendEvents(t, database, broker, left)
-			written = append(written, left...)
+			unmarked, unsent := laneEvents("T-1", fmt.Sprintf("unmarked-%d", index), 1), laneEvents("T-1", fmt.Sprintf("unsent-%d", index), 1)
+			appendEvents(t, database, broker, unmarked)
 			testwait.Receive(t, "one more event stored with its answer withheld", answer.Held())
+			appendEvents(t, database, broker, unsent)
+			written = append(written, unmarked[0], unsent[0])
 		}) {
 			return
 		}
-		if left := unsentEvents(t, database); left != 1 {
-			t.Fatalf("setup: the process %s left %d events unmarked, want the one it had sent", row.name, left)
+		if left := unsentEvents(t, database); left != 2 {
+			t.Fatalf("setup: the process %s left %d events unmarked, want one that it had sent and one that it had not", row.name, left)
+		}
+		stored := streamBySubject(t, server.AdminURL)
+		held, after := fmt.Sprint(written[len(written)-2].ID), fmt.Sprint(written[len(written)-1].ID)
+		if first := stored[issueSubjectsOf("T-1")[0]]; !slices.Contains(first, held) {
+			t.Fatalf("setup: the process %s did not send event %s, whose answer it was to lose", row.name, held)
+		}
+		for subject, ids := range stored {
+			if slices.Contains(ids, after) {
+				t.Fatalf("setup: the process %s sent event %s on %s, which was to wait", row.name, after, subject)
+			}
 		}
 	}
 }

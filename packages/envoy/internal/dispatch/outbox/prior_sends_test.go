@@ -266,34 +266,46 @@ func TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile(t *testing.T) {
 
 func TestAPausedHolderReadsNothingOnceItsHoldIsAnothers(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t)
-	lapseHold(t, scene.database, scene.outbox.instance)
-	paused := New(scene.outbox.deps)
-	paused.holdClock = clocktest.New(time.Now())
-	pausedHold := takeHold(t, paused)
-	lapseHold(t, scene.database, paused.instance)
-	current := New(scene.outbox.deps)
-	currentHold := takeHold(t, current)
-	if end := current.readPriorSends(t.Context()); end != "" {
-		t.Fatalf("the successor's read of the events before its take ended %q", end)
+	for _, row := range []struct {
+		name   string
+		window int
+	}{
+		{"a holder that sends fast batches", 200},
+		{"a holder that sends one publish at a time", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			scene := newLaneScene(t)
+			lapseHold(t, scene.database, scene.outbox.instance)
+			paused := New(scene.outbox.deps)
+			paused.deps.LaneWindow = row.window
+			paused.holdClock = clocktest.New(time.Now())
+			pausedHold := takeHold(t, paused)
+			lapseHold(t, scene.database, paused.instance)
+			current := New(scene.outbox.deps)
+			currentHold := takeHold(t, current)
+			if end := current.readPriorSends(t.Context()); end != "" {
+				t.Fatalf("the successor's read of the events before its take ended %q", end)
+			}
+			written := scene.append(t, 20, 0, 0, 0)
+			if paused.pastDeadline(pausedHold) {
+				t.Fatal("setup: the paused holder's own clock says that its hold has passed")
+			}
+			scene.requireUnmarked(t, written)
+			if end := paused.scan(t.Context(), pausedHold); !end.fenced {
+				t.Fatalf("the paused holder's scan ended %+v, want it fenced by its read", end)
+			}
+			if calls, singles := scene.publisher.snapshot(); len(calls) != 0 || len(singles) != 0 {
+				t.Fatalf("the paused holder sent %d batches and %d single publishes beside its successor", len(calls), len(singles))
+			}
+			if end := current.scan(t.Context(), currentHold); end != (scanEnd{}) {
+				t.Fatalf("the successor's scan ended %+v", end)
+			}
+			scene.requireOneCoveredBatch(t, 0, written)
+			scene.assertStored(t, written, "")
+			scene.assertPublishedWithoutAttempts(t, written)
+		})
 	}
-	written := scene.append(t, 20, 0, 0, 0)
-	if paused.pastDeadline(pausedHold) {
-		t.Fatal("setup: the paused holder's own clock says that its hold has passed")
-	}
-	scene.requireUnmarked(t, written)
-	if end := paused.scan(t.Context(), pausedHold); !end.fenced {
-		t.Fatalf("the paused holder's scan ended %+v, want it fenced by its read", end)
-	}
-	if calls, singles := scene.publisher.snapshot(); len(calls) != 0 || len(singles) != 0 {
-		t.Fatalf("the paused holder sent %d batches and %d single publishes beside its successor", len(calls), len(singles))
-	}
-	if end := current.scan(t.Context(), currentHold); end != (scanEnd{}) {
-		t.Fatalf("the successor's scan ended %+v", end)
-	}
-	scene.requireOneCoveredBatch(t, 0, written)
-	scene.assertStored(t, written, "")
-	scene.assertPublishedWithoutAttempts(t, written)
 }
 
 func TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {

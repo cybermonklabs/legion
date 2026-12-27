@@ -46,7 +46,6 @@ func (RefusedOutcome) replyOutcome() {}
 // ReplyPathStatus is the reply path's state as the probes read it.
 type ReplyPathStatus struct {
 	Up      bool           // a life of the current connection has begun and not ended (health's outbox_nats)
-	Shared  bool           // the inbox is under _INBOX., where sessions publish, so no window sends a fast batch
 	State   ReplyPathState // the current life's
 	Settled ReplyOutcome   // the last settled outcome across lives and connections
 }
@@ -258,9 +257,7 @@ func (rp *ReplyPath) awaitFirstProbe() {
 func (rp *ReplyPath) Status() ReplyPathStatus {
 	rp.mu.Lock()
 	defer rp.mu.Unlock()
-	status := rp.rec.status()
-	status.Shared = rp.shared
-	return status
+	return rp.rec.status()
 }
 
 // Connected is the fence of the outbox's sends: the subscription is confirmed in a life that is

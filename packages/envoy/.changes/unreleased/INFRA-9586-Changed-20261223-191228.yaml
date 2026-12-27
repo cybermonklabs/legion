@@ -33,7 +33,7 @@ body: |-
   from the machine id it gives Dispatch's listener. Unset, the connection takes its replies under
   `_INBOX.`, where a session can publish, so the outbox sends one publish at a time and no fast batch,
   whatever `DISPATCH_OUTBOX_LANE_WINDOW` says: Dispatch logs one Warn line at startup, and `/healthz`
-  reports `outbox_inbox_shared` true. A value that holds a wildcard, a space, a percent sign, a double
+  reports `outbox_one_at_a_time` true, as it does with a lane window of 1. A value that holds a wildcard, a space, a percent sign, a double
   quote, a character that does not print, such as a control character or U+200B, or a byte that is not
   UTF-8, or that makes a durable name `listener-<machine id>` over NATS's 255-byte limit, refuses
   startup, and `envoy-dispatch config check` and `migrate` refuse it too. `aws:Dispatch` refuses a name

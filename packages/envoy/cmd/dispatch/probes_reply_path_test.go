@@ -18,7 +18,7 @@ func (s replyPathAt) Status() bus.ReplyPathStatus { return bus.ReplyPathStatus(s
 // outcome decides, a confirmed subscription is ready and a refused one is not, and with nothing
 // settled a subscription sent and not yet confirmed is not ready and one not yet sent is. A lost
 // connection or a reconnect's pending life after a confirmation leaves the server ready. With no
-// reply path, as with NATS off, the server is ready and the three outbox fields are null. /readyz
+// reply path, as with NATS off, the server is ready and the four outbox fields are null. /readyz
 // with no database names database, and outbox_inbox beside it where the reply path is not ready.
 func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 	t.Parallel()
@@ -26,41 +26,49 @@ func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		status *bus.ReplyPathStatus
+		window int
 		ready  bool
 		body   string
 	}{
 		{
 			name:  "no reply path, NATS off",
 			ready: true,
-			body:  `{"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_shared":null,"outbox_inbox_refused":null}`,
+			body:  `{"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null}`,
 		},
 		{
 			name:   "nothing settled, the subscription not yet sent while NATS is down",
 			status: &bus.ReplyPathStatus{State: bus.ReplyNotSubscribed},
 			ready:  true,
-			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_shared":false,"outbox_inbox_refused":null}`,
+			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "nothing settled, the subscription sent and not yet confirmed",
 			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyPending},
-			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_shared":false,"outbox_inbox_refused":null}`,
+			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_refused":null,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "settled confirmed, the current life's subscription pending",
 			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyPending, Settled: bus.ConfirmedOutcome{}},
 			ready:  true,
-			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_shared":false,"outbox_inbox_refused":null}`,
+			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_refused":null,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "settled refused",
 			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyRefused, Settled: bus.RefusedOutcome{Reason: refusal}},
-			body:   `{"outbox_nats":true,"outbox_inbox":"refused","outbox_inbox_shared":false,"outbox_inbox_refused":` + quoted(t, refusal) + `}`,
+			body:   `{"outbox_nats":true,"outbox_inbox":"refused","outbox_inbox_refused":` + quoted(t, refusal) + `,"outbox_one_at_a_time":false}`,
 		},
 		{
 			name:   "the connection lost, ConfirmedOutcome settled",
 			status: &bus.ReplyPathStatus{State: bus.ReplyNotSubscribed, Settled: bus.ConfirmedOutcome{}},
 			ready:  true,
-			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_shared":false,"outbox_inbox_refused":null}`,
+			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null,"outbox_one_at_a_time":false}`,
+		},
+		{
+			name:   "settled confirmed, a lane window of 1",
+			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyConfirmed, Settled: bus.ConfirmedOutcome{}},
+			window: 1,
+			ready:  true,
+			body:   `{"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null,"outbox_one_at_a_time":true}`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -69,7 +77,7 @@ func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 			if row.status != nil {
 				path = replyPathAt(*row.status)
 			}
-			ready, body := outboxProbe(path)
+			ready, body := outboxProbe(path, row.window)
 			if ready != row.ready {
 				t.Errorf("outboxProbe(%+v) ready = %t, want %t", row.status, ready, row.ready)
 			}

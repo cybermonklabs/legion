@@ -65,7 +65,7 @@ func readyzHandler(database *store.Store, release *readiness.Build, outbox outbo
 }
 
 func outboxMissing(outbox outboxStatus) []string {
-	if ready, _ := outboxProbe(outbox); !ready {
+	if outbox != nil && !outbox.Status().Ready() {
 		return []string{"outbox_inbox"}
 	}
 	return nil

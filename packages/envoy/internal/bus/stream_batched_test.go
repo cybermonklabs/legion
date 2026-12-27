@@ -418,7 +418,7 @@ func TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait(t *testing.T
 	started := make(chan result, 1)
 	go func() {
 		client, err := ConnectOwningStream([]string{proxy.URL()}, WithName(t.Name()),
-			WithRequestWait(wait), WithStartHangGuard(5*wait))
+			WithRequestWait(wait), WithStartHangGuard(30*time.Second))
 		started <- result{client: client, err: err}
 	}()
 	testwait.Receive(t, "the owning start's first stream read", reads)

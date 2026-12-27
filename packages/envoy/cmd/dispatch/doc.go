@@ -25,7 +25,7 @@
 //
 // The outbox's reply path (bus.ReplyPath) is the outbox's own NATS connection and its subscription
 // under the outbox's inbox, which Dispatch's grant for ENVOY_MACHINE_ID must hold, or under _INBOX.
-// where that setting is unset (outbox_inbox_shared true, and no fast batch goes). Its last settled
+// where that setting is unset. Its last settled
 // outcome decides readiness: a subscription the server confirmed is ready and one the server
 // refused is not; before any outcome has settled, a subscription sent and not yet confirmed is not
 // ready, and one not yet sent, as while NATS is down, is. While the refusal is the last settled
@@ -44,7 +44,9 @@
 //
 // nats reports whether the publisher is connected, and outbox_nats whether the outbox's reply path
 // has a live connection. outbox_inbox is the state of the reply path's subscription since its
-// connection last connected: not_subscribed, pending, confirmed or refused. With
+// connection last connected: not_subscribed, pending, confirmed or refused. outbox_one_at_a_time is
+// true while the outbox sends no fast batch by its own settings: ENVOY_MACHINE_ID is unset, or
+// DISPATCH_OUTBOX_LANE_WINDOW is 1. With
 // DISPATCH_NATS_DISABLED=1 nats and every outbox_ field of the reply path are null. An
 // outage reports false without changing readiness. The outbox waits for the bus.
 //

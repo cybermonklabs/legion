@@ -57,11 +57,11 @@ See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 Dispatch connects to `natsUrl` with no NATS credential and runs as the machine id `<N>`, the
 component's name, which the task gets as `ENVOY_MACHINE_ID`. An image that reads the setting starts
 without it too: its outbox then takes the replies to its sends under `_INBOX.` and sends one publish at
-a time, with no fast batch, and `/healthz` reports `outbox_inbox_shared` true.
+a time, with no fast batch, and `/healthz` reports `outbox_one_at_a_time` true.
 
 Behind a load balancer, one step comes before a rollback of the image, on a stream that allows fast batches
 (`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running service, and wait until no task
-with another value is left. Dispatch then sends one publish at a time while the two builds take turns
+with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each. Dispatch then sends one publish at a time while the two builds take turns
 at the outbox.
 
 The component refuses, naming
