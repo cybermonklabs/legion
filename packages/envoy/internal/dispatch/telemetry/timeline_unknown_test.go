@@ -337,7 +337,8 @@ func scratchHoldNoWait(t *testing.T, store *telemetrytest.Store) {
 const scratchStatus = "SELECT status FROM system.view_refreshes WHERE database = 'events' AND view = '" + timelineRefresh + "'"
 
 // scratchLateRefresh makes the view again, so that ClickHouse starts its first refresh at once, and
-// makes that refresh sleep 6 s before it reads its mark and the changes.
+// makes each refresh sleep 4 s after it has taken its snapshot of the changes. It then asks for a second
+// refresh, which ClickHouse queues behind the first and which takes its own snapshot when it starts.
 func scratchLateRefresh(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	schema := store.Client(telemetrytest.Schema)
@@ -346,7 +347,7 @@ func scratchLateRefresh(t *testing.T, store *telemetrytest.Store) {
 	if strings.Count(statement, mark) != 1 {
 		t.Fatalf("the refresh's statement holds %d marks", strings.Count(statement, mark))
 	}
-	late := strings.Replace(statement, mark, "(SELECT max(through) FROM events.issue_timeline_rows WHERE (SELECT sum(slept) FROM (SELECT sleepEachRow(1) AS slept FROM numbers(6) SETTINGS max_block_size = 1)) = 0) AS mark", 1)
+	late := strings.Replace(statement, mark, "(SELECT max(through) FROM events.issue_timeline_rows WHERE (SELECT sum(slept) FROM (SELECT sleepEachRow(1) AS slept FROM numbers(4) SETTINGS max_block_size = 1)) = 0) AS mark", 1)
 	for _, statement := range []string{"DROP VIEW events." + timelineRefresh + " SYNC", late} {
 		if err := schema.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -356,7 +357,10 @@ func scratchLateRefresh(t *testing.T, store *telemetrytest.Store) {
 		got := store.Query(t, telemetrytest.Admin, scratchStatus)
 		return got, got == "Running"
 	})
-	t.Logf("FORCED the late refresh runs before the hold")
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM REFRESH VIEW events."+timelineRefresh); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("FORCED before the hold: %s, and a second refresh is queued", store.Query(t, telemetrytest.Admin, scratchStatus))
 }
 
 // scratchSplit sends the fixture up to its first message on TL-2, lets a refresh that still runs
