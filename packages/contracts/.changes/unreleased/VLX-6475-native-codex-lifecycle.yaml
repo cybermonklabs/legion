@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  Daemon contract entry `20261226103146_native-codex-role-lifecycle` records native Codex compaction and wait-news refusals. Shared fixtures cover the bridge's native input receipt and completed hook event.
+time: 2026-12-26T14:18:39Z
+custom:
+  Issue: VLX-6475
