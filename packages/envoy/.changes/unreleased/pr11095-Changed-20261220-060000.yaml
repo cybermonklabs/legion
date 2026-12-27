@@ -9,7 +9,9 @@ body: |-
   during host-side comparison staging. Head and merged-range checks refuse the same
   eligible tracked Go symlinks and nonregular added-map inputs. Deleting a preexisting
   symlink or replacing it with a regular file remains allowed. Missing comparison
-  data and unsupported local origins fail closed.
+  data and unsupported local origins fail closed. Each platform's tag sets and
+  their files come from one listing per set, and the platform reads check only the
+  files the whole-tree walk did not.
 time: 2026-12-20T06:00:00Z
 custom:
   Issue: pr11095

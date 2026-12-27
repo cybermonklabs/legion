@@ -21,10 +21,8 @@ spec.loader.exec_module(m)
 rows=[]
 for name in ("packages/envoy","packages/envoy/infra"):
  module=pathlib.Path(sys.argv[2])/name
- dirs=sorted({p.parent for p in m.go_files(module)})
  for goos in ("linux","darwin"):
-  for tags in m.tag_sets(module,goos,"arm64"):
-   files=m.compiled(module,goos,"arm64",tags,dirs,CGO_ENABLED="1")
+  for tags,files in m.tag_set_files(module,goos,"arm64",CGO_ENABLED="1"):
    rows.append(dict(module=name,platform=goos+"/arm64",tags=tags,files=sorted(str(pathlib.Path(p).relative_to(sys.argv[2])) for p in files)))
 print(json.dumps(rows))`
 	cmd := exec.CommandContext(t.Context(), "python3", "-c", program, filepath.Join(root, "bazel/go/go_build_tags.py"), root)
@@ -70,9 +68,26 @@ print(json.dumps(rows))`
 	if err != nil {
 		return err
 	}
+	walked, err := crossingFiles(c.fsys)
+	if err != nil {
+		return err
+	}
+	// The rule reads a file's content alone, and TestCrossingCheckout has already held each walked
+	// file to it, so a row checks only the files the walk passed over, each once.
+	read := make(map[string]bool, len(walked))
+	for _, file := range walked {
+		read[file] = true
+	}
 	for _, row := range rows {
-		c.checkCrossingFiles(pol, lines, kits, row.Files, false)
-		t.Logf("crossing inputs: %s %s -tags=%s: %d files read", row.Module, row.Platform, strings.Join(row.Tags, ","), len(row.Files))
+		var unread []string
+		for _, file := range row.Files {
+			if !read[file] {
+				read[file] = true
+				unread = append(unread, file)
+			}
+		}
+		c.checkCrossingFiles(pol, lines, kits, unread, false)
+		t.Logf("crossing inputs: %s %s -tags=%s: %d files compiled, %d past the walk", row.Module, row.Platform, strings.Join(row.Tags, ","), len(row.Files), len(unread))
 	}
 	if len(c.failures) > 0 {
 		return fmt.Errorf("crossing platform/tag reads refused imports:\n%s", strings.Join(c.failures, "\n"))
