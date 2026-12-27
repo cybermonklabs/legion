@@ -111,13 +111,13 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	return process
 }
 
-func durableAnswers(t *testing.T) func() []string {
+func durableAnswers(t *testing.T, deliveries string) func() []string {
 	t.Helper()
 	var mu sync.Mutex
 	var answers []string
 	observer := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(observer.Close)
-	if _, err := observer.Subscribe("$JS.ACK."+envoybus.Stream+"."+envoybus.DispatchDeliveryDurable+".>",
+	if _, err := observer.Subscribe("$JS.ACK."+envoybus.Stream+"."+envoybus.DispatchDeliveryDurable+"."+deliveries,
 		func(msg *natsgo.Msg) {
 			mu.Lock()
 			answers = append(answers, string(msg.Data))
@@ -157,7 +157,7 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	restoreBranchCommits := withoutBranchCommits(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
-	answers := durableAnswers(t)
+	answers := durableAnswers(t, ">")
 
 	ackWaitPastTheRun(t)
 	holdClock := fakeIntakeClock()

@@ -19,14 +19,14 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -89,7 +89,8 @@ func (r *recordWatchRig) openBucket(opts ...cistore.Option) {
 	r.conn = testnats.Connect(r.t, r.url)
 	r.t.Cleanup(r.conn.Close)
 	opts = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)
-	listener, err := cistore.Open(r.ctx, bustest.Fixture(r.conn), logging.New("listener"), opts...)
+	publishertest.MarkFixture(r.conn)
+	listener, err := cistore.Open(r.ctx, r.conn, logging.New("listener"), opts...)
 	if err != nil {
 		r.t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -116,7 +117,7 @@ func (r *recordWatchRig) overflow(number int, sha string) {
 		err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
 			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
-		if errors.Is(err, bus.ErrTooLarge) {
+		if errors.Is(err, envoybus.ErrTooLarge) {
 			if !r.state(number, sha).Overflowed {
 				r.t.Fatalf("the record of acme/tools#%d at %.7s refused a run past its bound and is not marked overflowed", number, sha)
 			}
@@ -135,7 +136,7 @@ func (r *recordWatchRig) bucket() jetstream.KeyValue {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.KeyValue(testnats.Context(r.t), bus.CIStateBucket)
+	kv, err := js.KeyValue(testnats.Context(r.t), envoybus.CIStateBucket)
 	if err != nil {
 		r.t.Fatalf("bind the CI bucket: %v", err)
 	}
@@ -239,9 +240,9 @@ func (r *recordWatchRig) expiresAt(number int) (time.Time, bool) {
 	return *at, true
 }
 
-func (r *recordWatchRig) startKeyedIntake() *bus.Client {
+func (r *recordWatchRig) startKeyedIntake() *envoybus.Publisher {
 	r.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{r.url}, bus.WithName(intakeConnectionName))
+	client, err := publishertest.DialOwner([]string{r.url}, publishertest.WithName(intakeConnectionName))
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
@@ -251,13 +252,13 @@ func (r *recordWatchRig) startKeyedIntake() *bus.Client {
 	return client
 }
 
-func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string, options ...bus.ConnectOption) *bus.Client {
+func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string, options ...publishertest.ConnectOption) *envoybus.Publisher {
 	r.t.Helper()
-	var client *bus.Client
+	var client *envoybus.Publisher
 	runCtx, cancel := context.WithCancel(r.ctx)
-	stop, err := startIntakes(runCtx, tuningFor(r.t), func(name string) (*bus.Client, error) {
+	stop, err := startIntakes(runCtx, tuningFor(r.t), func(name string) (*envoybus.Publisher, error) {
 		var err error
-		client, err = bus.Connect([]string{url}, append([]bus.ConnectOption{bus.WithName(name)}, options...)...)
+		client, err = publishertest.Dial([]string{url}, append([]publishertest.ConnectOption{publishertest.WithName(name)}, options...)...)
 		return client, err
 	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
@@ -307,7 +308,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+			info, err := js.StreamInfo("KV_" + envoybus.CIStateBucket)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -340,7 +341,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		})
 		consumers := r.bucketConsumers()
 		slices.Sort(consumers)
-		if want := []string{"$KV." + bus.CIStateBucket + ".*.*.*.*", "$KV." + bus.CIStateBucket + ".>"}; !slices.Equal(consumers, want) {
+		if want := []string{"$KV." + envoybus.CIStateBucket + ".*.*.*.*", "$KV." + envoybus.CIStateBucket + ".>"}; !slices.Equal(consumers, want) {
 			t.Fatalf("the CI bucket's consumers filter %v, want the listener's copy's and the record watch's, %v: the watch's filter takes no read or verify request key", consumers, want)
 		}
 	})
@@ -391,7 +392,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		}})
 		r := newRecordWatchRig(t, hub.AdminURL)
 		r.openBucket()
-		r.startWatchOnly(r.pool, hub.URL(), bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithInboxPrefix(prefix))
+		r.startWatchOnly(r.pool, hub.URL(), publishertest.WithEnvironment(testnats.SeedOnly(seed)), publishertest.WithInboxPrefix(prefix))
 		r.awaitAttaches(1)
 		r.row("the write that makes the record ready", true, func() {
 			r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
@@ -419,7 +420,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				runs = append(runs, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
 					CheckName: fmt.Sprintf("%s%04d", longName, i), CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success"})
 			}
-			if _, err := writer.RecordRuns(r.ctx, runs); !errors.Is(err, bus.ErrTooLarge) {
+			if _, err := writer.RecordRuns(r.ctx, runs); !errors.Is(err, envoybus.ErrTooLarge) {
 				t.Fatalf("write an oversized batch: %v, want ErrTooLarge", err)
 			}
 			if st := r.state(watchedPull, watchH1); !st.Overflowed || !st.SettledEmitted {
@@ -437,14 +438,14 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r.row("a completed rerun under the claim of an older generation", true, func() {
 			r.record(watchedPull, watchH4, "job-a", 942, "completed", "success")
 		})
-		control, err := bus.Connect([]string{hub.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithConnectInBackground())
+		control, err := publishertest.Dial([]string{hub.URL()}, publishertest.WithEnvironment(testnats.SeedOnly(seed)), publishertest.WithConnectInBackground())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer control.Close()
 		request, cancel := context.WithTimeout(r.ctx, 100*time.Millisecond)
 		defer cancel()
-		if _, err := bus.OpenKeyValue(request, control.Connection(), control.JS(), bus.CIStateBucket); err == nil {
+		if err := publishertest.OpenBucket(request, control, envoybus.CIStateBucket); err == nil {
 			t.Fatal("the CI record connection without the prefix opened the bucket")
 		}
 	})
@@ -461,7 +462,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		clearMarks(t, r.ctx, r.pool)
 
 		proxy.Cut()
-		client.Connection().Close()
+		publishertest.ConnectionOf(client).Close()
 		r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
 		proxy.Restore()
 		r.awaitAttaches(2)
@@ -488,17 +489,25 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 
 func (r *recordWatchRig) bucketConsumers() []string {
 	r.t.Helper()
-	infos, err := bus.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+bus.CIStateBucket)
+	js, err := jetstream.New(r.conn)
 	if err != nil {
-		r.t.Fatalf("list the CI bucket's consumers: %v", err)
+		r.t.Fatalf("jetstream: %v", err)
 	}
+	stream, err := js.Stream(testnats.Context(r.t), "KV_"+envoybus.CIStateBucket)
+	if err != nil {
+		r.t.Fatalf("bind the CI bucket's stream: %v", err)
+	}
+	listed := stream.ListConsumers(testnats.Context(r.t))
 	var filters []string
-	for _, info := range infos {
+	for info := range listed.Info() {
 		filter := info.Config.FilterSubject
 		if filter == "" && len(info.Config.FilterSubjects) > 0 {
 			filter = strings.Join(info.Config.FilterSubjects, ",")
 		}
 		filters = append(filters, filter)
+	}
+	if err := listed.Err(); err != nil {
+		r.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
 	return filters
 }
@@ -530,8 +539,8 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	keyed := storetest.SecondProcess(t, &store.Store{Pool: r.pool})
 	client := intakeTestClient(t)
 	runCtx, cancel := context.WithCancel(r.ctx)
-	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.url}, bus.WithName(name))
+	stop, err := StartIntakes(runCtx, func(name string) (*envoybus.Publisher, error) {
+		return publishertest.Dial([]string{r.url}, publishertest.WithName(name))
 	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
 		NewAttributor(), nil, nil, nil)
 	if err != nil {
@@ -543,7 +552,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 		stop()
 	})
 	waitFor(t, func() bool {
-		info, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publishertest.ConsumerInfo(client, envoybus.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	}, func() string {
 		return "the keyed process never bound the delivery durable beside the watch-only process"
@@ -594,7 +603,7 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 		t.Fatalf("watch the record's key: %v", err)
 	}
 	t.Cleanup(func() { _ = watcher.Stop() })
-	held := hold.Hold("$KV." + bus.CIStateBucket + "." + key)
+	held := hold.Hold("$KV." + envoybus.CIStateBucket + "." + key)
 	run := contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1, CheckName: "job-a",
 		CheckRunID: 901, URL: "https://github.com/acme/tools/runs/901", Status: "in_progress", ObservedAt: start.UTC().Format(time.RFC3339)}
 	lost := make(chan error, 1)

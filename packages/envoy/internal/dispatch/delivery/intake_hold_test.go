@@ -704,7 +704,7 @@ func TestAStopPastTheHoldsLapsePublishesNoHandBackAndTheStandbyHandlesEachMessag
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
-	answers := durableAnswers(t)
+	answers := durableAnswers(t, ">")
 	ackWaitPastTheRun(t)
 
 	const inFlight = 300
@@ -773,7 +773,7 @@ func TestAMessagePushedToADrainingHolderPastItsHoldsLapseIsLeftToTheStandby(t *t
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
-	answers := durableAnswers(t)
+	answers := durableAnswers(t, ">")
 	ackWaitPastTheRun(t)
 
 	const lateNumber = 310

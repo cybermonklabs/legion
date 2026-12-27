@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 	"testing"
+	"time"
 	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -41,6 +42,14 @@ func WithConnectInBackground() ConnectOption { return ConnectOption{bus.WithConn
 // WithPromptReconnect starts each reconnect attempt without the ordinary delay.
 func WithPromptReconnect() ConnectOption { return ConnectOption{bus.WithPromptReconnect()} }
 
+// WithReplicas sets how many copies the notification stream has where the publisher declares it.
+func WithReplicas(copies int) ConnectOption { return ConnectOption{bus.WithReplicas(copies)} }
+
+// WithReconnectWait sets the time between two attempts to reconnect.
+func WithReconnectWait(wait time.Duration) ConnectOption {
+	return ConnectOption{bus.WithReconnectWait(wait)}
+}
+
 // Answered lets the connection's start and each of its requests wait until the test gives up.
 func Answered(t testing.TB) []ConnectOption {
 	t.Helper()
@@ -55,11 +64,20 @@ func Answered(t testing.TB) []ConnectOption {
 // Dial opens a publisher on urls as options set, and answers the error of a hub it cannot reach.
 // The caller closes it.
 func Dial(urls []string, options ...ConnectOption) (*envoybus.Publisher, error) {
+	return dial(bus.Connect, urls, options)
+}
+
+// DialOwner is Dial for a publisher that also declares the notification stream, as its owner does.
+func DialOwner(urls []string, options ...ConnectOption) (*envoybus.Publisher, error) {
+	return dial(bus.ConnectOwningStream, urls, options)
+}
+
+func dial(connect func([]string, ...bus.ConnectOption) (*bus.Client, error), urls []string, options []ConnectOption) (*envoybus.Publisher, error) {
 	settings := make([]bus.ConnectOption, len(options))
 	for i, option := range options {
 		settings[i] = option.option
 	}
-	client, err := bus.Connect(urls, settings...)
+	client, err := connect(urls, settings...)
 	if err != nil {
 		return nil, err
 	}
@@ -115,10 +133,13 @@ func AddConsumer(publisher *envoybus.Publisher, config envoybus.ConsumerConfig) 
 // DeleteConsumer deletes the notification stream's consumer name on publisher's connection, within
 // the wait of one request.
 func DeleteConsumer(publisher *envoybus.Publisher, name string) error {
-	client := clientOf(publisher)
-	ctx, cancel := withinRequestWait(client)
-	defer cancel()
-	return client.DispatchDurable(name).Delete(ctx)
+	return clientOf(publisher).JS().DeleteConsumer(bus.Stream, name)
+}
+
+// DeleteConsumerWithin is DeleteConsumer with ctx as the request's bound. It sends its request once
+// and does not wait for a connection that is down.
+func DeleteConsumerWithin(ctx context.Context, publisher *envoybus.Publisher, name string) error {
+	return clientOf(publisher).JS().DeleteConsumer(bus.Stream, name, natsgo.Context(ctx))
 }
 
 func publicConsumerInfo(info *bus.DispatchConsumerInfo, err error) (*envoybus.ConsumerInfo, error) {
@@ -147,6 +168,14 @@ func PurgeSubject(publisher *envoybus.Publisher, subject string) error {
 	return clientOf(publisher).JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: subject})
 }
 
+// OpenBucket opens the key-value bucket name on publisher's connection within ctx and answers how
+// that ended.
+func OpenBucket(ctx context.Context, publisher *envoybus.Publisher, name string) error {
+	client := clientOf(publisher)
+	_, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), name)
+	return err
+}
+
 // Connection is the connection a publisher held when ConnectionOf read it. A publisher whose
 // connection closes under it opens another one, so a test can tell the two apart.
 type Connection struct {
@@ -165,6 +194,9 @@ func (c *Connection) Held() bool { return c.client.Connection() == c.conn }
 
 // Status is the name of the status nats.go reports for the connection, such as CONNECTED.
 func (c *Connection) Status() string { return c.conn.Status().String() }
+
+// Connected reports whether nats.go reads the connection as up.
+func (c *Connection) Connected() bool { return c.conn.IsConnected() }
 
 // Reconnects counts the times the connection came back in place.
 func (c *Connection) Reconnects() uint64 { return c.conn.Stats().Reconnects }

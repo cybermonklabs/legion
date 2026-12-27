@@ -15,12 +15,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -108,11 +109,11 @@ func (r *recordWatchRig) expireRecord(owner, repo string, number int, sha string
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	stream, err := js.Stream(testnats.Context(r.t), "KV_"+bus.CIStateBucket)
+	stream, err := js.Stream(testnats.Context(r.t), "KV_"+envoybus.CIStateBucket)
 	if err != nil {
 		r.t.Fatalf("bind the CI bucket's stream: %v", err)
 	}
-	subject := "$KV." + bus.CIStateBucket + "." + cistore.Key(owner, repo, strconv.Itoa(number), sha)
+	subject := "$KV." + envoybus.CIStateBucket + "." + cistore.Key(owner, repo, strconv.Itoa(number), sha)
 	if err := stream.Purge(testnats.Context(r.t), jetstream.WithPurgeSubject(subject)); err != nil {
 		r.t.Fatalf("expire the record of %s/%s#%d: %v", owner, repo, number, err)
 	}
@@ -131,13 +132,13 @@ func toolsPullRequest(number int) string {
 	return contracts.GithubResourceSubject("acme", "tools", "pr", strconv.Itoa(number))
 }
 
-func deliverClose(t *testing.T, client *bus.Client, number int, delivery, sha string, merged bool) {
+func deliverClose(t *testing.T, client *envoybus.Publisher, number int, delivery, sha string, merged bool) {
 	t.Helper()
 	publishDelivery(t, client, toolsPullRequest(number), delivery, closeEnvelope(number, sha, merged))
 	awaitAcknowledged(t, client)
 }
 
-func settleChecks(t *testing.T, client *bus.Client, number int, sha string) {
+func settleChecks(t *testing.T, client *envoybus.Publisher, number int, sha string) {
 	t.Helper()
 	publishGitHubEnvelope(t, client, contracts.GithubSubject("acme", "tools", fmt.Sprintf("pr.%d.checks", number)),
 		settlementPayload(marksRepo, number, sha))
@@ -211,13 +212,13 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 			if record["msg"] == mergedHeadHandBackLine {
 				t.Fatalf("the merge of #103 with no CI bucket was handed back: %v", record)
 			}
-			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == bus.CIStateBucket &&
+			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == envoybus.CIStateBucket &&
 				record["repo"] == marksRepo && record["number"] == float64(103) && record["sha"] == head {
 				warned = true
 			}
 		}
 		if !warned {
-			t.Fatalf("no WARN %q names the bucket %s and acme/tools#103 at %.7s; the lines are %v", mergedHeadNoBucketLine, bus.CIStateBucket, head, logs())
+			t.Fatalf("no WARN %q names the bucket %s and acme/tools#103 at %.7s; the lines are %v", mergedHeadNoBucketLine, envoybus.CIStateBucket, head, logs())
 		}
 	})
 	t.Run("no record, and an overflowed record", func(t *testing.T) {
@@ -289,12 +290,12 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 		gitHubRequests.Add(1)
 		fake.mux.ServeHTTP(w, r)
 	}})
-	closed, err := bus.Connect([]string{r.url}, bus.WithName("dispatch-closed"))
+	closed, err := publishertest.Dial([]string{r.url}, publishertest.WithName("dispatch-closed"))
 	if err != nil {
 		t.Fatalf("connect the client the row closes: %v", err)
 	}
 	closed.Close()
-	client, err := bus.ConnectOwningStream([]string{r.url}, bus.WithName(intakeConnectionName))
+	client, err := publishertest.DialOwner([]string{r.url}, publishertest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the intake: %v", err)
 	}
@@ -302,7 +303,7 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	intake := newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), gitHub,
 		events.NewBroker(), loadedSettingsCache(t, r.ctx, r.pool), NewAttributor())
 	var firstDeliveryRequests int64
-	records := &failingFirstRecords{first: cistore.NewClientReader(closed, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))), then: intake.mergedHeadRecords,
+	records := &failingFirstRecords{first: NewHubCIRecords(closed, true, clocktest.TimeoutsAtGiveUp(t, clock.Real())), then: intake.mergedHeadRecords,
 		atFirst: func() { firstDeliveryRequests = gitHubRequests.Load() }}
 	intake.mergedHeadRecords = records
 	startIntake(t, intake)
@@ -352,7 +353,7 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
 				t.Fatal(err)
 			}
-			client, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithName(intakeConnectionName))
+			client, err := publishertest.DialOwner([]string{rig.url}, publishertest.WithName(intakeConnectionName))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -435,7 +436,7 @@ func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
 			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
 				t.Fatal(err)
 			}
-			client, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithName(intakeConnectionName))
+			client, err := publishertest.DialOwner([]string{rig.url}, publishertest.WithName(intakeConnectionName))
 			if err != nil {
 				t.Fatal(err)
 			}

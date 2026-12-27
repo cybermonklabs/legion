@@ -22,7 +22,7 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
-	answers := durableAnswers(t)
+	answers := durableAnswers(t, ">")
 
 	const unsettled = 1
 	last := 1 + 3*intakeMaxAckPending

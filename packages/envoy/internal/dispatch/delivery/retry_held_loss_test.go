@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,13 +33,13 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	replies := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(replies.Restore)
-	client, err := bus.ConnectOwningStream([]string{replies.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
+	client, err := publishertest.DialOwner([]string{replies.URL()}, publishertest.WithReplicas(1), publishertest.WithReconnectWait(10*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect through the reply hold: %v", err)
 	}
 	t.Cleanup(client.Close)
 	const durable = "retry-held-loss"
-	if _, err := client.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
+	if _, err := publishertest.AddConsumer(client, envoybus.ConsumerConfig{Durable: durable, AckPolicy: envoybus.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the durable the step deletes: %v", err)
 	}
 	d := &heldDurable{nats: client, name: durable, tuning: tuningFor(t), hold: hold, holdClock: clock.Real()}
@@ -48,18 +48,17 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 		mu    sync.Mutex
 		tries []bool
 	)
-	conn := client.Connection()
-	js := client.JS()
-	held := replies.Hold("$JS.API.CONSUMER.DELETE." + bus.Stream + "." + durable)
+	conn := publishertest.ConnectionOf(client)
+	held := replies.Hold("$JS.API.CONSUMER.DELETE." + envoybus.Stream + "." + durable)
 	finish, cancel := context.WithTimeout(context.Background(), takeOverFinishWithin)
 	defer cancel()
 	answered := make(chan error, 1)
 	go func() {
 		answered <- d.retryHeld(finish, "delete NATS consumer to take it over", func(call context.Context) error {
 			mu.Lock()
-			tries = append(tries, conn.IsConnected())
+			tries = append(tries, conn.Connected())
 			mu.Unlock()
-			if err := js.DeleteConsumer(bus.Stream, durable, natsgo.Context(call)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			if err := publishertest.DeleteConsumerWithin(call, client, durable); err != nil && !errors.Is(err, envoybus.ErrConsumerNotFound) {
 				return err
 			}
 			return nil
@@ -68,7 +67,7 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	testwait.Receive(t, "the hold to withhold the delete's answer", held.Withheld())
 	replies.Cut()
 	testwait.Until(t, "nats.go to read the connection down through the cut", func() (bool, bool) {
-		connected := conn.IsConnected()
+		connected := conn.Connected()
 		return connected, !connected
 	})
 	time.Sleep(takeOverLossOutage)
@@ -90,7 +89,7 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 		t.Fatalf("the step was tried %d times, %d of them after the lost one while the connection was down, want 2 tries and none while down: the lost try, and one at once when the connection was back",
 			len(made), down)
 	}
-	if _, err := client.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if _, err := publishertest.ConsumerInfo(client, durable); !errors.Is(err, envoybus.ErrConsumerNotFound) {
 		t.Fatalf("the durable's read after the step = %v, want nats.ErrConsumerNotFound: the step deleted it", err)
 	}
 }

@@ -523,7 +523,8 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 
 	publishWorkflowEnvelope(t, natsClient, "other-org", "other-repo", ".github/workflows/deploy.yml", 9001)
 	testwait.Receive(t, "the intake's callback to decode the workflow run's envelope", blocked)
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9, mergedPullRequest(9))
+	sequence := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9, mergedPullRequest(9))
+	answers := durableAnswers(t, fmt.Sprintf("*.%d.>", sequence))
 	intake.mu.Lock()
 	delivery := intake.delivering
 	intake.mu.Unlock()
@@ -542,6 +543,12 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 	testwait.Receive(t, "the stopping intake to return once its callback was free", stopped)
 	if events := held.of("9"); len(events) != 0 {
 		t.Fatalf("the stopping intake fetched the buffered pull request: %q", events)
+	}
+	if given := testwait.Until(t, "the stopped intake's answer to the buffered pull request to reach NATS", func() ([]string, bool) {
+		sent := answers()
+		return sent, len(sent) > 0
+	}); !slices.Equal(given, []string{"-NAK"}) {
+		t.Fatalf("the stopping intake answered the buffered pull request %q, want it handed back once (-NAK) and never acknowledged", given)
 	}
 
 	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
