@@ -149,5 +149,5 @@ func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.commitValidatedComment(w, r, issueOwner(key), validatedComment{input: comment, actor: actor, visibility: graphstore.VisibilityProject, delivery: delivery, parties: parties})
+	s.writeComment(w, r, issueOwner(key), validatedComment{input: comment, actor: actor, visibility: graphstore.VisibilityProject, delivery: delivery, parties: parties})
 }

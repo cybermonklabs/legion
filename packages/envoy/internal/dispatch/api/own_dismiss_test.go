@@ -122,7 +122,7 @@ const (
 	settleSite         = "asks/settle.go#Queue set asks.answer"
 	closeSite          = "api/ask_transitions.go#closeAsk closeAskTx"
 	reviewSite         = "api/reviews.go#recordReview closeAskTx"
-	commentSite        = "api/comment_create.go#commitValidatedComment queueCommentRow"
+	commentSite        = "api/comment_create.go#writeComment queueCommentRow"
 	queueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
 	systemCommentSite  = "api/comment_create.go#queueIssueComment queueCommentRow"
 	sessionCommentSite = "api/comment_delivery.go#answerCommentDelivery insert comments"
