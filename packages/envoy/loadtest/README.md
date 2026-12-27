@@ -4125,8 +4125,8 @@ read, so those metric columns stay empty.
 
 ### Prerequisites
 
-- **A namespace.** `--namespace` names it on every subcommand. There is no default: a Legion pod's
-  own namespace is `builds`. Every `kubectl` call names the namespace.
+- **A namespace.** Supply the copy's namespace with `--namespace` on every subcommand.
+  There is no default. Every `kubectl` call names the namespace.
 - **These rights in the namespace.** Check each row with `kubectl -n <ns> auth can-i <verb>
   <resource>`:
 
@@ -4189,9 +4189,9 @@ read, so those metric columns stay empty.
   stored-order checker and `--browsertype-commit`), `setsid`, `timeout`, `tar`, `gzip` and
   `base64` (the stored-order evidence), `sha256sum`, `uv` (collect's zstd compression) and
   `dispatch` (only for `--upload-issue`). `gh` must read the `main` commit of `--production-repo`.
-- **For `up` and `all`:** Set `LOADTEST_PRODUCTION_READER` to the absolute path of an executable supplied by trusted deployment tooling, not by the candidate under test.
+- **For `up` and `all`:** Install `python3` and set `LOADTEST_PRODUCTION_READER` to the absolute path of an executable supplied by trusted deployment tooling, not by the candidate under test.
   The command receives the deployment repository, its resolved full `main` commit and `prod`.
-  It must read that revision and print one JSON object with `repository`, `revision`, `pgMajor` (a number) and `listenerImage` (an image reference).
+  It must read that revision and print one JSON object with unique keys: `repository`, `revision`, `pgMajor` (a positive integer) and `listenerImage` (an image reference).
   A missing or failing reader, a mismatched repository or revision, or an invalid setting stops the run before it creates anything.
 - **For the replay:** `LOADTEST_REPLAY_ISSUE`, the issue the parts are file artifacts of (the
   manifest names none), and `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` (a token that may read that

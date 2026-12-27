@@ -607,14 +607,18 @@ cat >"$LOADTEST_PRODUCTION_READER" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 [[ $1 == example/deploy && $2 == "$(printf '%040d' 7)" && $3 == prod ]] || exit 84
+extra=''
 case ${BAD_PRODUCTION:-} in
   failed) exit 1 ;;
   repository) set -- other/deployment "$2" ;;
   revision) set -- "$1" "$(printf '%040d' 8)" ;;
+  duplicate-revision) extra='"revision":"stale",' ;;
+  duplicate-major) extra='"pgMajor":16,' ;;
+  duplicate-image) extra='"listener\u0049mage":"example.invalid/other:old",' ;;
 esac
 image=$(printf 'example.invalid/bus@sha256:%064d' 1)
 [[ ${BAD_PRODUCTION:-} != image ]] || image=''
-printf '{"repository":"%s","revision":"%s","pgMajor":%s,"listenerImage":"%s"}\n' "$1" "$2" "${FAKE_PG_MAJOR:-18}" "$image"
+printf '{%s"repository":"%s","revision":"%s","pgMajor":%s,"listenerImage":"%s"}\n' "$extra" "$1" "$2" "${FAKE_PG_MAJOR:-18}" "$image"
 EOF
 
 cat >"$bin/gh" <<'EOF'
@@ -1344,7 +1348,7 @@ for bad in '' read-production "$tmp/missing"; do
   ((RC != 0)) || fail "accepted untrusted production reader '$bad'"
   grep -q LOADTEST_PRODUCTION_READER "$tmp/out" || fail "did not diagnose an untrusted reader"
 done
-for bad in failed repository revision image; do
+for bad in failed repository revision image duplicate-revision duplicate-major duplicate-image; do
   BAD_PRODUCTION=$bad run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
   ((RC != 0)) || fail "accepted bad production settings: $bad"
   grep -q 'production settings' "$tmp/out" || fail "did not diagnose bad production settings: $bad"
