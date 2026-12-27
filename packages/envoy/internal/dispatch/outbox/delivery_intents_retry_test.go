@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,8 +103,8 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 // D2's newest rule and W4's intent pass). The stand-in answers s-retry's sends 503, so attempt 1's
 // intent fails its first try and is backed off; the outbox runs resting on a timer clock nothing
 // moves, so only a wake sends anything. The stand-in then takes sends, and the person retries in
-// the same mode: attempt 2's intent, of the same dedupe id, is sent by the intent pass the Retry's
-// insert woke (its dispatch_delivery_intents notice), with no timer moved. For a mention, whose
+// the same mode: attempt 2's intent is sent by the intent pass the Retry's insert woke (its
+// dispatch_delivery_intents notice), with no timer moved. For a mention, whose
 // comment's event the outbox has not published or an older build's outbox has published, attempt 1
 // then settles as the base's supersedeCommentDelivery settles it, failed with the superseded text
 // and its claim given back, sending nothing, and its intent is refused. For a message, attempt 1
@@ -146,8 +147,8 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 				t.Fatalf("the Retry opened attempt %d, want 2 beside attempt 1, which is pending", attempt)
 			}
 			intents := intentsOfPost(t, rig.database, comment)
-			if len(intents) != 2 || intents[1].Attempt != 2 || intents[1].DedupeID != first.DedupeID {
-				t.Fatalf("after the Retry the comment holds the intents %+v, want attempt 2's beside attempt 1's, of the dedupe id %q",
+			if len(intents) != 2 || intents[1].Attempt != 2 || intents[1].DedupeID != first.DedupeID+":2" {
+				t.Fatalf("after the Retry the comment holds the intents %+v, want attempt 2's beside attempt 1's, its dedupe id %q and the attempt's number",
 					intents, first.DedupeID)
 			}
 			second := awaitIntentSettled(t, rig.database, intents[1].ID)
@@ -170,7 +171,8 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 			if settled := awaitIntentSettled(t, rig.database, first.ID); settled.State != model.IntentRefused {
 				t.Fatalf("attempt 1's intent settled as %+v, want refused: a later attempt delivered the mention", settled)
 			}
-			taken := sendsAnsweredOtherThan(listener.sendsUnder(first.DedupeID), sendOutage)
+			taken := sendsAnsweredOtherThan(
+				slices.Concat(listener.sendsUnder(first.DedupeID), listener.sendsUnder(second.DedupeID)), sendOutage)
 			if len(taken) != 1 || taken[0].attempt != 2 || taken[0].answered != sendStored {
 				t.Fatalf("once the stand-in took sends it took %v, want attempt 2's alone, stored", taken)
 			}
