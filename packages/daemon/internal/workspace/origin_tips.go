@@ -49,11 +49,7 @@ func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token f
 			return nil, fmt.Errorf("read origin's refs of %s: mint its token: %w", repository, err)
 		}
 		url := origin.URL(repository)
-		format, err := advertisedFormat(ctx, client, url, secret)
-		if err != nil {
-			return nil, fmt.Errorf("read origin's refs of %s: %w", repository, err)
-		}
-		refs, err := lsRefs(ctx, client, url+"/git-upload-pack", secret, format)
+		refs, format, err := originsRefs(ctx, client, url, secret)
 		if err != nil {
 			return nil, fmt.Errorf("read origin's refs of %s: %w", repository, err)
 		}
@@ -64,6 +60,24 @@ func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token f
 		}
 		return refs.tips, nil
 	}, nil
+}
+
+func originsRefs(ctx context.Context, client *http.Client, url, token string) (refs originRefs, format string, err error) {
+	refs, first := lsRefs(ctx, client, url+"/git-upload-pack", token, "")
+	if first == nil || ctx.Err() != nil {
+		return refs, "", first
+	}
+	format, err = advertisedFormat(ctx, client, url, token)
+	if err != nil {
+		return originRefs{}, "", errors.Join(first, err)
+	}
+	if format == "" || format == commitid.SHA1.Name() {
+		return originRefs{}, "", first
+	}
+	if refs, err = lsRefs(ctx, client, url+"/git-upload-pack", token, format); err != nil {
+		return originRefs{}, "", errors.Join(first, err)
+	}
+	return refs, format, nil
 }
 
 func readOriginNotes(ctx context.Context, start procgroup.Starter, url, token string, ca []byte, format string, held map[string]bool) error {

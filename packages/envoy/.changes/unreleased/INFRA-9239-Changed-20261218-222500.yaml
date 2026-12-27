@@ -11,7 +11,6 @@ body: |-
   `--deployment-ref`, the commit GitHub answers, the project manifest's revision and the VM hub's
   files.
   Test tracing records actual batch completions.
-  The Inbox columns retain the checkbox label's full gutter without moving its input or row content.
   The new issue page's header and Dashboard share the outline's coverage read, while today's tabs
   keep the plain read without statement trees.
   Script-runner tests require their declared pinned extractor to be executable and distinguish
