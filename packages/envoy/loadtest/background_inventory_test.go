@@ -42,6 +42,7 @@ var serverStartLoops = map[string]string{
 	"prepareServer: state.shares.Run":                                    "database time shares",
 	"startPush: push.NewSender().Run":                                    "push sender",
 	"startEmbeddingQueue: embedqueue.Run":                                "embedding queue",
+	"startKeepWarm: embed.KeepWarm":                                      "embedding keep-warm",
 	"startSearchIndexBuild: api.RunSearchIndexBuild":                     "search index build",
 	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":            "search index build",
 	"startStoreLoops: api.RunIndexRetirement":                            "index retirement",
@@ -49,9 +50,10 @@ var serverStartLoops = map[string]string{
 	"startStoreLoops: api.RunEmbeddingProjectKeyFill":                    "embedding project-key fill",
 	"startStoreLoops: api.RunMeaningVectorsFill":                         "meaning vectors fill",
 	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild":       "meaning vector index build",
+	"startStoreLoops: api.RunMeaningVectorPrewarm":                       "meaning vector prewarm",
 	"startStoreLoops: api.RunSearchItemsWorker":                          "search items worker",
 	"startStoreLoops: api.RunFileTextExtractor":                          "file text extractor",
-	"startStoreLoops: api.RunBM25CountsFill":                             "search items fill",
+	"startStoreLoops: api.RunSearchWordCountsFill":                       "search items fill",
 	"startStoreLoops: api.RunPriorityMembersFill":                        "priority members fill",
 	"startStoreLoops: api.RunIssueResolvedFill":                          "issue_resolved fill",
 	"startStoreLoops: api.RunPriorityMembersFieldsFill":                  "priority members fields fill",
@@ -67,6 +69,7 @@ var serverStartLoops = map[string]string{
 	"startStoreLoops: documentService.RunCompactionSweep":                "compaction sweep",
 	"startTextTreeFill: texttreefill.Run":                                "display tree fill",
 	"startStoreLoops: hnswfreeze.Worker.Run":                             "HNSW freeze",
+	"startIndexUpkeep: upkeep.Run":                                       "index upkeep",
 	"startStoreLoops: documentService.RunEditNotices":                    "edit notices",
 	"startStoreLoops: documentService.RunBlockIndexReconciliation":       "block index reconciliation",
 	"startStoreLoops: documentService.RunBlockIndexReconciliationOnWake": "block index reconciliation",
@@ -127,6 +130,7 @@ var serverLeaseLoops = map[string]string{
 	"document compaction":                  "compaction sweep",
 	"edit notices":                         "edit notices",
 	"HNSW freeze":                          "HNSW freeze",
+	"index upkeep":                         "index upkeep",
 	"block index":                          "block index reconciliation",
 	"refs forms":                           "refs forms reconciliation",
 	"issue ask repair":                     "issue ask repair",
@@ -192,7 +196,6 @@ var backgroundDrains = []struct {
 }{
 	{name: "document compaction queue", loop: "compaction sweep", pkg: "internal/dispatch/docs", function: "compactionQueue.run"},
 	{name: "settlement of a written document", loop: "settlement resumption", pkg: "internal/dispatch/docs", function: "Service.scheduleSettle"},
-	{name: "the related check's term statistics rebuild", loop: "term statistics refresh", pkg: "internal/dispatch/api", function: "server.ensureSearchTermStats"},
 }
 
 func inventoryClasses() map[string][]string {

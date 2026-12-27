@@ -693,6 +693,94 @@ func TestStepOneDrainsTheCheckStatesSettlerLastToNoMarkDueNow(t *testing.T) {
 	}
 }
 
+// A cycle of the index upkeep that comes due during step 1 holds no phase: step 1 reads the due
+// cycles at its start and again once the drains that wait have ended, with the graph rebuilds
+// started during it and the tables whose last statement ended during it, and goes on with the
+// count above 0, no error and no wait of its own; a table whose statement ended before step 1 is
+// not counted. Step 0's setup wait owes it nothing. Control: the same loop drained as the others
+// are waits to its bound and stops step 1 and step 0, each naming it and the cycle it left.
+func TestADueUpkeepCycleDuringStepOneHoldsNoPhase(t *testing.T) {
+	t.Parallel()
+	const upkeepLoop = "index upkeep"
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	conn := openBackgroundConn(t, c)
+	upkeep := loopDef(t, upkeepLoop)
+	defs := []backgroundLoopDef{upkeep, loopDef(t, "outbox publisher")}
+	read := func(context.Context, string) (int, error) { return http.StatusOK, nil }
+	c.exec(t, `delete from index_upkeep`)
+	c.exec(t, `delete from index_upkeep_tables`)
+	c.exec(t, `insert into index_upkeep_tables (table_name, first_seen_option_off, statement_ended_at)
+		values ('public.meaning_vectors_p_old', false, now() - interval '1 hour')`)
+	c.exec(t, `update events set published_at = now() where published_at is null`)
+	c.exec(t, `insert into events (seq, type, actor, payload, notify)
+		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
+	polls, due := 0, false
+	serve := func(ctx context.Context, d time.Duration) bool {
+		polls++
+		if !due {
+			due = true
+			c.exec(t, `insert into index_upkeep_tables (table_name, first_seen_option_off, cycle_due_at, statement_ended_at)
+				values ('public.meaning_vectors_p_bgw', false, now(), now())`)
+			c.exec(t, `insert into index_upkeep (index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del, baseline_at, rebuild_started_at)
+				values ('public.meaning_vectors_p_bgw_graph', 'public.meaning_vectors_p_bgw', 1, 1, 1, 0, 0, now(), now())`)
+		}
+		c.exec(t, `update events set published_at = now() where id = (select min(id) from events where published_at is null)`)
+		return sleepUntil(ctx, time.Now().Add(d))
+	}
+	began := time.Now()
+	drained, err := drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 10*time.Millisecond, read, seesAllBut(new(atomic.Int64)), serve)
+	took := time.Since(began)
+	if err != nil {
+		t.Fatalf("step 1 during which an upkeep cycle came due answered %v after %s, want no stop", err, took)
+	}
+	if polls != 2 || took >= upkeep.drain.bound {
+		t.Errorf("step 1 polled %d times over %s, want the outbox's 2 publishes alone: no wait for the upkeep, whose bound is %s", polls, took, upkeep.drain.bound)
+	}
+	got := map[string]backgroundDrained{}
+	for _, d := range drained {
+		got[d.Loop] = d
+	}
+	d, ok := got[upkeepLoop]
+	switch {
+	case !ok:
+		t.Fatalf("step 1 recorded %+v, want a record of the %s", drained, upkeepLoop)
+	case d.OwedAtStart != 0 || d.Left != 1 || d.FinalUnconfirmed:
+		t.Errorf("step 1's record of the %s is %+v, want 0 due cycles at its start and 1 at its end", upkeepLoop, d)
+	case d.RebuildsStarted == nil || *d.RebuildsStarted != 1 || d.StatementsEnded == nil || *d.StatementsEnded != 1:
+		t.Errorf("step 1's record of the %s is %+v, want 1 rebuild started and 1 table's statement ended during it, not the one of an hour before", upkeepLoop, d)
+	}
+	if o, ok := got["outbox publisher"]; !ok || o.Left != 0 {
+		t.Errorf("step 1 recorded %+v, want the outbox publisher's drain with 0 left", drained)
+	}
+	idle := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
+	short := upkeep
+	recorded := *upkeep.drain
+	recorded.bound = 300 * time.Millisecond
+	short.drain = &recorded
+	if debts, err := drainSetupDebts(ctx, conn, c.js, []backgroundLoopDef{short}, read, seesAllBut(new(atomic.Int64)), 10*time.Millisecond, time.Now, idle); err != nil || len(debts) != 0 {
+		t.Errorf("step 0 with 1 upkeep cycle due gave %+v, %v; want no debt of the %s and no wait for it", debts, err, upkeepLoop)
+	}
+
+	ordinary := short
+	waited := recorded
+	waited.recordOnly = false
+	ordinary.drain = &waited
+	began = time.Now()
+	drained, err = drainPhaseLoops(ctx, conn, c.js, []backgroundLoopDef{ordinary}, time.Minute, 10*time.Millisecond, read, seesAllBut(new(atomic.Int64)), idle)
+	took = time.Since(began)
+	if err == nil || !strings.Contains(err.Error(), upkeepLoop+" (1 tables with a due cycle left after 300ms") || took < waited.bound {
+		t.Errorf("step 1 waiting on the %s as on the other drains answered %v after %s, want a stop at its bound of %s naming its 1 due cycle", upkeepLoop, err, took, waited.bound)
+	}
+	if len(drained) != 1 || drained[0].Left != 1 || drained[0].RebuildsStarted != nil {
+		t.Errorf("step 1 waiting on the %s recorded %+v, want its drain with 1 left and no record of rebuilds", upkeepLoop, drained)
+	}
+	if debts, err := drainSetupDebts(ctx, conn, c.js, []backgroundLoopDef{ordinary}, read, seesAllBut(new(atomic.Int64)), 10*time.Millisecond, time.Now, idle); err == nil ||
+		!strings.Contains(err.Error(), upkeepLoop+": none of the 1 tables with a due cycle owed at its start drained within its step 1 bound, 300ms") {
+		t.Errorf("step 0 waiting on the %s as on the other drains gave %+v, %v; want a stop naming its 1 due cycle", upkeepLoop, debts, err)
+	}
+}
+
 // The drains read through the copy's Dispatch with the reader's token: each owed document's text,
 // whose answer's status the drain judges, and whether the reader sees each project, which the
 // project route answers 404 PROJECT_NOT_FOUND for a project its caller does not see. Any other
@@ -805,6 +893,96 @@ func TestTheSettlementResumptionIsCoveredWithItsRatioNotGated(t *testing.T) {
 	}
 	if !strings.Contains(row, "covered, ratio not gated") || !strings.Contains(row, "at a chosen multiple of today") {
 		t.Errorf("the report's row of the settlement resumption does not print its class and reason: %q", row)
+	}
+}
+
+// The index upkeep is covered with its ratio not gated, its reason citing the rule that makes a
+// cycle due and the loop it runs in, and saying the check shows no R20 multiple for it; the report
+// gives its start row so, and its step-1 record as recorded at step 1's end and not waited for,
+// with the rebuilds started and the statements ended during step 1, beside a drain that waits.
+// After a pre-window phase its start row says it was recorded and not waited for, where the
+// settlement resumption's, whose drain waits, says it was drained.
+func TestTheIndexUpkeepIsCoveredUngatedAndRecordedNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	const upkeepLoop = "index upkeep"
+	i := slices.IndexFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == upkeepLoop })
+	if i < 0 {
+		t.Fatal("backgroundLoops counts no index upkeep")
+	}
+	def := backgroundLoops[i]
+	if def.class != classUngated || def.drain == nil || !def.drain.recordOnly || def.drain.bound <= 0 || def.drain.bound > phaseDrainBound {
+		t.Fatalf("the index upkeep is classed %q with drain %+v, want %q with a step-1 record bounded within %s", def.class, def.drain, classUngated, phaseDrainBound)
+	}
+	for _, words := range []string{"internal/dispatch/indexupkeep/due.go's Due", "internal/dispatch/indexupkeep/worker.go's Upkeep.Run", "pg_stat counters", `"at a chosen multiple of today's"`} {
+		if !strings.Contains(def.why, words) {
+			t.Errorf("the index upkeep's reason does not say %s: %q", words, def.why)
+		}
+	}
+	missing := make([]string, len(backgroundLoops))
+	hows, err := backgroundHows(context.Background(), nil, backgroundPhaseStart, 1, nil, nil, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loops := func(upkeep, outbox int64) *backgroundFile {
+		return &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1, Loops: []backgroundLoop{
+			{Loop: def.name, Owed: upkeep, Unit: def.unit, Class: def.class.String(), How: hows[i]},
+			{Loop: "outbox", Owed: outbox, Unit: "events", Class: classPhase.String()},
+		}}
+	}
+	started, ended := int64(1), int64(2)
+	p := &reportPrewindow{Multiple: 1, Before: loops(0, 30), Held: loops(0, 0),
+		Drain: &backgroundFile{Phase: backgroundPhaseDrain, Drained: []backgroundDrained{
+			{Loop: def.name, How: def.drain.how, BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 0, Left: 1, RebuildsStarted: &started, StatementsEnded: &ended},
+			{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30},
+		}}}
+	var b strings.Builder
+	renderBackgroundMarkdown(&b, reportBackground{Start: loops(1, 200), Prewindow: p})
+	got := b.String()
+	row := ""
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(line, "| index upkeep |") && strings.Contains(line, "covered, ratio not gated") && strings.Contains(line, "at a chosen multiple of today") {
+			row = line
+		}
+	}
+	if row == "" {
+		t.Errorf("the report gives no row of the index upkeep with its class and its reason:\n%s", got)
+	}
+	for _, want := range []string{
+		"| index upkeep | 0 | 1, recorded at step 1's end, not waited for | — | 120 s | " + def.drain.how + " |\n",
+		"\nindex upkeep at step 1, recorded at its end and not waited for: 1 graph rebuilds started during it and still running, 2 tables whose last rebuild or cleanup ended during it.\n",
+		"| outbox | 30 | 0 | 12 s | 120 s | waits for the publisher |\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the report lacks %q:\n%s", want, got)
+		}
+	}
+	for _, d := range p.Drain.Drained {
+		line, want := d.logLine(), "left after"
+		if d.RebuildsStarted != nil {
+			want = "1 at its end, recorded and not waited for: 1 graph rebuilds started during it and still running, 2 tables whose last rebuild or cleanup ended during it"
+		}
+		if !strings.Contains(line, want) {
+			t.Errorf("step 1's log line of the %s is %q, want it to say %q", d.Loop, line, want)
+		}
+	}
+	settlement := loopDef(t, "settlement resumption")
+	var rows strings.Builder
+	renderBackgroundMarkdown(&rows, reportBackground{Start: &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1, Loops: []backgroundLoop{
+		{Loop: def.name, Unit: def.unit, Class: def.class.String(), How: def.ungatedHow()},
+		{Loop: settlement.name, Unit: settlement.unit, Class: settlement.class.String(), How: settlement.ungatedHow()}}}})
+	for _, c := range []struct{ loop, says, not string }{
+		{def.name, "covered, ratio not gated, recorded at step 1's end and not waited for, fed by the pre-window phase: ", "drained"},
+		{settlement.name, "covered, ratio not gated, drained and fed by the pre-window phase: ", "not waited for"},
+	} {
+		row := ""
+		for _, line := range strings.Split(rows.String(), "\n") {
+			if strings.HasPrefix(line, "| "+c.loop+" |") {
+				row = line
+			}
+		}
+		if !strings.Contains(row, c.says) || strings.Contains(row, c.not) {
+			t.Errorf("after a pre-window phase the report's row of the %s is %q, want it to say %q and not %q", c.loop, row, c.says, c.not)
+		}
 	}
 }
 

@@ -15,22 +15,30 @@ import (
 )
 
 var copySettingExceptions = map[string]string{
-	"DISPATCH_IDENTITY":                     "production's render sets it only for an IAP door (iap), which production's stack (" + agentInfra + "dispatch/Pulumi.prod.yaml: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
-	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":     "production's stack sets no signInWorkspaceDomains, so production renders none",
-	"DISPATCH_IAP_AUDIENCE":                 "a stated difference: production's stack has no IAP door, so no request of its day carries an IAP assertion, and one Dispatch takes one identity mode, cookie in production and the copy; IAP's key set is at a fixed address no setting moves (oidc.IAPKeySetURL), and TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey shows the server's IAP check verifying a stand-in key's assertion",
-	"DISPATCH_SERVED_ORIGINS":               "the copy's callers reach it at its Service alone, from no browser origin",
-	"DISPATCH_FORMER_ORIGINS":               "the copy's callers reach it at its Service alone, from no browser origin",
-	"DISPATCH_TRUSTED_PROXY_RANGES":         "the copy's callers reach it at its Service alone, through no proxy",
-	"DISPATCH_CONVERSATION_FRAME_ORIGINS":   "the copy's callers reach it at its Service alone, framed by no page",
-	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":    "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
-	"DISPATCH_GITHUB_LINK_CALLBACK_URL":     "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
-	"DISPATCH_BROKER_URL":                   "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, which production runs for no repository",
-	"DISPATCH_BROKER_PROXY_URL":             "production's secrets broker, which no copy may reach",
-	"DISPATCH_BROKER_CA_FILE":               "production's secrets broker, which no copy may reach",
-	"DISPATCH_AZURE_TENANT_ID":              "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_CLIENT_ID":              "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":   "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_EMBED_DEPLOYMENT":       "the stub embedder serves one embeddings route, which a deployment name would only select",
+	"DISPATCH_IDENTITY":                   "production's render sets it only for an IAP door (iap), which production's stack (" + agentInfra + "dispatch/Pulumi.prod.yaml: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
+	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":   "production's stack sets no signInWorkspaceDomains, so production renders none",
+	"DISPATCH_IAP_AUDIENCE":               "a stated difference: production's stack has no IAP door, so no request of its day carries an IAP assertion, and one Dispatch takes one identity mode, cookie in production and the copy; IAP's key set is at a fixed address no setting moves (oidc.IAPKeySetURL), and TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey shows the server's IAP check verifying a stand-in key's assertion",
+	"DISPATCH_SERVED_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
+	"DISPATCH_FORMER_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
+	"DISPATCH_TRUSTED_PROXY_RANGES":       "the copy's callers reach it at its Service alone, through no proxy",
+	"DISPATCH_CONVERSATION_FRAME_ORIGINS": "the copy's callers reach it at its Service alone, framed by no page",
+	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":  "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
+	"DISPATCH_GITHUB_LINK_CALLBACK_URL":   "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
+	"DISPATCH_BROKER_URL":                 "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, which production runs for no repository",
+	"DISPATCH_BROKER_PROXY_URL":           "production's secrets broker, which no copy may reach",
+	"DISPATCH_BROKER_CA_FILE":             "production's secrets broker, which no copy may reach",
+	"DISPATCH_AZURE_TENANT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
+	"DISPATCH_AZURE_CLIENT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
+	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
+	"DISPATCH_AZURE_EMBED_DEPLOYMENT":     "the stub embedder serves one embeddings route, which a deployment name would only select",
+	"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT": "a stated difference: the stub serves every deployment's model name through the same embeddings route and only logs the name " +
+		"(stubembed.go's stubEmbedder.answer and ServeHTTP). Unset, the server still sends both concurrent query calls to the primary and takes the first answer " +
+		"(internal/dispatch/api/search.go's queryEmbedders and embedQueryBounded); naming another deployment changes neither the stub's vectors nor its sampled or stated waits",
+	"DISPATCH_EMBED_KEEP_WARM_INTERVAL": "a stated difference: the stub has no cold deployment or host-idle penalty; each query waits its production timing draw or stated latency " +
+		"regardless of earlier calls (stubembed.go's stubEmbedder.answer and ServeHTTP). Leaving the interval unset keeps the loop off " +
+		"(cmd/dispatch/embedder.go's resolveEmbedder and newKeepWarmTarget) without shortening a replayed query's wait",
+	"DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT": "the copy leaves DISPATCH_EMBED_KEEP_WARM_INTERVAL unset because stub-embed has no idle warmth to maintain; " +
+		"the server checks but does not use a target deployment while the interval is off (cmd/dispatch/embedder.go's keepWarmDeployment and resolveEmbedder)",
 	"DISPATCH_AZURE_EMBED_KEY_FILE":         "the copy gives its stub embedder's throwaway key as DISPATCH_AZURE_EMBED_KEY from the run's Secret",
 	"NATS_SERVICE_TOKEN_FILE":               "the copy's NATS runs without auth",
 	"NATS_NKEY_SEED_FILE":                   "the copy's NATS runs without auth",
@@ -47,6 +55,13 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_SESSION_MOVE_CONSUMERS":       "production's stack sets no sessionMoveConsumers, so production renders none",
 	"DISPATCH_CONNECTION_BUDGET":            "production's stack sets no connectionBudget, so production renders none",
 	"DISPATCH_CONNECTION_PROCESSES":         "production's stack sets no connectionBudget, so production renders none",
+	"DISPATCH_DATABASE_GAUGE": "production's stack sets no databaseGauge, so production renders none, and no manifest of the copy renders it: each shape run at the head's build " +
+		"sets it at run time, on every Dispatch Deployment before it serves where the build lists it, to the clone's own connection name, which cluster.sh shape composes " +
+		"from --database-gauge-project (campaign.go's productionSettings, cluster.sh's shape_gauge_env and production_env_place); the base's control sets none",
+	"DISPATCH_INDEX_UPKEEP_TABLES":          "production's stack sets no indexUpkeepTables, so production renders none" + setAtRunTime,
+	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":   "production's stack sets no meaningGraphBuildMemory, so production renders none" + setAtRunTime,
+	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":     "production's stack sets no meaningGraphBuildCpus, so production renders none" + setAtRunTime,
+	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":  "production's stack sets no meaningGraphBuildWorkers, so production renders none" + setAtRunTime,
 	"DISPATCH_ANSWERER":                     retiredAnswererSetting,
 	"DISPATCH_AZURE_CHAT_API_VERSION":       retiredAnswererSetting,
 	"DISPATCH_AZURE_CHAT_DEPLOYMENT":        retiredAnswererSetting,
@@ -59,6 +74,10 @@ var copySettingExceptions = map[string]string{
 }
 
 const retiredAnswererSetting = "the server reads it no more than to warn that it is retired (cmd/dispatch's retiredSettings): the command bar's card calls its own model group, whose DISPATCH_COMMAND_BAR_MODEL_* settings the copy sets (copyCommandBarSettings)"
+
+const setAtRunTime = ", and no manifest of the copy renders it: each shape run at the head's build sets it at run time, on every Dispatch Deployment before it serves " +
+	"where the build lists it, to the value production's deployment of the head's build sets for the shape (campaign.go's productionSettings, " +
+	"cluster.sh's --production-env and production_env_place); the base's control sets none"
 
 func init() {
 	for _, name := range []string{"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"} {
@@ -660,6 +679,9 @@ const (
 	whyLocal      = "a local harness's setting, which no deployment sets"
 	whyCommandBar = "production's stack names no command bar group; the copy's card calls loadgen stub-chat, at the value and for the reason copyCommandBarSettings gives"
 	whyNewer      = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
+	whyUnread     = "production sets none: infra/gcp's render has no input for it, agentInfra's program names it nowhere, and main's server, which production runs, does not read it"
+	whyUpkeep     = whyUnread + "; campaign.go's productionSettings sets none of it either, so the server's default tunes the copy's index upkeep, which keeps tables and reads a gauge only in a run that sets DISPATCH_INDEX_UPKEEP_TABLES and DISPATCH_DATABASE_GAUGE at run time, as each shape run at the head's build does (copySettingExceptions)"
+	whyPrewarm    = whyUnread + "; no manifest of the copy renders it: each shape run at the head's build sets it at run time, on every Dispatch Deployment before it serves where the build lists it, to the value production's deployment of the head's build sets for the shape (campaign.go's productionSettings, cluster.sh's --production-env and production_env_place), a --prewarm step may set it again for its restart (cluster.sh dispatch_env_set), and a run that sets none takes the server's default"
 )
 
 var copyUnrenderedSettings = map[string]unrendered{
@@ -675,6 +697,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT":        {"grok-4.7", whyCommandBar},
 	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE":          {"/var/run/secrets/stub-chat/token", whyCommandBar},
 	"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": {"1000000", whyCommandBar},
+	"DISPATCH_DATABASE_GAUGE_FAILING_AGE":          {"", whyUpkeep},
 	"DISPATCH_DECISION_MODEL":                      {"", whyNewer},
 	"DISPATCH_DECISION_MODEL_ENDPOINT":             {"", whyNewer},
 	"DISPATCH_DECISION_MODEL_TOKEN_FILE":           {"", whyNewer},
@@ -690,12 +713,21 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_GITHUB_READ_REPOSITORY":              {"", whyNewer},
 	"DISPATCH_GITHUB_WEB_ORIGIN":                   {"", whyDefault},
 	"DISPATCH_IDENTITY_HEADER_TRUSTED":             {"", "header identity is for the local stack (stack.sh, results-load.sh), the VM driver (vm/vm.sh) and the tests that start Dispatch so; the copy signs its people in with Google, as production does"},
+	"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY":           {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_BUILD_WORKERS":          {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_CPU_BAR":                {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_CYCLE_DEADLINE":         {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_DISK_FACTOR":            {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_RESTART_WINDOW":         {"", whyUpkeep},
 	"DISPATCH_INSECURE_COOKIE":                     {"", whyDefault},
 	"DISPATCH_LISTEN_FD":                           {"", whyDefault},
 	"DISPATCH_MAX_DOC_CONNECTIONS":                 {"", whyDefault},
 	"DISPATCH_MAX_LIVE_ROOMS":                      {"", whyDefault},
 	"DISPATCH_MEANING_FILL_DUTY":                   {"", whyDefault},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND":   {"", whyDefault},
+	"DISPATCH_MEANING_PREWARM_SCOPE":               {"", whyPrewarm},
+	"DISPATCH_MEANING_PREWARM_SESSIONS":            {"", whyPrewarm},
+	"DISPATCH_MEANING_VECTOR_ARMS":                 {"", whyUnread + "; campaign.go's productionSettings does not set it, so the server's default, off, applies in the copy but where a run that measures the arms sets it on every Dispatch Deployment before it serves, with --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on (cluster.sh up, tenfold, prepare and shape, and the campaign from a shape's table dispatch_env; dispatch_env_set), never in the manifests it renders"},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":        {"", whyDefault},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":         {"", whyDefault},
 	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             {"grok-4.7=1000000", "the quota production's stack gives the deployment it answers with (agentInfra's dispatch/Pulumi.prod.yaml:480, azureChatTokensPerMinute), which the copy's card names (copyCommandBarSettings), so the pacer is no kinder than production's"},
@@ -740,6 +772,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_CREATE_STAGED":                      {"", whyTest},
 	"DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE":             {"", whyTest},
 	"DISPATCH_TEST_CUTOVER_HOLD_DIR":                   {"", whyTest},
+	"DISPATCH_TEST_DATABASE_GAUGE_FILE":                {"", whyTest},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":            {"", whyTest},
 	"DISPATCH_TEST_DEFINE_BOUND":                       {"", whyTest},
 	"DISPATCH_TEST_DELIVERY_COMMIT":                    {"", whyTest},
@@ -748,6 +781,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS":               {"", whyTest},
 	"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS":           {"", whyTest},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET":                  {"", whyTest},
+	"DISPATCH_TEST_EMBEDDER_FILE":                      {"", whyTest},
 	"DISPATCH_TEST_EMBEDDER_OFF":                       {"", whyTest},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":                {"", whyTest},
 	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD":         {"", whyTest},
@@ -759,6 +793,12 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_HORIZON_STALL_AFTER":                {"", whyTest},
 	"DISPATCH_TEST_HORIZON_WARN_EVERY":                 {"", whyTest},
 	"DISPATCH_TEST_HTTP_DRAIN":                         {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_INTERVAL":              {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT":            {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES":             {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT":           {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT":          {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_RETIRED":               {"", whyTest},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":               {"", whyTest},
 	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW":           {"", whyTest},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":         {"", whyTest},

@@ -165,6 +165,28 @@ var backgroundLoops = []backgroundLoopDef{
 			how: "the resumption arms each settlement owed a minute or more, every minute (docs.SettlementResumeInterval)"},
 	},
 	{
+		name: "index upkeep", unit: "tables with a due cycle", tables: []string{"index_upkeep_tables", "index_upkeep"},
+		count: `select count(*) from index_upkeep_tables where cycle_due_at is not null`,
+		class: classUngated, why: "its owed work grows with the load: a meaning_vectors partition's graph comes due once the partition's updates and deletes " +
+			"since its baseline reach 10% of its population (internal/dispatch/indexupkeep/due.go's Due), and M times the load moves those counters M times as fast. " +
+			"The server starts its leased pass where the migrate step is off as the store loops start (cmd/dispatch/startup_store_loops.go's startStoreLoops) " +
+			"and in a step-on process once its readiness gate opens (cmd/dispatch/startup_http.go's serve), both through " +
+			"cmd/dispatch/startup_store_loops.go's startIndexUpkeep (internal/dispatch/indexupkeep/worker.go's Upkeep.Run). Its count is the tables whose " +
+			"cycle the server's own record holds due (index_upkeep_tables.cycle_due_at). At a copy's start that is only a cycle production had due at the dump, " +
+			"which the copy keeps (copyRules' index_upkeep_tables), and no cycle of the copy's own: the restore carries no pg_stat counters, and the copy builds " +
+			"each graph fresh at the multiple, which the upkeep's first pass takes as its baseline (copyRules' index_upkeep). The rebuilder's CPU and disk " +
+			"guards defer a rebuild while the measured load runs. So no floor and no ratio would measure anything: the report gives its count in both runs " +
+			"with this reason, and no run of c-copy-background shows R20's \"at a chosen multiple of today's\" for it. Step 1 records it and does not wait " +
+			"for it, and shape.json's index_upkeep (loadgen upkeep-lines) records each statement and rebuild it started and ended over the run",
+		drain: &phaseDrain{recordOnly: true, bound: 2 * time.Minute, period: "internal/dispatch/indexupkeep.Interval",
+			how: "the leased pass each minute (indexupkeep.Interval) rebuilds each due graph in turn under the gauge's CPU and disk guards; step 1 reads " +
+				"its count at its start and again once the drains that wait have ended, with the graph rebuilds started during step 1 that still run " +
+				"(index_upkeep.rebuild_started_at) and the tables whose last rebuild or cleanup ended during it (index_upkeep_tables.statement_ended_at), " +
+				"and neither waits for it nor stops on it: a cycle that comes due while the guards defer its rebuild is the rebuilder working under the load",
+			rebuilds: `select (select count(*) from index_upkeep where rebuild_started_at >= $1),
+				(select count(*) from index_upkeep_tables where statement_ended_at >= $1)`},
+	},
+	{
 		name: "task progress reconciliation", unit: "issues", tables: []string{"task_progress_owed"},
 		count: `select count(distinct issue_key) from task_progress_owed`,
 		class: classOut, why: "every version writer of this build records its issue's task count and its stamp in the transaction that writes the version " +
@@ -418,6 +440,9 @@ var backgroundOutLoops = []backgroundOut{
 	{"GitHub call receipts", "streams this process's GitHub call receipts (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},
 	{"commit stamps", "carries each commit's stamp to this process's live deliveries, in memory (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},
 	{"database time shares", "logs each caller's share of this process's database time once a minute has ended, from counters in memory (internal/dispatch/accesslog/shares.go's Shares.Run); per-process state, which no write owes work"},
+	{"embedding keep-warm", "sends one short query after this process's embedding host has been idle for its configured interval, which any call to that host restarts " +
+		"(internal/dispatch/embed/keepwarm.go's KeepWarm, cmd/dispatch/embedder.go's startKeepWarm); it owes no stored work and its calls do not grow with the data or load. " +
+		"The copy leaves its interval unset because stub-embed's answer times do not depend on host idle time"},
 	{"push sender", "runs wherever DISPATCH_PUSH_VAPID_KEY or its _FILE gives it a key (cmd/dispatch/startup_push.go's startPush, cmd/dispatch/settings_push.go's collectPushSettings), as production's settings and the copy's do, " +
 		"and owes a push only to a browser push_subscriptions holds (internal/dispatch/push/deliveries.go's Sender.reconcile); the copy omits push_subscriptions (copyRules) and the replay writes none (mixBodyGens), so the copy owes it no delivery"},
 	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/artifacts.go's server.storeArtifact), so the load owes it nothing; its owed rows are the files stored before its trigger, a backfill read from the file store, " +
@@ -431,11 +456,15 @@ var backgroundOutLoops = []backgroundOut{
 	{"search index build", "builds the search indexes the boot did not build and stops once every one is built (cmd/dispatch/startup_search_indexes.go's startSearchIndexBuild)"},
 	{"index retirement", "drops the indexes the release retires once the process serves, trying again each minute until none stands, and then stops (cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/index_retirement.go's RunIndexRetirement): only a release that retires an index owes it work"},
 	{"meaning vector index build", "builds each project's meaning vector partition and indexes once (internal/dispatch/api/meaning_vectors_indexes.go's RunMeaningVectorIndexBuild): only a new project owes it a build"},
+	{"meaning vector prewarm", "reads into shared buffers each meaning graph the database does not record warm, with the relations and rows its scope names, a pass each minute once the meaning_vectors fill is done, in each process with an embedder " +
+		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/meaning_vectors_residency.go's RunMeaningVectorPrewarm); it reads a recorded graph again only once the graph's file node changes, as at a build or a rebuild, and a write that adds to a graph keeps its file node, so the load owes it no read"},
 	{"embedding project-key fill", "a boot fill that stops once its progress row says done; both embedding writes set the key from then on (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
 	{"meaning vectors fill", "a boot fill that stops once its progress row says done (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
 	{"search items fill", "a boot fill of the items stored before the triggers, which stops once its record says done, and after it, on its goroutine, the BM25 counts fill of the long items with no counts " +
 		"or with counts of another fingerprint, which starts once the process serves and stops once its own record says done " +
-		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/search_items.go's RunBM25CountsFill); the worker drains what writes queue, and the triggers on search_items write the counts of each item a write stores"},
+		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/search_items.go's RunBM25CountsFill), and then the search word counts walk, which counts the rows of each project on the counts' list, " +
+		"each project once from the migration that made the counts, and looks for a listed project every minute (internal/dispatch/api/search_items.go's RunSearchWordCountsFill); " +
+		"the worker drains what writes queue, and the triggers on search_items write the counts of each item a write stores and each project's word counts"},
 	{"priority members fill", "a boot fill of the rows written before the triggers, which stops once priority_members_fill.done reads true (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
 	{"issue_resolved fill", "a boot fill of the issues stored before the triggers (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
 	{"priority members fields fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
