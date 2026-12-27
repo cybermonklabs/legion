@@ -9,6 +9,7 @@ go_library(
         "file_state.go",
         "gate.go",
         "group_linux.go",
+        "host.go",
         "mask.go",
         "namespace.go",
         "namespace_linux.go",

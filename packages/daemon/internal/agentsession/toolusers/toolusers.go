@@ -81,54 +81,75 @@ func parse(ctx context.Context, data []byte, executorUID uint32) (map[string]Use
 	return users, nil
 }
 
-func resolve(ctx context.Context, name string, executorUID uint32) (User, error) {
+// LookupAccount resolves one account through the trusted NSS path, with no allow-list rule. It
+// answers found=false when getent has no entry for the name, so a caller can look an account up
+// before and after it is created.
+func LookupAccount(ctx context.Context, name string) (User, bool, error) {
 	for _, path := range []string{"/usr/bin/getent", "/usr/bin/id"} {
 		if err := hosttrust.CheckPath(path, 0); err != nil {
-			return User{}, fmt.Errorf("tool users: NSS executable %s: %w", path, err)
+			return User{}, false, fmt.Errorf("tool users: NSS executable %s: %w", path, err)
 		}
 	}
 	passwd, err := nssOutput(ctx, "/usr/bin/getent", "passwd", "--", name)
 	if err != nil {
-		return User{}, fmt.Errorf("tool users: resolve %q: %w", name, err)
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 2 {
+			return User{}, false, nil
+		}
+		return User{}, false, fmt.Errorf("tool users: resolve %q: %w", name, err)
 	}
 	fields := strings.Split(strings.TrimSuffix(passwd, "\n"), ":")
 	if len(fields) != 7 || fields[0] != name || strings.ContainsAny(passwd, "\r\x00") || strings.Contains(strings.TrimSuffix(passwd, "\n"), "\n") {
-		return User{}, fmt.Errorf("tool users: noncanonical passwd entry for %q", name)
+		return User{}, false, fmt.Errorf("tool users: noncanonical passwd entry for %q", name)
 	}
 	uid, err := strconv.ParseUint(fields[2], 10, 32)
-	if err != nil || uid == 0 || uint32(uid) == executorUID {
-		return User{}, fmt.Errorf("tool users: user %q is not an allowed canonical user", name)
+	if err != nil {
+		return User{}, false, fmt.Errorf("tool users: invalid passwd entry for %q", name)
 	}
 	gid, err := strconv.ParseUint(fields[3], 10, 32)
 	if err != nil || !filepath.IsAbs(fields[5]) {
-		return User{}, fmt.Errorf("tool users: invalid passwd entry for %q", name)
+		return User{}, false, fmt.Errorf("tool users: invalid passwd entry for %q", name)
 	}
 	uidText, err := nssOutput(ctx, "/usr/bin/id", "-u", "--", name)
 	if err != nil || strings.TrimSpace(uidText) != fields[2] {
-		return User{}, fmt.Errorf("tool users: inconsistent uid for %q: %w", name, err)
+		return User{}, false, fmt.Errorf("tool users: inconsistent uid for %q: %w", name, err)
 	}
 	gidText, err := nssOutput(ctx, "/usr/bin/id", "-g", "--", name)
 	if err != nil || strings.TrimSpace(gidText) != fields[3] {
-		return User{}, fmt.Errorf("tool users: inconsistent gid for %q: %w", name, err)
+		return User{}, false, fmt.Errorf("tool users: inconsistent gid for %q: %w", name, err)
 	}
 	groupText, err := nssOutput(ctx, "/usr/bin/id", "-G", "--", name)
 	if err != nil {
-		return User{}, fmt.Errorf("tool users: resolve groups for %q: %w", name, err)
+		return User{}, false, fmt.Errorf("tool users: resolve groups for %q: %w", name, err)
 	}
 	var groups []uint32
 	primary := false
 	for _, word := range strings.Fields(groupText) {
 		group, err := strconv.ParseUint(word, 10, 32)
 		if err != nil {
-			return User{}, fmt.Errorf("tool users: invalid group for %q: %w", name, err)
+			return User{}, false, fmt.Errorf("tool users: invalid group for %q: %w", name, err)
 		}
 		groups = append(groups, uint32(group))
 		primary = primary || group == gid
 	}
 	if !primary {
-		return User{}, fmt.Errorf("tool users: groups for %q omit the primary gid", name)
+		return User{}, false, fmt.Errorf("tool users: groups for %q omit the primary gid", name)
 	}
-	return User{Name: name, UID: uint32(uid), GID: uint32(gid), Groups: groups, Home: fields[5]}, nil
+	return User{Name: name, UID: uint32(uid), GID: uint32(gid), Groups: groups, Home: fields[5]}, true, nil
+}
+
+func resolve(ctx context.Context, name string, executorUID uint32) (User, error) {
+	found, ok, err := LookupAccount(ctx, name)
+	if err != nil {
+		return User{}, err
+	}
+	if !ok {
+		return User{}, fmt.Errorf("tool users: lookup %q: no such account", name)
+	}
+	if found.UID == 0 || found.UID == executorUID {
+		return User{}, fmt.Errorf("tool users: user %q is not an allowed canonical user", name)
+	}
+	return found, nil
 }
 
 func nssOutput(ctx context.Context, path string, args ...string) (string, error) {
@@ -137,4 +158,3 @@ func nssOutput(ctx context.Context, path string, args ...string) (string, error)
 	out, err := cmd.Output()
 	return string(out), err
 }
-
