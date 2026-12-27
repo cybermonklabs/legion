@@ -55,8 +55,7 @@ func TestLiveConversationSurvivesARefusedResume(t *testing.T) {
 
 	cmd := exec.Command("node", adapter)
 	cmd.Dir = cwd
-	cmd.Env = append(os.Environ(), "HOME="+root, "TMPDIR="+root, "CLAUDE_CONFIG_DIR="+configDir,
-		"CLAUDE_CODE_EXECUTABLE=/bin/true", "ANTHROPIC_BASE_URL=http://127.0.0.1:1")
+	cmd.Env = append(realEnv(root, configDir, "http://127.0.0.1:1"), "CLAUDE_CODE_EXECUTABLE=/bin/true")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

@@ -3,9 +3,13 @@ package claudeacp
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -161,13 +165,31 @@ func TestPrepareSaysWhenTheSeedLeftNothing(t *testing.T) {
 	}
 }
 
+// realEnv is the whole environment of a real program that a test starts: nothing of this process's
+// own but PATH, because a developer's or a pod's environment holds credentials of paid models.
+func realEnv(home, configDir, model string) []string {
+	return []string{
+		"PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "HOME=" + home, "TMPDIR=" + home,
+		"CLAUDE_CONFIG_DIR=" + configDir, "ANTHROPIC_BASE_URL=" + model, "ANTHROPIC_API_KEY=not-a-key",
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1",
+	}
+}
+
 // The same step with the real Claude Code, in a directory whose name has each character that its
-// project directories encode. No model is reachable. CLAUDEACP_LIVE_CLI names the program.
+// project directories encode. The model is a server of the test, which counts what it is asked:
+// the step asks it nothing, and a prompt in the same environment asks it something.
+// CLAUDEACP_LIVE_CLI names the program.
 func TestLivePrepare(t *testing.T) {
 	cli := os.Getenv("CLAUDEACP_LIVE_CLI")
 	if cli == "" {
 		t.Skip("set CLAUDEACP_LIVE_CLI to a Claude Code program")
 	}
+	var asked atomic.Int64
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		http.Error(w, `{"type":"error","error":{"type":"invalid_request_error","message":"a test's model"}}`, http.StatusBadRequest)
+	}))
+	defer model.Close()
 	root := t.TempDir()
 	cfg := Config{CLI: cli, ConfigDir: filepath.Join(root, "cfg"), Cwd: filepath.Join(root, "a_b.c-d E"), SessionID: testSession}
 	for _, dir := range []string{cfg.ConfigDir, cfg.Cwd} {
@@ -175,7 +197,7 @@ func TestLivePrepare(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg.Env = append(os.Environ(), "HOME="+root, "TMPDIR="+root, "CLAUDE_CONFIG_DIR="+cfg.ConfigDir, "ANTHROPIC_BASE_URL=http://127.0.0.1:1")
+	cfg.Env = realEnv(root, cfg.ConfigDir, model.URL)
 
 	first := prepare(t, cfg, true)
 	t.Logf("seeded %s", strings.TrimPrefix(first.Transcript, root))
@@ -188,4 +210,15 @@ func TestLivePrepare(t *testing.T) {
 		t.Fatalf("SetAsideSeed of a real seed = %v", err)
 	}
 	prepare(t, cfg, true)
+	if n := asked.Load(); n != 0 {
+		t.Errorf("the step asked the model %d times, want none", n)
+	}
+
+	prompt := exec.Command(cli, "-p", "say hi")
+	prompt.Dir, prompt.Env = cfg.Cwd, cfg.Env
+	out, _ := prompt.CombinedOutput()
+	if asked.Load() == 0 {
+		t.Errorf("a prompt asked the test's model nothing either, so the count above shows nothing; it printed %s", out)
+	}
+	t.Logf("a prompt asked the model %d times", asked.Load())
 }
