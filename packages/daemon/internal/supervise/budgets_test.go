@@ -1114,6 +1114,15 @@ func TestEachFailedOrUnproductiveEndReachesAClaimWriteWithTheSessionThatEnded(t 
 			t.Fatalf("the retirement's writes carried failures %+v, want one of kind retired in session %s: R50", got, session)
 		}
 	})
+	t.Run("a provider error that cannot clear", func(t *testing.T) {
+		h := workingClaim(t)
+		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+		h.wantState(StateFailed)
+		got := writtenFailures(h)
+		if len(got) != 1 || got[0].Kind != RoleProviderFailed || got[0].Session != session || !strings.Contains(got[0].Cause, "HTTP 400") {
+			t.Fatalf("the provider-error end's writes carried failures %+v, want one of kind provider_error in session %s naming HTTP 400: R50", got, session)
+		}
+	})
 }
 
 func TestAnArchitectThatReachesTheLimitAWorkerFailsAtIsHandedOnOncePerCrossing(t *testing.T) {
