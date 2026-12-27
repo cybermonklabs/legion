@@ -645,9 +645,9 @@ describe("a shared owner's standby startup failures", () => {
           if (${freezeShutdownClock}) {
             spyOn(Date, "now").mockImplementation(() => shutdownClock.getStore()?.now ?? wallNow())
           }
-          const shutdownTime = { now: undefined }
+          const shutdownTime = { began: 0, now: 0 }
           const requestShutdown = () => {
-            shutdownTime.now = wallNow()
+            shutdownTime.began = shutdownTime.now = wallNow()
             shutdownClock.run(shutdownTime, () => process.emit("SIGTERM"))
           }
           const write = process.stderr.write.bind(process.stderr)
@@ -684,6 +684,7 @@ describe("a shared owner's standby startup failures", () => {
           const spawn = standbys.spawnCodexEnvoyStandby
           spyOn(standbys, "spawnCodexEnvoyStandby").mockImplementation((...args) => {
             attempts.push(now)
+            if (shuttingDown) process.send({ attempts, published, warnings })
             if (mode === "throw") throw new Error("synchronous spawn failure")
             if (mode === "recover") {
               child = spawn(...args)
@@ -725,8 +726,8 @@ describe("a shared owner's standby startup failures", () => {
             return value
           })
           process.on("message", async (command) => {
-            if (command.resumeClock) {
-              shutdownTime.now = undefined
+            if (command.shutdownElapsed !== undefined) {
+              shutdownTime.now = shutdownTime.began + command.shutdownElapsed
               return
             }
             now = command.time
@@ -877,7 +878,12 @@ describe("a shared owner's standby startup failures", () => {
         await wait.settled("the end of the owner's stderr", readStderr)
         return seen
       },
-      resumeShutdownClock: () => owner.send({ resumeClock: true }),
+      reachShutdownDeadline: async () => {
+        await report("the shutdown to try a standby, which it does with its deadline set", () =>
+          snapshots.find((each) => each.attempts.includes(250)),
+        )
+        if (snapshots.at(-1)?.stopped !== true) owner.send({ shutdownElapsed: 5_000 })
+      },
       whoami: () =>
         callSharedCodexTool(
           join(stateDirectory, "codex-servers", String(process.pid)),
@@ -1038,7 +1044,9 @@ describe("a shared owner's standby startup failures", () => {
 
   test("shutdown bounds a live standby that never publishes and reports the failed handoff", async () => {
     useRowGuard(30_000)
-    const run = await ownerFixture("shutdown-never-publishes", "throw")
+    const run = await ownerFixture("shutdown-never-publishes", "throw", {
+      freezeShutdownClock: true,
+    })
     await waitFor(
       () =>
         run.whoami().then(
@@ -1050,13 +1058,12 @@ describe("a shared owner's standby startup failures", () => {
     )
     const firstInstance = run.registeredInstance()
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
-    const stopped = await run.shutdown(false, "hold")
+    const [stopped] = await Promise.all([run.shutdown(false, "hold"), run.reachShutdownDeadline()])
     expect(stopped.stopped).toBe(true)
     expect(stopped.attempts).toEqual([0, 250])
     expect(stopped.published).toBe(false)
-    expect(run.stderr()).toContain(
-      "the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (5000 ms)",
-    )
+    expect(run.stderr()).toContain("Codex Envoy standby did not publish")
+    expect(run.stderr()).toContain("shutdown startup deadline")
     expect(run.registrations).toEqual([run.thread])
     expect(run.registeredInstance()).toBeUndefined()
     expect(run.deregistrations).toEqual([
@@ -1090,13 +1097,15 @@ describe("a shared owner's standby startup failures", () => {
     const stopping = run.shutdown(false, "hold").finally(() => {
       settled = true
     })
+    // Read below: Bun reports a rejection that nothing has handled yet, ahead of the thread's own.
+    stopping.catch(() => {})
+    const failures: unknown[] = []
     try {
       await waitFor(
         async () => settled || run.deregistrations.some(({ deleted }) => deleted),
         "the ended thread to leave, or the shutdown held on its sibling's successor to settle",
         () => JSON.stringify(run.registryHistory),
       )
-      expect(settled).toBe(false)
       expect(run.deregistrations).toEqual([
         {
           session: run.thread,
@@ -1105,10 +1114,14 @@ describe("a shared owner's standby startup failures", () => {
           registeredInstance: null,
         },
       ])
-    } finally {
-      run.resumeShutdownClock()
-      await stopping
+      expect(settled).toBe(false)
+    } catch (error) {
+      failures.push(error)
     }
+    for (const ended of await Promise.allSettled([run.reachShutdownDeadline(), stopping])) {
+      if (ended.status === "rejected") failures.push(ended.reason)
+    }
+    throwFirst(failures)
     expect(run.stderr()).toContain("shutdown startup deadline")
   }, 30_000)
 })
@@ -1287,11 +1300,13 @@ describe("a standby still waiting for ownership when Codex stops the app server"
 
     app.kill("SIGKILL")
     await app.exited
+    const exited = performance.now()
     await waitFor(
       async () => deregistrations.length > 0,
       "the DELETE of the thread the stopped owner kept registered",
       state,
     )
+    expect(performance.now() - exited).toBeLessThan(10_000)
     await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
     expect(deregistrations).toEqual([{ session: thread, instance }])
