@@ -168,7 +168,11 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 		"a dispatch entry with no machine id":         "dispatch/-/*=" + daemonAccount,
 		"a listener entry with no machine id":         "listener/-/*=" + listenerAccount,
 		"a webhook-listener entry with no machine id": "webhook-listener/-/*=" + webhookListenerAccount,
-		"a daemon entry with a machine id":            "daemon/host-a/-=" + daemonAccount,
+		"a daemon identity of two subject tokens":     "daemon/host.a/*=" + daemonAccount,
+		"an empty daemon identity":                    "daemon//*=" + daemonAccount,
+		"a daemon identity holding a wildcard":        "daemon/a*b/*=" + daemonAccount,
+		"a daemon identity holding a space":           "daemon/a\u00a0b/*=" + daemonAccount,
+		"a jsread entry with a machine id":            "jsread/host-a/*=" + daemonAccount,
 		"an empty machine id":                         "listener//*=" + listenerAccount,
 		"a machine id holding a control character":    "listener/a\x01b/*=" + listenerAccount,
 		"a machine id holding a wildcard":             "listener/a*b/*=" + listenerAccount,
@@ -268,7 +272,59 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, role-service, operator or probe")
+}
+
+func TestParseNATSServicesReadsTheRoleServiceKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-role-service"
+	const raw = "role-service/-/*=" + account
+	services, err := ParseNATSServices(raw+" daemon/-/*="+account, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 2)
+	require.Equal(t, NATSService{Kind: NATSRoleService, Account: inCluster(account), AllProjects: true, Text: raw}, services[0])
+	require.Equal(t, "role-service/"+account, services[0].Name())
+	require.Equal(t, natscred.RoleServiceUser, services[0].User())
+	require.True(t, services[0].HasUser("role-service"))
+	require.False(t, services[0].HasUser(natscred.ServiceUser))
+	require.False(t, services[1].HasUser("role-service"))
+	for entry, why := range map[string]string{
+		"role-service/host-a/*=" + account: "names a machine id, which a role-service's grant does not take",
+		"role-service/-/-=" + account:      "scopes the role service to exchange projects",
+		"role-service/-/PRIV=" + account:   "must be <kind>/<machine id or ->/<scope>=<account>",
+		raw + " " + raw:                    `both entries are asked for by the user "role-service"`,
+	} {
+		_, err := ParseNATSServices(entry, noIssuers)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", entry)
+	}
+}
+
+func TestParseNATSServicesReadsADaemonsIdentity(t *testing.T) {
+	named, unnamed := "daemon/example-daemon/*="+daemonAccount, "daemon/-/*="+listenerAccount
+	services, err := ParseNATSServices(named+" "+unnamed, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSDaemon, MachineID: "example-daemon", Account: inCluster(daemonAccount), AllProjects: true, Text: named},
+		{Kind: NATSDaemon, Account: inCluster(listenerAccount), AllProjects: true, Text: unnamed},
+	}, services)
+	require.Equal(t, "daemon/example-daemon", services[0].Name())
+	require.Equal(t, "daemon/"+listenerAccount, services[1].Name())
+}
+
+func TestParseNATSServicesRefusesTwoDaemonsOfOneIdentity(t *testing.T) {
+	first, second := "daemon/example/*="+daemonAccount, "daemon/example/*="+listenerAccount
+	_, err := ParseNATSServices(first+" "+second, noIssuers)
+	require.ErrorContains(t, err, fmt.Sprintf("names the daemon identity %q in both %q and %q", "example", first, second))
+	for name, raw := range map[string]string{
+		"two identities":                      first + " daemon/other/*=" + listenerAccount,
+		"a Dispatch of the daemon's name":     first + " dispatch/example/*=" + listenerAccount,
+		"daemons that name none":              "daemon/-/*=" + daemonAccount + " daemon/-/*=" + listenerAccount,
+		"two accounts of one Dispatch":        "dispatch/example/*=" + daemonAccount + " dispatch/example/*=" + listenerAccount,
+		"two accounts of one listener's name": "listener/example/*=" + daemonAccount + " listener/example/*=" + listenerAccount,
+	} {
+		services, err := ParseNATSServices(raw, noIssuers)
+		require.NoError(t, err, name)
+		require.Len(t, services, 2, name)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

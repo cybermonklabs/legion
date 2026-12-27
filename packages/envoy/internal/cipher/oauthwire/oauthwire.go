@@ -1,6 +1,7 @@
 package oauthwire
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -40,6 +41,7 @@ const (
 	ApproveRequestRefused          = "refused"
 	ApproveRequestExpired          = "expired"
 	ExtraDispatchScopes            = "dispatch_scopes"
+	ExtraAuthority                 = "authority"
 	ExchangeClientID               = "dispatch-token-exchange"
 	FormSession                    = "session"
 	FormLauncherCredential         = "launcher_credential"
@@ -506,6 +508,10 @@ type Introspection struct {
 	// It is what makes a stolen token useless: whoever reads this answer checks the caller's
 	// proof against it.
 	Thumbprint string `json:"jkt,omitempty"`
+	// Authority is the token's authority in the one text of native.EncodeTokenAnswer, the same bytes
+	// that the answer of the token's trade carried. It is absent for a machine login's own token,
+	// which no exchange decided, and in every answer of a broker built before the member.
+	Authority json.RawMessage `json:"authority,omitempty"`
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST

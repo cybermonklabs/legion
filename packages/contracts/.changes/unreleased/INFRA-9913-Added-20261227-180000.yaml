@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `@legion/contracts/envoy-native` has the one reader and writer of a token's authority:
+  `encodeTokenAnswer`, `decodeTokenAnswer`, and `tokenAnswerContextId`, the context id that it gives a
+  session. `owner` is absent where the session has none, and `binding_generation` is always there.
+time: 2026-12-27T18:00:00Z
+custom:
+  Issue: INFRA-9913

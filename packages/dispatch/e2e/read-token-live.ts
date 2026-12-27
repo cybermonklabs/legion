@@ -354,6 +354,17 @@ async function introspects(
     })
   );
   if (validityMatches) want.valid_for = validFor;
+  const authority = asObject(answer.authority);
+  const projects = JSON.stringify(golden.projects ?? []);
+  const authorityMatches =
+    authority?.read_only === true && JSON.stringify(authority.projects) === projects;
+  report(
+    `POST /v1/oauth/introspect [${what}] authority`,
+    authorityMatches,
+    `read_only=${String(authority?.read_only)} projects=${JSON.stringify(authority?.projects)}`,
+    `read_only=true projects=${projects}`
+  );
+  if (authorityMatches) want.authority = answer.authority;
   if (kind === "machine-login" || kind === "machine-login-with-a-cut") {
     const made = answer.credential_created_at;
     const madeMatches =
