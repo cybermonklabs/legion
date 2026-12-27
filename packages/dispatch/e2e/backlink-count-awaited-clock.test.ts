@@ -15,6 +15,7 @@ import {
   servedWebBuild,
 } from "./backlink-count-awaited-clock";
 import { type ChromeStackTrace, nativeInitiatorStack } from "./backlink-count-native-stack";
+import { requestWindowFloorMs } from "./event-feed-flush";
 import { webDistOf } from "./harness-processes";
 
 const origin = 1_800_000_000_000;
@@ -176,6 +177,14 @@ function fixture(): NativeClockTrace {
 function measure(trace: NativeClockTrace) {
   return requestChangesTimes(trace, record, reviewed, stamps);
 }
+
+test("the request window takes a whole number of milliseconds above 0 and nothing else", () => {
+  expect(requestWindowFloorMs(undefined)).toBe(2_500);
+  expect(requestWindowFloorMs("400")).toBe(400);
+  for (const value of ["", " ", "0", "-1", "2.5", "2_500", "2e3", "2500ms", "NaN", "Infinity"]) {
+    expect(() => requestWindowFloorMs(value), value).toThrow("DISPATCH_E2E_REQUEST_WINDOW_MS");
+  }
+});
 
 describe("Request changes source selection", () => {
   const sources = temporaryDirectory("request-changes-source");

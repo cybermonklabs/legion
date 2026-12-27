@@ -155,6 +155,13 @@ export function spawnPsql(
   return spawn("psql", command.args, { env: command.env });
 }
 
+/** Ends the shared session, for a test that restarts the server beneath it: the next `sql` opens
+ *  another. */
+export function resetSession(): void {
+  session?.child.kill();
+  session = null;
+}
+
 async function send(
   open: Session,
   statement: string

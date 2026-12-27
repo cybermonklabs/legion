@@ -417,17 +417,28 @@ function holdsContent(tree: unknown): boolean {
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
+/** The one read of the checks that asks for no display tree and draws no text of the answer: the
+ *  Dashboard's read of their states (`web/src/api/queries.ts`). */
+function readsResultsMetadata({ request }: HarEntry, route: string, search: string): boolean {
+  return (
+    request.method === "GET" &&
+    route === "/api/v1/issues/{key}/results" &&
+    search === "?results=standing&comparisons=none" &&
+    !request.headers.some(({ name }) => name.toLowerCase() === "dispatch-trees")
+  );
+}
+
 function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
   const { storedTextFields, withTrees } = checks;
   let events = 0;
   const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
   for (const entry of har.log.entries) {
     if (entry.response.status !== 200) continue;
-    const path = new URL(entry.request.url).pathname;
+    const { pathname: path, search } = new URL(entry.request.url);
     const contract = contractFor(path);
     if (contract === undefined) continue;
     const route = routeOf(contract, path);
-    if (route === undefined) continue;
+    if (route === undefined || readsResultsMetadata(entry, route, search)) continue;
     const method = entry.request.method.toLowerCase();
     const declared = contract.document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
@@ -957,6 +968,8 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
 });
 
 describe("every committed recording answers the display tree of every stored text", () => {
+  const directories = temporaryDirectories("results-metadata-recordings");
+
   for (const contract of contracts) {
     test(`${contract.prefix} declares which stored texts carry a tree`, () => {
       expect(treeChecks.pairsByContract.get(contract.id)).toEqual(TREE_PAIRS[contract.id]);
@@ -981,6 +994,39 @@ describe("every committed recording answers the display tree of every stored tex
       checkTrees(file);
     });
   }
+
+  test("the checks' read for their states alone needs no text tree, and every other form does", () => {
+    const metadata = "?results=standing&comparisons=none";
+    const read = files
+      .flatMap(
+        (file) => (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
+      )
+      .find(({ request }) => request.url.endsWith(`/results${metadata}`));
+    if (read === undefined) throw new Error("no recording reads the checks for their states alone");
+    const check = (search: string, headers: HarEntry["request"]["headers"] = []) => {
+      const url = new URL(read.request.url);
+      url.search = search;
+      const file = join(directories(), "results.har");
+      const har: Har = {
+        log: { entries: [{ ...read, request: { ...read.request, headers, url: url.href } }] },
+      };
+      writeFileSync(file, JSON.stringify(har));
+      return () => checkTrees(relative(recordings, file));
+    };
+    expect(check(metadata)).not.toThrow();
+    for (const other of [
+      "",
+      "?results=standing",
+      "?comparisons=none",
+      `${metadata}&extra=1`,
+      "?results=standing&comparisons=all",
+    ]) {
+      expect(check(other), other).toThrow("must have required property 'text_tree'");
+    }
+    expect(check(metadata, [{ name: "Dispatch-Trees", value: "1" }])).toThrow(
+      "must have required property 'text_tree'"
+    );
+  });
 
   test("the rows above read the events the recordings answer", () => {
     let checkedEvents = 0;

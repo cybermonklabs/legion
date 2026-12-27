@@ -42,12 +42,13 @@ export interface DrawingRead {
 }
 
 /** The read that drew `drawnCount`: of B's access lines of a GET of `issue` itself (in `logSlice`)
- *  whose read ended at or after B's notice of the count (`noticedAtMs`) and by the page's drawing
- *  (`drawnAtMs`, with 1 ms for the end's rounding), whatever its start, and whose answer the page
- *  recorded as `drawnCount`, the one that ended last. A's own `committed_at` bounds nothing here: A
- *  stamps it once its commit has returned, which can be after the page drew. A read's start is its
- *  line's time less its elapsed_ms. The access log writes the path without its query, so the read is told from the
- *  issue's other routes by its exact path. */
+ *  whose read ended by the page's drawing (`drawnAtMs`, with 1 ms for the end's rounding), whatever
+ *  its start, and whose answer the page recorded as `drawnCount`, the one that ended last. No time
+ *  bounds the end from below: no read answers the number before it is stored, while A stamps its
+ *  `committed_at` and B its notice (`noticedAtMs`) after the act, so a page can have drawn the
+ *  number before either stamp. A read's start is its line's time less its elapsed_ms. The access
+ *  log writes the path without its query, so the read is told from the issue's other routes by its
+ *  exact path. */
 export function findDrawingRead(
   logSlice: string,
   issue: string,
@@ -63,12 +64,7 @@ export function findDrawingRead(
     if (!line.includes("method=GET") || !path.test(line)) continue;
     const elapsedMs = Number.parseInt(logField(line, "elapsed_ms"), 10);
     const endedAtMs = Date.parse(logField(line, "time"));
-    if (
-      !Number.isFinite(elapsedMs) ||
-      endedAtMs < noticedAtMs ||
-      endedAtMs > drawnAtMs + 1 ||
-      endedAtMs <= latestEndMs
-    ) {
+    if (!Number.isFinite(elapsedMs) || endedAtMs > drawnAtMs + 1 || endedAtMs <= latestEndMs) {
       continue;
     }
     const startedAtMs = endedAtMs - elapsedMs;

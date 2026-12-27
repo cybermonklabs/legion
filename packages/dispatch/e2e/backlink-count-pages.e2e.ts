@@ -624,7 +624,6 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
     expect(issueListReads(reads.requests, PRIMARY_ISSUE)).toEqual([]);
     await sameApp();
   } finally {
-    await startup.dispose();
     for (const id of citations) {
       await deleteComment(id);
       corpus.recordDelta(PRIMARY_ISSUE, { comment_block_links: -1, mentions: -1 });

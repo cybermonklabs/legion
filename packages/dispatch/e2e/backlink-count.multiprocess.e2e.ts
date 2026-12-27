@@ -769,7 +769,7 @@ async function matchAndRecordSample(params: {
   );
   expect(
     drawing,
-    `run ${params.run} of ${params.issue} (${params.pageKind}): process B's log holds no access-log line of a GET of the issue that ended at or after B's notice of the count and by the time the page drew it and whose answer the page recorded as ${params.expectedQNull}, so the record has no read time`
+    `run ${params.run} of ${params.issue} (${params.pageKind}): process B's log holds no access-log line of a GET of the issue that ended by the time the page drew the count and whose answer the page recorded as ${params.expectedQNull}, so the record has no read time`
   ).toBeDefined();
 }
 

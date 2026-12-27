@@ -20,15 +20,27 @@ test("the read that drew a count may have begun before B's notice of it", () => 
   });
 });
 
-test("a read that ended before B's notice, or answered another count, drew nothing", () => {
+test("the read that drew a count may have ended before B's notice of it", () => {
+  const log = [line(at(14.235), 20), line(at(14.241), 22), line(at(14.262), 9)].join("\n");
+  const twoPages = [read(at(14.235), 20, 7), read(at(14.241), 22, 8), read(at(14.262), 9, 8)];
+  expect(findDrawingRead(log, "ACME-1", at(14.252), at(14.25), 8, twoPages)).toEqual({
+    elapsedMs: 22,
+    startAfterNoticeMs: -33,
+  });
+});
+
+test("a read that answered another count, or ended after the drawing, drew nothing", () => {
   const log = [
     line(at(14.235), 162),
     line(at(14.29), 35, "/api/v1/issues/ACME-1/events"),
     line(at(14.29), 35),
   ].join("\n");
-  const find = (reads: ReturnType<typeof read>[]) =>
-    findDrawingRead(log, "ACME-1", at(14.252), at(14.3), 8, reads);
-  expect(find([read(at(14.235), 162, 8)])).toBeUndefined();
-  expect(find([read(at(14.29), 35, 7)])).toBeUndefined();
-  expect(find([read(at(14.29), 35, 8)])).toEqual({ elapsedMs: 35, startAfterNoticeMs: 3 });
+  const find = (reads: ReturnType<typeof read>[], drawnAtMs = at(14.3)) =>
+    findDrawingRead(log, "ACME-1", at(14.252), drawnAtMs, 8, reads);
+  expect(find([read(at(14.235), 162, 7), read(at(14.29), 35, 7)])).toBeUndefined();
+  expect(find([read(at(14.29), 35, 8)], at(14.28))).toBeUndefined();
+  expect(find([read(at(14.235), 162, 7), read(at(14.29), 35, 8)])).toEqual({
+    elapsedMs: 35,
+    startAfterNoticeMs: 3,
+  });
 });

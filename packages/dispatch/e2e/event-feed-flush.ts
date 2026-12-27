@@ -157,7 +157,21 @@ function flushDrives(
 
 const SCHEDULER_INTERVAL_MS = 1_000;
 
-const REQUEST_WINDOW_FLOOR_MS = Number(process.env.DISPATCH_E2E_REQUEST_WINDOW_MS ?? 2_000);
+/** The request window's floor, which lies past the refresh scheduler's interval and past the dwell
+ *  that marks the issue read (`DWELL_MS`), so a request sent on either is counted in every run. */
+const REQUEST_WINDOW_DEFAULT_MS = 2_500;
+
+export function requestWindowFloorMs(value: string | undefined): number {
+  if (value === undefined) return REQUEST_WINDOW_DEFAULT_MS;
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new Error(
+      `DISPATCH_E2E_REQUEST_WINDOW_MS is ${JSON.stringify(value)}, not a whole number of milliseconds above 0`
+    );
+  }
+  return Number(value);
+}
+
+const REQUEST_WINDOW_FLOOR_MS = requestWindowFloorMs(process.env.DISPATCH_E2E_REQUEST_WINDOW_MS);
 
 const LATE_REQUEST_MS = 100;
 
