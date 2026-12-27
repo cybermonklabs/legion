@@ -30,8 +30,8 @@ body: |-
   It also detects store helpers hidden behind interfaces wired by another package, including
   unexported consumer interfaces, a listed interface passed on as another interface, instantiated
   generic implementations and values bound through a type constraint. Interfaces declared in a
-  function or written in place count too, and so does a helper that builds its stream-API subject
-  from its parameters, behind an interface or taken as a value.
+  function or written in place count too, and so does a helper that writes the stream-API prefix
+  and takes the rest of its subject from its parameters, behind an interface or taken as a value.
   The store audit matches each observed request to one server-confirmed record on its source
   connection, rejects surplus confirmations and physically inconsistent attribution, rejects
   serving processes that exit early, and observes retried missing-store opens. It fails a run that
