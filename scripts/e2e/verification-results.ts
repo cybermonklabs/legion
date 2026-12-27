@@ -18,6 +18,7 @@ import {
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 
@@ -41,8 +42,6 @@ const origin = new URL(dispatchUrl).origin;
 const headWaitMs = 30_000;
 const intakeBindWaitMs = 60_000;
 const pollMs = 250;
-
-const attributionRuleVersion = 18;
 
 const person = "alice";
 const session = "verification-results-e2e";
@@ -245,6 +244,13 @@ async function awaitStoredHead(number: number, want: string): Promise<string> {
   return seen;
 }
 
+async function judgedRule(number: number): Promise<string> {
+  return awaitSQL(
+    `select attribution_rule from pull_request_heads where repo = '${repo}' and number = ${number}`,
+    (value) => value !== ""
+  );
+}
+
 async function attributionMoves(key: string): Promise<string[]> {
   const events = (await asSession("GET", issuePath(key, "/events?limit=200"))) as {
     type: string;
@@ -297,6 +303,7 @@ async function runCase(
     failure = error instanceof Error ? error.message : String(error);
   }
   results.push({ name, ok: failure === undefined });
+  reportCase(name);
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
 }
 
@@ -881,8 +888,15 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       url: `https://github.com/${repo}/pull/${envelope.number}`,
     });
   }
+  const rule = await judgedRule(envelopes[0].number);
+  note(
+    `the live intake judged #${envelopes[0].number} under attribution rule ${rule}, the rule each judgement of this server stamps`
+  );
+  if (!/^[1-9][0-9]*$/.test(rule) || rule === "1") {
+    return `#${envelopes[0].number} holds attribution rule ${rule}, no rule newer than the rule 1 of the rows the reconcile re-judges below`;
+  }
   for (const envelope of envelopes) {
-    const wanted = `${envelope.want} (open at ${envelope.head.slice(0, 12)}, rule ${attributionRuleVersion})`;
+    const wanted = `${envelope.want} (open at ${envelope.head.slice(0, 12)}, rule ${rule})`;
     const stored = await awaitStoredHead(envelope.number, wanted);
     note(`#${envelope.number} on ${envelope.head_ref}, titled ${JSON.stringify(envelope.title)}`);
     note(`  is stored as ${stored}`);
@@ -966,7 +980,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     note(`#${row.number} is stored ${row.state}, credited to ${parent} by title_body under rule 1`);
   }
   for (const row of stored) {
-    const wanted = `${child} by title_body (${row.state} at ${row.head.slice(0, 12)}, rule ${attributionRuleVersion})`;
+    const wanted = `${child} by title_body (${row.state} at ${row.head.slice(0, 12)}, rule ${rule})`;
     const seen = await awaitStoredHead(row.number, wanted);
     note(`the reconcile re-judged #${row.number}: ${seen}`);
     if (seen !== wanted) return `#${row.number} reads ${seen} after the reconcile, want ${wanted}`;
@@ -1003,7 +1017,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     updated_at: new Date().toISOString(),
     url: `https://github.com/${repo}/pull/41`,
   });
-  const wantedHead = `${child} by branch (open at ${commits.attributionBranchMoved.slice(0, 12)}, rule ${attributionRuleVersion})`;
+  const wantedHead = `${child} by branch (open at ${commits.attributionBranchMoved.slice(0, 12)}, rule ${rule})`;
   const movedHead = await awaitStoredHead(41, wantedHead);
   note(`#41 after the push is stored as ${movedHead}`);
   if (movedHead !== wantedHead) return `#41 after the push is stored as ${movedHead}`;
@@ -1310,7 +1324,7 @@ async function recordProof(key: string, check: string, sha: string): Promise<voi
 }
 
 let deliveryConfigured = false;
-async function enableProofDelivery(): Promise<void> {
+async function enableProofDelivery(number: number, pull: FakePullRequest): Promise<void> {
   if (deliveryConfigured) return;
   await asPerson("PUT", "/api/v2/settings/delivery", {
     deploy_repo: sweepRepo,
@@ -1319,6 +1333,12 @@ async function enableProofDelivery(): Promise<void> {
     pr_checks_workflow_path: ".github/workflows/checks.yml",
     population_authors: ["octocat"],
   });
+  const deadline = Date.now() + headWaitMs;
+  const intakeHandledOne = "select last_event_at is not null from delivery_settings";
+  for (let sent = 1; (await sql(intakeHandledOne)) !== "t"; sent += 1) {
+    requireProof(Date.now() < deadline, "the intake handled no event under the saved settings");
+    await deliverProof(number, pull, `proof-${number}-settings-${sent}`);
+  }
   deliveryConfigured = true;
 }
 
@@ -1370,7 +1390,7 @@ async function deliveryProof(
   want: string | null,
   observe: (path: string, body: () => Promise<void>) => Promise<void>
 ): Promise<void> {
-  await enableProofDelivery();
+  await enableProofDelivery(number, pull);
   const merged: FakePullRequest = {
     ...pull,
     merged: true,

@@ -1757,7 +1757,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.replyTo(t, command, rig.session, map[string]any{"error": "Canceled before handoff.", "command_outcome": "not_sent"})
 			rig.requireAttempts(t, command.id, model.DeliveryStateFailed)
 			failure := slices.Max(rig.receiptIDs(t, command))
-			if horizon, proven, err := rig.served.sinceHorizon(t.Context()); err != nil || !proven || horizon < failure {
+			if horizon, proven, err := rig.served.sinceHorizon(t.Context(), referencesSinceWait); err != nil || !proven || horizon < failure {
 				t.Fatalf("the horizon after the failure is %d, proven %t (%v); want it proven at or above the failure's receipt %d", horizon, proven, err, failure)
 			}
 			release := holdEventWrite(t, rig.database)
@@ -1808,7 +1808,7 @@ func otherWriterRows() []answersWriterRow {
 				t.Fatalf("the role's attempt after its holder's reply is %q, want it sent to %s", taken, rig.session)
 			}
 			replied := rig.count(t, `select max(id) from events`)
-			if horizon, proven, err := rig.served.sinceHorizon(t.Context()); err != nil || !proven || horizon < int64(replied) {
+			if horizon, proven, err := rig.served.sinceHorizon(t.Context(), referencesSinceWait); err != nil || !proven || horizon < int64(replied) {
 				t.Fatalf("the horizon after the holder's reply is %d, proven %t (%v); want it proven at or above event %d", horizon, proven, err, replied)
 			}
 			release := holdEventWrite(t, rig.database)

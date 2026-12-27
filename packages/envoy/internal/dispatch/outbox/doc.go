@@ -4,10 +4,12 @@
 // The record of the destinations that an event reached (published_destinations, recordBatch) is
 // read outside this package too: the store's recipients' catch-up pass (store.CatchUpRecipients)
 // writes from it the rows of what an older build published. GET /api/v1/agents/{session_id}/answers
-// (sessionanswers.List) lists what a person wrote to a session from that session's
-// event_recipients rows, which a write records at its commit and recordBatch records for an event
-// with no mark, a row for each of its destinations once the event reached it, and from its pending
-// mention and message intents. Claude Code's plugin shows that
-// list to its agents when a session starts and when a subagent starts. So a change to the routes
-// that reach a session, or to the rows recordBatch writes, changes what those agents are shown.
+// (sessionanswers.List) lists what a person wrote to a session from two sources. One is the
+// session's event_recipients rows: a write records them at its commit, and recordBatch records one
+// for an event with no mark once a copy reached the session. The other is the session's mentions
+// and messages: their intents while pending, and their attempts once Envoy took them. The Claude
+// Code plugin shows that list to its agents when a session starts and when a subagent starts, and
+// the Codex plugin, built from the same source, shows it when a session starts. So a change to the
+// routes that reach a session, or to the rows recordBatch writes, changes what those agents are
+// shown.
 package outbox

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -155,6 +156,63 @@ func TestASessionRejoinsAThreadItLeftByFollowingOrByWritingInIt(t *testing.T) {
 	})
 }
 
+func TestACommentsAnswerNamesTheThreadItMadeTheSessionFollow(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	comments := "/api/v1/issues/" + f.issue + "/comments"
+	post := func(actor string, body map[string]any) (id, joined string) {
+		t.Helper()
+		written := decodeBody[struct {
+			ID     string `json:"id"`
+			Joined string `json:"joined_thread"`
+		}](t, f.request(t, http.MethodPost, comments, body, actor))
+		return written.ID, written.Joined
+	}
+	reply := func(actor, root string) string {
+		t.Helper()
+		_, joined := post(actor, map[string]any{"body": "Friday.", "reply_to": root})
+		return joined
+	}
+
+	root, joined := post("alice", map[string]any{"body": "Which day do we cut the release?"})
+	if joined != "" {
+		t.Fatalf("a person's comment names thread %s, want none", joined)
+	}
+	if joined := reply(answersSession, root); joined != root {
+		t.Fatalf("the first reply of %s names thread %q, want %s", answersSession, joined, root)
+	}
+	latest := f.comment(t, map[string]any{"body": "Which hour?", "reply_to": root}, "alice")
+	f.publishOutbox(t)
+	if !f.reaches(t, latest, answersSession) {
+		t.Fatalf("the reply did not reach %s, which wrote in the thread", answersSession)
+	}
+	if f.reaches(t, latest, answersOther) {
+		t.Fatalf("the reply reached %s, which has nothing to do with the thread", answersOther)
+	}
+	if joined := reply(answersSession, latest); joined != "" {
+		t.Fatalf("the second reply of %s names thread %s, which it already follows", answersSession, joined)
+	}
+	f.followThread(t, http.MethodDelete, root, answersSession)
+	if joined := reply(answersSession, latest); joined != root {
+		t.Fatalf("the reply that rejoins %s to the thread names %q, want %s", answersSession, joined, root)
+	}
+	f.followThread(t, http.MethodPut, root, answersOther)
+	if joined := reply(answersOther, root); joined != "" {
+		t.Fatalf("the first reply of %s names thread %s, which it followed before", answersOther, joined)
+	}
+	own, joined := post(answersSession, map[string]any{"body": "Shall we tag it too?"})
+	if joined != own {
+		t.Fatalf("a comment that starts a thread names thread %q, want itself, %s", joined, own)
+	}
+	if joined := reply(answersSession, own); joined != "" {
+		t.Fatalf("a reply of %s in the thread it started names thread %s", answersSession, joined)
+	}
+	ask := f.ask(t, answersOther, "Which database?")
+	if _, joined := post(answersSession, map[string]any{"body": "Which version?", "ask_id": ask}); joined != "" {
+		t.Fatalf("a reply to an ask names thread %s, want none", joined)
+	}
+}
+
 func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -193,6 +251,62 @@ func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 	}
 }
 
+func TestOnlyACopySentForFollowingTheThreadSaysSo(t *testing.T) {
+	t.Parallel()
+	published := &recordingOutboxPublisher{}
+	f := newAnswersFixtureThrough(t, published)
+	const specOnly = "session-spec-only"
+	f.credit(t, answersActor(specSession))
+	f.credit(t, answersActor(specOnly))
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	for _, session := range []string{answersSession, specSession, answersOther} {
+		f.comment(t, map[string]any{"body": "Friday.", "reply_to": root}, session)
+	}
+
+	// sent answers a person's reply with whether each session in want got a copy that says it
+	// follows the thread, and fails on a copy that says so to anyone want does not mark.
+	sent := func(body string, want map[string]bool) {
+		t.Helper()
+		reply := f.comment(t, map[string]any{"body": body, "reply_to": root}, "alice")
+		f.publishOutbox(t)
+		says := map[string]bool{}
+		for topic, copied := range published.copiesOf(t, "comment.created", reply) {
+			var frame struct {
+				FollowsThread bool `json:"follows_thread"`
+			}
+			if err := json.Unmarshal([]byte(copied.Payload), &frame); err != nil {
+				t.Fatalf("decode the copy handed on %s: %v", topic, err)
+			}
+			says[topic] = frame.FollowsThread
+		}
+		marked := map[string]bool{}
+		for session, follows := range want {
+			topic := contracts.LegacyAgentSubject(session)
+			got, delivered := says[topic]
+			if !delivered || got != follows {
+				t.Fatalf("%q: the copy to %s: sent=%t follows_thread=%t, want sent with %t", body, session, delivered, got, follows)
+			}
+			marked[topic] = follows
+		}
+		for topic, follows := range says {
+			if follows && !marked[topic] {
+				t.Fatalf("%q: the copy on %s says it follows the thread, want none there", body, topic)
+			}
+		}
+	}
+
+	// Nobody claims or routes the issue, so the spec's credit reaches its authors first.
+	sent("Which hour?", map[string]bool{answersSession: true, specSession: true, answersOther: true, specOnly: false})
+	claimed := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/claim", map[string]any{
+		"actor": claimActorBody(answersOther, "The claimant"),
+	})
+	if claimed.Code != http.StatusOK {
+		t.Fatalf("claim %s: status=%d body=%s", f.issue, claimed.Code, claimed.Body.String())
+	}
+	sent("And the tag?", map[string]bool{answersSession: true, specSession: true, answersOther: false})
+}
+
+// If this test fails because it is brittle, delete it.
 func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)

@@ -18,14 +18,15 @@ body: |-
 
   A route that does not parse, or a session longer than 1,905 bytes (the longest session id Envoy
   holds), gets no row and no copy at the write and holds back none of the event's other copies.
-  On the older path such a session gets its copy and no row. A role gets its row and its copy
-  whatever its name's length. Where the role's subject (`notifications.role.` and the role) is
-  longer than 2,696 bytes, the longest the index of `published_destinations` takes when it does
-  not compress, a person's answer, comment, new message, reply to a message or ask resolution
-  leaves that subject out of `published_destinations`. On the release before, that index refused
-  such a subject, which failed the outbox's record on every try and held back every later event of
-  the issue. Each session or role subject left out is logged with the event's id, the reason and
-  the length.
+  On the older path such a session gets its copy and no row. A role gets its row whatever its
+  name's length, and its copy unless its name is too long for a subject on the bus, which takes at
+  most 4,032 bytes: that copy is refused for good and holds back nothing. Where the role's subject
+  (`notifications.role.` and the role) is longer than 2,696 bytes, the longest the index of
+  `published_destinations` takes when it does not compress, a person's answer, comment, new
+  message, reply to a message or ask resolution leaves that subject out of
+  `published_destinations`. On the release before, that index refused such a subject, which failed
+  the outbox's record on every try and held back every later event of the issue. Each session or
+  role subject left out is logged with the event's id, the reason and the length.
 
   An expiry notice of a role's kept copy is passed over, with an error in the log, where the role's
   name is longer than 2,600 bytes. On the release before, such a notice could fail on every try and

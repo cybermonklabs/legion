@@ -55,7 +55,12 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	values := r.URL.Query()
+	values, undecodable := url.ParseQuery(r.URL.RawQuery)
+	if undecodable != nil && queryNames(r.URL.RawQuery, "dependency_kind") {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
+			"dependency_kind: the query names dependency_kind and does not decode (%v): send a query in which each pair decodes", undecodable))
+		return
+	}
 	query, ref, unknownKinds, err := parseReferencesQuery(values, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -164,7 +169,7 @@ func (s *server) readReferences(
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, _, err := s.sinceHorizon(r.Context())
+		safe, _, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -649,12 +654,11 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 }
 
 // sinceHorizon is the event log's horizon for a read of the present, as Horizon.AwaitWithin
-// answers it within referencesSinceWait: proven where it is at or above every event committed
-// before the call.
-func (s *server) sinceHorizon(ctx context.Context) (int64, bool, error) {
-	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
+// answers it within wait: proven where it is at or above every event committed before the call.
+func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, bool, error) {
+	bound, cancel := s.clock().WithTimeout(ctx, wait)
 	defer cancel()
-	return s.horizon().AwaitWithin(ctx, wait)
+	return s.horizon().AwaitWithin(ctx, bound)
 }
 
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {

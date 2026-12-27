@@ -89,7 +89,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	var horizon int64
 	var proven bool
 	if needsCursor {
-		if horizon, proven, err = s.sinceHorizon(r.Context()); err != nil {
+		if horizon, proven, err = s.sinceHorizon(r.Context(), referencesSinceWait); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -177,7 +177,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	horizon, _, err := s.sinceHorizon(r.Context())
+	horizon, _, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

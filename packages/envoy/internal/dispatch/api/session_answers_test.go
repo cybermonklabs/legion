@@ -81,7 +81,7 @@ func answersActor(session string) map[string]any {
 	return map[string]any{"kind": "session", "id": session}
 }
 
-func (f *answersFixture) write(t *testing.T, method, target string, body map[string]any, actor string) string {
+func (f *answersFixture) request(t *testing.T, method, target string, body map[string]any, actor string) *httptest.ResponseRecorder {
 	t.Helper()
 	var response *httptest.ResponseRecorder
 	if strings.HasPrefix(actor, "session-") {
@@ -93,9 +93,14 @@ func (f *answersFixture) write(t *testing.T, method, target string, body map[str
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("%s %s as %s: status=%d body=%s", method, target, actor, response.Code, response.Body.String())
 	}
+	return response
+}
+
+func (f *answersFixture) write(t *testing.T, method, target string, body map[string]any, actor string) string {
+	t.Helper()
 	return decodeBody[struct {
 		ID string `json:"id"`
-	}](t, response).ID
+	}](t, f.request(t, method, target, body, actor)).ID
 }
 
 func (f *answersFixture) ask(t *testing.T, session, question string) string {

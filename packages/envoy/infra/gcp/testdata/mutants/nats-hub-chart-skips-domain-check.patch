@@ -1,0 +1,14 @@
+# nats-hub-chart-skips-domain-check: the clustered hub's chart registration reads its values but never calls the JetStream domain rule, so values that set a domain register the chart.
+# package: ./infra/gcp/
+# must fail: TestTheRendersCheckRefusesAJetStreamDomain/jetstream-merge-domain
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -179,7 +179,7 @@
+ func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) error {
+ 	plain, err := plainChartValues(values)
+ 	if err == nil {
+-		err = core.ChartJetStreamDomainRefusal(plain)
++		_ = plain
+ 	}
+ 	if err != nil {
+ 		return fmt.Errorf("%s %s: the chart's values: %w", clusteredHubType, s.name, err)
