@@ -39,14 +39,31 @@ func noticeSourceOf(envelope []byte) (NoticeSource, error) {
 // an expiry or a refusal is the record's Copy where a recovery moved it there. Owed says that the
 // decision still owes one of those writes or its record's settlement, so every pass takes the
 // message as decided and finishes it through the project's pending slot (DecideOwed). A clear of
-// the slot writes the decision with Owed unset.
+// the slot writes the decision with Owed unset. Origin is a loss's alone, and every loss names it.
 type SendDecision struct {
 	Reason    NoticeReason
+	Origin    LossOrigin
 	Nonce     string
 	ReadState ReadState
 	Refusal   *RefusalFacts
 	Evidence  *StoredCopy
 	Owed      bool
+}
+
+// LossOrigin is what decided a loss.
+type LossOrigin string
+
+// The origins of a loss. The old-record rule ends a send that stored no copy, and its retry is
+// answered lost at once. A recovery ends a send whose stored copy is gone, and its retry is answered
+// lost only once the loss's notice is stored (AnswerSendRetry).
+const (
+	LossOldRecord LossOrigin = "old_record"
+	LossRecovery  LossOrigin = "recovery"
+)
+
+func (r *SendRecord) endLost(origin LossOrigin) {
+	r.State, r.Answer = SendEnded, &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonLost}
+	r.Decision = &SendDecision{Reason: NoticeLost, Origin: origin, Nonce: newNonce(), ReadState: ReadUnknown, Owed: true}
 }
 
 // NoticeRefused is the committed sender reason of a recipient refusal.
@@ -168,6 +185,7 @@ type namingWire struct {
 
 type decisionWire struct {
 	Reason    *string           `json:"reason,omitzero"`
+	Origin    *string           `json:"origin,omitzero"`
 	Nonce     *string           `json:"nonce,omitzero"`
 	ReadState *string           `json:"read_state,omitzero"`
 	Refusal   *refusalFactsWire `json:"refusal,omitzero"`
@@ -253,7 +271,7 @@ func decisionToWire(d *SendDecision) *decisionWire {
 	if d == nil {
 		return nil
 	}
-	w := &decisionWire{Reason: new(string(d.Reason)), Nonce: new(d.Nonce), ReadState: setText(string(d.ReadState)), Evidence: copyToWire(d.Evidence)}
+	w := &decisionWire{Reason: new(string(d.Reason)), Origin: setText(string(d.Origin)), Nonce: new(d.Nonce), ReadState: setText(string(d.ReadState)), Evidence: copyToWire(d.Evidence)}
 	if f := d.Refusal; f != nil {
 		w.Refusal = &refusalFactsWire{Reason: setText(f.Reason)}
 		if f.Holder != "" || f.Pair != (Pair{}) {
@@ -283,6 +301,14 @@ func decisionFromWire(c *recordCheck, w *decisionWire) *SendDecision {
 		}
 	default:
 		c.fail("member \"decision.reason\" is %q, no decision's reason", d.Reason)
+	}
+	if d.Reason == NoticeLost {
+		d.Origin = LossOrigin(c.text("decision.origin", w.Origin))
+		if c.err == nil && d.Origin != LossOldRecord && d.Origin != LossRecovery {
+			c.fail("member \"decision.origin\" is %q, no origin of a loss", d.Origin)
+		}
+	} else if w.Origin != nil {
+		c.fail("member \"decision.origin\" is set on a decision %q, not on a loss", d.Reason)
 	}
 	if w.Evidence != nil {
 		d.Evidence = copyFromWire(c, "decision.evidence", *w.Evidence, keepAbsent)
@@ -321,6 +347,9 @@ func checkRetained(c *recordCheck, r SendRecord) {
 	d := r.Decision
 	switch {
 	case d == nil:
+		if r.State == SendEnded {
+			c.fail("an ended record holds no decision of its loss")
+		}
 	case r.State == SendStored && d.Owed && d.Reason != NoticeLost, r.State == SendSettled && d.Reason != NoticeLost, r.State == SendEnded && d.Reason == NoticeLost:
 	default:
 		c.fail("a %s record holds the decision %q, owed %t", r.State, d.Reason, d.Owed)

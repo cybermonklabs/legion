@@ -81,7 +81,7 @@ type s2Impl struct {
 	passStart    func(w *s2World, ctx context.Context, project string) error
 	endOld       func(key string, read rolelease.Entry, now time.Time) (*rolelease.Batch, error)
 	forward      func(w *s2World, ctx context.Context, m s2Msg) error
-	recordLoss   func(read rolelease.LeaseRead, record rolelease.SendRecord, streamID string) (rolelease.ExpiryDecision, error)
+	owed         func(read rolelease.LeaseRead, key string, entry rolelease.Entry, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error)
 	loseOld      func(w *s2World, ctx context.Context, key string, end func(read rolelease.Entry) (*rolelease.Batch, error)) error
 }
 
@@ -147,8 +147,8 @@ func s2Real() s2Impl {
 			}
 			return err
 		},
-		recordLoss: rolelease.DecideRecordLoss,
-		loseOld:    s2InstallThenEnd,
+		owed:    rolelease.DecideOwed,
+		loseOld: s2EndThenInstall,
 	}
 }
 

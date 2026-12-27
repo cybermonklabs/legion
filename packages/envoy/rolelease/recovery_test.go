@@ -35,7 +35,7 @@ type rcImpl struct {
 	capture   func(generation uint64, info rolelease.MailboxInfo, lossy bool, start time.Time) (rolelease.RecoveryBasis, error)
 	reconcile func(plan rolelease.CopyPlan, basis rolelease.RecoveryBasis, copies []rolelease.MailboxCopy) (rolelease.CopyPlan, error)
 	decide    func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error)
-	owed      func(read rolelease.LeaseRead, record rolelease.SendRecord, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error)
+	owed      func(read rolelease.LeaseRead, key string, entry rolelease.Entry, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error)
 	lookup    func(ctx context.Context, bucket rolelease.Bucket, generation uint64, send rolelease.SendIdentity) (rolelease.SendLookup, error)
 	answer    func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error)
 	fresh     func(w *rcWorld, ctx context.Context, send rolelease.SendIdentity, key string) (rolelease.RoleSendAnswer, error)
@@ -287,7 +287,7 @@ func (w *rcWorld) owedPass(ctx context.Context) error {
 			if record.Send == nil {
 				continue
 			}
-			if progressed, err = w.owedStep(ctx, entry.Key, *record.Send); err != nil {
+			if progressed, err = w.owedStep(ctx, entry, *record.Send); err != nil {
 				return err
 			}
 			if progressed {
@@ -301,10 +301,10 @@ func (w *rcWorld) owedPass(ctx context.Context) error {
 	return errors.New("the pass finished no owed decision in 100 steps")
 }
 
-func (w *rcWorld) owedStep(ctx context.Context, key string, record rolelease.SendRecord) (bool, error) {
+func (w *rcWorld) owedStep(ctx context.Context, entry rolelease.Entry, record rolelease.SendRecord) (bool, error) {
 	var scan rolelease.PrefixScan
 	for {
-		d, err := w.rc.owed(w.read(), record, scan, w.basis.StreamID)
+		d, err := w.rc.owed(w.read(), entry.Key, entry, scan, w.basis.StreamID)
 		if err != nil {
 			return false, err
 		}
@@ -322,7 +322,7 @@ func (w *rcWorld) owedStep(ctx context.Context, key string, record rolelease.Sen
 			return true, w.apply(ctx, d.Write)
 		case rolelease.OwedDrain:
 			held, err := w.state(record.Project).Pending.AdmissionKey(w.gen)
-			if err != nil || held == key {
+			if err != nil || held == entry.Key {
 				return false, err
 			}
 			return w.drain(ctx, record.Project)
@@ -771,7 +771,7 @@ func rcLostCopy(impl rcImpl) error {
 		answer, err := rcNoWrite(w, "the retry after the lost notice", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
 		return errors.Join(err,
 			s2Expect(len(losses) == 1 && losses[0].Lost != nil && losses[0].Lost.Sequence == m.seq, "the recovery decided %d losses %+v, want one for %s at %d", len(losses), losses, m.pub, m.seq),
-			s3Answer(atReady, s3Lost()),
+			s3Answer(atReady, s3Unavailable()),
 			s2Expect(readyNotices == 0, "readiness waited for %d notices of %s", readyNotices, m.pub),
 			s2Expect(pending, "after serving the slot holds %+v, want the lost notice of %s with no sequence and unknown read state", state.Pending, m.pub),
 			rcLossGap(w, m, marker),
@@ -779,6 +779,31 @@ func rcLostCopy(impl rcImpl) error {
 			s3Answer(answer, s3Lost()),
 			s2Expect(rcDataCopies(w, m.pub) == 0, "the retry stored a copy of %s", m.pub),
 		)
+	})
+}
+
+func rcOldLossAnswersAtOnce(impl rcImpl) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		m, err := rcCommitLoss(ctx, w)
+		if err != nil {
+			return err
+		}
+		var atReady rolelease.RoleSendAnswer
+		var notices int
+		w.onReady = func() (err error) {
+			notices = w.noticeCount(m.pub)
+			atReady, err = w.retry(ctx, m.pub, rcSender())
+			return err
+		}
+		if err := w.recover(ctx, true); err != nil {
+			return err
+		}
+		record, err := w.recordAt(m.pub)
+		if err != nil {
+			return err
+		}
+		return errors.Join(s3Answer(atReady, s3Lost()),
+			s2Expect(notices == 0 && record.Decision.Origin == rolelease.LossOldRecord, "the retry met %d notices and a loss of origin %q, want none yet and the old-record rule's", notices, record.Decision.Origin))
 	})
 }
 
@@ -3110,6 +3135,7 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 	real := rcReal()
 	rows := []recRow[rcImpl]{
 		{"G1", rcG1},
+		{"old-record-loss-answers-at-once", rcOldLossAnswersAtOnce},
 		{"G2", rcG2},
 		{"G3", rcG3},
 		{"G4", rcG4},
@@ -3665,6 +3691,32 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		{"create-an-index-key-that-already-names-the-record", "evidence-index", createIndexAgain},
 		{"overwrite-another-records-index-key", "evidence-index", overwriteIndex},
 		{"omit-the-record-to-copy-check", "G1", omitRecordCheck},
+		{"answer-a-recovery-loss-before-its-notice", "G1", rcReal().with(func(i *rcImpl) {
+			i.answer = func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error) {
+				record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+				if err != nil || record.Send.Decision == nil {
+					return rolelease.AnswerSendRetry(key, read, retry, now)
+				}
+				record.Send.Decision.Origin = rolelease.LossOldRecord
+				if read.Value, err = rolelease.EncodeAdmissionRecord(key, record); err != nil {
+					return rolelease.RetryDecision{}, err
+				}
+				return rolelease.AnswerSendRetry(key, read, retry, now)
+			}
+		})},
+		{"hold-an-old-record-loss-for-its-notice", "old-record-loss-answers-at-once", rcReal().with(func(i *rcImpl) {
+			i.answer = func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error) {
+				record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+				if err != nil || record.Send.Decision == nil {
+					return rolelease.AnswerSendRetry(key, read, retry, now)
+				}
+				record.Send.Decision.Origin = rolelease.LossRecovery
+				if read.Value, err = rolelease.EncodeAdmissionRecord(key, record); err != nil {
+					return rolelease.RetryDecision{}, err
+				}
+				return rolelease.AnswerSendRetry(key, read, retry, now)
+			}
+		})},
 		{"answer-the-retry-from-the-old-stored-outcome", "G1", answerOldOutcome},
 		{"match-the-record-against-the-streams-current-identity", "G3", currentIdentity},
 		{"skip-orphan-enumeration", "G4", skipOrphans},

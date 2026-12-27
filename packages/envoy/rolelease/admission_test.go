@@ -83,7 +83,7 @@ func decidedSends() []sendForm {
 	lost.State, lost.WakePending, lost.WakeID = rolelease.SendEnded, false, ""
 	lost.Copy, lost.Original = nil, lost.Copy
 	lost.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}
-	lost.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Evidence: marker, Owed: true}
+	lost.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Origin: rolelease.LossRecovery, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Evidence: marker, Owed: true}
 	return []sendForm{
 		{"expiry-owed-on-its-marker", owed},
 		{"refusal-settled", refused},
@@ -163,6 +163,7 @@ func sendForms() []sendForm {
 	ended := legacyForward()
 	ended.State = rolelease.SendEnded
 	ended.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}
+	ended.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Origin: rolelease.LossOldRecord, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
 	settled := storedSend()
 	settled.State, settled.WakePending, settled.WakeID = rolelease.SendSettled, false, ""
 	uncertain := legacyForward()
@@ -208,8 +209,6 @@ func sendForms() []sendForm {
 	waking := bound
 	waking.Copy = &rolelease.StoredCopy{StreamID: recOtherStream, Sequence: 13, StoredAt: recAt(time.Second)}
 	waking.Answer, waking.WakePending, waking.WakeID = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}, true, recWakeID
-	unread := ended
-	unread.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
 	anchored := answered
 	anchored.AnsweredAt = recAt(2 * time.Hour)
 	anchored.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 91, StoredAt: recAt(2 * time.Second)}
@@ -239,7 +238,6 @@ func sendForms() []sendForm {
 		{"refusal-too-large", large},
 		{"legacy-forward-delivered", forwarded},
 		{"legacy-keep-wake-pending", waking},
-		{"legacy-loss-owed", unread},
 		{"stored-after-first-reply", anchored},
 		{"settled-after-first-reply", anchoredSettled},
 		{"refused-after-first-reply", anchoredRefused},
@@ -647,7 +645,12 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("a-refusal-with-a-holder-and-no-reason", formKeys["refusal-settled"], string(recSet(t, forms["refusal-settled"], "send.decision.refusal.reason", recDelete)))
 		admissions.malformed("a-refusal-with-a-pair-and-no-holder", formKeys["refusal-settled"], string(recSet(t, forms["refusal-settled"], "send.decision.refusal.holder", recDelete)))
 		admissions.malformed("a-loss-on-a-settled-record", formKeys["refusal-settled"], string(recSet(t, recSet(t, recSet(t, forms["refusal-settled"], "send.decision.reason", "lost"), "send.decision.read_state", "unknown"), "send.decision.refusal", recDelete)))
-		admissions.malformed("an-expiry-on-an-ended-record", formKeys["loss-owed-after-its-marker"], string(recSet(t, recSet(t, forms["loss-owed-after-its-marker"], "send.decision.reason", "expired"), "send.decision.evidence", recDelete)))
+		lossKey, loss := formKeys["loss-owed-after-its-marker"], forms["loss-owed-after-its-marker"]
+		admissions.malformed("an-expiry-on-an-ended-record", lossKey, string(recSet(t, recSet(t, recSet(t, loss, "send.decision.reason", "expired"), "send.decision.origin", recDelete), "send.decision.evidence", recDelete)))
+		admissions.malformed("an-ended-record-with-no-decision", lossKey, string(recSet(t, loss, "send.decision", recDelete)))
+		admissions.malformed("a-loss-with-no-origin", lossKey, string(recSet(t, loss, "send.decision.origin", recDelete)))
+		admissions.malformed("a-loss-of-an-unknown-origin", lossKey, string(recSet(t, loss, "send.decision.origin", "purge")))
+		admissions.malformed("an-expiry-with-a-loss-origin", formKeys["expiry-owed-on-its-marker"], string(recSet(t, forms["expiry-owed-on-its-marker"], "send.decision.origin", "recovery")))
 		admissions.malformed("both-kinds", storedKey, strings.Replace(string(storedValue), `}}`, `},"control":`+strings.TrimSuffix(strings.TrimPrefix(string(controlValue), `{"control":`), `}`)+`}`, 1))
 		admissions.malformed("control-without-id", controlKey, string(recSet(t, controlValue, "control.id", recDelete)))
 		admissions.malformed("control-of-another-id", controlKey, string(recSet(t, controlValue, "control.id", "ctl-other")))

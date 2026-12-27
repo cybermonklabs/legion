@@ -143,7 +143,8 @@ type s3Impl struct {
 	settleBinding    func(string, rolelease.Entry, rolelease.FenceBinding, rolelease.ActionSettlement) (*rolelease.Batch, error)
 	settleOwnCopy    func(string, rolelease.Entry, rolelease.StoredCopy, rolelease.ActionSettlement) (*rolelease.Batch, error)
 	endAction        func(string, rolelease.Entry, rolelease.LeaseRead, rolelease.ActionRead, *rolelease.ForwardRead, time.Time) (*rolelease.Batch, error)
-	discharge        func(string, rolelease.Entry, rolelease.MailboxCopy, rolelease.MailboxCopy) (*rolelease.Batch, error)
+	discharge        func(string, rolelease.Entry, rolelease.LeaseRead, rolelease.MailboxCopy, rolelease.MailboxCopy) (*rolelease.Batch, error)
+	owedNonce        func(string, rolelease.Entry, rolelease.LeaseRead, string) (*rolelease.Batch, error)
 	settleDone       func(string, rolelease.Entry, rolelease.ActionDone, time.Time) (rolelease.SendRecord, rolelease.Batch, error)
 	decideMoveSend   func(rolelease.MoveInput, rolelease.SendRecord, string, rolelease.MoveSendEvidence) (rolelease.MoveDecision, error)
 	applyMoveSend    func(string, rolelease.Entry, rolelease.MoveApply) (*rolelease.Batch, error)
@@ -189,6 +190,7 @@ func realS3() s3Impl {
 		settleOwnCopy:    rolelease.SettleOwnCopy,
 		endAction:        rolelease.EndAction,
 		discharge:        rolelease.DischargeNotice,
+		owedNonce:        rolelease.ReplaceOwedNonce,
 		settleDone:       rolelease.SettleAction,
 		decideMoveSend:   rolelease.DecideMoveSend,
 		applyMoveSend:    rolelease.ApplyMoveSend,
@@ -338,6 +340,11 @@ func (w *s3World) admission(key string) (rolelease.AdmissionRecord, rolelease.En
 	}
 	r, err := rolelease.DecodeAdmissionRecord(key, e.Value)
 	return r, e, err
+}
+
+func (w *s3World) entry(key string) rolelease.Entry {
+	entry, _ := w.leases.Peek(key)
+	return entry
 }
 
 func (w *s3World) record(key string) (rolelease.SendRecord, rolelease.Entry, error) {
@@ -1014,6 +1021,9 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 		{"receipt-while-accepting", s3ReceiptWhileAccepting},
 		{"old-record-lost-after-each-crash", s2OldRecordLostAfterEachCrash},
 		{"old-record-behind-busy-slot", s2OldRecordBehindBusySlot},
+		{"old-record-read-before-it-finished", s2StaleLossInstallsNothing},
+		{"slot-beside-an-open-record", s2SlotWaitsForAnOpenRecord},
+		{"old-records-of-two-callers-with-one-id", s2TwoCallersLoseOneID},
 	}, s2ICVRows()...), append([]recFault[s2Impl]{
 		{"commit a receipt without moving an accepting record to stored", "receipt-while-accepting", s2Real().with(func(i *s2Impl) {
 			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
@@ -1021,9 +1031,12 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 				return rolelease.DecideReceipt(read, req, e, scan)
 			}
 		})},
-		{"send the lost notice while its record is open", "old-record-lost-after-each-crash", s2NoticeWhileOpen},
-		{"end the record before its lost decision", "old-record-lost-after-each-crash", s2EndFirst},
+		{"send the lost notice while its record is open", "slot-beside-an-open-record", s2NoticeWhileOpen},
+		{"end the record with no lost notice", "old-record-lost-after-each-crash", s2NoLoss},
 		{"install the lost notice over a busy slot", "old-record-behind-busy-slot", s2LossOverBusySlot},
+		{"keep the record open while the slot is busy", "old-record-behind-busy-slot", s2WaitForSlot},
+		{"install a loss on the lease's revision alone", "old-record-read-before-it-finished", s2InstallByLeaseAlone},
+		{"take another caller's loss of the id for this one's", "old-records-of-two-callers-with-one-id", s2LossByPublicationID},
 	}, s2ICVFaults()...))
 }
 

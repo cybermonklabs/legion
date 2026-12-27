@@ -28,17 +28,24 @@ type OwedDecision struct {
 	Lease   *Lease
 }
 
-// DecideOwed decides the next step of the owed decision that record, a send's admission record in
-// the lease's generation, holds, on a read of the role's lease. The start pass and the minute pass
+// DecideOwed decides the next step of the owed decision that a send's admission record holds, on
+// entry, the leader read of its key in the lease's generation, and on a read of the role's lease. It
+// is the one write that puts a recorded decision into a slot. The start pass and the minute pass
 // call it for each record that owes a decision, in the order of the copies' sequences or not: an
 // earlier owed copy is an earlier undecided copy to a later one, so the project's decisions take
 // the slot one at a time in their order. Install puts the decision back into the project's pending
 // slot as it was committed, with its reason, nonce, read state and refusal facts and the record's
 // original copy, and raises the expiry floor to an undecided expired copy; the ordinary drain then
-// stores what is missing and clears the slot, which ends the debt. A loss names no sequence and
-// waits for no copy. streamID is the identity of the current mailbox history. scan starts zero and
-// continues with ScanPrefix, as a receipt's does.
-func DecideOwed(read LeaseRead, record SendRecord, scan PrefixScan, streamID string) (OwedDecision, error) {
+// stores what is missing and clears the slot, which ends the debt. Its batch is conditioned on both
+// revisions read, so a pass that read the record before another one finished, purged or replaced the
+// decision installs nothing. A loss names no sequence and waits for no copy. streamID is the
+// identity of the current mailbox history. scan starts zero and continues with ScanPrefix, as a
+// receipt's does.
+func DecideOwed(read LeaseRead, key string, entry Entry, scan PrefixScan, streamID string) (OwedDecision, error) {
+	record, err := readSend(key, entry)
+	if err != nil {
+		return OwedDecision{}, err
+	}
 	d := record.Decision
 	if d == nil || !d.Owed {
 		return OwedDecision{Step: OwedNone}, nil
@@ -46,6 +53,13 @@ func DecideOwed(read LeaseRead, record SendRecord, scan PrefixScan, streamID str
 	r, err := read.activeRecord()
 	if err != nil {
 		return OwedDecision{}, err
+	}
+	info, err := keyOf(KindAdmission, key)
+	if err != nil {
+		return OwedDecision{}, err
+	}
+	if info.Generation != r.Lease.Generation {
+		return OwedDecision{}, fmt.Errorf("%w: %s is not of the lease's generation %d", ErrInvalidRequest, key, r.Lease.Generation)
 	}
 	if record.Role != r.Lease.Role {
 		return OwedDecision{}, fmt.Errorf("%w: the record of %q is of role %q, not %q", ErrInvalidRequest, record.PublicationID, record.Role, r.Lease.Role)
@@ -87,7 +101,7 @@ func DecideOwed(read LeaseRead, record SendRecord, scan PrefixScan, streamID str
 	if err != nil {
 		return OwedDecision{}, err
 	}
-	write := NewBatch(LeaseBucket, kinds, UpdateOp(r.Key, value, r.Revision))
+	write := NewBatch(LeaseBucket, append(kinds, WriteAdmissionTransition), UpdateOp(r.Key, value, r.Revision), UpdateOp(key, entry.Value, entry.Revision))
 	return OwedDecision{Step: OwedInstall, Write: &write, Lease: &lease}, nil
 }
 

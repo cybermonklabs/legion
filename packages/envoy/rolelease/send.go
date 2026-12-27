@@ -440,8 +440,9 @@ func DecidePass(record SendRecord, found []MailboxCopy, now time.Time) (PassDeci
 }
 
 // EndRecord is the old-record end of an accepting record at now, at or past OldRecordAge of its
-// creation time: the compare-and-set to ended, answered refused with the reason lost, which makes up
-// no positive answer.
+// creation time: the one compare-and-set that ends the record, answered refused with the reason
+// lost, and records the loss as an owed decision. It waits for no slot and no store, so a retry is
+// answered at once, and DecideOwed finishes the loss's marker and notice.
 func EndRecord(key string, read Entry, now time.Time) (SendRecord, Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
@@ -456,7 +457,7 @@ func EndRecord(key string, read Entry, now time.Time) (SendRecord, Batch, error)
 	if err := record.dropMessage(); err != nil {
 		return SendRecord{}, Batch{}, err
 	}
-	record.State, record.Answer = SendEnded, &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonLost}
+	record.endLost(LossOldRecord)
 	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
 	return record, batch, err
 }

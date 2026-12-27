@@ -548,7 +548,7 @@ func ApplyMoveSend(key string, read Entry, apply MoveApply) (*Batch, error) {
 	case d.Refused != nil:
 		next.State, next.Answer = SendRefused, d.Refused
 	case d.Lost:
-		next.State, next.Answer = SendEnded, &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonLost}
+		next.endLost(LossOldRecord)
 	default:
 		return nil, fmt.Errorf("%w: the decision holds no SEND outcome", ErrRecordState)
 	}
