@@ -128,29 +128,6 @@ func ReturnsPastImplementing(held phase.Phase) bool {
 	return held == phase.Testing || held == phase.Reviewing || held == phase.Step || held == phase.Accepting
 }
 
-type ParkedDecision struct {
-	Issue     string
-	Ref       string
-	Decision  DecisionKind
-	Actor     string
-	At        time.Time
-	Seq       int64
-	Artifact  string
-	Version   int
-	ClaimedBy int64
-	HeldBy    DeliveryHold
-}
-
-func (d ParkedDecision) Mark() DecisionMark {
-	return DecisionMark{Ref: d.Ref, At: d.At, Issue: d.Issue, Decision: d.Decision, Actor: d.Actor, Seq: d.Seq,
-		Artifact: d.Artifact, Version: d.Version}
-}
-
-type DeliveryHold struct {
-	Claim    string
-	Delivery string
-}
-
 func (i Issue) AwaitingPerson() bool { return i.Phase == phase.AwaitingPerson && i.Awaiting != nil }
 
 func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.AnsweredAt != nil }

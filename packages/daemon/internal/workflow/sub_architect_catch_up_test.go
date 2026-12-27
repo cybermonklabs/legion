@@ -77,8 +77,7 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 		pool := migratedPool(t)
 		seedSubArchitectTree(t, pool, nil, nil)
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
-				Decision: record.DecisionDesignApproved, Actor: "user:alice", At: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)})
+			return record.NewStore().KeepReadmittedApproval(ctx, tx, "LEGION-1", record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 3})
 		}); err != nil {
 			t.Fatalf("keep a decision: %v", err)
 		}
@@ -109,8 +108,8 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 		}
 
 		claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
-		if got := lastCatchUp(t, pool); got.Kept == nil || len(got.Kept.Decisions) != 1 {
-			t.Fatalf("the root architect's catch-up keeps %#v; want the one decision kept for the tree", got.Kept)
+		if got := lastCatchUp(t, pool); got.Kept == nil || got.Kept.Approved != 2 || got.Kept.Latest != 3 {
+			t.Fatalf("the root architect's catch-up keeps %#v; want the root's readmitted approval of version 2 of 3", got.Kept)
 		}
 	})
 

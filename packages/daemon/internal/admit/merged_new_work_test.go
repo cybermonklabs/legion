@@ -218,7 +218,7 @@ func mnwPending(t *testing.T, pool *pgxpool.Pool, key string) (record.MergeRead,
 func mnwCount(t *testing.T, pool *pgxpool.Pool, key, kind, notice string) int {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and ($3 = '' or payload->>'kind' = $3)`,
 		key, kind, notice).Scan(&count); err != nil {
 		t.Fatalf("count %s's %s rows of %s: %v", key, kind, notice, err)
 	}
@@ -588,7 +588,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		}
 	})
 
-	t.Run("a person's approval of a parked root's spec", func(t *testing.T) {
+	t.Run("a person's todo after approval of a backlog root's spec", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
@@ -599,29 +599,29 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		seedLifecycle(t, pool, mnwRoot)
 		treeRun := issue(t, pool, mnwRoot).TreeRun()
 
-		view := &dispatch.Issue{Key: mnwRoot, Project: testProject, Title: mnwRoot, Status: "backlog", Labels: []string{dispatch.LegionLabel},
-			HandedOver: true, PrimaryArtifactID: "spec-" + mnwRoot}
 		applyFact(t, pool, admission, "mnw-approval", intake.DispatchArtifact{Key: mnwRoot, ArtifactID: "spec-" + mnwRoot,
-			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: mnwSeq + 1, At: fixedNow}, Actor: alice, Issue: view})
-		want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}
-		if writes := statusWritesOf(t, pool, mnwRoot); !reflect.DeepEqual(writes, want) {
-			t.Fatalf("the status writes of %s after the approval = %#v, want the person's handover %#v", mnwRoot, writes, want)
+			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: mnwSeq + 1, At: fixedNow}, Actor: alice})
+		if writes := statusWritesOf(t, pool, mnwRoot); len(writes) != 0 {
+			t.Fatalf("approval of %s queued status writes %#v; want none", mnwRoot, writes)
+		}
+		if got := issue(t, pool, mnwRoot); got.Status != "backlog" || got.Phase != phase.Done || got.Generation != 1 {
+			t.Fatalf("%s after approval stands at %s in %s, generation %d; want backlog at done, generation 1", mnwRoot, got.Status, got.Phase, got.Generation)
 		}
 		gates := mnwGateIdentity(mnwGates(t, pool, mnwRoot))
 
-		echo := mnwMove(mnwRoot, "", "todo", mnwSeq+2, "")
-		echo.DaemonActor = true
-		mnwMoves(t, pool, admission, echo)
+		move := mnwMove(mnwRoot, "", "todo", mnwSeq+2, "person")
+		move.PersonActor = alice.ID
+		mnwMoves(t, pool, admission, move)
 
 		got := mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
-		if asked := mnwOneRequest(t, pool, mnwRoot); asked.person != "" {
-			t.Fatalf("the request of %s names the person %q, want none: the handover's echo names no actor", mnwRoot, asked.person)
+		if asked := mnwOneRequest(t, pool, mnwRoot); asked.person != alice.ID {
+			t.Fatalf("request of %s names the person %q; want %q", mnwRoot, asked.person, alice.ID)
 		}
 		if after := mnwGateIdentity(mnwGates(t, pool, mnwRoot)); !reflect.DeepEqual(after, gates) {
-			t.Fatalf("%s's gate after the echo = %v, want the design the approval left %v", mnwRoot, after, gates)
+			t.Fatalf("%s's gate after the person's todo = %v, want the design the approval left %v", mnwRoot, after, gates)
 		}
 		if got.TreeRun() != treeRun {
-			t.Fatalf("the tree run of %s after the echo = %d, want its own run %d as it stood", mnwRoot, got.TreeRun(), treeRun)
+			t.Fatalf("the tree run of %s after the person's todo = %d, want its own run %d as it stood", mnwRoot, got.TreeRun(), treeRun)
 		}
 		if told := mnwCount(t, pool, mnwRoot, "notice", "next-change"); told != 1 {
 			t.Fatalf("next-change notices of %s = %d, want one", mnwRoot, told)
@@ -808,8 +808,14 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 			t.Fatalf("%s while its root waits = %s, want %s", mnwMember, after, member)
 		}
 		mnwUnread(t, pool, admission, mnwRoot, 1, 1)
-		if told := mnwCount(t, pool, mnwRoot, "controller_notice", "merge-unread"); told != 1 {
-			t.Fatalf("merge-unread notices of %s = %d, want one", mnwRoot, told)
+		if copies := mnwCount(t, pool, mnwRoot, "controller_notice", "merge-unread"); copies != 0 {
+			t.Errorf("merge-unread controller copies of %s = %d, want none", mnwRoot, copies)
+		}
+		if told := mnwCount(t, pool, mnwRoot, "notice", "merge-unread"); told != 1 {
+			t.Errorf("merge-unread architect notices of %s = %d, want one", mnwRoot, told)
+		}
+		if asks := mnwCount(t, pool, mnwRoot, "person_ask", ""); asks != 0 {
+			t.Errorf("person asks of %s = %d, want none", mnwRoot, asks)
 		}
 	})
 
@@ -849,7 +855,7 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 		}
 		mnwUnread(t, pool, admission, mnwChild, 1, 1)
 		mnwUnread(t, pool, admission, mnwChild, 1, 2)
-		if told := mnwCount(t, pool, mnwChild, "controller_notice", "merge-unread"); told != 1 {
+		if told := mnwCount(t, pool, mnwChild, "notice", "merge-unread"); told != 1 {
 			t.Fatalf("merge-unread notices of %s = %d, want one", mnwChild, told)
 		}
 	})
@@ -989,13 +995,13 @@ func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 		mnwUnread(t, pool, admission, mnwChild, 1, 1)
 	}
 
-	t.Run("the controller is told which pull request lacks what", func(t *testing.T) {
+	t.Run("the architect is told which pull request lacks what", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		waitsUnread(t, pool, admission)
 		var reasons []string
 		for _, effect := range effects(t, pool) {
-			if notice, ok := effect.payload.(record.ControllerNotice); ok && effect.issue == mnwChild && notice.Kind == record.MergeUnreadNotice {
+			if notice, ok := effect.payload.(record.Notice); ok && effect.issue == mnwChild && notice.Kind == "merge-unread" {
 				reasons = append(reasons, notice.Reason)
 			}
 		}
@@ -1077,7 +1083,7 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 			mnwMoves(t, pool, admission, move)
 			mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
 			mnwUnread(t, pool, admission, mnwChild, 1, 1)
-			if told := mnwCount(t, pool, mnwChild, "controller_notice", "merge-unread"); told != 1 {
+			if told := mnwCount(t, pool, mnwChild, "notice", "merge-unread"); told != 1 {
 				t.Fatalf("merge-unread notices of %s = %d, want one", mnwChild, told)
 			}
 		})

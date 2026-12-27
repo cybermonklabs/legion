@@ -8,14 +8,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-const keptDecision = `{"decisions":[{"ref":"dispatch://LEGION-208/ask/ask-1","at":"2026-11-01T09:00:00Z",` +
-	`"issue":"LEGION-208","decision":"ask-answered","actor":"user:alice"}]}`
+const keptDecision = `{"step":"spec","approved":2,"latest":3}`
 
 func TestAKeptDecisionOfAStartRowReachesItsClaimOnce(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	start := RequestDeliver{Claim: testToken, Task: "a person decided: dispatch://LEGION-208/ask/ask-1",
+	start := RequestDeliver{Claim: testToken, Task: "A person approved version 2 of the primary document. Request approval of version 3.",
 		ID: "outbox:40", Row: 40, Phase: phase.Implementing, Generation: 7, Kept: []byte(keptDecision)}
 
 	h.must(start)

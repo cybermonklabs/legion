@@ -440,6 +440,9 @@ func (r *outbox) releaseHolds(row record.OutboxRow) bool {
 	if !r.release.held() {
 		return false
 	}
+	if row.Kind == record.OutboxKindControllerNotice && record.RetiredBoardWakeKind(record.StoredNoticeOf(row).Kind) {
+		return false
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return false

@@ -261,10 +261,6 @@ type DispatchArtifact struct {
 	CarriesVersion *int
 	CarryKnown     bool
 
-	Issue *dispatch.Issue
-
-	StatusChangedSeq int64
-
 	DigestOwed     *bool
 	Verdict        *bool
 	VerdictMark    record.EventMark
@@ -381,28 +377,8 @@ func pointedValue[T any](p *T) any {
 	return *p
 }
 
-func (a DispatchArtifact) PersonApproval() bool {
-	return a.OpensGate() && !a.Carry()
-}
-
 func (a DispatchArtifact) OpensGate() bool {
 	return a.Kind == DispatchArtifactApproved && dispatch.ByPerson(a.Actor, a.ReviewKind)
-}
-
-func (a DispatchArtifact) Carry() bool {
-	return a.CarriesVersion != nil
-}
-
-func (a DispatchArtifact) MayQueueHandover() bool {
-	if a.Issue == nil || !a.PersonApproval() {
-		return false
-	}
-	view := a.Issue
-	parent := ""
-	if view.Parent != nil {
-		parent = *view.Parent
-	}
-	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 type GateAboveDispatch struct {
@@ -608,13 +584,12 @@ type TodoSource struct {
 	Change *StatusChange
 }
 
-type ControllerTick struct {
-	Observed []IssueStatus
-
+type ReconcileTick struct {
+	Observed      []IssueStatus
 	BlockerMerges []record.BlockerMerge
 }
 
-func (ControllerTick) namedIssue() (string, bool) { return "", false }
+func (ReconcileTick) namedIssue() (string, bool) { return "", false }
 
 type EntrySweep struct{}
 
@@ -909,6 +884,7 @@ func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
 type MergeUnread struct {
 	Issue      string
 	Generation uint64
+	ReadID     int64
 	Cause      string
 }
 

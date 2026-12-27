@@ -158,8 +158,8 @@ func TestTheEchoOfAnUnsettledAcceptancesSetBack(t *testing.T) {
 		t.Fatalf("after the set-back's echo the child's record = phase %s, status %s, Dispatch status %s at sequence %d, want accepting at needs_review with Dispatch's testing at %d",
 			child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, setBack.seq)
 	}
-	if _, err := intake.ApplyFact(context.Background(), r.pool, "controller", "tick", intake.ControllerTick{}, r.engine, r.admission); err != nil {
-		t.Fatalf("apply the controller's tick: %v", err)
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "controller", "tick", intake.ReconcileTick{}, r.engine, r.admission); err != nil {
+		t.Fatalf("apply the reconciliation tick: %v", err)
 	}
 	settleOwedPasses(t, r.pool, r.engine, r.admission)
 	r.writesStatuses()

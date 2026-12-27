@@ -281,7 +281,7 @@ func (f *failingSlotsStore) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot
 	return f.Store.Slots(ctx, tx)
 }
 
-func TestATriageRootIsWokenEvenWhileItsKeyIsHeld(t *testing.T) {
+func TestATriageRootQueuesNoNoticeWhileItsKeyIsHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -294,9 +294,7 @@ func TestATriageRootIsWokenEvenWhileItsKeyIsHeld(t *testing.T) {
 	}
 
 	apply(t, pool, admission, "triage-created", intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "triage root", Rank: "A", HandedOver: true}, engineStub{})
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-TRIAGE", payload: record.ControllerNotice{Kind: record.TriageNotice}},
-	})
+	assertEffects(t, pool, nil)
 	if got := maybeIssue(t, pool, "LEGION-TRIAGE"); got != nil {
 		t.Fatalf("triage root recorded while held = %#v, want none: a triage root is never a todo candidate", got)
 	}

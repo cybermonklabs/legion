@@ -80,17 +80,18 @@ type Publisher interface {
 }
 
 type HTTPPublisher struct {
-	baseURL string
-	token   string
-	client  *http.Client
+	baseURL       string
+	token         string
+	daemonSession string
+	client        *http.Client
 }
 
 func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
 }
 
-func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
+func NewWithTransport(baseURL string, transport http.RoundTripper, daemonSession string) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), daemonSession: daemonSession, client: &http.Client{
 		Timeout: requestTimeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -117,11 +118,16 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
-	body, err := json.Marshal(listenerwire.PublishRequest{
+	publish := listenerwire.PublishRequest{
 		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
-	})
+	}
+	if keep && p.daemonSession != "" && strings.HasPrefix(topic, RoleTopicPrefix) {
+		publish.SourceSession = p.daemonSession
+		publish.KeepFor = "60m"
+	}
+	body, err := json.Marshal(publish)
 	if err != nil {
 		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
 	}

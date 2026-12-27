@@ -220,7 +220,16 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return false, err
 		}
 		return true, e.everyClaim(ctx, tx, issue, "end_session", true, fmt.Sprintf("%s is %s", issue.Key, fact.Status))
-	case resumesPark(issue, fact):
+	case requestsParkExit(issue, fact):
+		if claim.IsTreeRoot(issue.Key, issue.Tree) && (fact.Status != "todo" || fact.PersonActor == "") {
+			if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+				return false, err
+			}
+			if fact.Status == "todo" {
+				return true, e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq))
+			}
+			return true, nil
+		}
 		if fact.Status == "todo" {
 			issue.Status = PhaseStatus(phase.Verifying)
 			if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
@@ -241,12 +250,12 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 	return false, nil
 }
 
-func resumesPark(issue record.Issue, fact intake.DispatchIssue) bool {
+func requestsParkExit(issue record.Issue, fact intake.DispatchIssue) bool {
 	return record.VerificationParked(issue) && fact.Status != "" && !record.OutOfWorkflow(fact.Status)
 }
 
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" {
+	if fact.ActorSession == "" || record.VerificationParked(issue) && claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)
@@ -258,7 +267,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 			return false, err
 		}
 	} else {
-		if resumesPark(issue, fact) {
+		if requestsParkExit(issue, fact) {
 			return false, nil
 		}
 		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()

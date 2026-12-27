@@ -337,13 +337,17 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 		Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 5})
 	r.apply("ask-answered", intake.DispatchAskClosed{Key: builderWaitingRoot, Ask: ask, Kind: record.AskQuestion, State: "answered",
 		Actor: alice, Mark: record.EventMark{Seq: 11}})
-	r.apply("tick", intake.ControllerTick{})
+	r.apply("tick", intake.ReconcileTick{})
 	r.run()
 	r.boot(builderWaitingRoot, claim.RoleArchitect)
 
 	start := r.heldTask(builderWaitingRoot, claim.RoleArchitect)
-	if ref := fmt.Sprintf("dispatch://%s/ask/%s", builderWaitingRoot, ask); start.Phase != "" || !strings.Contains(start.Task, ref) {
-		r.t.Fatalf("the architect holds %+v, want admission's start naming %s and no phase", start, ref)
+	ref := "dispatch://" + builderWaitingRoot + "/ask/" + ask
+	if start.Phase != "" || !strings.Contains(start.Task, builderWaitingRoot+" is yours and its tree is open at generation 1") {
+		r.t.Fatalf("the architect holds %+v, want admission's fresh start and no phase", start)
+	}
+	if strings.Contains(start.Task, ref) {
+		r.t.Fatalf("the architect's start names the parked answer %s; want the architect to read it in Dispatch", ref)
 	}
 	r.wantSent(builderWaitingRoot, claim.RoleArchitect, start.ID)
 }
@@ -368,7 +372,7 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
 	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
 		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
-	r.apply("tick-after-the-readmission", intake.ControllerTick{})
+	r.apply("tick-after-the-readmission", intake.ReconcileTick{})
 	r.run()
 	r.boot(builderMember, claim.RoleImplementer)
 	for _, role := range others {

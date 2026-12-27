@@ -135,7 +135,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 }
 
 var roleWaitKinds = []OutboxKind{
-	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval,
+	OutboxKindNotice, OutboxKindMergeQueueRemoval,
 	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
 }
 
@@ -217,17 +217,19 @@ var validNoticeKinds = []NoticeKind{
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	AgentDecisionNotice,
+	EventGivenUpNotice, ClosedCheckFailedNotice, MergeUnreadNotice, ProductionCheckHeldNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
 	"task-stopped", "plan-not-taken",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
-	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
+	CloseWaitStandingNotice, PostMergeCheckOverdueNotice, "checks-unapproved", GoalCheckNotice,
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
 	CoreObligationOwnerNotice,
+	CoreObligationConfigNotice,
 	OwnerStepNotice,
 }
 
@@ -240,7 +242,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	SlotFreeNotice:                 ClassWake,
 	TodoNotice:                     ClassWake,
 	TickNotice:                     ClassWake,
-	ParkedDecisionNotice:           ClassWake,
 	ProjectPausedNotice:            ClassWake,
 	ProjectResumedNotice:           ClassWake,
 	TreeStalledNotice:              ClassWake,

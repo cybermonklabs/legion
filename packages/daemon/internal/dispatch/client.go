@@ -183,23 +183,6 @@ func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned,
 	return DeliveryRankAnswer{Decision: &response.RankDecision}, nil
 }
 
-func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
-	query := url.Values{}
-	query.Set("project", project)
-	query.Set("label", LegionLabel)
-	query["status"] = ParkedStatuses
-
-	var response []issueSummaryResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
-		return nil, err
-	}
-	issues := make([]IssueSummary, len(response))
-	for i, issue := range response {
-		issues[i] = issue.summary()
-	}
-	return issues, nil
-}
-
 func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	issue, _, err := c.issueRowWithPath(ctx, key)
 	return issue, err
@@ -273,20 +256,26 @@ var childrenReads = [...]issueRead{
 }
 
 func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults, error) {
-	return c.issueResults(ctx, key, "")
+	return c.issueResults(ctx, key, "", false)
+}
+
+func (c *HTTPClient) ApprovedIssueResults(ctx context.Context, key string) (IssueResults, error) {
+	return c.issueResults(ctx, key, "", true)
 }
 
 func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
 	if commit == "" {
 		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
 	}
-	return c.issueResults(ctx, key, commit)
+	return c.issueResults(ctx, key, commit, false)
 }
 
-func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (IssueResults, error) {
+func (c *HTTPClient) issueResults(ctx context.Context, key, commit string, approvedOnly bool) (IssueResults, error) {
 	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
 	if commit != "" {
 		path += "?" + url.Values{"at": {commit}}.Encode()
+	} else if approvedOnly {
+		path += "?verification=approved"
 	}
 	var response IssueResults
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {

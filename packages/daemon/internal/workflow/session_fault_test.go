@@ -102,7 +102,7 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	}
 }
 
-func TestASessionStoreFaultIsToldOnTheIssueAndToTheController(t *testing.T) {
+func TestASessionStoreFaultIsRecordedOnTheIssueWithoutAControllerCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
@@ -117,8 +117,13 @@ func TestASessionStoreFaultIsToldOnTheIssueAndToTheController(t *testing.T) {
 	if len(posted) != 1 || !strings.Contains(posted[0], "connection refused") || !strings.Contains(posted[0], "every minute") {
 		t.Fatalf("the issue was told %v, want one message naming the fault and the retry", posted)
 	}
-	if got := controllerNoticesOn(t, pool, "LEGION-209"); len(got) != 1 || got[0] != "session-store-fault" {
-		t.Fatalf("the controller was told %v, want the store fault", got)
+	if notices := noticeKindReasons(t, pool, "LEGION-209"); len(notices) != 1 ||
+		!strings.Contains(notices["session-store-fault"], "The tester of LEGION-209 cannot be started") ||
+		!strings.Contains(notices["session-store-fault"], "connection refused") {
+		t.Errorf("the architect was told %v, want one session-store fault naming the tester's failed start", notices)
+	}
+	if got := controllerNoticesOn(t, pool, "LEGION-209"); len(got) != 0 {
+		t.Fatalf("the controller was told %v, want no copy of the issue's store fault", got)
 	}
 	var got phase.Phase
 	if err := pool.QueryRow(t.Context(), "select phase from issues where key = 'LEGION-209'").Scan(&got); err != nil {

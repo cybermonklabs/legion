@@ -26,7 +26,7 @@ const (
 	acHeldReason = "a review asked for changes, while these Dispatch children of LEGION-300 were open: LEGION-301 (backlog)"
 )
 
-func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
+func TestAdmissionNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
@@ -34,23 +34,13 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 	seedMirrorChild(t, pool, "LEGION-302", "done", spParent)
 
-	var held []record.HeldIssue
-	var blocked []record.BlockedIssue
-	inTx(t, pool, func(tx pgx.Tx) {
-		reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
-			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		})
-		if err != nil {
-			t.Fatalf("read the tick's rows: %v", err)
-		}
-		held, blocked = reading.held, reading.blocked
-	})
-	if want := []record.BlockedIssue{{Issue: spParent, BlockedBy: []string{spChild}}}; !reflect.DeepEqual(blocked, want) {
-		t.Fatalf("the tick's blocked list = %+v, want %+v: the waiting parent with its one open child", blocked, want)
+	admissionBlock := admissionBlockNow(t, pool, admission)
+	if want := []record.BlockedIssue{{Issue: spParent, BlockedBy: []string{spChild}}}; !reflect.DeepEqual(admissionBlock.Blocked, want) {
+		t.Fatalf("admission.blocked = %+v, want %+v", admissionBlock.Blocked, want)
 	}
 	want := record.HeldIssue{Issue: spParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{spChild}}
-	if !slices.ContainsFunc(held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {
-		t.Fatalf("the tick's held list = %+v, want %+v beside it", held, want)
+	if !slices.ContainsFunc(admissionBlock.Held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {
+		t.Fatalf("admission.held = %+v, want %+v among the held issues", admissionBlock.Held, want)
 	}
 }
 
@@ -102,8 +92,6 @@ func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 	t.Helper()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
-	admission.UseStalledTreeNotice(deploymentBound(t, ""))
-	registerController(t, pool)
 	spWaiting(t, pool, "LEGION-950", phase.Implementing, "Continue LEGION-950. Issue: LEGION-950. Phase: implementing.",
 		"a review asked for changes, while these Dispatch children of LEGION-950 were open: LEGION-951", nil)
 	seedMirror(t, pool, "LEGION-950", "in_progress")
@@ -111,7 +99,7 @@ func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 	return pool, admission
 }
 
-func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
+func TestAParentStaysWaitingWhenItsChildGivesBackItsSlot(t *testing.T) {
 	t.Parallel()
 	const (
 		root  = "LEGION-950"
@@ -119,33 +107,16 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 		other = "OTHER-9"
 	)
 
-	t.Run("a child nobody released, the line stopped", func(t *testing.T) {
-		pool, admission := awaitingRun(t)
-		seedMirrorChild(t, pool, child, "backlog", root)
-		for pass, roots := range waitPasses(t, pool, admission, nil, root) {
-			if want := []string{root}; !reflect.DeepEqual(roots, want) {
-				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a child nobody released is the tree's own work", pass+1, roots, want)
-			}
-		}
-	})
-
-	t.Run("a child the daemon released, the line stopped", func(t *testing.T) {
-		pool, admission := awaitingRun(t)
-		seedQuietChild(t, pool, root, child, "A1", phase.Implementing, "in_progress")
-		takeSlot(t, pool, child)
-		seedMirrorChild(t, pool, child, "in_progress", root, other)
-		seedMirrorIn(t, pool, "OTHER", other, "in_progress")
-		seedClaim(t, claimStore(t, pool), root, child, claim.RoleImplementer, supervise.StateIdle)
-		for pass, roots := range waitPasses(t, pool, admission, []string{child}, root, child) {
-			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the daemon released, and that child waits on %s",
-					pass+1, roots, root, other)
-			}
-		}
-		if got := issue(t, pool, root); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the passes = %s, want it waiting still on its released child", root, got.Phase)
-		}
-	})
+	pool, admission := awaitingRun(t)
+	seedQuietChild(t, pool, root, child, "A1", phase.Implementing, "in_progress")
+	takeSlot(t, pool, child)
+	seedMirrorChild(t, pool, child, "in_progress", root, other)
+	seedMirrorIn(t, pool, "OTHER", other, "in_progress")
+	seedClaim(t, claimStore(t, pool), root, child, claim.RoleImplementer, supervise.StateIdle)
+	assertSlotReleasedForWait(t, pool, admission, child)
+	if got := issue(t, pool, root); got.Phase != phase.AwaitingChildren {
+		t.Fatalf("%s after reconciliation = %s, want it waiting still on its released child", root, got.Phase)
+	}
 }
 
 func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {

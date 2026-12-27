@@ -381,7 +381,10 @@
           "daemon/internal/intake/decode.go",
           "case \"artifact.approved\", \"artifact.changes_requested\":"
         ],
-        ["daemon/internal/intake/facts.go", "func (a DispatchArtifact) Carry() bool {"]
+        [
+          "daemon/internal/intake/decode.go",
+          "carries, carryKnown, err := dispatch.DecodeCarriesVersion(artifact.CarriesVersion)"
+        ]
       ],
       "mode": "go json tolerant",
       "held": [

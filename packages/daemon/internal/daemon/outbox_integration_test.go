@@ -613,8 +613,6 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 		logged   int
 	}{
 		{name: "a person's label on a triage root", key: "LEGION-751", observed: "triage", labelled: true, statuses: []string{"todo"}},
-		{name: "a person's approval of a backlog root", key: "LEGION-752", observed: "backlog", labelled: true, statuses: []string{"todo"}},
-		{name: "a person's approval of an icebox root", key: "LEGION-753", observed: "icebox", labelled: true, statuses: []string{"todo"}},
 		{name: "the label taken off between the queue and the retry", key: "LEGION-754", observed: "triage", logged: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

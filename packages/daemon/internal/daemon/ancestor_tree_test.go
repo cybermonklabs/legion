@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -35,11 +33,10 @@ import (
 
 type chainDispatch struct {
 	outboxDispatch
-	listed      []dispatch.IssueSummary
-	issues      map[string]dispatch.Issue
-	failing     string
-	reads       map[string]int
-	parkedReads map[string]int
+	listed  []dispatch.IssueSummary
+	issues  map[string]dispatch.Issue
+	failing string
+	reads   map[string]int
 }
 
 func (d *chainDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -56,27 +53,6 @@ func (d *chainDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue,
 		return dispatch.Issue{}, errors.New("Dispatch is restarting")
 	}
 	return issue, nil
-}
-
-func (d *chainDispatch) ParkedLabelled(_ context.Context, project string) ([]dispatch.IssueSummary, error) {
-	if d.parkedReads == nil {
-		d.parkedReads = map[string]int{}
-	}
-	d.parkedReads[project]++
-	if strings.HasPrefix(d.failing, project+"-") {
-		return nil, errors.New("Dispatch is restarting")
-	}
-	var parked []dispatch.IssueSummary
-	for _, key := range slices.Sorted(maps.Keys(d.issues)) {
-		issue := d.issues[key]
-		if !strings.HasPrefix(issue.Key, project+"-") || !issue.HandedOver || !dispatch.Parked(issue.Status) {
-			continue
-		}
-		parked = append(parked, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
-			HandedOver: issue.HandedOver, Labels: issue.Labels, PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq,
-			ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy})
-	}
-	return parked, nil
 }
 
 func shownUnder(key, status, parent string, handed bool) dispatch.Issue {

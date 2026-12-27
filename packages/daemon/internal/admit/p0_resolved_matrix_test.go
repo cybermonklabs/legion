@@ -579,7 +579,7 @@ func holdersNow(t *testing.T, pool *pgxpool.Pool) record.SlotHolders {
 	return held
 }
 
-func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candidate string) (lets, canMove bool) {
+func capLetsCandidate(t *testing.T, pool *pgxpool.Pool, admission *Admission, candidate string) (lets bool) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -597,7 +597,7 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 			t.Fatalf("read the line facts: %v", err)
 		}
 		own := record.OwnSlots(issues, slots)
-		rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, own, facts, nil, admission.now())
+		_, facts, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, own, facts, nil, admission.now())
 		if err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
 		}
@@ -610,12 +610,11 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 		if !found {
 			t.Fatalf("%s stands in no waiting line, want it waiting for a row", candidate)
 		}
-		canMove = admission.lineCanMove(issues, facts, lineHoldsOf(issues, facts, slots, line, dropped), nil, rows, passGate{})
 	})
-	return lets, canMove
+	return lets
 }
 
-func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
+func TestTheReadersOfTheCapCountTheSameHolders(t *testing.T) {
 	t.Parallel()
 	const holder, candidate = "LEGION-1", "LEGION-9"
 	for _, tc := range []struct {
@@ -653,17 +652,10 @@ func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
 				t.Fatalf("record.HoldersOf counts %+v, want the one holder counted as P0 = %t", held, tc.p0)
 			}
 			room := held.Capped < admission.cap
-
-			if got := slotFreeNow(t, pool, admission); got != room {
-				t.Errorf("slotFree = %t, want %t: record.HoldersOf counts %+v under a cap of 1", got, room, held)
-			}
 			p0Queued(t, pool, candidate, "C", record.P2, nil)
-			lets, canMove := capReadings(t, pool, admission, candidate)
+			lets := capLetsCandidate(t, pool, admission, candidate)
 			if lets != room {
 				t.Errorf("capLets for %s = %t, want %t: record.HoldersOf counts %+v", candidate, lets, room, held)
-			}
-			if canMove != room {
-				t.Errorf("lineCanMove = %t, want %t: record.HoldersOf counts %+v and the holder waits by design", canMove, room, held)
 			}
 			if got := stateBody(t, pool)["admission"].(map[string]any)["p0Holders"]; got != float64(held.P0) {
 				t.Errorf("admission.p0Holders = %v, want %d", got, held.P0)
@@ -820,10 +812,7 @@ func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-600", "LEGION-601"
 	pool := migratedPool(t)
-	bound := deploymentBound(t, "")
 	admission := quiet(t, 4)
-	admission.UseStalledTreeNotice(bound)
-	registerController(t, pool)
 	seedQuietRoot(t, pool, root, "A", phase.Implementing)
 	held := record.Issue{Key: child, Tree: root, Parent: new(root), Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: child, Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated},
@@ -838,35 +827,17 @@ func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 	settled := settleMovements(t, pool, root, child)
 	now := settled.Add(7 * time.Hour)
 	admission.now = func() time.Time { return now }
-	tick(t, pool, admission, "stall-1")
-	if got := stalledRoots(t, pool); !reflect.DeepEqual(got, []string{root}) {
-		t.Fatalf("the controller was told of %v, want %s: the case is about a tree already told as stopped", got, root)
-	}
-	publishStalledNotices(t, pool)
 
-	assertClocks := func(t *testing.T, what string, moved, told time.Time) {
+	assertClocks := func(t *testing.T, what string, moved time.Time) {
 		t.Helper()
 		if got := issue(t, pool, child).MovedAt; !got.Equal(moved) {
 			t.Fatalf("after %s %s last moved at %s, want %s", what, child, got.Format(time.RFC3339Nano), moved.Format(time.RFC3339Nano))
 		}
-		var trees map[string]record.TreeQuiet
-		inTx(t, pool, func(tx pgx.Tx) {
-			issues, err := record.NewStore().TreeIssues(context.Background(), tx, root)
-			if err != nil {
-				t.Fatalf("read the issues of %s: %v", root, err)
-			}
-			if trees, _, err = admission.quietTrees(context.Background(), tx, issues, admission.now()); err != nil {
-				t.Fatalf("measure the trees: %v", err)
-			}
-		})
-		if got := trees[root].MovedAt; !got.Equal(moved) {
+		if got := measureTreeQuiet(t, pool, root, admission.now()).MovedAt; !got.Equal(moved) {
 			t.Fatalf("after %s the tree %s last moved at %s, want %s", what, root, got.Format(time.RFC3339Nano), moved.Format(time.RFC3339Nano))
 		}
-		if got := issue(t, pool, root).TreeStalledToldAt; got == nil || !got.Equal(told) {
-			t.Fatalf("after %s %s carries the stall mark %v, want %s", what, root, got, told.Format(time.RFC3339Nano))
-		}
 	}
-	assertClocks(t, "the first notice", settled, settled)
+	assertClocks(t, "seeding movement", settled)
 
 	seq := int64(1)
 	for i, update := range []struct {
@@ -885,14 +856,8 @@ func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 			t.Fatalf("%s after the update whose changed is %s holds %s, want %s: the update must reach the record", child, update.changed,
 				resolvedName(got), resolvedName(update.resolved))
 		}
-		assertClocks(t, "the update whose changed is "+update.changed, settled, settled)
+		assertClocks(t, "the update whose changed is "+update.changed, settled)
 	}
-	now = now.Add(4 * time.Hour)
-	tick(t, pool, admission, "stall-2")
-	if got := stalledRoots(t, pool); got != nil {
-		t.Fatalf("the pass after the updates of the resolved priority told the controller of %v, want nothing: the stall was already told", got)
-	}
-
 	for i, edit := range []struct {
 		name, title, changed string
 		own                  record.Priority
@@ -910,14 +875,8 @@ func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 		stored := issue(t, pool, child)
 		at := now.Add(time.Hour)
 		apply(t, pool, admission, "edit-"+strconv.Itoa(i), echoOf(t, stored, seq, edit.title, edit.own, edit.resolved, edit.changed), engineAt(at))
-		assertClocks(t, edit.name, at, *issue(t, pool, root).TreeStalledToldAt)
-		now = at.Add(7 * time.Hour)
-		tick(t, pool, admission, "stall-after-"+strconv.Itoa(i))
-		if got := stalledRoots(t, pool); !reflect.DeepEqual(got, []string{root}) {
-			t.Fatalf("the controller was told of %v after %s and a quiet past the bound, want %s again: the edit moved the tree", got, edit.name, root)
-		}
-		assertClocks(t, "the notice after "+edit.name, at, at)
-		publishStalledNotices(t, pool)
+		assertClocks(t, edit.name, at)
+		now = at
 	}
 }
 

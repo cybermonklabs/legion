@@ -15,10 +15,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -35,7 +37,7 @@ type renamePass struct {
 	pool        *store.Pool
 	project     string
 	renames     ghrepo.Renames
-	transferred func(ctx context.Context, pair ghrepo.Rename) (to ghrepo.Repository, left string)
+	transferred func(ctx context.Context, pair ghrepo.Rename) (to ghrepo.Repository, repositoryID int64, left string)
 	keep        renameKeep
 	written     func()
 	log         *slog.Logger
@@ -130,7 +132,7 @@ func (p renamePass) run(ctx context.Context, keys []string) {
 			continue
 		}
 		named = true
-		to, left := p.transferred(ctx, pair)
+		to, repositoryID, left := p.transferred(ctx, pair)
 		if ctx.Err() != nil {
 			return
 		}
@@ -139,13 +141,13 @@ func (p renamePass) run(ctx context.Context, keys []string) {
 			continue
 		}
 		if candidates[0].Issue != "" {
-			p.rename(ctx, record.RenameCandidate{}, from, to.String(), tallies)
+			p.rename(ctx, record.RenameCandidate{}, from, to.String(), repositoryID, tallies)
 		}
 		for _, candidate := range candidates {
 			if ctx.Err() != nil {
 				return
 			}
-			p.rename(ctx, candidate, from, to.String(), tallies)
+			p.rename(ctx, candidate, from, to.String(), repositoryID, tallies)
 		}
 	}
 	if keys != nil && !named {
@@ -176,24 +178,25 @@ func (p renamePass) run(ctx context.Context, keys []string) {
 	}
 }
 
-func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate, from, to string, tallies map[record.RenameTable]*renameTally) {
+func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate, from, to string, repositoryID int64, tallies map[record.RenameTable]*renameTally) {
 	names := candidate.Spellings
 	if !slices.Contains(names, from) {
 		names = append(slices.Clone(names), from)
 	}
+	var keep string
 	if candidate.Issue != "" {
-		if why := p.keep(candidate.Issue, names); why != "" {
-			p.log.Info(renameKeptLine, "issue", candidate.Issue, "from", from, "to", to, "reason", why)
-			return
-		}
+		keep = p.keep(candidate.Issue, names)
 	}
-	written, err := p.write(ctx, candidate.Issue, from, to)
+	written, err := p.write(ctx, candidate, from, to, repositoryID, keep != "")
 	if err != nil {
 		p.log.Warn(renameFailedLine, "issue", candidate.Issue, "from", from, "to", to, "error", err)
 		for table, rows := range candidate.Rows {
 			tallies[table].failed += rows
 		}
 		return
+	}
+	if keep != "" {
+		p.log.Info(renameKeptLine, "issue", candidate.Issue, "from", from, "to", to, "reason", keep)
 	}
 	for table, rows := range written.Rows {
 		tallies[table].written += rows
@@ -212,21 +215,26 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 	return candidates, err
 }
 
-func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
+func (p renamePass) write(ctx context.Context, candidate record.RenameCandidate, from, to string, repositoryID int64, keep bool) (record.RenameWrite, error) {
+	issue := candidate.Issue
 	attempt, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	defer cancel()
 	var written record.RenameWrite
 	err := store.TransactScoped(attempt, p.pool, "rename "+issue+"'s repository", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
+		var witnessed bool
 		if issue == "" {
 			written, err = record.RenameFlowRepository(ctx, tx, p.project, from, to)
 		} else {
-			written, err = record.RenameIssueRepository(ctx, tx, issue, from, to)
+			witnessed, err = record.RememberCloseCheckMergeRenames(ctx, tx, issue, from, to, repositoryID, candidate.Merges...)
+			if err == nil && !keep {
+				written, err = record.RenameIssueRepository(ctx, tx, issue, from, to)
+			}
 		}
 		if err != nil {
 			return err
 		}
-		wrote := len(written.Deleted) > 0
+		wrote := witnessed || len(written.Deleted) > 0
 		for _, rows := range written.Rows {
 			wrote = wrote || rows > 0
 		}
@@ -261,7 +269,7 @@ func (w *workflowRuntime) renamePass(keep renameKeep) renamePass {
 	return renamePass{pool: w.pool, project: w.dispatchProject, renames: w.renames(), transferred: w.renameTransfer, keep: keep, written: w.wakeLive, log: log}
 }
 
-func (w *workflowRuntime) renameTransfer(ctx context.Context, pair ghrepo.Rename) (ghrepo.Repository, string) {
+func (w *workflowRuntime) renameTransfer(ctx context.Context, pair ghrepo.Rename) (ghrepo.Repository, int64, string) {
 	var unread []ghrepo.Repository
 	for _, name := range []ghrepo.Repository{pair.From, pair.To} {
 		if !w.repositories.entryOf(name.String()).answered() {
@@ -279,26 +287,38 @@ func (w *workflowRuntime) renameTransfer(ctx context.Context, pair ghrepo.Rename
 	from, to := w.repositories.entryOf(pair.From.String()), w.repositories.entryOf(pair.To.String())
 	switch {
 	case !to.answered():
-		return ghrepo.Repository{}, unanswered(pair.To, to)
+		return ghrepo.Repository{}, 0, unanswered(pair.To, to)
 	case !from.answered():
-		return ghrepo.Repository{}, unanswered(pair.From, from)
+		return ghrepo.Repository{}, 0, unanswered(pair.From, from)
 	case !to.served():
-		return ghrepo.Repository{}, appauth.NotInstalledOn(to.missing(), pair.To.String())
+		return ghrepo.Repository{}, 0, appauth.NotInstalledOn(to.missing(), pair.To.String())
 	case len(from.missing()) != len(appauth.Roles):
-		return ghrepo.Repository{}, stillInstalledOn(from.appInstallations, pair.From.String())
+		return ghrepo.Repository{}, 0, stillInstalledOn(from.appInstallations, pair.From.String())
 	}
-	spelled := to.recorded.Name
-	if !strings.EqualFold(spelled.String(), pair.To.String()) {
-		read, why, _ := w.readName(ctx, pair.To, false)
-		switch {
-		case why != "":
-			return ghrepo.Repository{}, why
-		case !strings.EqualFold(read.Name.String(), pair.To.String()):
-			return ghrepo.Repository{}, fmt.Sprintf("GitHub names %s as %s, another repository", pair.To, read.Name)
-		}
-		spelled = read.Name
+	read, cancel := context.WithTimeout(ctx, w.reads().attempt)
+	defer cancel()
+	github, err := implementClient(read, w.tokens, w.githubAPI, pair.To)
+	if err != nil {
+		return ghrepo.Repository{}, 0, fmt.Sprintf("the implement App token on %s could not be read: %s", pair.To, storetext.FarSideError(err.Error()))
 	}
-	return spelled, ""
+	github.API = githubrest.RepositoryAPI(w.githubAPI, pair.From)
+	var repository struct {
+		FullName string `json:"full_name"`
+		ID       int64  `json:"id"`
+	}
+	redirected, err := github.GetOnOrigin(read, "", &repository)
+	if err != nil {
+		return ghrepo.Repository{}, 0, fmt.Sprintf("GitHub's exact old name %s could not be read with the implement App on %s: %s",
+			pair.From, pair.To, storetext.FarSideError(err.Error()))
+	}
+	if !redirected || !strings.EqualFold(repository.FullName, pair.To.String()) {
+		return ghrepo.Repository{}, 0, fmt.Sprintf("GitHub did not redirect %s to %s", pair.From, pair.To)
+	}
+	spelled, err := ghrepo.Parse("the repository GitHub redirected to", repository.FullName)
+	if err != nil {
+		return ghrepo.Repository{}, 0, err.Error()
+	}
+	return spelled, repository.ID, ""
 }
 
 func stillInstalledOn(apps appInstallations, from string) string {

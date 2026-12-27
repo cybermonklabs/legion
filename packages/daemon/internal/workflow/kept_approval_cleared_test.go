@@ -136,7 +136,7 @@ func TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten(t *testing.T) {
 		var kept *record.KeptDecisions
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			var err error
-			task, kept, err = engine.ParkedDecisionTask(t.Context(), tx, root)
+			task, kept, err = engine.ReadmittedApprovalTask(t.Context(), tx, root)
 			return err
 		})
 		if task != "" || kept != nil {

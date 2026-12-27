@@ -7,7 +7,7 @@
 ["TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey"]	300
 ["TestJudgeLineDropsThePriorGenerationsCachedAcceptance"]	300
 ["TestJudgeLineOrdersTheLineByTheLastRankDecision"]	300
-["TestMirrorWritesEveryRowAControllerTickObserved"]	300
+["TestMirrorWritesEveryRowAReconcileTickObserved"]	300
 ["TestMirrorWritesTheClaimAnIssueEventShows"]	300
 ["TestMirrorWritesTheClaimOfAClaimEvent"]	300
 ["TestMirrorWritesTheParentAnAdoptionRead"]	300

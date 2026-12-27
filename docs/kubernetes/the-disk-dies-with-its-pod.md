@@ -187,14 +187,12 @@ If the new pod can reuse a complete checkout for the same repository on its kept
 The daemon still checks the cache resources that provisioning needs.
 A repository correction needs a new checkout and can still wait for the cache pod.
 A cache pod that needs to restart does not count as ready for the replacement, even if it can still serve requests.
-If an unready cache or an unreadable replacement repository keeps a round over breaking drift from opening for `pod_update_grace_minutes`, the daemon sends a `pod-wait-held` notice to the controller.
-The notice names the pod, the drift kinds, and what held the opening.
-It is sent once for each distinct failure while the hold lasts.
-A sweep that skips the check because of a project limit does not restart the wait.
+While an unready cache or an unreadable replacement repository keeps a round from opening, each sweep logs `supervise: the pod update round waits for the replacement repository cache before opening` or `supervise: no update round opens while the replacement's repository is unread`, with the issue, the pod and the cause.
+The controller gets no notice of that hold.
 No round is open yet.
 The round and its opening log name every kind of drift, including kinds that drain.
 A round that only a waiting start or claim opens records no reason with the breaking mark, so its read of the workspace keeps a pod that holds work that origin does not hold, as the round the controller asks for does.
-While that keep, or another decline of the pod on record, stands and its read came after the oldest wait on the pod began — no claim of the issue has started or run a turn since the read, the read did not fail an hour or more ago (`pods.DeclineUnreadRetry`), and the pod has not moved (`podKeepStands`, `pods.IdleDecline.Stands`) — the sweeps open no round over the pod for that wait, and the project's controller is told once of each waiting role; once it ends the next sweep opens the round again.
+While that keep, or another decline of the pod on record, stands and its read came after the oldest wait on the pod began — no claim of the issue has started or run a turn since the read, the read did not fail an hour or more ago (`pods.DeclineUnreadRetry`), and the pod has not moved (`podKeepStands`, `pods.IdleDecline.Stands`) — the sweeps open no round over the pod for that wait; once it ends the next sweep opens the round again.
 A decline read before every wait on the pod began holds no round back.
 For a decline of a pod no path can read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
@@ -435,14 +433,12 @@ The sweep opens every round of its tick before it makes any pod replacement, and
 a replacement waits its pod out, its read up to the round's workspace-read budget and a sweep interval and its call up to a sweep interval, so one made where it is decided would hold every issue behind it in the walk until it finished.
 What the last sweep decided under the two limits is one line of `legion claims list` ([Contract discipline](contract-discipline.md#contract-discipline)).
 
-A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
-What holds it is a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a role's machine that is deciding something when the replacement tries to hold its process a sweep interval or more after the bound (`holdRoundMembers`, `busyMemberReason`; at the bound itself the replacement waits one sweep for such a machine), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
+The daemon logs an update round that remains held past its bound.
+A refusal to replace the pod, a busy role machine, an unread pod, or claims that record two pods can hold a round past its bound.
 A repository cache that is not ready is named when it holds back a replacement.
-Its `reason` names that hold, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`).
-No process in the round's pod holds a round past its bound only where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
-A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds.
-One round is told once, however many sweeps find it open.
-A round that waits for its roles before its bound is told to nobody, since the bound ends that wait by itself.
+If no process records the pod, the round stays held only when the runtime cannot identify the pod or cannot replace it by issue.
+The log names the issue, round, pod and reason once per round.
+The controller gets no notice.
 A pod that goes before its round is over, replaced where it stood for a failure of its own, has the daemon write on the issue which roles had not answered and that the work they did not push went with the disk.
 Where that disk is a kept volume that is still there, the comment says that this work is still on the volume, and the issue's next pod mounts it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 Where the issue's record has left the repository the round's pod was built from, that work is in the old repository's workspace, and the next pod makes a new workspace of the new repository beside it, where every role works.

@@ -154,7 +154,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "UpdateToldAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "UpdateLeftRound", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ProviderErrorRun", Column: ColumnAgents, Keys: []string{"providerErrorRun"},
-		Reason: "the run of provider-error turns, which bounds nothing; the daemon sends the provider-errors notice once at six (providerErrorRunReached says to whom), so this key is the only surface that shows the count before or after that notice"},
+		Reason: "the number of consecutive provider-error turns recorded on this claim; the daemon sends no notice for the run"},
 	{Field: "Step", Column: ColumnAgents, Keys: []string{"step"},
 		Reason: "what the daemon last saw the claim's agent do, which says whether a worker mid-turn is still moving"},
 	{Field: "ActivityAt", Column: ColumnWithheld, Reason: BookkeepingReason},
@@ -243,8 +243,6 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the effective review approval that keeps the issue's admission slot in accepting, retro and merging, and whether the admission pass still owes it that slot: a reader acts on what it causes, the slot the issue holds in `admission.active` and the slots reading, and never on the binding itself"},
 	{Field: "MovedAt", Column: ColumnWithheld,
 		Reason: "when this one issue last moved reaches no surface of its own: what a reader is served is its whole tree's measure, `treeMovedAt` and `quietHours`, which the projection builds from every member's movement and from their claims' steps (record.QuietTrees) and which no field of one record carries"},
-	{Field: "TreeStalledToldAt", Column: ColumnWithheld,
-		Reason: "the mark that holds one stall to one notice, written on a tree's root as the stalled-tree notice is queued: it is the daemon's own record of what it has already told a controller, and a reader of the state is told the tree's quiet time instead"},
 	{Field: "ViewOf", Column: ColumnWithheld,
 		Reason: "the ancestor whose requirements the issue's spec is a view on, which reaches the issue's roles as a sentence of each phase task naming that ancestor (workflow's continueLine and checkTask) rather than as a key of the state"},
 	{Field: "ChildrenWait", Column: ColumnWithheld,
@@ -267,7 +265,7 @@ var IssueRecordFields = []RecordFieldDecision{
 		Keys:   []string{"closeWait.beneath", "closeWait.openChildren", "closeWait.pullRequests", "closeWait.checks", "closeWait.production", "closeWait.productionChecks", "closeWait.defects", "closeWait.unapproved", "closeWait.unread"},
 		Reason: "the stored wait, each item the close waits for with its state and since when: the owning architect acts on each item, and a role that reported a defect reads it there from its report on, before the merge too, as close-wait.md renders the same items"},
 	{Field: "ClosedOnChecksAt", Column: ColumnWithheld,
-		Reason: "the mark that the issue closed because the checks of its goal passed, which alone decides whether a fail recorded after the close tells the controller: the time of the close reaches a reader in the last version of close-wait.md, and a closed issue waits for nothing"},
+		Reason: "the mark that the issue closed on passing checks; the last version of close-wait.md shows the close time"},
 	{Field: "NextChange", Column: ColumnWithheld,
 		Reason: "the generation of the open next change; it prevents a second next change from starting while one is open. A reader sees the open change as the issue's generation and phase, and close-wait.md names it with its reasons"},
 	{Field: "NextChangeFollows", Column: ColumnWithheld,
@@ -291,7 +289,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 	{Field: "MergeReadWaits", Column: ColumnWithheld,
-		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
+		Reason: "the standing merge read keeps a closed root out of the waiting line until the daemon can resolve the merge for its request"},
 }
 
 var AssignmentRecordFields = []RecordFieldDecision{

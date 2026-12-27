@@ -190,18 +190,16 @@ func TestTheCloseOfABlockerLegionKeepsNoRecordOfAdmitsTheRoot(t *testing.T) {
 func TestEveryFactOfAnIssueLegionKeepsNoRecordOfIsALook(t *testing.T) {
 	t.Parallel()
 	const root, blocker, observed = "LEGION-ROOT", "LEGION-BLOCKER", "LEGION-OUTSIDE"
-	todoNotice := []effect{{kind: record.OutboxKindControllerNotice, issue: observed, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
 	for _, tc := range []struct {
-		name    string
-		cap     int
-		hold    bool
-		fact    intake.DispatchIssue
-		notices []effect
+		name string
+		cap  int
+		hold bool
+		fact intake.DispatchIssue
 	}{
 		{name: "a move out of todo", cap: 1, fact: intake.DispatchIssue{Key: observed, ResolvedRepo: "acme/widgets",
 			Seq: 2, Type: "issue.updated", Status: "backlog", Title: observed, Rank: "M"}},
 		{name: "a todo nobody handed to Legion, its slot taken", cap: 1, fact: unlabelledTodo(observed)},
-		{name: "a todo nobody handed to Legion, a slot still free", cap: 2, fact: unlabelledTodo(observed), notices: todoNotice},
+		{name: "a todo nobody handed to Legion, a slot still free", cap: 2, fact: unlabelledTodo(observed)},
 		{name: "a stale replay of a held key", cap: 1, hold: true, fact: intake.DispatchIssue{Key: observed, ResolvedRepo: "acme/widgets",
 			Seq: 3, Type: "issue.updated", Status: "todo", Title: observed, Rank: "M", HandedOver: handed}},
 	} {
@@ -228,7 +226,7 @@ func TestEveryFactOfAnIssueLegionKeepsNoRecordOfIsALook(t *testing.T) {
 			if got := maybeIssue(t, pool, observed); got != nil {
 				t.Fatalf("%s was recorded = %#v, want no record of it", observed, got)
 			}
-			assertControllerNotices(t, pool, tc.notices)
+			assertControllerNotices(t, pool, nil)
 		})
 	}
 }
@@ -285,8 +283,8 @@ func TestASlotIsFreeWhenEveryRootInTheQueueIsBlocked(t *testing.T) {
 		Title: "active", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-ACTIVE"})
 
 	assertSlots(t, pool, nil)
-	assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: "LEGION-ACTIVE",
-		payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
+	assertWaiting(t, pool, []string{"LEGION-WAITING"})
+	assertControllerNotices(t, pool, nil)
 }
 
 func TestATreeAlreadyRunningIsUntouchedWhenABlockerIsAddedToItsIssue(t *testing.T) {
@@ -335,7 +333,7 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 		seed      func(*testing.T, *pgxpool.Pool, phase.Phase)
 		arrive    func(*testing.T, *pgxpool.Pool, *Admission)
 	}{
-		{name: "a controller tick promoting a candidate already recorded mid-phase", candidate: recorded, seed: seedRecorded,
+		{name: "a reconciliation tick promoting a candidate already recorded mid-phase", candidate: recorded, seed: seedRecorded,
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) { tick(t, pool, admission, "tick") }},
 		{name: "a hand-over's own Dispatch event", candidate: child, seed: seedHandedOver,
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -550,17 +548,9 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 			}
 			assertSlots(t, pool, nil)
 			assertWaiting(t, pool, []string{child})
-			inTx(t, pool, func(tx pgx.Tx) {
-				read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
-					return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-				})
-				if err != nil {
-					t.Fatalf("read what is blocked: %v", err)
-				}
-				if want := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(read.blocked, want) {
-					t.Fatalf("blocked = %#v, want %#v", read.blocked, want)
-				}
-			})
+			if want, got := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}, blockedNow(t, pool, admission); !reflect.DeepEqual(got, want) {
+				t.Fatalf("blocked = %#v, want %#v", got, want)
+			}
 
 			applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
 				Seq: 5, Type: "issue.updated", Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
@@ -592,9 +582,10 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 
 	assertSlots(t, pool, []record.Slot{{Issue: running, Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{root})
-	assertControllerNotices(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice}},
-	})
+	if got := blockedNow(t, pool, admission); len(got) != 0 {
+		t.Fatalf("admission.blocked = %+v, want the returning root left out", got)
+	}
+	assertControllerNotices(t, pool, nil)
 
 	done := issue(t, pool, running)
 	done.Phase = phase.Done
@@ -666,17 +657,9 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	held := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}, {Issue: waiting, BlockedBy: []string{blocker}}}
 	assertBlocked := func(when string, want []record.BlockedIssue) {
 		t.Helper()
-		inTx(t, pool, func(tx pgx.Tx) {
-			read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
-				return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-			})
-			if err != nil {
-				t.Fatalf("read what is blocked %s: %v", when, err)
-			}
-			if !reflect.DeepEqual(read.blocked, want) {
-				t.Fatalf("blocked %s = %#v, want %#v", when, read.blocked, want)
-			}
-		})
+		if got := blockedNow(t, pool, admission); !reflect.DeepEqual(got, want) {
+			t.Fatalf("blocked %s = %#v, want %#v", when, got, want)
+		}
 	}
 
 	assertBlocked("before the gate opens", held)
@@ -724,7 +707,7 @@ func TestPromotionReadsTheMirrorOnceWhateverTheNumberOfBlockedRoots(t *testing.T
 	tick(t, pool, admission, "read-rank")
 	store.mirrorReads = 0
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "controller", "tick", intake.ControllerTick{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "controller", "tick", intake.ReconcileTick{}, admission); err != nil {
 		t.Fatalf("ApplyFact tick: %v", err)
 	}
 

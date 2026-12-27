@@ -87,18 +87,12 @@ without a controller until someone runs the command again.
 Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
-The daemon wakes it about a `triage` issue an agent labelled `legion`, so it can admit the issue, park it or leave it to a person.
-A person's label moves the issue to `todo` without the controller.
-The controller also receives [late check failures and unread merge outcomes](#what-changes-a-check-and-who-else-closes-an-issue).
+A person's `legion` label moves a triage issue to `todo` without the controller.
 
-The daemon also wakes it when an admission slot frees and on a timer, every
-`controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
-controller posts a report on what Legion finished, closed and is running. That same timer runs the
-daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
-is not the status of the phase it stands in, except a status of an issue in `verifying` that the
-daemon took as it is, so a longer interval slows that repair as well. A free
-slot is never a reason for the controller to take an issue: it takes only what a person hands over
-and the clear defects Legion's agents report.
+The daemon reconciles admission and repairs Dispatch statuses every `controller_wake_interval_seconds` (one hour by default).
+It does not wake the controller for this pass, a triage or `todo` issue, or a released slot.
+Use `legion state` to read the capacity.
+The controller posts its daily report on its first turn of each UTC day.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
 defect with a clear fix itself, in a separate pull request of its tree, from the repository's
@@ -445,7 +439,7 @@ then one every `controller_wake_interval_seconds`, an hour by default.
 
 By default, a `blocked_by` link holds an issue until its blocker is `done`.
 Enable `blocker_merge_ends_wait` only after the project records the removal of its deploy-only start holds.
-With the setting on, the daemon can also end the wait when a controller read confirms the blocker's merges.
+With the setting on, the daemon can also end the wait when its reconciliation pass confirms the blocker's merges.
 The turn uses the newest Dispatch reading of the blocker's status and links even if a later GitHub read fails.
 It reads blockers it has never checked first, then those it checked least recently.
 Each merge must come from a branch of the repository it merges into, not from a fork, and land on that repository's default branch.
@@ -468,13 +462,13 @@ If the daemon cannot read a pull request linked on the blocker, merges do not en
   No pull request attributed or linked to the blocker can remain open, including one from a fork.
 
 With the setting on, a started issue keeps its slot after a reopen if the blocker met the merge conditions since the link was made.
-This applies even if the merges, the move to `done`, and the reopen all occurred between controller reads.
+This applies even if the merges, the move to `done`, and the reopen all occurred between the daemon's reads.
 The daemon checks the plan that was in force when the merge conditions held.
 If the blocker reopens without meeting the merge conditions, a read that confirms this restores the wait.
-If the reads keep failing, the wait returns after two controller wake intervals from the first admission pass that saw the blocker open with an incomplete read.
+If the reads keep failing, the wait returns after two reconciliation intervals from the first admission pass that saw the blocker open with an incomplete read.
 A turn that skips the blocker for lack of time does not start that interval or replace its previous read.
 The dependent gives back its slot under the usual started-issue rule.
-After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the controller to confirm new merges.
+After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the daemon to confirm new merges.
 
 Three started issues keep their slot although a wait
 names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
@@ -593,27 +587,10 @@ another owner took. A root whose architect requested approval of its spec and re
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
 
-A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
-whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
-project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
-in your name from an earlier one, do not queue it. Dispatch marks a carry on the review with the
-version you approved (`carries_version`), and the daemon tells a carry by that mark alone, never by
-the words of its reason. From a Dispatch that sends no `carries_version`, the daemon reads a carry
-as your own approval, which queues the root. Those two approvals, a request for changes, and an
-answer or a reply on one of its asks go to the
-controller, which reads the decision. If the controller parked the root for a hold of its own, which
-it marks with a comment that begins `Parked by Legion while it waits on:`, and the decision gives
-the work a next step, the controller sets the root back to `todo`, and the architect starts by
-reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
-that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every
-other park, a root you parked yourself, one another agent's session parked, or one an operator
-parked with `legion issue status`, stays parked until a person sets the root to `todo`, approves its
-spec as above, or asks the controller to start it. The controller says so in a comment, and the
-architect then starts with the decision. When the approval no longer stands for the spec's current
-version, the architect asks for approval of the current one. A question alone leaves the root parked:
-the controller answers it on its ask from the issue's record, or says that setting the root to
-`todo` brings the architect back to answer. A reply an agent session writes on such an ask is no
-decision: it stays on the ask for the person who asked, and nothing wakes.
+To restart a root in `backlog` or `icebox`, set it to `todo` with its `legion` label still on.
+An answer or approval leaves its status unchanged.
+The next architect reads the answer in Dispatch.
+If the approval no longer covers the spec, the architect requests approval of the current version.
 
 An agent failure does not park its issue. The workflow can restart the agent at its current step;
 see [Supervision](#supervision) for the restart limit and how to request a retry.
@@ -652,7 +629,9 @@ This includes delivery-rank cues: a project update is read on Dispatch's global 
 An empty global-log page cannot confirm a missing event beyond its safe horizon, so the daemon retries without recording the cue as processed.
 A gate opens only on an approval that Dispatch records as a person's, or on Dispatch's carry of one.
 Dispatch records an approval as a person's when a `user` with an id gives it as a review of kind `person`: a person who approves at the browser, or an agent session that approves with that person's credential.
-An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate, end no step's wait on an ancestor's approval and queue no parked root, and the daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
+An approval by an agent session using its own credential, by a GitHub App or by nobody opens no gate and ends no wait for an ancestor's approval.
+A plan review's approval does neither.
+The daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue: `criteria` is the issue's Verification document, and `spec` its primary document.
 The daemon keeps one gate record for each step listed, and the tree starts only once each of them is open on a person's approval, of its own document or of an ancestor's; each closes on its own document alone, on its next version or, where Dispatch sends a digest verdict, on Dispatch's verdict for that document.
@@ -1032,9 +1011,8 @@ What the close waits for is in the issue's document `close-wait.md`, and in `leg
 Legion writes the document again whole at each change of the wait, and posts no comment for such
 a change.
 The document's versions are the history, and its last version says that the issue closed and when.
-On its ordinary tick the project controller reads `close_waits` and the check's evidence in Dispatch.
-If the issue merged more than 24 hours ago and an agreed check has no pass, the controller puts the issue and the check in its daily view, and has an agent run the check or asks a person in Dispatch.
-The daemon sends no notice for this wait.
+For each merge, if a read made at least 24 hours later still finds agreed post-merge checks without a pass, the daemon sends one notice listing them to the issue's architect, not to the controller.
+If the daemon is down at the 24-hour mark, it uses the first qualifying read after it returns.
 The daemon still tells the architect about other terms that hold the close, such as a changed check that needs a person's approval.
 While an agreed check has no pass, that notice does not name the production check, open or closed, and names a production fail only as the reason that fail recorded.
 
@@ -1061,7 +1039,7 @@ No other task's start names them.
 If a later version removes the task that carries reports, those reports are no longer carried.
 Where the version replaces the whole plan of a stopped task and so restarts its new tasks, the first new task carries them.
 Otherwise the next return of the generation carries them.
-On an open next change that has not passed its last step, Legion joins them to that change the next time it judges the change, as at the controller's tick or a read of its checks, if no return carried them first.
+On an open next change that has not passed its last step, Legion joins them to that change when it next judges the change, for example during reconciliation or a read of its checks.
 It tells the owning architect, and that change's merge resolves them.
 Where neither a return nor such a join carries them, the merge leaves them open, and they start the next change after that merge.
 The restart raises the pass of a task whose work ran, not the issue generation.
@@ -1225,14 +1203,17 @@ its default branch lacks, and no pull request of it is open. Every other held ro
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-If an agreed check records a `fail` after Legion closed the issue on its checks, the daemon sends the controller one `closed-check-failed` notice.
-The issue stays closed, and the daemon does not open an ask.
+If an agreed check records a `fail` after Legion closed an issue on its checks, the daemon uses that issue's recorded parent links to find the nearest open ancestor whose architect holds the role.
+If it finds one, it sends that architect one notice.
+Otherwise, the notice stays with the issue's own architect and can wait for its next authorized start.
+The closed issue does not reopen.
+If only a person can decide, the ancestor's architect asks on its own open issue; the daemon does not open the question.
 
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
 new run of its tree.
 A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`, or
-its `release_children` of a parked child; or a person's approval of a parked root's spec.
+its `release_children` of a child in backlog or icebox.
 A `todo` on an issue in `verifying` is a request too.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
@@ -1252,8 +1233,7 @@ A request of the controller or of an architect ends so when the owner withdraws 
 that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
 results in Dispatch, and on GitHub.
-Where it finds none, it starts nothing and tells the controller (`merge-unread`).
-The first controller tick of each later UTC day repeats the notice while the request still waits.
+Where it finds none, it starts nothing and tells the issue's architect once (`merge-unread`).
 A person then ends the wait in one of two ways.
 They link the merged pull request to the issue (`dispatch issue-update --external-links`).
 A link counts only in the issue's own repository, or in the one Dispatch resolves it to.
@@ -1368,7 +1348,7 @@ needed, including for a done issue or a lingering tree.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
-If a closed tree or a pod that needs operator action prevents the start, Legion tells the controller once for that check.
+If a closed tree or a pod that needs operator action prevents the start, Legion queues one `production-check-held` notice for that check to the issue's own architect, and none to the controller.
 At each ordinary retry time, Legion checks whether the same condition still holds without opening a look.
 When it clears, the next retry opens a look. The start can use the usual wait for automatic pod replacement.
 The check still tries its last look at its bound.

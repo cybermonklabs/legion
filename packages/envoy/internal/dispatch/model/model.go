@@ -1642,16 +1642,19 @@ const (
 // merged pull request anywhere), where no commit of it can count (a branch of the issue's own
 // repository where its only merges are linked), and where Dispatch cannot learn or order the
 // merge now.
+// RepositoryID identifies the repository GitHub read for a scoped branch
+// comparison. It is absent if that read did not confirm an identity.
 type CheckBasis struct {
-	Kind        string          `json:"kind" enum:"named,pull_request,branch"`
-	Repo        string          `json:"repo,omitempty"`
-	Commit      string          `json:"commit,omitempty"`
-	Branch      string          `json:"branch,omitempty"`
-	MergeCommit string          `json:"merge_commit,omitempty"`
-	PullRequest *int            `json:"pull_request,omitempty"`
-	Merged      bool            `json:"merged,omitempty"`
-	LearnedAt   *BasisLearnedAt `json:"learned_at,omitempty"`
-	HeadRepo    string          `json:"-"`
+	Kind         string          `json:"kind" enum:"named,pull_request,branch"`
+	Repo         string          `json:"repo,omitempty"`
+	RepositoryID int64           `json:"repository_id,omitempty"`
+	Commit       string          `json:"commit,omitempty"`
+	Branch       string          `json:"branch,omitempty"`
+	MergeCommit  string          `json:"merge_commit,omitempty"`
+	PullRequest  *int            `json:"pull_request,omitempty"`
+	Merged       bool            `json:"merged,omitempty"`
+	LearnedAt    *BasisLearnedAt `json:"learned_at,omitempty"`
+	HeadRepo     string          `json:"-"`
 }
 
 // BasisLearnedAt is when Dispatch last learned a pull request's head and which time that is

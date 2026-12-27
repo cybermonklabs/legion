@@ -1815,33 +1815,6 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 	return setter, nil
 }
 
-func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.DispatchArtifact) (intake.DispatchArtifact, error) {
-	if !fact.PersonApproval() {
-		return fact, nil
-	}
-	project, _, _ := strings.Cut(fact.Key, "-")
-	parked, err := w.dispatch.ParkedLabelled(ctx, project)
-	if err != nil {
-		return fact, fmt.Errorf("read the parked labelled issues of %s from Dispatch before applying a person's approval of document %s of %s: %w",
-			project, fact.ArtifactID, fact.Key, err)
-	}
-	if listed := slices.IndexFunc(parked, func(issue dispatch.IssueSummary) bool { return issue.Key == fact.Key }); listed >= 0 {
-		issue := parked[listed].Issue()
-		fact.Issue = &issue
-	}
-	if !fact.NeedsEventLog() {
-		return fact, nil
-	}
-	events, err := w.dispatch.EventsAfter(ctx, fact.Key, 0)
-	if err != nil {
-		return fact, fmt.Errorf("read the event log of %s from Dispatch for a change of its status after the approval at %d: %w", fact.Key, fact.Mark.Seq, err)
-	}
-	if fact, err = fact.WithStatusChange(events); err != nil {
-		return fact, fmt.Errorf("read a change of the status of %s after the approval at %d from its event log: %w", fact.Key, fact.Mark.Seq, err)
-	}
-	return fact, nil
-}
-
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
 	recorded := records[issue.Key]
 	if recorded != nil {

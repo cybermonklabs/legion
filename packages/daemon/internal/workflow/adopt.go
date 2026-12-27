@@ -268,11 +268,11 @@ func joinedTheTree(issue, root, from string) record.Notice {
 }
 
 func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root record.Issue) error {
-	decisions, approval, err := e.store.UnclaimedKept(ctx, tx, root.Tree)
+	approval, err := e.store.UnclaimedKept(ctx, tx, root.Tree)
 	if err != nil {
 		return err
 	}
-	if len(decisions) == 0 && approval.Approved == 0 {
+	if approval.Approved == 0 {
 		return nil
 	}
 	return e.CatchUpTheTreesOwed(ctx, tx, []string{root.Tree}, e.now())

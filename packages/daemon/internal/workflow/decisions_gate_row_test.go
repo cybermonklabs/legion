@@ -77,7 +77,7 @@ func TestADecisionsGateRowIsIgnored(t *testing.T) {
 	}
 
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		task, kept, err := engine.ParkedDecisionTask(t.Context(), tx, recordedRoot(t, pool))
+		task, kept, err := engine.ReadmittedApprovalTask(t.Context(), tx, recordedRoot(t, pool))
 		if err == nil && (task != "" || kept != nil) {
 			t.Errorf("the start task = %q naming %#v, want nothing: the kept approval is of the decisions step", task, kept)
 		}

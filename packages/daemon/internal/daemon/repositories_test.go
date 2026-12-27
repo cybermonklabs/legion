@@ -633,7 +633,7 @@ func TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck(t *testing.
 
 type namedGitHub struct{ url string }
 
-func newNamedGitHub(t *testing.T, repos map[string]string) *namedGitHub {
+func newNamedGitHub(t *testing.T, repos map[string]string, ids ...int64) *namedGitHub {
 	t.Helper()
 	return &namedGitHub{url: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/repos/")
@@ -648,7 +648,15 @@ func newNamedGitHub(t *testing.T, repos map[string]string) *namedGitHub {
 			return
 		}
 		name, branch, _ := strings.Cut(named, "@")
-		_, _ = w.Write([]byte(`{"full_name":"` + name + `","default_branch":"` + branch + `"}`))
+		var id int64
+		if len(ids) > 0 {
+			id = ids[0]
+		}
+		_ = json.NewEncoder(w).Encode(struct {
+			FullName      string `json:"full_name"`
+			DefaultBranch string `json:"default_branch"`
+			ID            int64  `json:"id,omitempty"`
+		}{name, branch, id})
 	}})}
 }
 
