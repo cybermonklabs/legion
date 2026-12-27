@@ -170,6 +170,30 @@ func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 		}
 	})
 
+	t.Run("9b ReadConditionalWithin keeps no answer to its caller's validator", func(t *testing.T) {
+		t.Parallel()
+		client, github := newLinkGitHub(t)
+		token := linkToken(t, client)
+		github.addComments(50)
+		_, status, header, err := client.Read(t.Context(), token, linkCommentsPage)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("read %s: status %d, %v; want 200", linkCommentsPage, status, err)
+		}
+		kept := header.Get("ETag")
+		github.addComments(1)
+		_, status, header, err = client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, kept, responseLimit)
+		if err != nil || status != http.StatusOK || header.Get("ETag") == kept {
+			t.Fatalf("ReadConditionalWithin of the changed page: status %d, ETag %s, %v; want 200 under another ETag than %s", status, header.Get("ETag"), err, kept)
+		}
+		github.take()
+		if _, status, _, err := client.Read(t.Context(), token, linkCommentsPage); err != nil || status != http.StatusOK {
+			t.Fatalf("read %s again: status %d, %v; want 200", linkCommentsPage, status, err)
+		}
+		if sent := github.take(); len(sent) != 1 || sent[0].ifNoneMatch != kept {
+			t.Fatalf("the second Read sent %+v, want one GET with the kept ETag %s", sent, kept)
+		}
+	})
+
 	t.Run("10 ReadConditionalWithin with no validator sends none and keeps nothing", func(t *testing.T) {
 		t.Parallel()
 		client, github := newLinkGitHub(t)
