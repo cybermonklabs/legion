@@ -168,7 +168,7 @@ func (scope loaderScopeAccess) commentWalk(start string) string {
 	joins := scope.commentStepJoins() + ` ` + commentSpecJoin + `
 		left join artifacts own on own.id = scope_step.own_doc`
 	step := `scope_step.own_doc, ` + scope.documentAvailable("own") + `,
-			scope_step.reply_to, cs.id, case when scope_step.reply_to is null and scope_step.own_doc is null then ` + scope.documentAvailable("cs") + ` end,
+			scope_step.reply_to, cs.id, case when scope_step.reply_to is null and scope_step.own_doc is null then (` + scope.documentAvailable("cs") + ` or not ` + scope.visible("ask", `k.id::text`) + `) end,
 			` + scope.commentBlocked() + `, c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id`
 	readable := ` and ` + scope.visible("comment", `c.id::text`) + ` and ` + scope.itemReadable("c")
 	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, blocked,
