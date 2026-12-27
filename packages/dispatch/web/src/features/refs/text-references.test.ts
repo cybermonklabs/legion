@@ -100,6 +100,20 @@ test("a reading answers what it would have to ask before it has asked anything",
   ]);
 });
 
+test("a short address of a stored message resolves by the comment of the same id", () => {
+  const id = "2a7f1c90-1111-4111-8111-111111111111";
+  const items = { [id]: `dispatch://CORE-1/comment/${id}` };
+
+  expect(cited("See dispatch://CORE-1/message/2a7f1c90.", { items, origins })).toEqual([
+    `dispatch://CORE-1/message/${id}`,
+  ]);
+  const { references } = readTextReferences("See dispatch://CORE-1/ask/2a7f1c90.", {
+    items,
+    origins,
+  });
+  expect(references.map((found) => found.unresolved)).toEqual([true]);
+});
+
 test("a text with nothing to resolve asks nothing", () => {
   const { needs, references } = readTextReferences("Tied to dispatch://CORE-1 here.", { origins });
 

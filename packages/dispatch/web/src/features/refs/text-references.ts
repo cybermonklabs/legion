@@ -306,13 +306,17 @@ function itemKinds(
   return kinds;
 }
 
+// Every stored message is a comment with the same id, so the read of a short message address
+// answers that comment.
 function wholeId(
   items: readonly { id: string; kind: ReferenceTargetKind }[],
   prefix: string,
   kind: ReferenceTargetKind
 ): string | undefined {
+  const named = (item: { kind: ReferenceTargetKind }) =>
+    item.kind === kind || (kind === "message" && item.kind === "comment");
   return uniquePrefixMatch(
-    items.filter((item) => item.kind === kind).map((item) => item.id),
+    items.filter(named).map((item) => item.id),
     prefix
   );
 }
