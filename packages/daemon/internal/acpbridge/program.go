@@ -42,12 +42,21 @@ type Adapter struct {
 	Files []*os.File // inherited, from descriptor 3 on
 }
 
-// Host is what a program tells the bridge of a turn that nobody prompted. Its methods return at
-// once, so Turns.Update and Turns.Extension can call them. A program that never starts a turn by
-// itself calls neither.
+// Host is what a program tells the bridge while a turn runs. Its methods return at once, so
+// Turns.Update and Turns.Extension can call them.
 type Host interface {
+	// TurnBegan and TurnEnded are for a turn that nobody prompted. A program that never starts a
+	// turn by itself calls neither.
 	TurnBegan()
 	TurnEnded(Turn)
+	// Took says that the agent is seen to have taken these messages. Who sent one waits for that,
+	// and a turn can last hours, so a program that can see it during the turn says it then. What
+	// it does not say here, Turn.Taken says at the end. Both can name the same message.
+	Took(ids ...string)
+	// Answered is one answer of a model, and SetModel the model that the session is set to. Both
+	// are for the daemon's record of the models, and a program that cannot tell calls neither.
+	Answered(provider, model string)
+	SetModel(provider, model string)
 }
 
 // Turns runs the turns of one session. The bridge never calls Session.Prompt or Session.Steer
@@ -88,12 +97,13 @@ type Message struct {
 
 // Turn is how a turn ended.
 type Turn struct {
-	Text    string       // the agent's last message
-	Failure *TurnFailure // nil where the turn went well
-	Usage   []Usage      // one for each model
-	Taken   []string     // the IDs of the messages that the agent is seen to have taken
-	Left    []Message    // the messages that did not enter the conversation: send them again
-	Lost    bool         // the agent died: end the adapter, and let the daemon launch again
+	Text      string       // the agent's last message
+	Failure   *TurnFailure // nil where the turn went well
+	Cancelled bool         // Session.Cancel ended the turn
+	Usage     []Usage      // one for each model
+	Taken     []string     // the IDs of the messages that the agent is seen to have taken
+	Left      []Message    // the messages that did not enter the conversation: send them again
+	Lost      bool         // the agent died: end the adapter, and let the daemon launch again
 }
 
 // TurnFailure is why a turn failed. Its JSON names are those of the daemon and of the role's

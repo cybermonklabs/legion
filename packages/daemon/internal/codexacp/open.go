@@ -72,7 +72,7 @@ func open(ctx context.Context, env []string, dir string, start func(context.Cont
 	}()
 	env = append(shimwire.WithoutEnv(env, claimFileEnv, "LEGION_CODEX_QUEUE_REMOTE", "AGENT_SESSION_OMP_ID"),
 		claimFileEnv+"="+filepath.Join(private, "claim.json"))
-	if _, err := runtime.CodexShellPolicy(shimwire.EnvValue(env, runtime.CodexHomeVariable), private,
+	if _, err := runtime.CodexShellPolicy(shimwire.EnvValue(env, runtime.CodexHomeVariable), dir, private,
 		shimwire.EnvValue(env, "LEGION_BOOT_TOKEN_FILE"), shimwire.EnvValue(env, runtime.CodexShellGatewayVariable)); err != nil {
 		return nil, fmt.Errorf("protect the Codex worker's shell: %w", err)
 	}
@@ -138,15 +138,14 @@ func (r reopener) Resume(ctx context.Context, id acp.SessionId, request acpclien
 	return r.launch.conn.Resume(ctx, id, request)
 }
 
-// Turns runs the turns of that thread. Codex starts no turn by itself, so host hears nothing.
+// Turns runs the turns of that thread. host hears only of messages that were taken: Codex starts no turn by itself, and
+// its transcript names the model that a turn asked for, not the one that answered.
 func (l *Launch) Turns(log *slog.Logger, adapter int, host acpbridge.Host) (acpbridge.Turns, error) {
 	turns, err := l.turns(log, adapter)
 	if err != nil {
 		return nil, err
 	}
-	if hears, ok := host.(interface{ Took(ids ...string) }); ok {
-		turns.took = hears.Took
-	}
+	turns.took = host.Took
 	return turns, nil
 }
 

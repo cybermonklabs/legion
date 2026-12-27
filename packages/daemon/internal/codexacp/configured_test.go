@@ -314,7 +314,7 @@ func launchFixture(t *testing.T, root, codex, base string) Config {
 	if err != nil {
 		t.Fatalf("the launch script: %v", err)
 	}
-	if _, err := runtime.CodexShellPolicy(home, private, filepath.Join(root, "boot-token"), token); err != nil {
+	if _, err := runtime.CodexShellPolicy(home, checkout, private, filepath.Join(root, "boot-token"), token); err != nil {
 		t.Fatal(err)
 	}
 	return Config{

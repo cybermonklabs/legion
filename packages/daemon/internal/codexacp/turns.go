@@ -121,7 +121,7 @@ func (t *Turns) prompt(ctx context.Context, s promptedSession, m acpbridge.Messa
 
 	t.asking.Lock()
 	defer t.asking.Unlock()
-	turn := acpbridge.Turn{Usage: ReadUsage(answer)}
+	turn := acpbridge.Turn{Usage: ReadUsage(answer), Cancelled: answer.StopReason == acp.StopReasonCancelled}
 	turn.Taken, turn.Left = t.settle()
 	t.mu.Lock()
 	turn.Text = t.text.String()

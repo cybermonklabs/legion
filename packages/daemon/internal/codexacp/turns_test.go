@@ -410,6 +410,16 @@ func TestATurnTellsAModelsFailureFromADeadCodex(t *testing.T) {
 	}
 }
 
+func TestATurnSaysThatItWasCancelled(t *testing.T) {
+	t.Parallel()
+	for reason, want := range map[acp.StopReason]bool{acp.StopReasonCancelled: true, acp.StopReasonEndTurn: false} {
+		f := newTurns(t)
+		if turn := f.run(t, &scriptedSession{answer: acp.PromptResponse{StopReason: reason}, during: func() { f.entered(t, "work") }}, "work"); turn.Cancelled != want {
+			t.Errorf("a turn that stopped with %q says cancelled: %v", reason, turn.Cancelled)
+		}
+	}
+}
+
 func TestAPromptThatNoTurnTookIsAnError(t *testing.T) {
 	t.Parallel()
 	unknown := &acp.RequestError{Code: -32002, Message: "Session not found"}
