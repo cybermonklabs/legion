@@ -13,6 +13,7 @@ type clusteredHubListener struct {
 	image, machineID              string
 	seedSecretName, seedSecretKey string
 	natsAudience                  string
+	dispatchURL, dispatchAudience string
 	clientNamespaces              []string
 	cpu, memory                   string
 	env                           []string
@@ -123,12 +124,18 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 				"in the token mode the auth service admits the listener by its entry listener/<machine id>", path, machineID)
 		}
 	}
+	dispatchURL, dispatchAudience, err := checkClusteredHubListenerDispatch(l, path, credential)
+	if err != nil {
+		return nil, nil, err
+	}
 	listener := &clusteredHubListener{
 		image:            l.Image,
 		machineID:        machineID,
 		seedSecretName:   l.SeedSecretName,
 		seedSecretKey:    l.SeedSecretKey,
 		natsAudience:     l.NatsAudience,
+		dispatchURL:      dispatchURL,
+		dispatchAudience: dispatchAudience,
 		clientNamespaces: l.ClientNamespaces,
 		credential:       credential,
 		replaceUnderHold: l.ReplaceUnderHold,
@@ -178,6 +185,49 @@ func checkClusteredHubListenerAudience(args *ClusteredNatsHubArgs, l *ClusteredH
 		}
 	}
 	return checkNatsAudience(input, l.NatsAudience)
+}
+
+func checkClusteredHubListenerDispatch(l *ClusteredHubListenerArgs, path string, credential *clusteredHubListenerCredential) (string, string, error) {
+	if l.DispatchUrl == "" && l.DispatchAudience == "" {
+		return "", "", nil
+	}
+	urlInput, audInput := path+".dispatchUrl", path+".dispatchAudience"
+	if l.DispatchUrl == "" {
+		return "", "", core.InputErrorf(urlInput, "%s is required when %s is set: the listener reports to Dispatch only with both, and refuses a partial set when it boots", urlInput, audInput)
+	}
+	if l.DispatchAudience == "" {
+		return "", "", core.InputErrorf(audInput, "%s is required when %s is set: the listener reports to Dispatch only with both, and refuses a partial set when it boots", audInput, urlInput)
+	}
+	if holdsSpaceOrControl(l.DispatchUrl) {
+		return "", "", core.InputErrorf(urlInput, "%s holds whitespace or a control character (not echoed)", urlInput)
+	}
+	dispatchURL := strings.TrimSuffix(l.DispatchUrl, "/")
+	parsed, err := url.Parse(dispatchURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return "", "", core.InputErrorf(urlInput, "%s must be an absolute http(s) URL (not echoed)", urlInput)
+	}
+	if urlCarriesExtras(dispatchURL, parsed) {
+		return "", "", core.InputErrorf(urlInput, "%s must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)", urlInput)
+	}
+	if holdsSpaceOrControl(l.DispatchAudience) {
+		return "", "", core.InputErrorf(audInput, "%s %q holds whitespace or a control character", audInput, l.DispatchAudience)
+	}
+	if l.DispatchAudience == l.NatsAudience {
+		return "", "", core.InputErrorf(audInput, "%s is %s.natsAudience's audience, %q: a token minted for one audience is spendable wherever that audience is verified, "+
+			"so the listener's NATS token, which crosses every CONNECT, would be a bearer Dispatch admits; give dispatchAudience Dispatch's DISPATCH_OIDC_AUDIENCE and natsAudience the broker's BROKER_NATS_K8S_AUDIENCE",
+			audInput, path, l.DispatchAudience)
+	}
+	if credential != nil && l.DispatchAudience == credential.audience {
+		return "", "", core.InputErrorf(audInput, "%s is %s.oidcAudience's audience, %q: a token minted for one audience is spendable wherever that audience is verified, "+
+			"and the listener receives its callers' projected tokens for oidcAudience, so it could call Dispatch as any of its callers; give dispatchAudience Dispatch's DISPATCH_OIDC_AUDIENCE and oidcAudience another",
+			audInput, path, l.DispatchAudience)
+	}
+	if credential != nil && l.DispatchAudience == credential.issuer {
+		return "", "", core.InputErrorf(audInput, "%s is %s.oidcIssuer's URL, %q: a token minted for one audience is spendable wherever that audience is verified, "+
+			"and on GKE the cluster's API server takes its issuer's URL as an audience, so the listener's Dispatch token would be spendable at the API server; give dispatchAudience an audience of its own",
+			audInput, path, l.DispatchAudience)
+	}
+	return dispatchURL, l.DispatchAudience, nil
 }
 
 func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredHubListenerArgs, path string) (*clusteredHubListenerCredential, error) {

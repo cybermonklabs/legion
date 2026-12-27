@@ -247,6 +247,8 @@ Ship the contraction no earlier than the following release, once no running buil
 - Sequence-specific notices in `kept_delivery_copy_expiries` distinguish repeated keeps of the same envelope, role and post.
   `kept_delivery_expiries` keeps its predecessor shape for writers and readers that know no copy sequence.
   `outbox_role_comment_sends` stores one frozen list of sends per event and role, with no stored body.
+  `delivery_frame_reports` stores what listeners reported of each stored frame of a post, by the post and the frame's event id.
+  A report can commit before the send's outcome, and it clears the attempt's `envelope_id`, so the attempt's row alone cannot tell a later repeat of the frame.
   These independent tables have no foreign keys to the older tables, so their creation locks no older relation.
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.

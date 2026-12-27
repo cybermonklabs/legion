@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -224,5 +225,47 @@ func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 	seeing.passKeptExpiries(ctx, unfenced{})
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
 		t.Fatalf("event %d's expiries are %+v once the reader answers the identity, want its notice recorded and kept again", event.ID, rows)
+	}
+}
+
+func TestAMarkedKeepEndsWhetherItsNoticeComesBeforeOrAfterItsRecord(t *testing.T) {
+	t.Parallel()
+	for _, before := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the notice before the record %t", before), func(t *testing.T) {
+			t.Parallel()
+			target := "role:" + unheldRole
+			rig := newCompatibleRig(t, nil, nil)
+			moved := rig.moved(t, untargeted("The message before the move."))[0]
+			rig.listener.refuseKeeps(unheldRole, true)
+			reply := rig.mention(t, "Can the reviewer take this?", map[string]any{"reply_to": moved}, target)
+			rig.scan(t)
+			if first := commentAttempt(t, rig.database, reply, target, 1); first.state != model.DeliveryStateFailed {
+				t.Fatalf("the reply's first attempt reads %+v, want failed", first)
+			}
+			rig.listener.refuseKeeps(unheldRole, false)
+			attempt := rig.retry(t, "messages", reply, map[string]any{"delivery": "steer"})
+			sequence := rig.listener.nextKeep()
+			if before {
+				rig.endKeep(t, reply, unheldRole, keptEnvelope(sequence), sequence)
+			}
+			rig.pass(t)
+			sends := rig.listener.allSends()
+			if len(sends) == 0 {
+				t.Fatal("the listener was sent nothing for the Retry, want a keep for the role")
+			}
+			if last := sends[len(sends)-1]; last.role != unheldRole || last.post != "comment/"+reply {
+				t.Errorf("the Retry was kept as %+v, want a keep for the role that names the comment %s", last, reply)
+			}
+			if !before {
+				if comment, message := rig.sides(t, reply, target, attempt); comment.state != model.DeliveryStateQueued || message.state != model.DeliveryStateQueued {
+					t.Fatalf("the kept Retry reads %+v on the comment and %+v on the message, want queued on both", comment, message)
+				}
+				rig.endKeep(t, reply, unheldRole, keptEnvelope(sequence), sequence)
+			}
+			want := compatibleAttempt{state: model.DeliveryStateFailed, failure: model.KeptDeliveryExpiredError(false)}
+			if comment, message := rig.sides(t, reply, target, attempt); comment != want || message != want {
+				t.Errorf("the attempt reads %+v on the comment and %+v on the message, want %+v on both", comment, message, want)
+			}
+		})
 	}
 }

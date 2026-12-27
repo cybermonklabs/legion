@@ -779,6 +779,45 @@ test("a mention its session answered with an error is pointed at a new comment, 
   }
 });
 
+test("a mention shown as an ordinary comment says so beside its sent attempt alone", async () => {
+  const line =
+    "Shown as an ordinary comment. This agent cannot answer side questions until its plugin is updated. To ask now, mention it in a new comment.";
+  const shown = { delivery: "btw", error: null, shown_as_comment: true, state: "sent" };
+  const rows: readonly [id: string, attempt: object, says: boolean][] = [
+    ["sent", shown, true],
+    ["repeated", { ...shown, duplicate: true }, true],
+    ["answered", { ...shown, reply_id: "reply-1" }, false],
+    ["withheld", { ...shown, error: "project_not_held", state: "failed" }, false],
+    ["queued", { ...shown, state: "queued" }, false],
+    ["asked", { ...shown, shown_as_comment: false }, false],
+    ["older-server", { delivery: "btw", error: null, state: "sent" }, false],
+  ];
+  const stub = stubLists({
+    comments: rows.map(([id, overrides]) =>
+      comment(id, {
+        deliveries: [mentionAttempt({ comment_id: id, ...overrides })],
+        mentions: [
+          { delivery: "btw", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      })
+    ),
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    await waitFor(() =>
+      expect(screen.getAllByRole("list", { name: "Mention deliveries" })).toHaveLength(rows.length)
+    );
+    const says = rows.map(([id]) => [
+      id,
+      view.container.querySelector(`[data-turn="comment:${id}"]`)?.textContent?.includes(line),
+    ]);
+    expect(says).toEqual(rows.map(([id, , expected]) => [id, expected]));
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("an attempt a post's delete ended offers no Retry or mode change, and a standing post's still does", async () => {
   const deletion = { deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice };

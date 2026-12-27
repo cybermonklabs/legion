@@ -968,6 +968,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	reportConfig, err := resolveDeliveryReportConfig(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	reportConfig.logStart(logger)
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
 	if brokerTokenAuth != nil {
 		brokerTokenAuth.logger = logger.Slog()
@@ -1092,7 +1097,10 @@ func main() {
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
 	start.extra = dialOptions
-	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
+	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) {
+		issuerHealthFields(apiAuthConfig, health)
+		reportConfig.health(health)
+	})
 
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
@@ -1467,6 +1475,7 @@ func main() {
 		os.Exit(1)
 	}
 	relays.setLog(relayLog)
+	relays.reports = reportConfig.reporter()
 	var sockets *relaySockets
 	if edge != nil {
 		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())

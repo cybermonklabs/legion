@@ -59,12 +59,28 @@ func sessionSuccessorsHandler(d *listenerDeps, logger *logging.Logger) http.Hand
 			writePrivateHoldError(w, err)
 			return
 		}
+		var replaced []string
+		if !readPending {
+			replaced, err = replacedSessions(ctx, d.clk(), d.known, edgeScopeOf(r, nil), sessionID)
+			readPending = errors.Is(err, session.ErrKnownSessionsUnavailable)
+			if err != nil && !readPending {
+				writeBusUnavailable(w, successorFailure(logger, sessionID, err, sanitize))
+				return
+			}
+			if replaced, err = hold.shownSessions(d.sessions, d.known, replaced); err != nil {
+				if !errors.Is(err, errPrivateProjectsUnknown) {
+					err = successorFailure(logger, sessionID, successorUnchecked{err: err}, true)
+				}
+				writePrivateHoldError(w, err)
+				return
+			}
+		}
 		fromDispatch := d.dispatchPrincipal != "" && verifiedPrincipal(r) == d.dispatchPrincipal
 		if len(shown) == 0 || !fromDispatch {
 			principal = ""
 		}
 		writeJSON(w, http.StatusOK, listenerwire.SessionSuccessors{
-			SessionID: sessionID, Principal: principal, Successors: shown, ReadPending: fromDispatch && readPending,
+			SessionID: sessionID, Principal: principal, Successors: shown, Replaced: replaced, ReadPending: fromDispatch && readPending,
 		})
 	}
 }
@@ -116,7 +132,7 @@ func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Cli
 				}
 				return "", nil, err
 			}
-			for _, successor := range listed {
+			for _, successor := range slices.Concat(listed, known.ReplacedBy(replaced)) {
 				if named[successor] {
 					continue
 				}

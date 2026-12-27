@@ -292,14 +292,6 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 				// its holder's chain behind the intent and decides its skip/key in sendChains.
 				continue
 			}
-			if dest.forward.keptFor == "" && dest.forward.skip == "" && dest.mentionStates.unpinned.laterReleaseError() != nil {
-				dest.waiting = true
-				continue
-			}
-			if dest.mentionStates.leftToLaterRelease(dest.forward) {
-				dest.suppressed = true
-				continue
-			}
 			if roleCopyWaitsForAMention(event, *dest) {
 				dest.waiting = true
 				event.mentionPending = true
@@ -313,16 +305,6 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 			}
 		}
 	}
-}
-
-func (h mentionHolds) leftToLaterRelease(forward *roleForward) bool {
-	if forward.heldState == heldStateUnresolved {
-		return false
-	}
-	if forward.keptFor != "" {
-		return h.targets.state("role:"+forward.keptFor) == mentionLaterRelease
-	}
-	return forward.holder != "" && h.named(forward.holder) == mentionLaterRelease
 }
 
 // holderOf is the session resolved names as role's holder, and "" where the role was not
@@ -481,11 +463,7 @@ func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mention
 		if deliveries.unpinned == nil {
 			continue
 		}
-		deliveries.unpinned.resolved = resolved
 		for role, unpinned := range deliveries.unpinned.roles {
-			if result := resolved[role]; unpinned.state == mentionLaterRelease && result.err != nil {
-				continue
-			}
 			if holder := resolved[role].resolution.Holder; holder != "" {
 				if current, ok := deliveries.unpinned.holders[holder]; !ok || unpinned.state < current {
 					deliveries.unpinned.holders[holder] = unpinned.state
@@ -871,7 +849,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	subject := contracts.LegacyAgentSubject(f.holder)
 	stored := sender.Request(subject, item, bus.RequestOptions{
-		MsgID:   bus.ForwardMsgID(item.DedupeKey, subject),
+		MsgID:   bus.KeyedMsgID(item, subject),
 		Timeout: roleForwardAckTimeout,
 	})
 	answer := make(chan error, 1)
@@ -924,7 +902,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	stored := sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
+	stored := sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(bus.MsgIDKey(item).String(), f.keptFor, f.keepAttempt))
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored

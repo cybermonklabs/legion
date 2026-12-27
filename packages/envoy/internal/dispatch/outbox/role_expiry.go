@@ -52,7 +52,7 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
 	}
 	prune, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	pruned, err := deleteKeptDeliveryExpiries(prune, o.deps.Store.Pool, o.instance)
+	pruned, err := pruneDeliveryRecords(prune, o.deps.Store, o.instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
 			slog.Error("dispatch outbox: prune the records of ended kept deliveries", "error", err)
@@ -61,20 +61,43 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
 	}
 	o.keptDeliveriesPrunedAt = time.Now()
 	if pruned > 0 {
-		slog.Info("dispatch outbox: pruned the records of ended kept deliveries past their retention",
+		slog.Info("dispatch outbox: pruned delivery records past their retention",
 			"pruned", pruned, "retention", store.KeptDeliveryExpiryRetention)
 	}
 	return false
 }
 
-func deleteKeptDeliveryExpiries(ctx context.Context, pool *store.Pool, holder uuid.UUID) (int64, error) {
-	tag, err := pool.Exec(ctx, `
-		delete from kept_delivery_expiries
-		where recorded_at < now() - make_interval(secs => $1)
-		  and not (post_kind = 'comment' and `+model.LaterReleasePostSQL("kept_delivery_expiries.post_id")+`)
-		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
-	`, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
-	return tag.RowsAffected(), err
+func pruneDeliveryRecords(ctx context.Context, database *store.Store, holder uuid.UUID) (pruned int64, err error) {
+	w, err := readWitness(ctx, database, database.Pool)
+	if err != nil {
+		return 0, err
+	}
+	past := `< now() - make_interval(secs => $1)
+		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())`
+	statements := []string{`
+		delete from outbox_role_comment_sends sends
+		where sends.created_at ` + past + `
+		  and not exists (select 1 from events e where e.id = sends.event_id and e.published_at is null)
+		  and not exists (select 1 from comment_fallback_copies f where f.event_id = sends.event_id and f.settled_at is null)
+	`}
+	for _, table := range []string{"kept_delivery_expiries", "kept_delivery_copy_expiries"} {
+		statements = append(statements, `
+		delete from `+table+` ended
+		where ended.recorded_at `+past+`
+		  and not (ended.post_kind = 'comment' and exists (
+		      select 1 from comment_deliveries d
+		      where d.comment_id = ended.post_id and d.target = 'role:' || ended.role
+		        and `+model.LaterReleaseCommentAttemptSQL(w, "d")+`))
+	`)
+	}
+	for _, statement := range statements {
+		tag, err := database.Pool.Exec(ctx, statement, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
+		if err != nil {
+			return pruned, err
+		}
+		pruned += tag.RowsAffected()
+	}
+	return pruned, nil
 }
 
 var errNotTheHolder = errors.New("the publisher hold is not this process's")

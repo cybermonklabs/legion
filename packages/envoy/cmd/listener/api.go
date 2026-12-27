@@ -87,6 +87,7 @@ func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry 
 type roleSetResponse struct {
 	store.Interest
 	HolderEpoch uint64   `json:"holder_epoch,omitempty"`
+	Replaced    []string `json:"replaced,omitempty"`
 	Warnings    []string `json:"warnings,omitempty"`
 }
 
@@ -512,6 +513,18 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 	return true
 }
 
+func takeCommentSendMarks(w http.ResponseWriter, record *requestRecord, item *contracts.Envelope) bool {
+	send, marked, err := bus.CommentSendOf(*item)
+	if err != nil {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "payload names a comment send that cannot be read: "+err.Error(), "payload")
+		return false
+	}
+	if marked {
+		item.EventID = send.EventID
+	}
+	return true
+}
+
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
@@ -624,6 +637,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
 				return
 			}
+		}
+		if !takeCommentSendMarks(w, record, &item) {
+			return
 		}
 		if item.Role == "" {
 			if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
@@ -1167,6 +1183,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
+		if !takeCommentSendMarks(w, record, &item) {
+			return
+		}
 		if isRole {
 			if err := roleLaneProjectError(lane); err != nil {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
@@ -1282,6 +1301,7 @@ func sessionInfoWith(entry session.ListEntry, held []string) listenerwire.Sessio
 		LastSeen:         entry.UpdatedAt,
 		Plugin:           entry.Plugin,
 		PluginVersion:    entry.PluginVersion,
+		HostRules:        entry.HostRules,
 		Delivery:         entry.Delivery,
 		ClientInstanceID: entry.ClientInstanceID,
 	}
@@ -2190,7 +2210,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					ifClaimRevision = &decidedRevision
 				}
 			}
-			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
+			sent := sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")
+			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role, named: replaced, known: d.known, sent: sent}
 			item, granted, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 				SessionID:         body.SessionID,
 				MachineID:         machineID,
@@ -2202,8 +2223,18 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				IfClaimRevision:   ifClaimRevision,
 				Supersedable:      supersedable,
 				BeforeTry:         tries.beforeTry,
-				Sent:              sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"),
+				Sent:              sent,
 			})
+			if errors.Is(err, errReplacedUnrecorded) {
+				logger.Warn("listener role claim refused: the session that it replaces could not be recorded, so no claim was written",
+					slog.String("role", body.Role),
+					slog.String("previous_session_id", replaced),
+					slog.String("session_id", body.SessionID),
+					slog.String("error", err.Error()))
+				w.Header().Set("Retry-After", "1")
+				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: err.Error(), Code: listenerwire.CodeRoleClaimNotWritten})
+				return
+			}
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
 				named := true
 				if errors.Is(err, errTakeoverUnrecorded) {
@@ -2310,12 +2341,16 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverErr.Error(), Code: listenerwire.CodeHandoverUnrecorded})
 				return
 			}
-			answer := roleSetResponse{Interest: item, HolderEpoch: granted.HolderEpoch()}
+			earlier, replacedWarning := claimReplaced(ctx, r, d, logger, body.SessionID, replaced)
+			answer := roleSetResponse{Interest: item, HolderEpoch: granted.HolderEpoch(), Replaced: earlier}
 			if roleWarning != "" {
 				answer.Warnings = []string{roleWarning}
 			}
 			if handoverWarning != "" {
 				answer.Warnings = append(answer.Warnings, handoverWarning)
+			}
+			if replacedWarning != "" {
+				answer.Warnings = append(answer.Warnings, replacedWarning)
 			}
 			writeJSON(w, http.StatusOK, answer)
 			return

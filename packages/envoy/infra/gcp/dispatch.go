@@ -165,6 +165,7 @@ type DispatchArgs struct {
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
 
 	SessionMoveConsumers []string `pulumi:"sessionMoveConsumers,optional"`
+	ListenerAccounts     []string `pulumi:"listenerAccounts,optional"`
 
 	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
@@ -284,6 +285,10 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 		"Service accounts allowed to consume and assign session moves. "+
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
+	an.Describe(&a.ListenerAccounts,
+		"Other Envoy listeners' service accounts allowed to call POST /api/v2/delivery-reports, rendered into DISPATCH_LISTENER_ACCOUNTS beside Dispatch's own listener. "+
+			"Use unique <machine id>/<subject> entries beside a single unnamed oidcIssuer, or <machine id>/<subject>=<issuer name> entries beside named oidcIssuer entries; one account names one machine. "+
+			"Requires oidcAudience. Unset or empty lists only Dispatch's own listener when oidcAudience is set.")
 }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
@@ -435,6 +440,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for _, entry := range args.SessionMoveConsumers {
 		if bus.HoldsSeed(entry) {
 			return "sessionMoveConsumers", true
+		}
+	}
+	for _, entry := range args.ListenerAccounts {
+		if bus.HoldsSeed(entry) {
+			return "listenerAccounts", true
 		}
 	}
 	for repo := range args.MergeWindowQueueCaps {
@@ -645,6 +655,7 @@ type dispatchSettings struct {
 	natsAudience                                string
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
+	listenerAccounts                            []string
 	projectOwnerFallback                        string
 	appClientID, appID, verdictAppID            string
 	appKeySecretName, appKeySecretKey           string
@@ -953,6 +964,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},
+		{"listenerAccounts", len(args.ListenerAccounts) != 0},
 		{"projectOwnerFallback", args.ProjectOwnerFallback != ""},
 		{"appClientId", args.AppClientId != ""},
 		{"appId", args.AppId != ""},
@@ -1398,6 +1410,40 @@ func refuseDispatchSessionMoveConsumers(args *DispatchArgs) error {
 	return nil
 }
 
+func refuseDispatchListenerAccounts(args *DispatchArgs) error {
+	if len(args.ListenerAccounts) == 0 {
+		return nil
+	}
+	const input = "listenerAccounts"
+	if strings.TrimSpace(args.OidcAudience) == "" {
+		return core.InputErrorf(input, "listenerAccounts requires oidcAudience: Dispatch knows a listener by the token it verifies for that audience")
+	}
+	issuers, _ := oidc.ParseNamedIssuers("oidcIssuer", args.OidcIssuer)
+	named := len(issuers) > 0 && issuers[0].Name != ""
+	seen := make(map[string]int, len(args.ListenerAccounts))
+	for i, entry := range args.ListenerAccounts {
+		machine, account, separated := strings.Cut(entry, "/")
+		subject, issuer, names := strings.Cut(account, "=")
+		switch {
+		case !separated || subject == "" || holdsSpaceOrControl(entry) || strings.Contains(entry, ","),
+			machine == "" || machine == "." || machine == ".." || strings.ContainsAny(machine, "%?#="):
+			return core.InputErrorf(input, "listenerAccounts[%d] must be <machine id>/<subject>, or <machine id>/<subject>=<issuer name> beside named oidcIssuer entries, "+
+				"with no whitespace, control character or comma, and a machine id that is neither '.' nor '..' and holds no '%%', '?', '#' or '=' (not echoed)", i)
+		case names && !named:
+			return core.InputErrorf(input, "listenerAccounts[%d] names an issuer, and oidcIssuer names none: write <machine id>/<subject>, or name oidcIssuer's entries", i)
+		case !names && named:
+			return core.InputErrorf(input, "listenerAccounts[%d] names no issuer, and oidcIssuer names its issuers: write <machine id>/<subject>=<issuer name>", i)
+		case names && !slices.ContainsFunc(issuers, func(held oidc.NamedIssuer) bool { return held.Name == issuer }):
+			return core.InputErrorf(input, "listenerAccounts[%d] refers to an issuer name not listed in oidcIssuer", i)
+		}
+		if first, repeated := seen[account]; repeated {
+			return core.InputErrorf(input, "listenerAccounts[%d] repeats the account of listenerAccounts[%d]: one account names one machine", i, first)
+		}
+		seen[account] = i
+	}
+	return nil
+}
+
 func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 	if s.natsAudience == "" {
 		return nil
@@ -1783,6 +1829,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, err
 		}
 	}
+	if err := refuseDispatchListenerAccounts(args); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchAccessValues(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -1918,6 +1967,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.oidcAudience = args.OidcAudience
 	s.oidcIssuer = args.OidcIssuer
 	s.sessionMoveConsumers = strings.Join(args.SessionMoveConsumers, " ")
+	s.listenerAccounts = slices.Clone(args.ListenerAccounts)
 	s.projectOwnerFallback = args.ProjectOwnerFallback
 	s.appClientID = args.AppClientId
 	s.appID = args.AppId
@@ -2032,6 +2082,11 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if err := refuseSharedAudiences(args, s); err != nil {
 		return dispatchSettings{}, err
+	}
+	if s.oidcIssuer == "" {
+		if _, err := dispatchListenerAccounts(s, dispatchOwnListenerAccount(s, "")); err != nil {
+			return dispatchSettings{}, err
+		}
 	}
 	return s, nil
 }

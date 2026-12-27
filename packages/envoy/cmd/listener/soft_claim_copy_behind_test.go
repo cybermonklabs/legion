@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -30,6 +31,8 @@ func TestASoftClaimLeavesALiveHolderItsRoleWhileTheSessionsCopyIsBehind(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			claimant, observer := trailingListeners(t)
+			observer.known = openKnownSessionsOn(t, observer.client.Conn, time.Now)
+			registerAs(t, observer.known, "", claimantID)
 			role := map[bool]string{false: "soft-copy-behind-holder", true: "soft-copy-behind-predecessor"}[tc.predecessor]
 			claimRole(t, claimant, holder, role)
 			registerInstance(t, claimant.sessions, holder, holderInstance)
