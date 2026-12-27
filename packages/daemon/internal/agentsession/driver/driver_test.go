@@ -1542,6 +1542,81 @@ func TestANotStartedCallEndsItsTurn(t *testing.T) {
 	}
 }
 
+// refusingToStart is the executor shape of a definitive pre-release refusal: it proves no process
+// ran by writing the authoritative not_started result through its own door, and returns the
+// refusal to the driver.
+type refusingToStart struct {
+	executor.Commander
+	log   *sessionlog.PG
+	mu    sync.Mutex
+	asked []string
+}
+
+func (r *refusingToStart) Run(ctx context.Context, run executor.Run) error {
+	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: run.Call, Status: event.StatusNotStarted, Result: event.TextResult(refusedStartNote, true)})
+	if err != nil {
+		return err
+	}
+	if _, err := r.log.AppendResult(ctx, run.Session, ev); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: the log refused this generation", executor.ErrNotStarted)
+}
+
+func (r *refusingToStart) Reconcile(_ context.Context, rec executor.Reconcile) (executor.Reconciliation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked = append(r.asked, rec.Calls...)
+	return executor.Reconciliation{}, nil
+}
+
+// askedAbout reports whether any Reconcile named the call. The driver prefixes a model's call
+// identifier with its turn and step, so the test matches the suffix the model chose.
+func (r *refusingToStart) askedAbout(call string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.asked, func(asked string) bool { return strings.HasSuffix(asked, call) })
+}
+
+const refusedStartNote = "the tool did not run: the log refused the call's generation"
+
+// An executor that refuses a call before it releases anything knows no process ran and writes the
+// authoritative not_started result itself. The driver takes that result as the call's end: it asks
+// no Reconcile and adds no second result, least of all may_have_run, which would tell the model
+// the tool might have changed the workspace.
+func TestADefinitiveRefusalDoesNotClaimTheToolMayHaveRun(t *testing.T) {
+	t.Parallel()
+	rig := newRig(t, rigOptions{lease: 2 * time.Second})
+	rig.agent("coder", "You code.")
+	rig.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if res := req.results(); len(res) > 0 {
+			return say("the tool said " + res[0].text), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"printf never"}`}), nil
+	}
+	refusing := &refusingToStart{Commander: rig.exec, log: rig.log}
+	rig.start("driver", func(c *Config) {
+		c.Executor = func(context.Context, string) (executor.Commander, error) { return refusing, nil }
+		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return refusing, nil }
+	})
+	sid := rig.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: rig.ws})
+	rig.send(sid, "d1", "run it")
+	rig.await(sid, "turn 1 to end", turnEnded(1))
+	var results []event.ToolResult
+	for _, ev := range rig.events(sid) {
+		if ev.Kind == event.KindToolResult {
+			results = append(results, decode[event.ToolResult](t, ev))
+		}
+	}
+	if len(results) != 1 || results[0].Status != event.StatusNotStarted || results[0].Result.Content[0].Text != refusedStartNote {
+		t.Fatalf("the refused call's results are %+v; want the executor's one not_started result", results)
+	}
+	if refusing.askedAbout("call_1") {
+		t.Errorf("the driver asked Reconcile about the refused call, which the executor proved never ran; it was asked about %v", refusing.asked)
+	}
+}
+
 // A Reconcile that races the call's result (the executor deletes the record once the result is in
 // the log) answers missing for a call that finished. The driver's may_have_run write then answers
 // the real result's seq, and the driver feeds that result: the log holds one ok result, and the
