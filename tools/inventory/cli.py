@@ -57,27 +57,38 @@ def _unreadable(path):
         return None, [f"the gatherer's own unknown items could not be read: {error}"]
 
 
+def _git(root, *args):
+    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True,
+                          check=True).stdout
+
+
 def _head(root):
-    """The commit of the tree at `root`."""
-    return subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True,
-                          check=True).stdout.strip()
+    """The commit the tree at `root` is. A tree with a change in it is none, and git's own word for
+    its HEAD would give a graph of the change that commit's name. A file git does not track is such
+    a change: the `glob` of a BUILD file takes it."""
+    changed = _git(root, "status", "--porcelain").splitlines()
+    if changed:
+        raise ValueError(f"it holds {len(changed)} changes that no commit does, first {changed[0]}")
+    return _git(root, "rev-parse", "HEAD").strip()
 
 
 def _graph(saved, root):
     """The rule graph, the commit it is of, and what is unknown of that. A saved answer is of the
     commit that `<saved>.commit` names, which this command writes beside the answer of its own
     query: a target added since is in no plan of an older graph, and nothing else would say so."""
+    stamp = pathlib.Path(f"{saved}.commit") if saved else None
+    queried = not saved or not pathlib.Path(saved).is_file()
+    if stamp and queried:
+        stamp.unlink(missing_ok=True)  # It is of an answer that is no longer there.
     try:
         head = _head(root)
-    except (OSError, subprocess.SubprocessError) as error:
-        return RuleGraph.load(saved=saved), None, [f"git names no commit of {root}: {error}"]
-    stamp = pathlib.Path(f"{saved}.commit") if saved else None
-    if not saved or not pathlib.Path(saved).is_file():
-        graph = RuleGraph.load(saved=saved)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        return RuleGraph.load(saved=saved), None, [f"the tree at {root} is no commit: {error}"]
+    graph = RuleGraph.load(saved=saved)
+    if queried:
         if stamp:
             stamp.write_text(head + "\n")
         return graph, head, []
-    graph = RuleGraph.load(saved=saved)
     if not stamp.is_file():
         return graph, None, [f"nothing says which commit the saved rule graph {saved} is of: "
                              f"{stamp} does not exist"]

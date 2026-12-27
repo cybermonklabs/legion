@@ -250,6 +250,66 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class TreeCommitTests(unittest.TestCase):
+    """Which commit a tree is, by git itself. A tree with a change in it is none."""
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.git("init", "-q")
+        (self.root / "BUILD.bazel").write_text("one\n")
+        (self.root / ".gitignore").write_text("out\n")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                 "commit.gpgsign=false", "commit", "-qm", "one")
+
+    def git(self, *args):
+        return cli._git(str(self.root), *args)
+
+    def plan(self, *, saved_as):
+        """The exit code and the plan of this tree, whose query answers one target."""
+        out = self.root / "out"
+        out.mkdir(exist_ok=True)
+        (out / "executables.tsv").write_text("//p:shell_test\tp/shell_test\n")
+        lines = [rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"])]
+        with mock.patch("bazel_patterns.query_lines", return_value=lines), \
+                mock.patch.object(cli.bun_timeouts, "tracked_files", return_value=set()):
+            code = cli.main(["plan", "--rules", str(out / saved_as), "--root", str(self.root),
+                             "--executables", str(out / "executables.tsv"),
+                             "--out", str(out / "plan.json")])
+        return code, json.loads((out / "plan.json").read_text())
+
+    def test_a_tree_with_no_change_is_its_head_whatever_git_ignores(self):
+        code, document = self.plan(saved_as="rules.jsonl")
+        self.assertEqual((code, document["commit"]),
+                         (0, self.git("rev-parse", "HEAD").strip()), document["unknown"])
+
+    def test_a_tree_with_a_change_is_no_commit_and_its_graph_stays_refused(self):
+        """Also once the change is gone: the saved graph is of the change."""
+        for path in ("BUILD.bazel", "added.sh"):
+            with self.subTest(path=path):
+                name = f"rules-{path}.jsonl"
+                (self.root / path).write_text("two\n")
+                code, document = self.plan(saved_as=name)
+                self.assertEqual((code, document["commit"]), (2, None))
+                line, = document["unknown"]
+                self.assertIn("is no commit: it holds 1 changes", line)
+                self.assertIn(path, line)
+                self.assertFalse((self.root / "out" / f"{name}.commit").exists())
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-qf")
+                self.assertEqual(self.plan(saved_as=name)[0], 2)
+
+    def test_the_commit_of_an_answer_that_is_gone_is_not_the_new_ones(self):
+        (self.root / "out").mkdir()
+        stamp = self.root / "out/rules.jsonl.commit"
+        stamp.write_text(self.git("rev-parse", "HEAD"))
+        (self.root / "BUILD.bazel").write_text("two\n")
+        self.assertEqual(self.plan(saved_as="rules.jsonl")[0], 2)
+        self.assertFalse(stamp.exists())
+
+
 class PlanCommitTests(unittest.TestCase):
     """A plan is of one commit, and a run or an inventory of another one is not read by it."""
 

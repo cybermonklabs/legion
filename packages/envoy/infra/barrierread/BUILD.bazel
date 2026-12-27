@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "barrierread",
+    srcs = [
+        "command.go",
+        "floor.go",
+        "read.go",
+        "refusal.go",
+        "release.go",
+        "source.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/barrierread",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/routes",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_server_v2//conf",
+    ],
+)
+
+go_test(
+    name = "barrierread_test",
+    size = "small",
+    srcs = [
+        "fixture_test.go",
+        "read_test.go",
+        "release_test.go",
+        "source_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":barrierread"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/routes",
+        "//packages/envoy/natslayout",
+        "@com_github_stretchr_testify//require",
+    ],
+)

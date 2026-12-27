@@ -312,8 +312,10 @@ read_plan() {
 plan=$out/plan.json
 rules_file=$out/rules.jsonl
 if [[ -n $rules && $rules != "$rules_file" ]]; then
+  # The commit the answer is of goes with it, and that of an answer an earlier gather left here
+  # goes away. Without one cli.py plan calls the plan UNKNOWN.
+  rm -f -- "$rules_file.commit"
   cp -- "$rules" "$rules_file"
-  # The commit the answer is of. Without it cli.py plan calls the plan UNKNOWN.
   [[ ! -f $rules.commit ]] || cp -- "$rules.commit" "$rules_file.commit"
 fi
 plan_status=0

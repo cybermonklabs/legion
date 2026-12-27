@@ -336,3 +336,46 @@ func TestListIssuesRefusesAPageItCannotServe(t *testing.T) {
 		}
 	}
 }
+
+func TestListIssuesFindsGitHubLinksRegardlessOfCase(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	keys := createListedIssues(t, handler, "TEST", 2)
+	const mixedCaseURL = "https://github.com/Acme/Widgets/pull/141"
+	for i, linkURL := range []string{"https://github.com/acme/widgets/pull/140", mixedCaseURL} {
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[i], map[string]any{
+			"external_links": []map[string]string{{"url": linkURL}},
+		}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("link %s: status=%d body=%s", keys[i], response.Code, response.Body.String())
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		ref      string
+		wantKeys []string
+	}{
+		{name: "lowercase_stored_link", ref: "acme/widgets#140", wantKeys: keys[:1]},
+		{name: "absent_link", ref: "acme/widgets#142"},
+		{name: "mixed_case_stored_link_lowercase_ref", ref: "acme/widgets#141", wantKeys: keys[1:]},
+		{name: "mixed_case_stored_link_mixed_case_ref", ref: "Acme/Widgets#141", wantKeys: keys[1:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?ref="+url.QueryEscape(tc.ref), nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("ref %q: status=%d body=%s", tc.ref, response.Code, response.Body.String())
+			}
+			result := decodeBody[page[displaymodel.IssueSummary]](t, response)
+			gotKeys := summaryKeys(result.Items)
+			if result.Total != len(tc.wantKeys) || !slices.Equal(gotKeys, tc.wantKeys) {
+				t.Errorf("ref %q: total=%d keys=%v, want total=%d keys=%v", tc.ref, result.Total, gotKeys, len(tc.wantKeys), tc.wantKeys)
+			}
+		})
+	}
+
+	links := readTestIssue(t, handler, keys[1]).ExternalLinks
+	if len(links) != 1 || links[0].URL != mixedCaseURL {
+		t.Fatalf("stored links: got %#v, want %q", links, mixedCaseURL)
+	}
+}
