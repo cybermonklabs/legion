@@ -73,6 +73,7 @@ func TestARegistrationWithItsAcceptedSetResetsChangedFollows(t *testing.T) {
 				t.Errorf("the registration record touches %+v, want %s with follows %t after and %t before", record.Change.Topics, betaTopic, row.follows, row.before)
 			}
 			marker := r.writer.RegistrationMarker(c.sid, c.ctx, registered.Commit.RegistrationSeq)
+			landedHead(t, r, c)
 			_, frames := (watermarkRow{t: t, r: r, sid: c.sid}).firstRead(c)
 			found := false
 			for _, frame := range frames {

@@ -59,6 +59,7 @@ func TestARegistrationKeepsItsOwnWatermarkAfterItsEarlierRecordsExpire(t *testin
 			}
 			row := watermarkRow{t: t, r: r, sid: c.sid}
 			row.adopt(c, answer)
+			landedHead(t, r, c)
 			result, frames := row.firstRead(c)
 			row.retentionGap("the first read after the idle context registered again", result, frames, answer.AccountedSeq)
 			tail := registeredTail(t, "the tail after the changed registration", c.tailCheck()).Registration
