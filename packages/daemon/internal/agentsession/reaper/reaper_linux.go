@@ -136,7 +136,10 @@ type Supervisor struct {
 	// so Close can wait for them rather than leaving writes behind it.
 	bookkeeping sync.WaitGroup
 
-	mu       sync.Mutex
+	mu sync.Mutex
+	// asked binds a drain id to the challenge it was first asked with, so a differing tuple
+	// under that id is refused while the drain is still pending, not only once it has settled.
+	asked    map[string]Challenge
 	attempts map[uuid.UUID]*attempt
 	clients  int
 	since    time.Time
@@ -165,7 +168,7 @@ func (s *Supervisor) logf(format string, args ...any) {
 // reports it already answered, and what became of the children it reaped, so a restart answers
 // from the record rather than afresh.
 func Listen(socket string, generation int64) (*Supervisor, error) {
-	kept, err := readReports(reportsPath(socket))
+	kept, asked, err := readReports(reportsPath(socket))
 	if err != nil {
 		return nil, err
 	}
@@ -212,6 +215,7 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 		attempts:         map[uuid.UUID]*attempt{},
 		since:            time.Now(),
 		reports:          kept,
+		asked:            asked,
 		exits:            ended,
 		generationRecord: bound,
 		instance:         pinned,
@@ -677,27 +681,46 @@ func (s *Supervisor) NoFork(id uuid.UUID) (bool, error) {
 // and re-sent for every later ask, including after this reaper has restarted, so a retry can
 // never produce a second, different observation of the same drain.
 func (s *Supervisor) Report(i *Instance, c Challenge, generation int64, requestSeq int64) (Observation, error) {
-	return s.report(c, func() (Observation, error) { return i.Observe(c, generation, requestSeq) })
+	return s.report(c, generation, requestSeq, func() (Observation, error) { return i.Observe(c, generation, requestSeq) })
 }
 
 // reportAs keeps and replays a report whose emptiness the caller established, for the normal
 // path, where the reaper cannot use the instance's own `populated` because it is inside it.
 func (s *Supervisor) reportAs(i *Instance, c Challenge, generation, requestSeq int64, empty bool) (Observation, error) {
-	return s.report(c, func() (Observation, error) { return i.ObserveAs(c, generation, requestSeq, empty) })
+	return s.report(c, generation, requestSeq, func() (Observation, error) { return i.ObserveAs(c, generation, requestSeq, empty) })
 }
 
 // report is the durable half both share: the first answer for a DrainID is written and then
 // replayed for every later ask, so a retry, or a crash and a retry, can never produce a second,
 // different observation of the same drain.
-func (s *Supervisor) report(c Challenge, observe func() (Observation, error)) (Observation, error) {
+// report answers a drain once and replays that answer for every later ask of the same drain id.
+// The replay is exact: a later ask under the same drain id with any other tuple — another
+// request, another generation, another instance — is refused rather than answered, because the
+// kept observation is the answer to the challenge that produced it and to no other. The hosted
+// probe run 52098162537 caught this answering a challenge for another request with a nil error,
+// which is the worst shape a refusal can fail in: the caller reads a report it never earned.
+func (s *Supervisor) report(c Challenge, generation, requestSeq int64, observe func() (Observation, error)) (Observation, error) {
 	if c.DrainID == "" {
 		return Observation{}, ErrNoChallenge
 	}
 	s.mu.Lock()
 	kept, found := s.reports[c.DrainID]
+	asked, seenBefore := s.asked[c.DrainID]
 	s.mu.Unlock()
-	if found {
+	switch {
+	case found:
+		// A terminal answer is frozen: the drain is settled and every later ask of it gets the
+		// same bytes, including after this reaper restarts.
+		if err := sameChallenge(kept.Challenge, c, generation, requestSeq); err != nil {
+			return Observation{}, err
+		}
 		return kept, nil
+	case seenBefore:
+		// Pending: nothing is frozen yet, but the drain id is already bound to its challenge, so
+		// a differing tuple under it is refused now rather than when it settles.
+		if err := sameChallenge(asked, c, generation, requestSeq); err != nil {
+			return Observation{}, err
+		}
 	}
 	seen, err := observe()
 	if err != nil {
@@ -706,7 +729,27 @@ func (s *Supervisor) report(c Challenge, observe func() (Observation, error)) (O
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if kept, found := s.reports[c.DrainID]; found {
+		if err := sameChallenge(kept.Challenge, c, generation, requestSeq); err != nil {
+			return Observation{}, err
+		}
 		return kept, nil
+	}
+	if asked, seenBefore := s.asked[c.DrainID]; seenBefore {
+		if err := sameChallenge(asked, c, generation, requestSeq); err != nil {
+			return Observation{}, err
+		}
+	} else {
+		if err := s.keepChallenge(c.DrainID, c); err != nil {
+			return Observation{}, err
+		}
+		s.asked[c.DrainID] = c
+	}
+	if !seen.Empty {
+		// A still-populated reading is not an answer to keep. Freezing it would make a caller
+		// polling one drain id — which N4 requires it to keep stable — read the same crowded
+		// cgroup forever, which is how the hosted run never saw its group empty. Only the
+		// terminal reading settles a drain.
+		return seen, nil
 	}
 	if err := s.keepReport(c.DrainID, seen); err != nil {
 		return Observation{}, err
@@ -881,4 +924,22 @@ func (c *Client) Instance() (uint64, error) {
 func (c *Client) NoFork(id uuid.UUID) (bool, error) {
 	res, err := c.ask(request{Op: "no-fork", Attempt: id})
 	return res.NoFork, err
+}
+
+// sameChallenge says whether a later ask is the same drain the kept observation answered. A kept
+// report survives this reaper's restart, so this is what stops a restart from laundering a
+// changed tuple into an answer it was never given.
+func sameChallenge(kept, asked Challenge, generation, requestSeq int64) error {
+	switch {
+	case kept != asked:
+		return fmt.Errorf("%w: drain %s was answered for %+v, and this asks %+v",
+			ErrChallengeBinding, asked.DrainID, kept, asked)
+	case asked.Generation != generation:
+		return fmt.Errorf("%w: the challenge names generation %d, this observer serves %d",
+			ErrChallengeBinding, asked.Generation, generation)
+	case asked.RequestSeq != requestSeq:
+		return fmt.Errorf("%w: the challenge names request %d, the pending request is %d",
+			ErrChallengeBinding, asked.RequestSeq, requestSeq)
+	}
+	return nil
 }
