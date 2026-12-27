@@ -800,6 +800,9 @@ dispatch_release_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+# The pinned jq at a fixed path of the checks' runfiles, which database-skips-check.sh,
+# backend-count-check.sh and required-cases-check.sh put first on PATH, so the scripts they run
+# take it and not the runner's.
 genrule(
     name = "pinned_jq",
     srcs = ["//bazel/tools:jq"],
