@@ -174,6 +174,7 @@ type meaningItem struct {
 	kind     meaningItemKind
 	arm      *meaningVectorArmKind
 	project  string
+	projects []string
 	copies   int64
 	cold     bool
 	cost     float64
@@ -188,7 +189,7 @@ type meaningItemSeen struct {
 	role     meaningRole
 	kind     meaningItemKind
 	graph    string
-	project  string
+	projects []string
 	cold     bool
 	filtered meaningFilteredPath
 	share    time.Duration
@@ -551,6 +552,7 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	}
 	filtered := q.filteredSearch()
 	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
+	exact := map[*meaningVectorArmKind][]meaningSlice{}
 	for _, slice := range read {
 		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
 			pass := passes[slice.arm]
@@ -565,7 +567,8 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 		item := &meaningItem{arm: slice.arm, project: slice.project, copies: slice.reach.Copies}
 		switch slice.reach.State {
 		case store.MeaningReachExact:
-			item.kind = meaningExactItem
+			exact[slice.arm] = append(exact[slice.arm], slice)
+			continue
 		case store.MeaningReachWalked:
 			item.kind = meaningWalkItem
 		case store.MeaningReachCold:
@@ -583,6 +586,11 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 		}
 		q.queue(item)
 	}
+	for _, arm := range q.arms {
+		for _, item := range meaningExactItems(exact[arm], int64(q.s.meaningGraphKindOf(arm).ExactBound)) {
+			q.queue(item)
+		}
+	}
 	if len(passes) > 0 {
 		q.filteredPlace = q.s.meaningSearchSlots().tryFilteredPlace()
 	}
@@ -597,6 +605,28 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 		}
 	}
 	q.changed.Broadcast()
+}
+
+func (item *meaningItem) reads() []string {
+	if item.projects == nil && item.project != "" {
+		return []string{item.project}
+	}
+	return item.projects
+}
+
+func meaningExactItems(slicesRead []meaningSlice, bound int64) []*meaningItem {
+	largest := slices.SortedStableFunc(slices.Values(slicesRead), func(a, b meaningSlice) int { return cmp.Compare(b.reach.Copies, a.reach.Copies) })
+	var items []*meaningItem
+	for _, slice := range largest {
+		at := slices.IndexFunc(items, func(item *meaningItem) bool { return item.copies+slice.reach.Copies <= bound })
+		if at < 0 {
+			at = len(items)
+			items = append(items, &meaningItem{kind: meaningExactItem, arm: slice.arm})
+		}
+		items[at].projects = append(items[at].projects, slice.project)
+		items[at].copies += slice.reach.Copies
+	}
+	return items
 }
 
 func (q *meaningQueue) queue(item *meaningItem) {
@@ -819,9 +849,9 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 	case meaningWalkItem:
 		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector), q.walkDepth(item.arm))
 	case meaningExactItem:
-		arguments = append(arguments, item.project)
+		arguments = append(arguments, item.reads())
 	case meaningShortItem:
-		arguments = append(arguments, item.project, item.walked)
+		arguments = append(arguments, item.reads(), item.walked)
 	case meaningCandidatesItem:
 		arguments = append(arguments, item.own...)
 	case meaningPassItem:
@@ -843,7 +873,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	var extra []string
 	path := item.filteredPath()
 	if hook := q.s.beforeMeaningItem; hook != nil {
-		seen := meaningItemSeen{conn: state.conn, role: state.role, kind: item.kind, graph: item.arm.graph.Key, project: item.project, cold: item.cold, filtered: path}
+		seen := meaningItemSeen{conn: state.conn, role: state.role, kind: item.kind, graph: item.arm.graph.Key, projects: item.reads(), cold: item.cold, filtered: path}
 		if item.cold || path != 0 {
 			seen.share = q.share()
 		}
@@ -1108,7 +1138,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		}
 	case meaningExactItem:
 		rows.exact = append(rows.exact, read...)
-		rows.exactProjects = append(rows.exactProjects, item.project)
+		rows.exactProjects = append(rows.exactProjects, item.reads()...)
 	case meaningCodeItem:
 		rows.walks[item.project] = read
 	}
@@ -1250,7 +1280,7 @@ func (q *meaningQueue) recordPlan(item *meaningItem, statement meaningItemStatem
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.plans = append(q.plans, SearchPlanItem{
-		Kind: meaningItemMarker[item.kind], Graph: item.arm.graph.Key, Project: item.project,
+		Kind: meaningItemMarker[item.kind], Graph: item.arm.graph.Key, Projects: item.reads(),
 		Settings: append(set, extra...), Statement: statement.sql, Arguments: arguments, Plan: plan,
 	})
 }

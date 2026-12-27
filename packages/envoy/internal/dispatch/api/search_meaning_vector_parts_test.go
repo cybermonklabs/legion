@@ -421,7 +421,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	if gate, got := walk("MISSING"); gate || len(got) != 0 {
 		t.Errorf("the walk of a project with no graph answered its gate %t and %v, want it closed and no rows", gate, got)
 	}
-	exact := vectorPartsItem(t, arm, meaningExactItem, "", vectorPartsModel, "VLKA")
+	exact := vectorPartsItem(t, arm, meaningExactItem, "", vectorPartsModel, []string{"VLKA"})
 	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), exact); !slices.Equal(got, []string{"near", "far"}) {
 		t.Errorf("the exact read returned %v, want near then far and no stale source", got)
 	}
@@ -675,7 +675,7 @@ func vectorPartsShortWalk(t *testing.T, db *store.Store) (walked, kept []string)
 	tx := vectorPartsTx(t, db, "set local hnsw.ef_search = 1", "set local hnsw.iterative_scan = off",
 		"set local enable_seqscan = off", "set local enable_sort = off")
 	_, walked = vectorPartsRun(t, tx, vectorPartsItem(t, arm, meaningWalkItem, vectorPartsCut, vectorPartsModel, vectorPartsWalk("VLKA", 2)...))
-	short, read := vectorPartsRun(t, tx, vectorPartsItem(t, arm, meaningShortItem, vectorPartsCut, vectorPartsModel, "VLKA", len(walked)))
+	short, read := vectorPartsRun(t, tx, vectorPartsItem(t, arm, meaningShortItem, vectorPartsCut, vectorPartsModel, []string{"VLKA"}, len(walked)))
 	if !short {
 		return walked, walked
 	}
@@ -760,10 +760,47 @@ func TestAnUnregisteredArmReadsWhereItsStatementPlacesIt(t *testing.T) {
 		statement explaintest.Statement
 	}{
 		{"walked", vectorPartsItem(t, arm, meaningWalkItem, "", vectorPartsModel, vectorPartsWalk("VLKA", 10)...)},
-		{"read exactly", vectorPartsItem(t, arm, meaningExactItem, "", vectorPartsModel, "VLKA")},
+		{"read exactly", vectorPartsItem(t, arm, meaningExactItem, "", vectorPartsModel, []string{"VLKA"})},
 	} {
 		if _, ids := vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"), item.statement); !slices.Equal(ids, []string{"near", "far"}) {
 			t.Errorf("%s: the unregistered arm read %v, want near then far", item.name, ids)
 		}
+	}
+}
+
+// TestTheSmallSlicesOfAKindAreReadInFewStatements holds the queue to one exact read for all the
+// small slices of a kind that together fit the kind's exact-read bound, and to a second only past
+// it: a statement costs its planning and a round trip however few copies it reads, and production
+// holds about twenty small projects. A walked slice keeps an item of its own.
+func TestTheSmallSlicesOfAKindAreReadInFewStatements(t *testing.T) {
+	t.Parallel()
+	arm := vectorPartsProbeArm("probe")
+	served := &server{}
+	bound := int64(served.meaningGraphKindOf(arm).ExactBound)
+	q := served.newMeaningQueue(searchParameters{}, []*meaningVectorArmKind{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel, nil)
+	var read []meaningSlice
+	for _, slice := range []struct {
+		project string
+		copies  int64
+		state   store.MeaningReachState
+	}{
+		{"EMPTY", 0, store.MeaningReachExact}, {"SMALL", 10, store.MeaningReachExact}, {"LARGE", bound - 10, store.MeaningReachExact},
+		{"OTHER", 20, store.MeaningReachExact}, {"WALK", bound + 1, store.MeaningReachWalked},
+	} {
+		read = append(read, meaningSlice{arm: arm, project: slice.project, reach: store.MeaningReach{Copies: slice.copies, State: slice.state}})
+	}
+	q.build(read, false)
+	got := map[string]int64{}
+	for _, item := range q.shared {
+		projects := slices.Sorted(slices.Values(item.reads()))
+		got[meaningItemMarker[item.kind]+" "+strings.Join(projects, ",")] = item.copies
+	}
+	want := map[string]int64{
+		meaningItemMarker[meaningExactItem] + " EMPTY,LARGE,SMALL": bound,
+		meaningItemMarker[meaningExactItem] + " OTHER":             20,
+		meaningItemMarker[meaningWalkItem] + " WALK":               bound + 1,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the queue's items read %v, want %v", got, want)
 	}
 }

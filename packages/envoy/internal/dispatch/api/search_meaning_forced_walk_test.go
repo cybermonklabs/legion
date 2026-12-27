@@ -502,7 +502,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 					return nil
 				}
 				mu.Lock()
-				colds = append(colds, seen.project)
+				colds = append(colds, seen.projects...)
 				second := len(colds) == 2
 				mu.Unlock()
 				if second {
