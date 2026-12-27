@@ -47,6 +47,7 @@ func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 		t.Fatalf("with no delivery intake consumer the held count is %+v, %v, want it unmeasured naming %s", held, err, bus.DispatchDeliveryDurable)
 	}
 	queue := cancel.QueueRefPrefix + "main/pr-1-" + strings.Repeat("a", 40)
+	var last uint64
 	publish := func(subjectOwner, subjectRepo, repo, key, action, ref string) {
 		t.Helper()
 		payload, err := json.Marshal(map[string]any{"kind": "merge_group", "repo": repo, "action": action, "head_ref": ref,
@@ -60,16 +61,18 @@ func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.js.Publish(subject, data); err != nil {
+		ack, err := c.js.Publish(subject, data)
+		if err != nil {
 			t.Fatal(err)
 		}
+		last = ack.Sequence
 	}
 	intakes := startableDeliveryIntakes(t, c, cancels)
 
 	stop := intakes()
-	awaitDeliveryIntakeIdle(t, c)
+	awaitDeliveryIntakeIdle(t, c, 0)
 	publish("acme", "app", "acme/app", "taken", "checks_requested", queue)
-	awaitDeliveryIntakeIdle(t, c)
+	awaitDeliveryIntakeIdle(t, c, last)
 	stop()
 	for key, outcome := range map[string]cancel.Outcome{"failed": cancel.OutcomeFailed, "cancelled": cancel.OutcomeCancelled} {
 		if _, err := cancel.RecordEvent(ctx, c.database.Pool, cancel.Delivery{Key: "github." + key, GUID: "guid-" + key, Repo: "acme/app", Workflow: "ci.yaml",
@@ -97,7 +100,7 @@ func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 		t.Errorf("the held count says %q, want it to name the 9 deliveries held past the effective ack floor", held.where)
 	}
 	stop = intakes()
-	awaitDeliveryIntakeIdle(t, c)
+	awaitDeliveryIntakeIdle(t, c, last)
 	stop()
 	var open int64
 	if err := c.database.Pool.QueryRow(ctx, mergeGroupCancelOpen).Scan(&open); err != nil {
@@ -145,11 +148,15 @@ func startableDeliveryIntakes(t *testing.T, c backgroundCopy, cancels []cancel.E
 	}
 }
 
-func awaitDeliveryIntakeIdle(t *testing.T, c backgroundCopy) {
+// awaitDeliveryIntakeIdle waits until the intake's consumer is bound, holds nothing pending or
+// unacknowledged, and has acknowledged every message through stream sequence through. The ack floor
+// is what shows a message just published was taken: NATS tells a consumer of a stored message
+// after the publish is acknowledged, so until then its pending count can still read zero.
+func awaitDeliveryIntakeIdle(t *testing.T, c backgroundCopy, through uint64) {
 	t.Helper()
 	testwait.UntilPolling(t, testwait.Poll, "the delivery intake to take every message it holds", func() (*natsgo.ConsumerInfo, bool) {
 		info, err := c.js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return info, err == nil && info.PushBound && info.NumPending == 0 && info.NumAckPending == 0
+		return info, err == nil && info.PushBound && info.NumPending == 0 && info.NumAckPending == 0 && info.AckFloor.Stream >= through
 	})
 }
 
