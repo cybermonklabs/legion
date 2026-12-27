@@ -14,6 +14,7 @@ type state struct {
 	parent     *state
 	candidates bool
 
+	shares     map[*node][]*frozen
 	pts        map[*node]*objectSet
 	held       map[*node][]*object
 	reach      map[*funcNode]bool
@@ -100,7 +101,7 @@ func (c *consulted) holder(holder *funcNode) {
 
 func (c *consulted) addedIn(l *state) bool {
 	for n := range c.nodes {
-		if len(l.held[n]) > 0 {
+		if len(l.held[n]) > 0 || len(l.shares[n]) > 0 {
 			return true
 		}
 	}
@@ -154,6 +155,7 @@ type filing struct {
 type pending struct {
 	n *node
 	o *object
+	f *frozen
 }
 
 type siteObject struct {
@@ -186,6 +188,7 @@ func newState(b *binary, parent *state) *state {
 		p:          b.p,
 		bin:        b,
 		parent:     parent,
+		shares:     map[*node][]*frozen{},
 		pts:        map[*node]*objectSet{},
 		held:       map[*node][]*object{},
 		reach:      map[*funcNode]bool{},
@@ -239,27 +242,11 @@ func (s *state) takenElements() {
 
 func (s *state) has(n *node, o *object) bool {
 	for l := s; l != nil; l = l.parent {
-		if l.pts[n].has(o) {
+		if l.pts[n].has(o) || slices.ContainsFunc(l.shares[n], func(f *frozen) bool { return f.set.has(o) }) {
 			return true
 		}
 	}
 	return false
-}
-
-func (s *state) objects(n *node) []*object {
-	s.track.node(n)
-	own := slices.Clip(s.held[n])
-	if s.parent == nil {
-		return own
-	}
-	inherited := s.parent.objects(n)
-	switch {
-	case len(own) == 0:
-		return inherited
-	case len(inherited) == 0:
-		return own
-	}
-	return append(slices.Clip(inherited), own...)
 }
 
 func (s *state) sourceObjects(srcs []source) []*object {
@@ -286,7 +273,7 @@ func (s *state) add(n *node, o *object) {
 	}
 	s.pts[n].add(o)
 	s.held[n] = append(s.held[n], o)
-	s.work = append(s.work, pending{n, o})
+	s.work = append(s.work, pending{n: n, o: o})
 }
 
 func (s *state) addFlow(from source, to *node) {
@@ -303,9 +290,7 @@ func (s *state) addFlow(from source, to *node) {
 		return
 	}
 	s.copies[from.node] = append(s.copies[from.node], to)
-	for _, o := range s.objects(from.node) {
-		s.add(to, o)
-	}
+	s.each(from.node, func(f *frozen) { s.share(to, f) }, func(o *object) { s.add(to, o) })
 }
 
 func (s *state) addSockFlow(from source, to *node) {
@@ -320,11 +305,15 @@ func (s *state) addSockFlow(from source, to *node) {
 		return
 	}
 	s.sockFlows[from.node] = append(s.sockFlows[from.node], to)
-	for _, o := range s.objects(from.node) {
+	s.each(from.node, func(f *frozen) {
+		if f.sockets != nil {
+			s.share(to, f.sockets)
+		}
+	}, func(o *object) {
 		if o.socketLike() {
 			s.add(to, o)
 		}
-	}
+	})
 }
 
 func (s *state) reached(fn *funcNode) bool {
@@ -1066,9 +1055,7 @@ func (s *state) addEscape(src source, to escapeTo) {
 		return
 	}
 	s.escs[src.node] = append(s.escs[src.node], to)
-	for _, o := range s.objects(src.node) {
-		s.escape(o, to)
-	}
+	s.each(src.node, func(f *frozen) { s.escapeAll(f, to) }, func(o *object) { s.escape(o, to) })
 }
 
 func (s *state) escape(o *object, to escapeTo) {
@@ -1146,6 +1133,10 @@ func (s *state) solve() {
 	for len(s.work) > 0 {
 		w := s.work[len(s.work)-1]
 		s.work = s.work[:len(s.work)-1]
+		if w.f != nil {
+			s.spread(w.n, w.f)
+			continue
+		}
 		for l := s; l != nil; l = l.parent {
 			for _, to := range l.copies[w.n] {
 				s.add(to, w.o)

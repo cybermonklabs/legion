@@ -424,6 +424,7 @@ func (b *binary) build(l *layer) {
 	s.candidates = true
 	s.activate(l.helper)
 	s.solve()
+	s.freeze()
 	reads := b.readsOn(s, s.order)
 	var stale []*funcNode
 	for _, fn := range seed.reachable() {
@@ -700,6 +701,7 @@ func (b *binary) seed() *state {
 		seed.activate(root)
 	}
 	seed.settle()
+	seed.freeze()
 	b.seedState = seed
 	b.wide = nil
 	return seed

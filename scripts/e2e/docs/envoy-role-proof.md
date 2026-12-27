@@ -306,6 +306,8 @@ A test's own fixpoint takes a candidate only for a call it finds empty or unknow
 A binary's walks run at once, up to `GOMAXPROCS` at a time, and then its per-test fixpoints do the same.
 The walks share the binary's reads of bodies, bubbles and helpers, each made from the binary's fixpoint, which no walk changes, so the first read of each stands for every walk.
 The walks and per-test fixpoints read facts the program and the binary built before them: every body's template, the walks' binary fixpoint, the seed every test's own fixpoint starts from and the places of the binary's shared package state.
+Once the seed or a layer is solved, nothing adds to it, so its sets of values are frozen and equal sets are kept once.
+Where a flow brings a frozen set into a location, the state above refers to the set and lists only the values it adds itself; a set of 16 values or fewer is copied.
 Before the per-test fixpoints start, the binary reads each body the seed reaches once, in the seed, and records the locations and calls that read consulted.
 It then drops its original fixpoint and reader so they do not stay alive alongside the per-test states.
 For the shared-state write rule, it retains the original reached altered bodies and their resolved call targets, not the seed's answers.
