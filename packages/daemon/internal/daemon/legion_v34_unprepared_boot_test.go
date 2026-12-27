@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -112,20 +113,14 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
 			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.SendBatch(ctx, given).Close()
+		if err := tx.SendBatch(ctx, given).Close(); err != nil {
+			return err
+		}
+		return seedV34TaskBranch(ctx, tx, key, "e", claim.TaskBranch(key, "e"))
 	}); err != nil {
 		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
 	}
-	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		issue := startedAgainIssue(cfg, key, key, phase.Reviewing)
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Reviewing}); err != nil {
-			return err
-		}
-		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
-			return err
-		}
-		return openTreeTx(ctx, tx, cfg.Project, key)
-	})
+	seedV34ReviewingTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
 	recordOutboxWrites(t, pool)
 
 	stepsOf := func(tasks ...string) []string {
@@ -144,6 +139,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("the seeded plan rows of %s = %q, want the 13 steps, the 6 tasks and the one version of OSSV-1424's shape", key, seeded)
 	}
 
+	requireV34Store(t, pool)
 	for boot := 1; boot <= 2; boot++ {
 		d := startDaemon(t, cfg, o)
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
@@ -284,6 +280,53 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}
 	if launched := launchesOf(rt, tester); len(launched) != 0 {
 		t.Fatalf("the boots launched cutover's tester %s %d times, want none before its implementer prepares the branch", tester, len(launched))
+	}
+}
+
+func seedV34ReviewingTree(t *testing.T, st *store.Store, project string, root record.Issue) {
+	t.Helper()
+	ctx := t.Context()
+	records := record.NewStore()
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutStanding(ctx, tx, root, record.PhaseCopy{Phase: root.Phase}); err != nil {
+			return err
+		}
+		return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
+	}); err != nil {
+		t.Fatalf("record the v34 issue and slot of %s: %v", root.Key, err)
+	}
+	if _, err := st.OpenTreeLifecycle(ctx, project, root.Key, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the v34 lifecycle of %s: %v", root.Key, err)
+	}
+}
+
+func seedV34TaskBranch(ctx context.Context, tx pgx.Tx, issue, task, branch string) error {
+	written, err := tx.Exec(ctx, `with given as (
+			update plan_tasks set branch = $3 where issue = $1 and generation = 1 and task = $2 returning issue, generation, branch)
+		insert into plan_branches (issue, generation, branch) select issue, generation, branch from given`, issue, task, branch)
+	if err != nil {
+		return fmt.Errorf("record the v34 branch of task %s of %s: %w", task, issue, err)
+	}
+	if written.RowsAffected() != 1 {
+		return fmt.Errorf("record the v34 branch of task %s of %s: the plan holds no such task", task, issue)
+	}
+	return nil
+}
+
+func requireV34Store(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	var latest int64
+	var carriedAttestations bool
+	err := pool.QueryRow(t.Context(), `select (select max(version) from schema_version), exists (
+		select 1 from pg_attribute where attrelid = 'issue_plans'::regclass
+		and attname = 'carried_task_attestations' and not attisdropped)`).Scan(&latest, &carriedAttestations)
+	if err != nil {
+		t.Fatalf("read the store's schema before the first boot: %v", err)
+	}
+	const releaseMigration = 20261223125516
+	if latest != releaseMigration || carriedAttestations {
+		t.Fatalf("the store before the first boot has last migration %d and carried_task_attestations present = %t; want legion-v34.1.0 at %d without that column",
+			latest, carriedAttestations, releaseMigration)
 	}
 }
 
@@ -703,6 +746,9 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 }
 
+// JSON renders a SQL NULL and a JSONB null alike; a retry replaces only SQL NULL.
+const v34OutboxSnapshot = `jsonb_build_object('row', to_jsonb(o), 'first_publish_is_sql_null', o.first_publish is null)::text`
+
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
@@ -715,16 +761,22 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
 		t.Fatalf("after the boot the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
 	}
+	for id, whole := range queuedBeforeBoot {
+		if got := textRows(t, pool, `select `+v34OutboxSnapshot+` from daemon_task_writes_removed o
+			where id = $1::bigint and ($2::jsonb #>> '{row,kind}') = 'issue_branch'
+			union all
+			select `+v34OutboxSnapshot+` from task_branch_rows_removed o
+			where id = $1::bigint and ($2::jsonb #>> '{row,kind}') = 'task_branch'`, id, whole); !slices.Equal(got, []string{whole}) {
+			t.Fatalf("the migrations archived queued row %s as %q, want %q", id, got, whole)
+		}
+	}
 	archives := func() []string {
 		t.Helper()
 		return textRows(t, pool, `select whole from (
-			select id, to_jsonb(o)::text as whole from daemon_task_writes_removed o where issue = $1
-			union all select id, to_jsonb(o)::text from task_branch_rows_removed o where issue = $1) saved order by id`, key)
+			select id, `+v34OutboxSnapshot+` as whole from daemon_task_writes_removed o where issue = $1
+			union all select id, `+v34OutboxSnapshot+` from task_branch_rows_removed o where issue = $1) saved order by id`, key)
 	}
 	saved := archives()
-	if want := slices.Sorted(maps.Values(queuedBeforeBoot)); !slices.Equal(slices.Sorted(slices.Values(saved)), want) {
-		t.Fatalf("the archives hold %q, want the whole rows queued before the boot, %q", saved, want)
-	}
 	const fences = `select concat_ws('|', c.relname, t.tgname, t.tgtype::int, p.proname,
 		t.tgnargs, encode(t.tgargs, 'hex'), t.tgenabled)
 		from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
@@ -812,7 +864,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		}
 	}
 	for id, whole := range queuedBeforeBoot {
-		if got := textRows(t, pool, `select to_jsonb(o)::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
+		if got := textRows(t, pool, `select `+v34OutboxSnapshot+` from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
 			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued, %q", id, got, whole)
 		}
 	}
@@ -944,6 +996,11 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		if !c.inputPassed {
+			if err := seedV34TaskBranch(ctx, tx, key, "a", claim.TaskBranch(key, "a")); err != nil {
+				return err
+			}
+		}
 		for id, head := range passed {
 			if err := records.SetPassedHead(ctx, tx, key, 1, id, head); err != nil {
 				return err
@@ -997,16 +1054,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	if len(beforeTree) != wantPlanRows {
 		t.Fatalf("the historical plan holds %d rows, want %d version, task and step rows", len(beforeTree), wantPlanRows)
 	}
-	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		issue := startedAgainIssue(cfg, key, key, phase.Reviewing)
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Reviewing}); err != nil {
-			return err
-		}
-		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
-			return err
-		}
-		return openTreeTx(ctx, tx, cfg.Project, key)
-	})
+	seedV34ReviewingTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
 	if got := legacyPlanRows(); !slices.Equal(got, beforeTree) {
 		t.Fatalf("seeding the historical tree changed the plan rows to %q, want %q", got, beforeTree)
 	}
@@ -1023,25 +1071,14 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	taskBranch := claim.TaskBranch(key, "d")
 	if github != nil {
 		github.branchOf = func() string { return taskBranch }
-	}
-	if github != nil {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch, one_task)
-				values ($1, 1, $2, false)`, key, taskBranch); err != nil {
+			if err := seedV34TaskBranch(ctx, tx, key, "d", taskBranch); err != nil {
 				return err
-			}
-			var branch string
-			if err := tx.QueryRow(ctx, `update plan_tasks set branch = $2
-				where issue = $1 and generation = 1 and task = 'd' returning branch`, key, taskBranch).Scan(&branch); err != nil {
-				return err
-			}
-			if branch != taskBranch {
-				return fmt.Errorf("d's seeded branch is %q, want %q", branch, taskBranch)
 			}
 			if !c.pull.branchless() {
 				for _, row := range c.pull.rowsOf() {
 					seeded := record.PullRequest{State: row.state, Issue: key, Generation: row.generation,
-						Repo: startedAgainRepo, Number: row.number, Branch: branch, Base: "main", HeadSHA: row.head,
+						Repo: startedAgainRepo, Number: row.number, Branch: taskBranch, Base: "main", HeadSHA: row.head,
 						Failing: []string{}, Cancelled: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
 					if row.state == record.PullRequestMerged {
 						seeded.MergedAsOwn, seeded.MergedAt = true, time.Now().UTC().Add(-time.Hour)
@@ -1066,7 +1103,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	queuedBeforeBoot := map[string]string{}
 	if c.rollback {
-		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, to_jsonb(o)::text) from outbox o where issue = $1 order by id`, key) {
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, `+v34OutboxSnapshot+`) from outbox o where issue = $1 order by id`, key) {
 			id, whole, _ := strings.Cut(row, " ")
 			queuedBeforeBoot[id] = whole
 		}
@@ -1102,6 +1139,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
 	}
+	requireV34Store(t, pool)
 	firstLogs, firstAt := &syncBuffer{}, time.Now()
 	first := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(firstLogs, nil)))
 	booted(1)
