@@ -119,22 +119,30 @@ func (r *ownRowsRig) createIssue(t *testing.T, title string) *http.Request {
 	}, "alice")
 }
 
-func (r *ownRowsRig) transaction(t *testing.T, from int, is func(storetest.SentStatement) bool) (statements []storetest.SentStatement, first int) {
+func (r *ownRowsRig) transaction(t *testing.T, from int, is func(storetest.SentStatement) bool) (statements []storetest.SentStatement, places []int) {
 	t.Helper()
 	all := r.sent.Statements()
-	begin, found := -1, false
+	open := map[int][]int{}
 	for index := from; index < len(all); index++ {
-		switch sql := strings.ToLower(strings.TrimSpace(all[index].SQL)); {
-		case strings.HasPrefix(sql, "begin"):
-			begin, found = index, false
-		case is(all[index]):
-			found = true
-		case strings.HasPrefix(sql, "commit") && begin >= 0 && found:
-			return all[begin : index+1], begin
+		connection, sql := all[index].Connection, strings.ToLower(strings.TrimSpace(all[index].SQL))
+		if strings.HasPrefix(sql, "begin") {
+			open[connection] = nil
 		}
+		open[connection] = append(open[connection], index)
+		if !strings.HasPrefix(sql, "commit") {
+			continue
+		}
+		statements = statements[:0]
+		for _, place := range open[connection] {
+			statements = append(statements, all[place])
+		}
+		if slices.ContainsFunc(statements, is) {
+			return statements, open[connection]
+		}
+		delete(open, connection)
 	}
 	t.Fatalf("no committed transaction among %d statements holds the one looked for", len(all)-from)
-	return nil, 0
+	return nil, nil
 }
 
 func sentFor(statement storetest.SentStatement, value string) bool {
@@ -169,6 +177,11 @@ func isNumberUpdate(statement storetest.SentStatement) bool {
 }
 
 func shown(statements []storetest.SentStatement, at []int) []string {
+	if at == nil {
+		for index := range statements {
+			at = append(at, index)
+		}
+	}
 	texts := make([]string, len(at))
 	for index, place := range at {
 		texts[index] = strings.Join(strings.Fields(statements[place].SQL), " ")
@@ -289,7 +302,7 @@ func TestACreateTakesTheRankLockDirectlyBeforeItsNumber(t *testing.T) {
 		t.Fatalf("the create answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
 	key := decodeBody[model.Issue](t, answer).Key
-	statements, first := rig.transaction(t, from, isNumberUpdate)
+	statements, places := rig.transaction(t, from, isNumberUpdate)
 	number := slices.IndexFunc(statements, isNumberUpdate)
 	ranks := slices.DeleteFunc(locksOf(statements, ownRowsProject), func(at int) bool {
 		return !strings.Contains(statements[at].SQL, "issue-rank:")
@@ -317,8 +330,8 @@ func TestACreateTakesTheRankLockDirectlyBeforeItsNumber(t *testing.T) {
 		t.Fatal("the create seeded no document, so the test saw none of its work")
 	}
 	for _, at := range rig.seeded.at {
-		if at > first+rank {
-			t.Errorf("work on the spec's text came back after statement %d, and the rank lock is statement %d", at, first+rank)
+		if at > places[rank] {
+			t.Errorf("work on the spec's text came back after statement %d, and the rank lock is statement %d", at, places[rank])
 		}
 	}
 }
@@ -341,7 +354,7 @@ func TestANewProjectDocumentTakesItsOwnerBeforeItsRoom(t *testing.T) {
 	})
 	owner, room := locksOf(statements, store.ArtifactOwner(id).LockKey()), locksOf(statements, id)
 	if len(owner) == 0 || len(room) == 0 {
-		t.Fatalf("the upload took its document's owner lock %d times and its room %d times, want each", len(owner), len(room))
+		t.Fatalf("the upload took its document's owner lock %d times and its room %d times, want each: %q", len(owner), len(room), shown(statements, nil))
 	}
 	if owner[0] > room[0] {
 		t.Errorf("the upload took its document's room at statement %d, before its owner lock at statement %d", room[0], owner[0])
@@ -359,8 +372,10 @@ func TestALaterTransactionOnACreatesContextLocksItsIssue(t *testing.T) {
 		t.Fatalf("the create answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
 	key := decodeBody[model.Issue](t, answer).Key
-	statements := rig.sent.Statements()
-	if last := strings.ToLower(strings.TrimSpace(statements[len(statements)-1].SQL)); strings.HasPrefix(last, "commit") {
+	_, places := rig.transaction(t, 0, func(statement storetest.SentStatement) bool {
+		return strings.Contains(strings.ToLower(statement.SQL), "insert into issues")
+	})
+	if places[len(places)-1] == len(rig.sent.Statements())-1 {
 		t.Fatal("the create's handler sent nothing after its commit, so this holds no context that it goes on with")
 	}
 	later := context.WithoutCancel(rig.last.ctx)

@@ -208,7 +208,6 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			h := x.h
 			h.Approve(2, x.q)
 			old := h.Evaluator
-			oldLeases := h.EvaluatorLeases
 			old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			arrived, release := make(chan bool, 1), make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
@@ -224,7 +223,7 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				old.Pass(t.Context(), oldLeases)
+				old.Pass(t.Context())
 				select {
 				case arrived <- false:
 				default:
@@ -243,7 +242,6 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			// Waiting on the lock itself establishes that termination released it, without polling.
 			publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
 			h.Evaluator = replica(old)
-			h.EvaluatorLeases = storetest.Leases(t, h.Store.Pool)
 			h.Evaluator.GitHub = h.GitHubClient()
 			h.Settle(2, x.q, "ci-ok")
 			h.Pass()

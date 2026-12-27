@@ -44,10 +44,7 @@ The three share one module, which pins their dependency versions, and one image;
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
 - `store.Pool` gives its callers only the store's classed transaction type, the only entry point for a request's write transaction.
-  Only named background exceptions may write through raw pgx pools or connections outside the store, each with its reason in `rawWriteExceptions` (`internal/dispatch/api/write_transaction_entry_test.go`).
-  The guards combine a helper’s raw and recorded inputs across its callers, so they can conservatively refuse a recorded caller when the helper also takes a raw sender.
-  Separate those helper paths when needed.
-  The shared-caller controls require refusal of the raw caller in either discovery order; they do not require a recorded-caller false alarm.
+  Outside the store, only background work writes through a raw pgx pool or connection, and only on one kept for that work.
   Short-card holds execute through the concrete store-owned hold driver; raw background holds retain their reserved lease pools.
   The two drivers share immutable SQL and a storage-free timing, loss and stop/join lifecycle, never an executor or storage callback.
 

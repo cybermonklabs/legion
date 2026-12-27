@@ -34,7 +34,15 @@ Run each command from `packages/envoy`, unless it names another directory.
   The package comment of `infra/buckets` says how `envoy-infra buckets` makes and recreates a copied bucket.
   The known-session bucket is the one a listener serves without; code opens a copied bucket with `bus.EnsureKeyValue` and creates it only on a test fixture's connection (`internal/bus/bustest`).
 
-- In Dispatch, call the listener before a transaction opens, never inside one: `resolveThenLock` (`internal/dispatch/api/envoy_resolve.go`) runs the call with nothing held, then the write's transaction.
+- No tool finds these in a change to Dispatch's writes, so look for them in review:
+
+  - an advisory lock taken outside its row in the registry (`internal/dispatch/store/advisorystore`);
+
+  - a call to another service while a write transaction is open: `resolveThenLock` (`internal/dispatch/api/envoy_resolve.go`) makes the call first;
+
+  - a write over a separate pool or a raw connection that `keyedwrite` leaves out: from a write route that takes no key, or in a batch, a `CopyFrom` or a transaction that starts through an interface, `pgx.BeginFunc` included;
+
+  - work outside its transaction that a new attempt does again, where the pull request does not say why doing it twice is safe.
 
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 

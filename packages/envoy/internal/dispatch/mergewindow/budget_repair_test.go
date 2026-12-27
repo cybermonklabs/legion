@@ -33,7 +33,6 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 	h.Evaluator.Load = groupLoad(2 * mergewindow.PostsPerHour)
 	start := h.Clock.Now()
 	other := replica(h.Evaluator)
-	otherLeases := storetest.Leases(t, h.Store.Pool)
 	other.GitHub = h.GitHubClient()
 	other.Repos = []string{"o/other"}
 	// A pass a minute apart, alternating between the replicas, one more than the hour's bound lets
@@ -41,12 +40,10 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 	passes := mergewindow.PostsPerHour/mergewindow.PostsPerMinute + 1
 	for n := range passes {
 		e := h.Evaluator
-		leases := h.EvaluatorLeases
 		if n%2 == 1 {
 			e = other
-			leases = otherLeases
 		}
-		e.Pass(t.Context(), leases)
+		e.Pass(t.Context())
 		if n < passes-1 {
 			h.Clock.Advance(time.Minute)
 		}
@@ -62,14 +59,14 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 		t.Fatalf("the hour of %d attempts retries at %v, want %v", mergewindow.PostsPerHour, retryAt, want)
 	}
 	h.Clock.Advance(start.Add(time.Hour - time.Nanosecond).Sub(h.Clock.Now()))
-	if next := other.Pass(t.Context(), otherLeases); !next.Equal(retryAt) {
+	if next := other.Pass(t.Context()); !next.Equal(retryAt) {
 		t.Fatalf("before the hour boundary the replica retries at %v, want %v", next, retryAt)
 	}
 	if n := h.GitHub.Attempts(); n != mergewindow.PostsPerHour {
 		t.Fatalf("before hour boundary attempted %d, want %d", n, mergewindow.PostsPerHour)
 	}
 	h.Clock.Advance(time.Nanosecond)
-	if next, want := other.Pass(t.Context(), otherLeases), start.Add(time.Hour+time.Minute); !next.Equal(want) {
+	if next, want := other.Pass(t.Context()), start.Add(time.Hour+time.Minute); !next.Equal(want) {
 		t.Fatalf("at the hour boundary the next minute retries at %v, want %v", next, want)
 	}
 	if n, want := h.GitHub.Attempts(), mergewindow.PostsPerHour+mergewindow.PostsPerMinute; n != want {
@@ -89,7 +86,6 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 			h.Evaluator.Clock = h.Clock
 			h.Evaluator.Load = groupLoad(1)
 			other := replica(h.Evaluator)
-			otherLeases := storetest.Leases(t, h.Store.Pool)
 			other.GitHub = h.GitHubClient()
 			other.Repos = []string{"o/other"}
 			start := h.Clock.Now()
@@ -101,11 +97,7 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 				start.Add(-time.Minute+row.minute), mergewindow.PostsPerMinute)
 			want := start.Add(max(row.hour, row.minute))
 			for n, evaluator := range []*mergewindow.Evaluator{h.Evaluator, other} {
-				leases := h.EvaluatorLeases
-				if evaluator == other {
-					leases = otherLeases
-				}
-				if due := evaluator.Pass(t.Context(), leases); !due.Equal(want) {
+				if due := evaluator.Pass(t.Context()); !due.Equal(want) {
 					t.Fatalf("replica %d returned retry %v, want the later limiting expiry %v", n, due, want)
 				}
 			}
@@ -113,16 +105,16 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 				t.Fatalf("exhausted shared bounds sent %d attempts, want none", n)
 			}
 			h.Clock.Set(start.Add(min(row.hour, row.minute)))
-			if due := other.Pass(t.Context(), otherLeases); !due.Equal(want) {
+			if due := other.Pass(t.Context()); !due.Equal(want) {
 				t.Fatalf("after the earlier limit expires retry = %v, want %v", due, want)
 			}
 			h.Clock.Set(want.Add(-time.Nanosecond))
-			other.Pass(t.Context(), otherLeases)
+			other.Pass(t.Context())
 			if n := h.GitHub.Attempts(); n != 0 {
 				t.Fatalf("before the later limiting expiry sent %d attempts, want none", n)
 			}
 			h.Clock.Set(want)
-			other.Pass(t.Context(), otherLeases)
+			other.Pass(t.Context())
 			if n := h.GitHub.Attempts(); n != 1 {
 				t.Fatalf("at the later limiting expiry sent %d attempts, want one", n)
 			}
@@ -142,17 +134,16 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	h.Evaluator.Load = groupLoad(0)
 	h.Pass()
 	other := replica(h.Evaluator)
-	otherLeases := storetest.Leases(t, h.Store.Pool)
 	other.GitHub = h.GitHubClient(githubapp.WithLimits(limits))
 	other.Repos = []string{"o/other"}
-	other.Pass(t.Context(), otherLeases)
+	other.Pass(t.Context())
 	h.Evaluator.Load = groupLoad(1)
 	other.Load = h.Evaluator.Load
 	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	h.Pass()
-	other.Pass(t.Context(), otherLeases)
+	other.Pass(t.Context())
 	if n := h.GitHub.Attempts(); n != 0 {
 		t.Fatalf("a local hold sent %d writes", n)
 	}
@@ -168,7 +159,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	}
 	h.Clock.Advance(time.Hour)
 	h.Pass()
-	other.Pass(t.Context(), otherLeases)
+	other.Pass(t.Context())
 	if n := h.GitHub.Attempts(); n != 2 {
 		t.Fatalf("after the local hold ended the replicas sent %d writes, want 2", n)
 	}

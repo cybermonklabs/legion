@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -66,39 +65,30 @@ func TestACompletedInputStandsOnlyForItsBuild(t *testing.T) {
 	h, w := x.h, x.w
 	h.Approve(2, x.q)
 	old := replica(h.Evaluator)
-	oldLeases := storetest.Leases(t, h.Store.Pool)
 	old.Build = "legion@" + strings.Repeat("a", 40)
 	old.Worker = cleanWorker(t, conflicts.MethodVersion)
-	old.Pass(t.Context(), oldLeases)
+	old.Pass(t.Context())
 	w.require(t, "the older release", create(x.p, "success", freeTitle(1)), create(x.q, "success", freeTitle(2)))
 
 	worker, requests := countingWorker(t, h)
 	same := replica(old)
-	sameLeases := storetest.Leases(t, h.Store.Pool)
 	same.Worker = worker
-	same.Pass(t.Context(), sameLeases)
+	same.Pass(t.Context())
 	w.require(t, "the same build at the same input")
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("the same build at its completed input sent the worker %d requests, want none", n)
 	}
 
 	next := replica(same)
-	nextLeases := storetest.Leases(t, h.Store.Pool)
 	next.Build = "legion@" + strings.Repeat("b", 40)
-	next.Pass(t.Context(), nextLeases)
+	next.Pass(t.Context())
 	w.require(t, "another build at the same input", create(x.p, "failure", "Held by #2"))
 	asked, reads := requests.Load(), h.GitHub.PublicationReads()
 	if asked == 0 {
 		t.Fatal("another build judged the input again without asking the worker")
 	}
-	for step, run := range map[string]struct {
-		evaluator *mergewindow.Evaluator
-		leases    *store.LeasePool
-	}{
-		"the new build again":              {next, nextLeases},
-		"another replica of the new build": {replica(next), storetest.Leases(t, h.Store.Pool)},
-	} {
-		run.evaluator.Pass(t.Context(), run.leases)
+	for step, e := range map[string]*mergewindow.Evaluator{"the new build again": next, "another replica of the new build": replica(next)} {
+		e.Pass(t.Context())
 		w.require(t, step)
 	}
 	if n := requests.Load(); n != asked {

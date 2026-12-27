@@ -65,6 +65,7 @@ type RefusedStatement struct {
 
 type SentStatement struct {
 	SQL             string
+	Connection      int
 	Failed          bool
 	Code            string
 	Rows            int
@@ -683,6 +684,7 @@ func (c *sendingConn) dataRow(body []byte) {
 }
 
 func (c *sendingConn) record(statement SentStatement) {
+	statement.Connection = c.trip.Connection
 	statement.Rows, statement.MaxColumnBytes, statement.ResultBytes = c.rows, c.maxColumn, c.resultBytes
 	c.rows, c.maxColumn, c.resultBytes = 0, 0, 0
 	if HiddenObservation(statement.SQL) {

@@ -1147,6 +1147,7 @@ func (s *server) background() Background {
 		EventHead:                 s.eventFeedHead,
 		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
+		RunCheckStates:            s.runCheckStates,
 		server:                    s,
 		PostSystemMessage:         s.postSystemMessage,
 		RelayIntent:               s.relayIntent,
@@ -1190,6 +1191,12 @@ type Background struct {
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
+	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
+	// every process runs on its own reservation of the lease pool and its listener hub's wake on
+	// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
+	// change of the state of a `before_merge` check at an open head, or at a head an open pull
+	// request has left.
+	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
@@ -1221,15 +1228,6 @@ type Background struct {
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
 	server           *server
-}
-
-// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
-// every process runs on its own reservation of the lease pool and its listener hub's wake on
-// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
-// change of the state of a `before_merge` check at an open head, or at a head an open pull
-// request has left.
-func (b Background) RunCheckStates(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	b.server.runCheckStates(ctx, leases, wake)
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past

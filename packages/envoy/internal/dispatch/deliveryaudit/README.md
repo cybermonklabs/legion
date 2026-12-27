@@ -23,11 +23,6 @@ the bytes psql wrote (`testdata/psql-csv.csv`). `statement_timeout_test.go` hold
 answer past the role's default, and its output to what psql wrote for it
 (`testdata/comments-psql.csv`, `testdata/trace-psql.csv`).
 
-Before sending each bound statement, the Go runner refuses text transaction controls,
-transaction mode settings and SQL the tokenizer cannot read completely.
-Earlier statements' CSV stays in the output when a later statement is refused.
-PostgreSQL rejects an ordinary write inside the read-only transaction with SQLSTATE `25006`.
-
 ## Running
 
 With the subcommand, from the image or a build of `packages/envoy/cmd/dispatch`, `DATABASE_URL`

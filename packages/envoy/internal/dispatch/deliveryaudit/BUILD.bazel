@@ -10,7 +10,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -23,7 +22,6 @@ go_test(
     srcs = [
         "deliveryaudit_test.go",
         "statement_timeout_test.go",
-        "transaction_control_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/deliveryaudit/deliveryaudit_test.tsv",
     data = glob(["testdata/**"]),

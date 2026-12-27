@@ -224,7 +224,6 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	h.Settle(2, x.q, "ci-ok")
 	older := time.Now().UTC().Add(-time.Hour)
 	old := h.Evaluator
-	oldLeases := h.EvaluatorLeases
 	old.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{older}}),
 		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -233,7 +232,7 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", Before: func() { close(arrived); <-release }})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go func() { defer close(done); old.Pass(ctx, oldLeases) }()
+	go func() { defer close(done); old.Pass(ctx) }()
 	testwait.Receive(t, "the older completed request before acceptance", arrived)
 	var terminated bool
 	if err := h.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend(pid) from pg_locks
@@ -243,7 +242,6 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	}
 	publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
 	h.Evaluator = replica(old)
-	h.EvaluatorLeases = storetest.Leases(t, h.Store.Pool)
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{older.Add(time.Minute)}}))
 	h.Settle(2, x.q)
 	h.Pass()
@@ -374,7 +372,6 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	// A process replacement resets both caches: an evaluator token minted by the
 	// first client has no installation provenance in a separately constructed client.
 	old := replica(h.Evaluator)
-	oldLeases := storetest.Leases(t, h.Store.Pool)
 	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	h.Settle(2, x.q, "ci-ok")
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -382,7 +379,7 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	defer unblock()
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", Before: func() { close(arrived); <-release }})
 	before := h.GitHub.Attempts()
-	go func() { defer close(done); old.Pass(t.Context(), oldLeases) }()
+	go func() { defer close(done); old.Pass(t.Context()) }()
 	testwait.Receive(t, "the uncertain success before acceptance", arrived)
 	if attempts := h.GitHub.Attempts(); attempts != before+1 {
 		t.Fatalf("the scoped writer did not reach the exact paused create: attempts %d -> %d", before, attempts)
@@ -396,7 +393,6 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	}
 	publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
 	h.Evaluator = replica(old)
-	h.EvaluatorLeases = storetest.Leases(t, h.Store.Pool)
 	h.Evaluator.GitHub = h.GitHubClient()
 	h.Settle(2, x.q)
 	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 100)
@@ -884,7 +880,6 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 			w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 			// A client's tokens are its own, so the old pass is a replica with its own token cache.
 			old := replica(h.Evaluator)
-			oldLeases := storetest.Leases(t, h.Store.Pool)
 			if row == "client timeout" {
 				old.GitHub = h.GitHubClient(githubapp.WithRequestTimeout(500 * time.Millisecond))
 			} else {
@@ -901,7 +896,7 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			done := make(chan struct{})
-			go func() { defer close(done); old.Pass(ctx, oldLeases) }()
+			go func() { defer close(done); old.Pass(ctx) }()
 			testwait.Receive(t, "P's success create at GitHub", arrived)
 			switch row {
 			case "pass cancelled":
@@ -929,7 +924,6 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 			}
 			h.Clock.Advance(5 * time.Second)
 			h.Evaluator = replica(old)
-			h.EvaluatorLeases = storetest.Leases(t, h.Store.Pool)
 			h.Evaluator.GitHub = h.GitHubClient()
 			h.Pass()
 			if n := successes(); n != 0 {
@@ -969,7 +963,7 @@ func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	if _, err := held.Exec(t.Context(), `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), "installation:1"); err != nil {
 		t.Fatal(err)
 	}
-	go func() { defer close(done); h.Evaluator.Pass(t.Context(), h.EvaluatorLeases) }()
+	go func() { defer close(done); h.Evaluator.Pass(t.Context()) }()
 	testwait.Eventually(t, "P's reservation waiting on the installation's lock", func() bool {
 		var waiting bool
 		err := h.Store.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks where locktype='advisory' and not granted

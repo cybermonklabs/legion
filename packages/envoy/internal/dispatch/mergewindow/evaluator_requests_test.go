@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -162,7 +161,7 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 			counted := replica(h.Evaluator)
 			counted.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 			counted.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
-			counted.Pass(t.Context(), storetest.Leases(t, h.Store.Pool))
+			counted.Pass(t.Context())
 
 			seen := recorder.requests()
 			kinds := map[string]bool{}

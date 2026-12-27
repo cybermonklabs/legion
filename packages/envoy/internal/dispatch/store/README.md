@@ -330,14 +330,6 @@ A `DROP … CASCADE` of such a table or column drops each function that reads it
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
 
-**Text transaction controls.**
-
-`CheckTransactionControl` checks every statement head without sending SQL and returns
-`*TransactionControlError` for a text transaction control.
-It uses the same cached inspection as the classed transaction.
-It does not validate read-only transaction settings or reject ordinary writes.
-Callers that own a read-only raw session must separately preserve its transaction and settings.
-
 **Scoped session locks.**
 
 `Pool.WithSessionLock` accepts only `going_plan_writes:<run>` with a nonempty run suffix.

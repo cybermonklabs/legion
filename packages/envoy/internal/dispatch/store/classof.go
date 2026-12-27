@@ -66,11 +66,6 @@ func (e *TransactionControlError) Error() string {
 	return fmt.Sprintf("store: transaction control %q must use the transaction API", e.Command)
 }
 
-// CheckTransactionControl refuses text transaction controls without sending the SQL.
-func CheckTransactionControl(sql string) error {
-	return refuseTransactionControl(sql, statementClasses.inspect(sql).Result)
-}
-
 func refuseTransactionControl(sql string, result sqlclass.Result) error {
 	if result.ControlEnd != 0 {
 		return &TransactionControlError{Command: sql[result.ControlStart:result.ControlEnd]}

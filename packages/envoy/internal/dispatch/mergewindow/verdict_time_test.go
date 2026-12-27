@@ -254,7 +254,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	testcleanup.Add(t, func() { cancel(); <-hubDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
 	began = time.Now()
-	go func() { defer close(runDone); mergewindow.Run(ctx, r.h.Evaluator, r.h.EvaluatorLeases, wake) }()
+	go func() { defer close(runDone); mergewindow.Run(ctx, r.h.Evaluator, r.h.Store.Pool, wake) }()
 	testcleanup.Add(t, func() { cancel(); <-runDone })
 	if withEvaluationHook {
 		testwait.Receive(t, "the window's first evaluation", firstDecision)
