@@ -97,11 +97,11 @@ test("Markdown formatting stops just above one MiB", async ({ browser }) => {
   });
 });
 
-// SLOW(>=2s): draws a file whose chunk boundary falls between its marked blocks.
-test("a long Markdown file keeps its formatting across a chunk boundary", async ({ browser }) => {
+// SLOW(>=2s): opens a long file and checks formatting near both ends.
+test("a long Markdown file preserves its paragraphs and reference links", async ({ browser }) => {
   test.setTimeout(180_000);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Markdown chunk boundary" });
+  const issue = await createIssue({ project: "CORE", title: "Long Markdown formatting" });
   const filler = `${"word ".repeat(1_000).trim()}\n`;
   const head = `# Long notes\n\nA [home page][home] and *emphasis* and \`inline code\`.\n\n${filler}\n`;
   const middle = `${filler}\n`.repeat(12);
@@ -135,7 +135,7 @@ test("a long Markdown file keeps its formatting across a chunk boundary", async 
     await expect(end).toBeVisible();
     const boundary = view.getByRole("heading", { name: "Across the boundary" });
     await expect(boundary).toBeVisible();
-    await expect(view.getByText("raw html stays text", { exact: true })).toHaveCount(1);
+    await expect(view.getByText("<b>raw html stays text</b>", { exact: true })).toBeVisible();
     await expect(view.locator("b")).toHaveCount(0);
     await expect(view.locator("em", { hasText: "emphasis across" })).toHaveCount(1);
     await expect(view.locator("code", { hasText: "inline" })).toHaveCount(1);
