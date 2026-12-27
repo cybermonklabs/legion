@@ -1555,6 +1555,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			AnsweredTold:            answered.Told,
 			IssuedSends:             answered.issuedSends(),
 			UpdateRetryRevision:     answered.UpdateRetryRevision,
+			UpdateRetryAfter:        answered.UpdateRetryAfter,
 			Kept:                    keptDecisions(kept),
 			Resume:                  wait,
 			News:                    designNews(news),
@@ -1683,11 +1684,12 @@ func pluginContractFloorOf(column []byte, delivery string) (int, error) {
 }
 
 type storedAnsweredFailures struct {
-	Delivery            string                  `json:"delivery"`
-	Failures            int                     `json:"failures"`
-	Told                bool                    `json:"told,omitempty"`
-	Sends               []storedIssuedSend      `json:"sends,omitempty"`
-	UpdateRetryRevision *supervise.WorkRevision `json:"updateRetryRevision,omitempty"`
+	Delivery            string                   `json:"delivery"`
+	Failures            int                      `json:"failures"`
+	Told                bool                     `json:"told,omitempty"`
+	Sends               []storedIssuedSend       `json:"sends,omitempty"`
+	UpdateRetryRevision *supervise.WorkRevision  `json:"updateRetryRevision,omitempty"`
+	UpdateRetryAfter    supervise.RetryAfterTurn `json:"updateRetryAfter,omitzero"`
 }
 
 type storedIssuedSend struct {
@@ -1706,13 +1708,15 @@ func (s storedAnsweredFailures) issuedSends() []supervise.IssuedSend {
 }
 
 func answeredFailuresColumn(d supervise.Delivery) ([]byte, error) {
-	if d.AnsweredFailures == 0 && !d.AnsweredTold && len(d.IssuedSends) == 0 && d.UpdateRetryRevision == nil {
+	if d.AnsweredFailures == 0 && !d.AnsweredTold && len(d.IssuedSends) == 0 && d.UpdateRetryRevision == nil &&
+		d.UpdateRetryAfter == (supervise.RetryAfterTurn{}) {
 		return nil, nil
 	}
 	if d.AnsweredFailures < 0 {
 		return nil, fmt.Errorf("negative answered failures %d", d.AnsweredFailures)
 	}
-	stored := storedAnsweredFailures{Delivery: d.ID, Failures: d.AnsweredFailures, Told: d.AnsweredTold, UpdateRetryRevision: d.UpdateRetryRevision}
+	stored := storedAnsweredFailures{Delivery: d.ID, Failures: d.AnsweredFailures, Told: d.AnsweredTold,
+		UpdateRetryRevision: d.UpdateRetryRevision, UpdateRetryAfter: d.UpdateRetryAfter}
 	for _, send := range d.IssuedSends {
 		stored.Sends = append(stored.Sends, storedIssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered, RetryRevision: send.RetryRevision})
 	}
