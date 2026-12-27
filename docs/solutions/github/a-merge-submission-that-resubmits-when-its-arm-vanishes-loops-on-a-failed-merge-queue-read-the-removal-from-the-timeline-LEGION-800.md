@@ -34,9 +34,9 @@ related_issues:
   (the same App login with and without `[bot]`). Compare them with the suffix stripped. The actor
   alone still does not make a removal the daemon's: GitHub names the App that enabled auto-merge as
   the actor of its own disables (a `merge_commit_blocked` disable on the deployment repository names
-  `sjawhar-agent`, the viewer), so the daemon's own disarm is the viewer *and* the reason a disarm
-  leaves (`manually_disabled`, or a `manual` dequeue). Any other removal the timeline gives the
-  viewer is GitHub's own, and the architect's notice says so.
+  the daemon's own App, the viewer), so the daemon's own disarm is the viewer *and* the reason a
+  disarm leaves (`manually_disabled`, or a `manual` dequeue). Any other removal the timeline gives
+  the viewer is GitHub's own, and the architect's notice says so.
 - **A person's dequeue cancels the `merge_group` runs in flight, so a cancelled run is no failed
   merge** (a real `manual` dequeue left 53 runs cancelled, 20 skipped and 15 passed). `failed_checks`
   always counts, `manual` and `merge_conflict` never do, and a reason GitHub gives no other meaning
