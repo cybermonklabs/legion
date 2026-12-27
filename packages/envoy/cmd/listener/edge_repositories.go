@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -34,8 +35,8 @@ const (
 )
 
 const (
-	withheldNotInProject  = "not_in_project"
-	withheldAnswerUnknown = "answer_unknown"
+	withheldNotInProject  = listenerwire.ReportNotInProject
+	withheldAnswerUnknown = listenerwire.ReportAnswerUnknown
 )
 
 var errRepositoriesUnknown = errors.New("the repositories of the project's issues could not be read")

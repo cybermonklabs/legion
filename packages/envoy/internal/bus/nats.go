@@ -2417,7 +2417,8 @@ func (k MsgKey) String() string { return k.key }
 // MsgIDKey is the base of an envelope's key-derived Nats-Msg-Ids and of the listener's delivery
 // records: the dedupe key itself for a publisher-owned key and for the Legion daemon's legion-
 // family, followed by '#' and a digest of the summary and payload for a daemon outbox key, and
-// CallerKeyPrefix followed by the dedupe key for every other key.
+// CallerKeyPrefix followed by the dedupe key for every other key. A marked comment send of
+// Dispatch's is named by CommentSendKey in place of its dedupe key.
 func MsgIDKey(item contracts.Envelope) MsgKey {
 	if contracts.IsLegionOutboxKey(item.DedupeKey) {
 		content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
@@ -2428,7 +2429,7 @@ func MsgIDKey(item contracts.Envelope) MsgKey {
 		return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
 	}
 	if contracts.IsLegionDaemonKey(item.DedupeKey) || contracts.PublisherOwnsKey(item) {
-		return MsgKey{key: item.DedupeKey}
+		return MsgKey{key: CommentSendKey(item, item.DedupeKey)}
 	}
 	return MsgKey{key: contracts.CallerKeyPrefix + item.DedupeKey}
 }

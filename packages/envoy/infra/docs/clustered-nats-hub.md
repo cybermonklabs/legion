@@ -30,7 +30,7 @@ named after `<n>` rather than after the hub's own name:
 | ServiceAccount `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' account. It mounts no token because no container calls the Kubernetes API. With `tailnetIdentity` it carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. |
 | Deployment `<n>-tailnet` (only with `tailnet`) | `tailnet.replicas` tailnet hosts (see [The tailnet hosts](#the-tailnet-hosts)), rolled with `maxUnavailable: 0` and `maxSurge: 1`. It waits on the ConfigMap, the ServiceAccount and, if set, the priority class read. It waits on the auth-key Secret only with `tailnetAuthKey`. |
 | PodDisruptionBudget `<n>-tailnet` (only with `tailnet`) | `maxUnavailable: 1` over the tailnet hosts. |
-| ServiceAccount `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | The session listener's account, which automounts no token: the listener calls no Kubernetes API. With `natsAudience` the listener pod projects one token of it, for that audience, as its NATS credential ([The session listener](#the-session-listener)). |
+| ServiceAccount `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | The session listener's account, which automounts no token: the listener calls no Kubernetes API. With `natsAudience` the listener pod projects one token of it, for that audience, as its NATS credential, and with `dispatchUrl` one for `dispatchAudience`, which it reports to Dispatch with ([The session listener](#the-session-listener)). |
 | Deployment `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | One session listener pod (see [The session listener](#the-session-listener)), rolled with `maxUnavailable: 0` and `maxSurge: 1`; with `listener.replaceUnderHold: true` or `tailnet.listener.replaceUnderHold: true`, `Recreate` with no `rollingUpdate` block, and `pulumi.com/skipAwait: "true"` ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)). It waits on the ServiceAccount and the priority class read. |
 | Service `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | Port 9020 to the listener pod's port 9020. Each tailnet host, with `tailnet`, forwards the Tailscale Service's port 9020 to it, and the pods of the listener's `clientNamespaces` dial it. |
 | NetworkPolicy `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | An Ingress policy on the listener's pods with one rule per source: TCP 9020 from the tailnet hosts' pods with `tailnet`, then TCP 9020 from every pod of each namespace the listener's `clientNamespaces` names, when it names one. A listener with neither is refused. Every other port of that pod is admitted to nobody. |
@@ -119,6 +119,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `listener` | unset | The session listener the hub runs as a workload of its own, declared beside the tailnet entry rather than inside it (see [The session listener](#the-session-listener)): the fields `tailnet.listener` takes, below. It always requires a credential of its callers: `oidcIssuer`, `oidcAudience` and `oidcAccounts` are required and `allowedHosts` is refused, and its `image` must be `legion-envoy-v30.32.0` or later, the first listener that reads `ENVOY_OIDC_ACCOUNTS`: an older one admits every subject the issuer signs for the audience. With `tailnet` the hosts forward the Service's port 9020 to it, and the hub renders what the same listener renders as `tailnet.listener` but for the listener container's token check; without `tailnet` it is reached inside the cluster alone, so `machineId` and at least one `clientNamespaces` entry are required. Refused beside `tailnet.listener`, since the hub runs one listener. Beside `authCallout` it connects by its seed and skips the callout, or, with `natsAudience`, by its projected token through the auth service, as `tailnet.listener` does. |
 | `tailnet` | unset | The tailnet entry: `serviceName`, the Tailscale Service's name without `svc:`, under `gcp:NatsHub`'s `hostname` rule (2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen); `tailnetDnsName`, the tailnet's DNS name, such as `example-tailnet.ts.net`; `tags`, at least one `tag:<name>`, which every host joins with; `replicas`, the number of hosts, 2 by default and at least 2, so a drained host leaves another serving; `tailscaleImage`, pinned by digest; and `listener`, the session listener the hosts forward the Service's port 9020 to, unless the hub's own `listener` declares it. |
 | `tailnet.listener` | required with `tailnet`, unless `listener` is set | The session listener the hub runs as a workload of its own, which the tailnet hosts forward the Service's port 9020 to (see [The session listener](#the-session-listener)): `image`, pinned by digest, and `legion-envoy-v30.32.0` or later wherever the listener requires a credential (with `clientNamespaces`), the first listener that reads `ENVOY_OIDC_ACCOUNTS`; `machineId`, `tailnet.serviceName` by default, which with a seed also names the listener's NATS user, so it must then be a valid NATS user name too: 1 to 48 lower-case letters, digits and hyphens, with no hyphen first or last, and so no dot or space, while with `natsAudience` it names no user, so a dotted one is taken and one holding a space, `*`, `>`, `/`, `=` or a control character, or the id `-`, which no `BROKER_NATS_SERVICES` entry can name, is refused; the listener's NATS credential, one of two: a seed, as `nkey`, the public key of the listener user's seed, and `seedSecretName` and `seedSecretKey`, an existing Kubernetes Secret in `namespace` and its key, which hold that seed and which the component mounts by reference and never reads, each required without `natsAudience`; or `natsAudience`, the audience of the projected token of the listener's own ServiceAccount, `<n>-listener`, that it presents to the auth service instead, which needs `authCallout`, is refused beside `nkey`, `seedSecretName` or `seedSecretKey`, and must equal the broker's `BROKER_NATS_K8S_AUDIENCE`, on a broker whose `BROKER_K8S_OIDC_ISSUER` is the issuer of the hub's cluster ([The session listener](#the-session-listener)); `clientNamespaces`, the namespaces whose pods reach the listener at its cluster Service, `<n>-listener.<namespace>.svc.cluster.local:9020`, beside the tailnet hosts, none by default, each a DNS label, none repeated; `oidcIssuer`, `oidcAudience` and `oidcAccounts`, the credential the listener requires of every caller, a projected ServiceAccount token `oidcIssuer` (an https URL with no user, query or fragment, an empty one included, such as the cluster's own `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`) signed for `oidcAudience`, of a subject `oidcAccounts` lists as `system:serviceaccount:<namespace>:<name>`, none repeated, all three required with `clientNamespaces` or as the hub's own `listener` and refused otherwise; `allowedHosts`, any further address a client dials a listener with no credential by, beyond `<tailnet.serviceName>.<tailnetDnsName>`, which it always serves, refused where the listener requires a credential, since it then serves any `Host`; and `cpu` and `memory`, the listener container's size, each its request and its limit, `500m` and `1Gi` by default. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the [listener's sender limit](listener-tuning.md). Two more prepare a replacement under the writer hold: `consumerNames`, `fixed` or `fresh`, and `replaceUnderHold`, `false` by default ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)). |
+| `dispatchUrl` and `dispatchAudience`, fields of `listener` and of `tailnet.listener` | unset | The Dispatch that the session listener reports deliveries to, set together or not at all: `dispatchUrl`, its base URL, an absolute http(s) URL with no user, password, query or fragment (a trailing slash is trimmed), such as `http://<hostname>.<namespace>.svc.cluster.local:8766` for a `gcp:Dispatch` in the hub's cluster; and `dispatchAudience`, that Dispatch's `oidcAudience`, the audience of the projected token of `<n>-listener` that the listener presents there. Both are plain strings and neither is secret. Unset, the listener reports nothing and its pod is unchanged ([Reporting deliveries to Dispatch](#reporting-deliveries-to-dispatch)). |
 | `tailnetAuthKey` | with `tailnet`, exactly one of `tailnetAuthKey` and `tailnetIdentity` | A secret: the Tailscale auth key the tailnet hosts join with, which [Before the first deployment](#before-the-first-deployment) says how to make. Refused without `tailnet`. May come from another resource or stack. |
 | `tailnetIdentity` | with `tailnet`, exactly one of `tailnetAuthKey` and `tailnetIdentity` | The federated identity the tailnet hosts join with: `clientId`, the bare Tailscale federated identity's client ID, `audience`, the audience that identity trusts, and `googleServiceAccount`, the Google IAM service account's email. Each field is a required plain string and none is secret. Refused without `tailnet`. |
 
@@ -137,7 +138,7 @@ input:
   `secretName`, `secretKey` and `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`,
   `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
-  `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `consumerNames`, and `clientNamespaces`,
+  `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `dispatchUrl`, `dispatchAudience`, `consumerNames`, and `clientNamespaces`,
   `allowedHosts` and `oidcAccounts` entries, and `authCallout`'s `issuer`, `xkey` and
   `serviceUser`. The refusal's message names the input by its path and never its value;
   its `core.InputError` names an entry of a list by the list's own name (`clientNamespaces` for
@@ -202,7 +203,11 @@ input:
   admits a token by its account alone) or to its `oidcIssuer` (on GKE the cluster's API server
   takes its issuer's URL as an audience, so the NATS token would be spendable there and a token
   minted for the API server a bearer the auth service admits), and then a `machineId` holding a
-  space, `*`, `>`, `/`, `=` or a control character, or the id `-`, naming `<l>.machineId`; of a listener
+  space, `*`, `>`, `/`, `=` or a control character, or the id `-`, naming `<l>.machineId`; a
+  `dispatchUrl` or `dispatchAudience` without the other, naming the missing one, a `dispatchUrl`
+  that holds whitespace or a control character or is not an absolute http(s) URL with no user,
+  password, query or fragment (never echoed), and a `dispatchAudience` that holds whitespace or a
+  control character or equals the listener's own `natsAudience`, `oidcAudience` or `oidcIssuer`; of a listener
   that requires a credential (the hub's own `listener`, or a `tailnet.listener` with
   `clientNamespaces`): no `oidcIssuer`, `oidcAudience` or `oidcAccounts`, an `oidcIssuer` that is
   not an https URL with a host and no user, query or fragment, an `oidcAudience` holding whitespace
@@ -308,10 +313,12 @@ nobody can write it. That is the mount a seed reader that checks the file's mode
 non-root reader of a root-owned file: readable by its group, closed to group write and to others.
 The pod then also runs `seed-stat`, an init container that prints the file's type, owner, group
 and mode before the listener starts ([What a mounted seed shows](nats-seeds.md#what-a-mounted-seed-shows)).
-With `<l>.natsAudience` the pod mounts no Secret and runs no `seed-stat`: its one volume,
-`nats-token`, projects one token of `<n>-listener` for `<l>.natsAudience`, with
+With `<l>.natsAudience` the pod mounts no Secret and runs no `seed-stat`: its NATS credential is the volume
+`nats-token`, which projects one token of `<n>-listener` for `<l>.natsAudience`, with
 `expirationSeconds: 3600`, read-only at `/var/run/secrets/envoy/nats-token`, and the kubelet
-rewrites it before it lapses (below), and its pod sets no `fsGroup`.
+rewrites it before it lapses (below), and its pod sets no `fsGroup`. In both modes
+`<l>.dispatchUrl` adds a second projected token in a volume of its own
+([Reporting deliveries to Dispatch](#reporting-deliveries-to-dispatch)).
 
 A listener that requires a credential, one declared as `listener` or given `clientNamespaces`, must
 run `legion-envoy-v30.32.0` or later. That release is the first whose listener reads
@@ -500,6 +507,31 @@ seconds, and the probe's 10-second period keeps it at most 10.
 One pod has one cost: while that pod is unready or restarting, the listener's port 9020 refuses
 connections, the Tailscale Service's included. Port 4222 stays up through it, which is what the
 split is for.
+
+### Reporting deliveries to Dispatch
+
+With `<l>.dispatchUrl` and `<l>.dispatchAudience` the listener tells Dispatch what it did with a
+message it withheld or changed. Its container gets `ENVOY_DISPATCH_URL` and
+`ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE`, `/var/run/secrets/dispatch/token`: a projected token of
+`<n>-listener` for `<l>.dispatchAudience`, with `expirationSeconds: 3600`, which the kubelet
+rewrites before it lapses, in the volume `dispatch-account-token` beside the NATS credential. The
+NATS credential never serves for it: a token is spendable wherever its audience is verified, so the
+component refuses a `<l>.dispatchAudience` equal to `<l>.natsAudience`, `<l>.oidcAudience` or
+`<l>.oidcIssuer`.
+
+Dispatch takes the reports only where three things of its own deployment hold, none of which the
+hub can read. For a `gcp:Dispatch`:
+
+- its `oidcAudience` is `<l>.dispatchAudience`, and its `oidcIssuer` holds the hub's cluster, or is
+  unset with both in one cluster;
+- its `listenerAccounts` lists `<l.machineId>/system:serviceaccount:<namespace>:<n>-listener`, with
+  `=<issuer name>` after it beside named issuers;
+- its `allowedNamespaces` names the hub's `namespace`, when both run in one cluster, since its
+  NetworkPolicy admits no other namespace on port 8766. The hub's own NetworkPolicies are Ingress
+  policies, so none of them holds back the listener's calls.
+
+Setting, changing or removing either input changes the pod's template, so the update rolls the
+listener's pod and leaves the hub pods running.
 
 ### The protected StatefulSet
 
