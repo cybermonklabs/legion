@@ -327,6 +327,17 @@ Each run writes these tables:
 - `events.git_base_commits` records each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`.
   A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed.
 
+- `events.git_merge_proofs` records the proof files that each of those new first-parent commits changed, in the repositories whose name starts `linux-exp-` alone.
+  A proof file is named exactly `Proof.lean`, at any depth, outside `LinuxProof/`.
+  The job compares the commit with its first parent, pairs renames over the whole difference with no limit on its size (`git diff-tree -M -l0`), and then keeps each entry whose old or new path is a proof file.
+  An entry in `files` holds both paths (`''` for a side that does not exist), the status (`added`, `modified`, `deleted` or `renamed`), and `before_count` and `after_count`: the `sorry` and `admit` tokens in the file at the first parent and at the commit, counted in Lean code, not in comments, strings or longer names.
+  The row's `first_parent` names the commit the `before_count` values were read at, and is empty for a commit with no parent.
+  A count is null, not 0, where the file does not exist on that side. It is also null where the job cannot read the file, and then the entry's `complete` is 0.
+  The row's `evidence` is `no_proof_path` for a commit that changes no proof file, `complete`, or `incomplete`: an entry is not complete, or git cannot compare the commit with its first parent, as for a commit with no parent. An `incomplete` row can hold no entries, so an empty `files` does not mean that no proof file changed.
+  `pr` and `merged_at` come from the stored `pr` items with action `closed` and `merged` true whose repository ID is the one the repository's newest stored item names, `repository_id`, and whose merge commit is this commit.
+  Both are null, for unknown, when no such pull request is stored, when two pull requests name the commit, or when one pull request has two closes that name different merge commits or times. `merged_at` alone is null when the item carries no merge time; no other time replaces it.
+  Each run joins the stored rows again and writes a row again when the stored items now give a different answer, so a close that the store came to hold after the commit's run still names its pull request. A row keeps its pull request when the store no longer holds the item.
+
 - `events.git_merges` records each merge commit on a pull request head's first-parent chain down to its merge base with the default branch.
   For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges.
   A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`).

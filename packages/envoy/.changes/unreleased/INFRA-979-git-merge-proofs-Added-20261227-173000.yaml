@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The git-facts job records the proof files that each new default-branch commit changed, in the
+  repositories whose name starts `linux-exp-`. `events.git_merge_proofs` holds one row per commit:
+  each changed `Proof.lean` outside `LinuxProof/` with its old and new path, its status, and its
+  count of `sorry` and `admit` tokens at the commit's first parent and at the commit. A file that
+  does not exist on one side has a null count there. A commit that changes no proof file is
+  recorded apart from one whose difference or files git cannot read. The row names the merged pull
+  request and its `merged_at` when exactly one stored close has the repository's ID and the commit
+  as its merge commit; otherwise both are null. The job refuses a store that lacks the table, or
+  whose `events.github_pull_items` lacks the columns `repository_id`, `merged_at` and
+  `merge_commit_sha`, so the store's schema change comes before this release. No other table's rows
+  change.
+time: 2026-12-27T17:30:00Z
+custom:
+  Issue: INFRA-979
