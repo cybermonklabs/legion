@@ -1957,11 +1957,13 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		delete(s.podOpeningHolds, issue)
 	}
 	s.forgetEndedRound(issue, round)
-	opened := s.openPodUpdate(ctx, issue, stored, told, pod, reasons, repository, clock)
+	opened := len(noticeClaims(told, round)) > 0
 	if opened {
+		// A launch can end the round as soon as its opens are posted, and that end takes this record back.
 		delete(s.podOpeningHolds, issue)
 		s.recordPodUpdateOpening(sweep, issue, round, reasons, clock.now)
 	}
+	s.openPodUpdate(ctx, issue, stored, told, pod, reasons, repository, clock)
 	return podOpeningStep{reasons: reasons, opened: opened}
 }
 
@@ -1989,15 +1991,10 @@ func (s *supervision) podUpdateCacheWait(ctx context.Context, issue string, repo
 }
 
 func (s *supervision) openPodUpdate(ctx context.Context, issue string, stored, group []supervise.Claim, pod, reasons string,
-	repository ghrepo.Repository, clock roundClock) bool {
+	repository ghrepo.Repository, clock roundClock) {
 	round := supervise.PodRound(pod)
-	posted := postedClaims(group, round)
-	reached := len(noticeClaims(group, round)) > 0
 	s.askRound(ctx, issue, stored, group, round, pod, clock)
-	for _, c := range posted {
-		s.supervisor.post(c.Token, supervise.PodUpdateOpen{Claim: c.Token, Round: round, Reasons: reasons, Repository: repository})
-	}
-	return reached
+	s.postOpens(issue, postedClaims(group, round), supervise.PodUpdateOpen{Round: round, Reasons: reasons, Repository: repository})
 }
 
 type updateStall struct {
@@ -2156,7 +2153,8 @@ func (s *supervision) askRound(ctx context.Context, issue string, stored, group 
 		}
 		return
 	}
-	asking = slices.DeleteFunc(asking, queued.Of)
+	// The outbox can mark an ask and end its row between the read of the claims and that of the rows.
+	asking = slices.DeleteFunc(asking, func(c supervise.Claim) bool { return queued.Of(c) || !s.stillUnasked(c, round, clock) })
 	if len(asking) == 0 {
 		return
 	}
@@ -2195,6 +2193,11 @@ func (s *supervision) askRound(ctx context.Context, issue string, stored, group 
 	}
 }
 
+func (s *supervision) stillUnasked(c supervise.Claim, round string, clock roundClock) bool {
+	unasked := unaskedClaims(s.noticeGroup([]supervise.Claim{c}), round, clock)
+	return len(unasked) == 1 && supervise.SaidReady(unasked[0].State) && unasked[0].SameRoundOpening(c)
+}
+
 func unaskedClaims(group []supervise.Claim, round string, clock roundClock) []supervise.Claim {
 	var asking []supervise.Claim
 	for _, c := range group {
@@ -2207,6 +2210,7 @@ func unaskedClaims(group []supervise.Claim, round string, clock roundClock) []su
 
 func (s *supervision) endPodUpdates(issue, round string) {
 	s.forgetLaunchRound(issue, round)
+	s.forgetPodUpdateOpening(issue, round)
 	s.podUpdateEndedMu.Lock()
 	defer s.podUpdateEndedMu.Unlock()
 	if s.podUpdateEnded == nil {
@@ -2219,20 +2223,23 @@ func (s *supervision) endPodUpdates(issue, round string) {
 }
 
 func (s *supervision) postRoundOpen(issue string, joining []supervise.Claim, open supervise.PodUpdateOpen) {
-	if len(joining) == 0 {
-		return
+	if len(joining) > 0 && s.postOpens(issue, joining, open) {
+		s.log.Info("supervise: claims started in the pod of an open update round join it",
+			"issue", issue, "round", open.Round, "claims", namesOf(joining))
 	}
+}
+
+func (s *supervision) postOpens(issue string, claims []supervise.Claim, open supervise.PodUpdateOpen) bool {
 	s.podUpdateEndedMu.Lock()
 	defer s.podUpdateEndedMu.Unlock()
 	if s.podUpdateEnded[issue] == open.Round {
-		return
+		return false
 	}
-	for _, c := range joining {
+	for _, c := range claims {
 		open.Claim = c.Token
 		s.supervisor.post(c.Token, open)
 	}
-	s.log.Info("supervise: claims started in the pod of an open update round join it",
-		"issue", issue, "round", open.Round, "claims", namesOf(joining))
+	return true
 }
 
 func (s *supervision) endedRounds(byIssue map[string][]supervise.Claim, prune bool) map[string]string {

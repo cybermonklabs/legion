@@ -58,6 +58,12 @@ body: |-
   of the first round no longer stands in for its ask, and an answer that comes before its ask no
   longer cancels that ask or ends the round early. An answer whose call arrived before the round
   opened again is refused with 409 (daemon API entry 20261227051248, ready-for-update-opening).
+  An ask that reached its role keeps its outbox row until the store holds its mark, so a refused
+  mark and a restart no longer ask the role again under another key. A round that a launch ended
+  before any walk saw it no longer makes the controller's next request a repeat that asks nobody.
+  The upgrade deletes the queued asks of pod rounds, whose times an earlier release took from the
+  database's clock (migration 20261227062732), and asks each ready role with no delivery mark again,
+  so a role can get one ask twice then. Every round keeps its opening, bound, answers and marks.
   Pause-proof observations record claim-read completion separately from runtime-probe completion.
   A slow probe cannot hide a contradictory pre-decision claim read, and a valid matching claim
   read remains valid when its later probe completes after the decision.

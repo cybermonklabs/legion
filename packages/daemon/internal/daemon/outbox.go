@@ -2389,6 +2389,8 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.updateAskLeftRound(row, payload, token, machine.View().UpdateRound)
 	case supervise.UpdateAskOfEarlierOpening:
 		r.log.Info("outbox update ask finished without a publish: its round opened again after the ask was written", fields...)
+	case supervise.UpdateAskLeftPod:
+		r.log.Info("outbox update ask finished without a publish: the daemon started the claim in another pod than its round's", fields...)
 	case supervise.UpdateAskSessionEnded:
 		r.log.Info("outbox update ask finished without a publish: the claim's session has ended", fields...)
 	case supervise.UpdateAskAnswered:

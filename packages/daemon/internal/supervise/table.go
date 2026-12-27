@@ -2363,16 +2363,13 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
 		return leftPodRoundRefusal(m.claim)
 	}
-	if !signal.Arrived.IsZero() && m.claim.RoundOpenedAfter(signal.Arrived) {
+	if opened := m.claim.UpdateOpenedAt; opened != nil && !signal.Arrived.IsZero() && signal.Arrived.Before(*opened) {
 		m.log.Warn("supervise: this answer reached the daemon before its update round opened again; the answer is refused",
-			"round", m.claim.UpdateRound, "arrived", signal.Arrived.UTC(), "opened", m.claim.UpdateOpenedAt.UTC(), "head", signal.Head)
+			"round", m.claim.UpdateRound, "arrived", signal.Arrived.UTC(), "opened", opened.UTC(), "head", signal.Head)
 		return reopenedRoundRefusal(m.claim)
 	}
 	at := m.deps.Clock.Now()
 	m.claim.UpdateSignalledAt = &at
-	if m.askUnmarked() {
-		m.claim.UpdateTaskedAt = &at
-	}
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
 		"round", m.claim.UpdateRound, "head", signal.Head)

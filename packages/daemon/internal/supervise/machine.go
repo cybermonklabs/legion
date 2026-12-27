@@ -1145,6 +1145,7 @@ const (
 	UpdateAskSessionEnded
 	UpdateAskAnswered
 	UpdateAskOfEarlierOpening
+	UpdateAskLeftPod
 )
 
 func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, written time.Time, publish func(context.Context) (bool, error)) (UpdateAskOutcome, error) {
@@ -1169,8 +1170,12 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, written ti
 		return UpdateAskOutOfRound, nil
 	case m.claim.RoundOpenedAfter(written):
 		return UpdateAskOfEarlierOpening, nil
-	case m.claim.AskReached(), m.askUnmarked():
+	case m.claim.LeftPodRound(round):
+		return UpdateAskLeftPod, nil
+	case m.claim.AskReached():
 		return UpdateAskAlreadyDelivered, nil
+	case m.askUnmarked():
+		return UpdateAskAlreadyDelivered, m.markAsked(ctx)
 	case m.claim.AnsweredOpening():
 		return UpdateAskAnswered, nil
 	case m.claim.PassedOverByRound():
@@ -1183,14 +1188,18 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, written ti
 	if !delivered {
 		return UpdateAskUndelivered, nil
 	}
-	opening, at := m.claim.roundOpening(), m.deps.Clock.Now()
-	m.claim.UpdateTaskedAt = &at
-	err = m.persist(context.WithoutCancel(ctx))
+	opening := m.claim.roundOpening()
+	err = m.markAsked(ctx)
 	if m.refusal != nil {
 		m.askDelivered = opening
-		return UpdateAskDelivered, nil
 	}
 	return UpdateAskDelivered, err
+}
+
+func (m *Machine) markAsked(ctx context.Context) error {
+	at := m.deps.Clock.Now()
+	m.claim.UpdateTaskedAt = &at
+	return m.persist(context.WithoutCancel(ctx))
 }
 
 func (m *Machine) askUnmarked() bool {

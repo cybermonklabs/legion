@@ -60,6 +60,12 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		{name: "answered", claim: member(supervise.StateReady, func(c *supervise.Claim) {
 			c.UpdateTaskedAt, c.UpdateSignalledAt = &opened, &answeredAt
 		}), want: answeredIt},
+		{name: "answered before the ask reached it", claim: member(supervise.StateReady, func(c *supervise.Claim) {
+			c.UpdateSignalledAt = &answeredAt
+		}), want: inBoth},
+		{name: "answered before the ask reached it, and is not ready to be asked", claim: member(supervise.StateLaunching, func(c *supervise.Claim) {
+			c.UpdateSignalledAt = &answeredAt
+		}), want: answeredIt},
 		{name: "records another round", claim: member(supervise.StateReady, func(c *supervise.Claim) {
 			c.UpdateRound = supervise.PodRound(podUpdatePreviousPod)
 		}), want: inBoth},
@@ -125,5 +131,21 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		if !slices.ContainsFunc(rows, func(row roundShape) bool { return row.claim.State == state && row.claim.Session != "" }) {
 			t.Errorf("no row holds a claim with a session in state %s: add a row for the state", state)
 		}
+	}
+}
+
+func TestPodUpdateAnAnswerOfAClaimWithNoMachineCountsWithNoAsk(t *testing.T) {
+	t.Parallel()
+	const implementer, tester = claim.RoleImplementer, claim.RoleTester
+	rig := newPodUpdateRig(t, readyWorker(implementer))
+	clock := roundClock{now: podUpdateStart.Add(time.Minute), grace: podUpdateGrace}
+	unasked := roundMember(t, tester, podUpdatePod)
+	unasked.State, unasked.UpdateTaskedAt = supervise.StateReady, nil
+	if waiting := waitingClaims([]supervise.Claim{unasked}, podUpdateRound, clock); len(waiting) != 1 {
+		t.Fatalf("over an answer that no ask came before, the round waits for %d claims, want the one still to be asked", len(waiting))
+	}
+	read, _ := rig.s.roundGroup([]supervise.Claim{unasked})
+	if waiting := waitingClaims(read, podUpdateRound, clock); len(waiting) != 0 {
+		t.Errorf("the round waits for %v, a claim this daemon has no machine for and so never asks; want its answer to count", namesOf(waiting))
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -958,6 +959,78 @@ func TestPodUpdateTheControllerAsksForOverAKeptPodBeforeTheNextWalkAsksEachRoleA
 		if c := rig.claimOf(role); c.UpdateRound != "" {
 			t.Errorf("the %s still records the round %q past the new opening's bound, want it decided and ended", role, c.UpdateRound)
 		}
+	}
+}
+
+func TestPodUpdateTheControllerAsksForAfterALaunchEndedItsRoundAsksTheRoleAndDecides(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(worker))
+	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	route.answered(podUpdateIssue, requestedRound)
+	rig.awaitRound(worker, podUpdateRound)
+	rig.settleAll()
+
+	ended := rig.claimOf(worker).Locator
+	rig.intoRoundPod(worker)
+	rig.handle(worker, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *ended, Kind: runtime.Gone, At: rig.clock.Now(), Detail: "the process ended",
+	}})
+	rig.registerInto(worker, podUpdatePod)
+	rig.settleAll()
+	rig.awaitClaim(worker, "the launch to end the round over the pod it kept", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	if reads := rig.workspaceReads(); reads != 1 || !rig.s.sweepEnded(podUpdateIssue, podUpdateRound) {
+		t.Fatalf("the workspace was read %d times and the round's end is kept %t, want the launch's one read to have ended it", reads, rig.s.sweepEnded(podUpdateIssue, podUpdateRound))
+	}
+	if asked := rig.askedOf(worker); asked != 0 {
+		t.Fatalf("the worker was asked %d times before the launch, want none: no walk has run", asked)
+	}
+
+	rig.clock.advance(time.Second)
+	route.answered(podUpdateIssue, requestedRound)
+	opened := rig.awaitRound(worker, podUpdateRound).UpdateOpenedAt
+	for range roundSweeps {
+		rig.tick()
+		rig.runLane()
+		rig.settleAll()
+	}
+	if c := rig.claimOf(worker); c.UpdateTaskedAt == nil || rig.askedOf(worker) != 1 || rig.deliveredTo(worker) != 1 {
+		t.Errorf("%d walks after the opening at %v the worker is asked %d times, reached %d times and marked %v, want one ask that reached it",
+			roundSweeps, opened, rig.askedOf(worker), rig.deliveredTo(worker), c.UpdateTaskedAt)
+	}
+
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	for range roundSweeps {
+		rig.tick()
+		rig.settleAll()
+	}
+	if c, reads := rig.claimOf(worker), rig.workspaceReads(); c.UpdateRound != "" || reads != 2 {
+		t.Errorf("past the bound the worker records the round %q after %d reads of the workspace, want the round decided by its own read and ended", c.UpdateRound, reads)
+	}
+}
+
+func TestPodUpdateARepostReadBeforeTheRoundsEndOpensNothingAfterIt(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(worker))
+	newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
+	rig.awaitRound(worker, podUpdateRound)
+	group := rig.snapshot()
+	for i := range group {
+		group[i].UpdateRound, group[i].UpdateOpenedAt = "", nil
+	}
+	sweep := rig.s.readPodUpdateSweep(rig.clock.Now(), map[string][]supervise.Claim{podUpdateIssue: group})
+	rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+	rig.awaitClaim(worker, "the end of the round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.settleAll()
+	if _, again := sweep.reposts(podUpdateIssue, podUpdateRound); !again {
+		t.Fatal("the sweep read no opening in flight, want the first one, whose record its claims do not show yet")
+	}
+	rig.s.openPodUpdateUnderLimits(rig.ctx, &sweep, podUpdateIssue, group, group, podUpdatePod, requestedPodUpdateReasons, ghrepo.MustParse(podUpdateRepo), rig.s.roundClockNow())
+	rig.settleAll()
+	if c := rig.claimOf(worker); c.UpdateRound != "" {
+		t.Fatalf("a repost after the end put the worker back in round %q", c.UpdateRound)
 	}
 }
 

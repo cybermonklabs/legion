@@ -148,6 +148,14 @@ func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue, round
 	s.podUpdateOpenedAt = now
 }
 
+func (s *supervision) forgetPodUpdateOpening(issue, round string) {
+	s.podUpdateMu.Lock()
+	defer s.podUpdateMu.Unlock()
+	if s.podUpdateOpened[issue].round == round {
+		delete(s.podUpdateOpened, issue)
+	}
+}
+
 func (s *supervision) recordPodUpdateSweep(issues []string, byIssue map[string][]supervise.Claim, sweep podUpdateSweep) {
 	inRound := map[string]bool{}
 	for _, issue := range sweep.inRound {

@@ -1373,13 +1373,13 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		}
 	}
 
-	t.Run("a delivered ask whose mark the store refuses answers delivered, and the round is asked no more", func(t *testing.T) {
+	t.Run("a delivered ask whose mark the store refuses keeps its row, whose next run marks it and publishes nothing", func(t *testing.T) {
 		h, s := inRound(t)
 		reached := &askPublisher{delivered: true}
 		s.refuseCalls("PutClaim")
 		refusedAt := h.clock.Now()
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
-			t.Fatalf("the delivered ask whose mark the store refused = %v, %v; want it delivered with no error, so its row ends", outcome, err)
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); !errors.Is(err, s.err) || outcome != UpdateAskDelivered {
+			t.Fatalf("the delivered ask whose mark the store refused = %v, %v; want it delivered with the refusal, so its row stays", outcome, err)
 		}
 		h.wantMemoryIsTheRow()
 		if c := h.claim(); c.UpdateTaskedAt != nil {
@@ -1395,15 +1395,15 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		if reached.calls != 1 {
 			t.Fatalf("the ask was published %d times, want once", reached.calls)
 		}
-		wantStoredMark(t, h, false)
+		wantStoredMark(t, h, true)
 	})
 
 	t.Run("a new opening of the round over the same pod is asked, though the ask of the opening before it kept no mark", func(t *testing.T) {
 		h, s := inRound(t)
 		reached := &askPublisher{delivered: true}
 		s.refuseCalls("PutClaim")
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
-			t.Fatalf("the delivered ask whose mark the store refused = %v, %v; want it delivered", outcome, err)
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); !errors.Is(err, s.err) || outcome != UpdateAskDelivered {
+			t.Fatalf("the delivered ask whose mark the store refused = %v, %v; want it delivered with the refusal", outcome, err)
 		}
 		s.refuseWhere(nil)
 		h.advance(testProbe)

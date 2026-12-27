@@ -389,6 +389,18 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		}
 	})
 
+	t.Run("a claim that answered early and came up in another pod is published nothing", func(t *testing.T) {
+		h := updateHarness(t, PodUpdateContract)
+		h.inPod(testRoundPod)
+		h.openUpdate(testRound, testReasons)
+		h.signalUpdate("c0ffee")
+		h.diesIntoPod(testOtherPod)
+		reached := &askPublisher{delivered: true}
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskLeftPod || reached.calls != 0 {
+			t.Fatalf("the ask of the round the claim left = %v, %v after %d publishes; want it ended unpublished", outcome, err, reached.calls)
+		}
+	})
+
 	t.Run("an ask written before the round's opening is published nothing", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract)
 		h.reach(StateReady)

@@ -16,7 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-const updateAskCutover = 20261117200337
+const (
+	updateAskCutover          = 20261117200337
+	earlierReleaseAsksDropped = 20261227062732
+)
 
 func (r *podUpdateRig) migrate(version int) {
 	r.t.Helper()

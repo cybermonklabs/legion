@@ -185,7 +185,7 @@ func TestReadyForUpdateRefusesACallThatArrivedBeforeTheRoundOpenedAgain(t *testi
 		h.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/legion/v1/claims/ready-for-update", body))
 	}()
 	testwait.Receive(t, "the call to arrive", body.reading)
-	clock.moved.Store(int64(time.Second))
+	clock.moved.Store(int64(time.Nanosecond))
 	handle(supervise.PodUpdateEnded{Claim: token, Round: testUpdateRound})
 	handle(open)
 	close(body.release)

@@ -586,45 +586,173 @@ func TestPodUpdateAnEarlierOpeningsRowNeitherHoldsBackNorReplacesTheNewAsk(t *te
 	}
 }
 
-func TestPodUpdateADeliveredAskWithARefusedMarkCountsForItsAnswer(t *testing.T) {
+func TestPodUpdateTheUpgradeAsksARoleOnceInPlaceOfAnAskTheEarlierReleaseQueued(t *testing.T) {
 	t.Parallel()
-	const implementer, tester = claim.RoleImplementer, claim.RoleTester
-	for _, answersFirst := range []bool{false, true} {
-		t.Run(fmt.Sprintf("answered before the mark %t", answersFirst), func(t *testing.T) {
+	const tester = claim.RoleTester
+	for name, dated := range map[string]time.Duration{
+		"dated before the opening":     -10 * time.Second,
+		"dated at the opening":         0,
+		"dated later than the opening": 10 * time.Second,
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			wrapped := &seamStore{}
-			rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
-				wrapped.Store = st
-				return wrapped
-			}}, readyWorker(implementer), readyWorker(tester))
+			rig := newPodUpdateRig(t, readyWorker(tester))
 			rig.drifts(podUpdateDrift)
 			rig.tick()
-			row := rig.awaitAskQueued(tester, podUpdateRound)
-			rig.signal(implementer, "a1b2c3d")
+			old := rig.awaitAskQueued(tester, podUpdateRound)
 			rig.settleAll()
-			if answersFirst {
-				rig.answersUnasked(tester, "a1b2c3d")
+			opened := *rig.claimOf(tester).UpdateOpenedAt
+			written := opened.Add(dated)
+			published := record.FirstPublish{Message: askedText, Payload: "{}", DedupeKey: record.UpdateAskKey(rig.tokens[tester], old.ID, written)}
+			encoded, err := json.Marshal(published)
+			if err != nil {
+				t.Fatal(err)
 			}
-			wrapped.set(func(s *seamStore) {
-				s.token, s.putOnce = rig.tokens[tester], true
-				s.putErr = &pgconn.PgError{Code: "23514", Message: "the mark violates the claim constraint", ConstraintName: "claims_state_check"}
-			})
-			rig.runAsk(row)
-			rig.settleAll()
-			if c := rig.claimOf(tester); c.UpdateTaskedAt != nil || rig.deliveredTo(tester) != 1 {
-				t.Fatalf("the ask reached the tester %d times and is marked %v, want one publish whose mark the store refused", rig.deliveredTo(tester), c.UpdateTaskedAt)
+			if _, err := rig.pool.Exec(rig.ctx, "update outbox set created_at = $2, first_publish = $3::jsonb where id = $1", old.ID, written, string(encoded)); err != nil {
+				t.Fatalf("write the row as the earlier release left it: %v", err)
 			}
-			rig.clock.advance(time.Second)
-			if !answersFirst {
-				rig.answersUnasked(tester, "a1b2c3d")
+
+			rig.migrate(earlierReleaseAsksDropped)
+			next := rig.restart()
+			next.drifts(podUpdateDrift)
+			for range 2 {
+				next.tick()
+				next.settleAll()
+				next.runLane()
 			}
-			rig.reportsNothingRunning(tester)
-			rig.awaitReplacement(1, "once the tester was asked and answered")
-			rig.runLane()
-			if asked, delivered := rig.askedOf(tester), rig.deliveredTo(tester); asked != 1 || delivered != 1 {
-				t.Errorf("the tester has %d asks, delivered %d times, want one ask in all", asked, delivered)
+			var keys []string
+			_, delivered := next.listener.snapshot()
+			for _, publish := range delivered {
+				if publish.topic == next.roleTopic(tester) {
+					keys = append(keys, publish.key)
+				}
+			}
+			if len(keys) != 1 || keys[0] == published.DedupeKey {
+				t.Fatalf("the tester got the asks %q after the upgrade, want one, under another key than the old row's %q", keys, published.DedupeKey)
+			}
+			if c := next.claimOf(tester); c.UpdateTaskedAt == nil || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened) {
+				t.Errorf("the tester is marked asked at %v in the round opened at %v, want a mark and the opening %s kept", c.UpdateTaskedAt, c.UpdateOpenedAt, opened)
 			}
 		})
+	}
+}
+
+func TestPodUpdateAsksASoleFirstMemberWithinTwoMinutesOfAnUnsavedJoinUnderAnUnreadDrift(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	wrapped := &seamStore{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+		wrapped.Store = st
+		return wrapped
+	}}, readyWorker(worker))
+	rig.settleAll()
+	wrapped.set(func(s *seamStore) { s.token, s.putErr, s.putOnce = rig.tokens[worker], lockedClaimRow(), true })
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	opened := *rig.awaitRound(worker, podUpdateRound).UpdateOpenedAt
+	rig.settleAll()
+	if round := rig.storedRound(worker); round != "" {
+		t.Fatalf("the store took the join to round %q, want its one write refused", round)
+	}
+
+	rig.rt.FailPodDrift(errors.New("the pod's drift cannot be read"))
+	const pass = orphanSweepInterval / 2
+	for at := pass; at <= 2*time.Minute; at += pass {
+		rig.clock.advance(pass)
+		if at%orphanSweepInterval == 0 {
+			rig.tick()
+		} else {
+			rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+		}
+		rig.settleAll()
+		t.Logf("%s after the opening: stored round %q, asks %d", rig.clock.Now().Sub(opened), rig.storedRound(worker), rig.askedOf(worker))
+	}
+	if asked := rig.askedOf(worker); asked != 1 {
+		t.Errorf("two minutes after the opening the worker has %d asks, want one: the store took writes again at once", asked)
+	}
+}
+
+func TestPodUpdateAnAskDeliveredSinceTheClaimsWereReadIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	rig := newPodUpdateRig(t, readyWorker(tester))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAskQueued(tester, podUpdateRound)
+	rig.settleAll()
+	stored := rig.snapshot()
+	read := rig.s.noticeGroup(stored)
+	rig.runLane()
+	rig.s.askRound(rig.ctx, podUpdateIssue, stored, read, podUpdateRound, podUpdatePod, rig.s.roundClockNow())
+	if asked, delivered := rig.askedOf(tester), rig.deliveredTo(tester); asked != 1 || delivered != 1 {
+		t.Fatalf("the tester has %d asks, delivered %d times, want the one that reached it after the claims were read", asked, delivered)
+	}
+}
+
+func TestPodUpdateADeliveredAskWithARefusedMarkIsTheOneAskOfItsOpening(t *testing.T) {
+	t.Parallel()
+	const implementer, tester = claim.RoleImplementer, claim.RoleTester
+	for name, then := range map[string]func(*podUpdateRig) *podUpdateRig{
+		"before its row runs again": func(rig *podUpdateRig) *podUpdateRig { return rig },
+		"once its row ran again": func(rig *podUpdateRig) *podUpdateRig {
+			rig.runLane()
+			if c := rig.claimOf(tester); c.UpdateTaskedAt == nil || rig.deliveredTo(tester) != 1 {
+				rig.t.Errorf("the row's next run marked the ask %v and the tester got %d asks, want the mark and no second publish", c.UpdateTaskedAt, rig.deliveredTo(tester))
+			}
+			return rig
+		},
+		"after a restart": func(rig *podUpdateRig) *podUpdateRig {
+			next := rig.restart()
+			next.runLane()
+			return next
+		},
+	} {
+		for _, answersFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, answered before the ask %t", name, answersFirst), func(t *testing.T) {
+				t.Parallel()
+				wrapped := &seamStore{}
+				rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+					wrapped.Store = st
+					return wrapped
+				}}, readyWorker(implementer), readyWorker(tester))
+				rig.drifts(podUpdateDrift)
+				rig.tick()
+				row := rig.awaitAskQueued(tester, podUpdateRound)
+				rig.signal(implementer, "a1b2c3d")
+				rig.settleAll()
+				if answersFirst {
+					rig.answersUnasked(tester, "a1b2c3d")
+				}
+				wrapped.set(func(s *seamStore) {
+					s.token, s.putOnce = rig.tokens[tester], true
+					s.putErr = &pgconn.PgError{Code: "23514", Message: "the mark violates the claim constraint", ConstraintName: "claims_state_check"}
+				})
+				if err := rig.lane.execute(rig.ctx, row); err == nil || rig.deliveredTo(tester) != 1 {
+					t.Fatalf("the ask whose mark the store refused ran as %v and reached the tester %d times, want one publish and its row kept", err, rig.deliveredTo(tester))
+				}
+				rig.settleAll()
+				if c := rig.claimOf(tester); c.UpdateTaskedAt != nil {
+					t.Fatalf("the ask is marked %v, want its mark refused", c.UpdateTaskedAt)
+				}
+				rig.clock.advance(time.Second)
+				if !answersFirst {
+					rig.answersUnasked(tester, "a1b2c3d")
+				}
+				next := then(rig)
+				next.reportsNothingRunning(tester)
+				next.awaitReplacement(1, "once the tester was asked and answered")
+				keys := map[string]bool{}
+				_, delivered := next.listener.snapshot()
+				for _, publish := range delivered {
+					if publish.topic == next.roleTopic(tester) {
+						keys[publish.key] = true
+					}
+				}
+				if asked := next.askedOf(tester); asked != 1 || len(keys) != 1 {
+					t.Errorf("the tester has %d asks under the keys %v, want the one row and its one key", asked, slices.Collect(maps.Keys(keys)))
+				}
+			})
+		}
 	}
 }
 

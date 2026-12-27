@@ -151,7 +151,7 @@ func (s *supervision) settlePodUpdateAsks(ctx context.Context, claims []supervis
 		if ctx.Err() != nil {
 			return
 		}
-		if openPodRound(groups[issue]) != "" {
+		if openPodRound(groups[issue]) != "" || openPodRound(s.noticeGroup(groups[issue])) != "" {
 			s.askLivePodRound(ctx, issue)
 		}
 	}
