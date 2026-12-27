@@ -202,11 +202,41 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	for _, source := range cases {
 		insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
 	}
+	type reservation struct {
+		issue, issueProject, project, document string
+		author                                 model.Actor
+	}
+	reservations := map[string]reservation{}
+	for _, source := range []struct{ id, kind, parent, document string }{
+		{reserved, "artifact", secret, secret},
+		{privateReply, "comment", privateRoot, notes},
+	} {
+		fact := reservation{document: source.document}
+		var author []byte
+		if err := tx.QueryRow(ctx, `
+			select own.key, own.project_key, coalesce(document.project_key, parent_issue.project_key), mark.made_by
+			from comments source
+			join issues own on own.key = source.issue_key
+			left join artifacts document on $2 = 'artifact' and document.id::text = $3
+			left join comments parent on $2 = 'comment' and parent.id::text = $3
+			left join issues parent_issue on parent_issue.key = parent.issue_key
+			join graph_nodes mark on mark.kind = $2
+				and mark.id = case when $2 = 'artifact' then document.ref_key else parent.id::text end
+			where source.id = $1::uuid and mark.visibility = 'author'`,
+			source.id, source.kind, source.parent).Scan(&fact.issue, &fact.issueProject, &fact.project, &author); err != nil {
+			t.Fatalf("read the fixture's reserved parent of %s: %v", source.id, err)
+		}
+		if err := json.Unmarshal(author, &fact.author); err != nil {
+			t.Fatalf("decode the reserved parent's author: %v", err)
+		}
+		reservations[source.id] = fact
+	}
 	for _, who := range edgeReaders {
 		want, err := main2847aebbClosure(t, ctx, tx, who, "ACME-1", closureOrigins)
 		if err != nil {
 			t.Fatalf("frozen read for %s: %v", edgeReaderName(who), err)
 		}
+		openDocuments := map[string]string{}
 		for _, source := range cases {
 			index := slices.IndexFunc(want.LinkedFrom, func(link model.ReferenceLink) bool {
 				return link.Node.ID == source.id
@@ -215,32 +245,74 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 				t.Errorf("frozen read for %s omits %s %s", edgeReaderName(who), source.kind, source.id)
 				continue
 			}
-			node := want.LinkedFrom[index].Node
 			scope := source.scope
-			parentScope := source.parentScope
-			if source.id == reserved && who.Kind == "user" && who.ID == "alice" {
-				scope = model.TextScope{Named: true, Document: secret}
+			parentKind, parentID, parentScope := source.parentKind, source.parentID, source.parentScope
+			openDocument := false
+			if fact, reservedParent := reservations[source.id]; reservedParent {
+				if who.Viewer == nil {
+					t.Fatalf("%s carries no viewer", edgeReaderName(who))
+				}
+				seesProject := func(project string) bool {
+					return who.Viewer.All || slices.Contains(who.Viewer.Sees, project)
+				}
+				if !seesProject(fact.issueProject) {
+					t.Fatalf("%s cannot read the fixture's fallback issue %s", edgeReaderName(who), fact.issue)
+				}
+				if who.SameAs(fact.author) && seesProject(fact.project) {
+					scope = model.TextScope{Named: true, Document: fact.document}
+					if source.id == privateReply {
+						parentScope = scope
+					}
+				} else {
+					parentKind, parentID, parentScope = "issue", fact.issue, none
+					want.LinkedFrom[index].Node.Parent = &model.NodeParent{
+						Kind: parentKind, ID: parentID, Ref: "dispatch://" + parentID,
+						NamedDocument: model.NamedDocument{QuestionDocument: parentScope},
+					}
+					want.LinkedFrom[index].Node.ParentVersion = nil
+					openDocuments[source.id] = fact.document
+					openDocument = true
+				}
 			}
-			if source.id == privateReply && who.Kind == "user" && who.ID == "alice" {
-				scope, parentScope = inNotes, inNotes
-			}
-			if node.QuestionDocument != scope {
+			node := want.LinkedFrom[index].Node
+			if !openDocument && node.QuestionDocument != scope {
 				t.Errorf("%s %s for %s names scope %#v, want %#v", source.kind, source.id, edgeReaderName(who), node.QuestionDocument, scope)
 			}
-			if source.parentKind == "" {
+			if parentKind == "" {
 				if node.Parent != nil {
 					t.Errorf("%s %s names parent %#v, want none", source.kind, source.id, node.Parent)
 				}
-			} else if node.Parent == nil || node.Parent.Kind != source.parentKind || node.Parent.ID != source.parentID || node.Parent.QuestionDocument != parentScope {
-				t.Errorf("%s %s for %s names parent %#v, want %s %s with scope %#v", source.kind, source.id, edgeReaderName(who), node.Parent, source.parentKind, source.parentID, parentScope)
+			} else if node.Parent == nil || node.Parent.Kind != parentKind || node.Parent.ID != parentID || node.Parent.QuestionDocument != parentScope {
+				t.Errorf("%s %s for %s names parent %#v, want %s %s with scope %#v", source.kind, source.id, edgeReaderName(who), node.Parent, parentKind, parentID, parentScope)
 			}
 		}
 		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins)
 		if err != nil {
 			t.Fatalf("current read for %s: %v", edgeReaderName(who), err)
 		}
-		if marshalReferences(t, got) != marshalReferences(t, want) {
-			t.Errorf("named documents for %s differ from the frozen read:\n%s", edgeReaderName(who), referencesDiff(t, got, want))
+		for _, link := range got.LinkedFrom {
+			if document, open := openDocuments[link.Node.ID]; open {
+				if link.Node.QuestionDocument.Document == document {
+					t.Errorf("%s names document %s through a parent %s may not read", link.Node.ID, document, edgeReaderName(who))
+				}
+				fact := reservations[link.Node.ID]
+				if parent := link.Node.Parent; parent == nil || parent.Kind != "issue" || parent.ID != fact.issue || link.Node.ParentVersion != nil {
+					t.Errorf("%s for %s names parent %#v version %v, want its own fixture issue %s with no version",
+						link.Node.ID, edgeReaderName(who), parent, link.Node.ParentVersion, fact.issue)
+				}
+			}
+		}
+		compared := func(answer References) string {
+			answer.LinkedFrom = slices.Clone(answer.LinkedFrom)
+			for index := range answer.LinkedFrom {
+				if _, open := openDocuments[answer.LinkedFrom[index].Node.ID]; open {
+					answer.LinkedFrom[index].Node.NamedDocument = model.NamedDocument{}
+				}
+			}
+			return marshalReferences(t, answer)
+		}
+		if compared(got) != compared(want) {
+			t.Errorf("named documents for %s differ from the full-seed oracle with withheld parents:\ngot %s\nwant %s", edgeReaderName(who), compared(got), compared(want))
 		}
 	}
 }
