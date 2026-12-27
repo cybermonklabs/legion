@@ -448,9 +448,9 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	}
 	s.insertTimes(t, views, name, began, held)
 	for _, message := range sent.Messages {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
+		if !s.keeps(message.Subject) {
 			if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
-				t.Errorf("%s: the message on %s, which no durable reads, is %d rows of events.bus", name, message.Subject, copies)
+				t.Errorf("%s: the message on %s, of which the event store keeps no row, is %d rows of events.bus", name, message.Subject, copies)
 			}
 		}
 	}
@@ -666,8 +666,8 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publish Publish) []string {
 	}
 	var subjects []string
 	for _, message := range planned {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
-			t.Logf("%s: no durable of the event store reads %s, so the publish there is not held", c.publishName(publish), message.Subject)
+		if !s.keeps(message.Subject) {
+			t.Logf("%s: the event store keeps no row of a message on %s, so the publish there is not held", c.publishName(publish), message.Subject)
 			continue
 		}
 		if !slices.Contains(subjects, message.Subject) {
@@ -680,11 +680,16 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publish Publish) []string {
 func (s *Store) read(messages []Message) []Message {
 	var read []Message
 	for _, message := range messages {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); ok {
+		if s.keeps(message.Subject) {
 			read = append(read, message)
 		}
 	}
 	return read
+}
+
+func (s *Store) keeps(subject string) bool {
+	_, _, read := testnatsstream.DurableOf(s.Carried, subject)
+	return read && !contracts.UnderPerSessionFormPrefix(subject)
 }
 
 func (s *Store) storedOn(t testing.TB, subjects []string) map[string]uint64 {
