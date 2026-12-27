@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/lint/daemonclient"
 	"github.com/sjawhar/envoy/internal/lint/fencewrite"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -52,9 +53,17 @@ func fenceOuterRefusal(route apiRoute) string {
 }
 
 func fenceRoute(route apiRoute) fencewrite.Route {
+	facts := route.Caller.Kind.facts()
+	daemon := model.Actor{Kind: "session", ID: fenceTestDaemon, Proven: true,
+		Credential: &model.Credential{Session: fenceTestDaemon, Scopes: []string{model.ScopeLegionStatus}}}
+	browser := false
+	for _, refuses := range []func(*server, *http.Request, model.Actor, bool) bool{facts.scopeRefuses, facts.refuses} {
+		probe := httptest.NewRequest(route.Method, "/", nil)
+		browser = browser || refuses != nil && refuses(&server{}, probe, daemon, false) && !refuses(&server{}, probe, daemon, true)
+	}
 	return fencewrite.Route{
-		Method: route.Method, RaisesFence: route.RaisesFence, Browser: route.Auth == authBrowser, OAuthScopes: route.OAuthScopes,
-		ControllerRule: route.OAuthAlternative == controllerRule, WriteClass: string(route.Scope),
+		Method: route.Method, RaisesFence: route.Caller.raisesFence(), Browser: browser, OAuthScopes: route.Caller.scopes(),
+		ControllerRule: route.Caller.alternative() == controllerRule, WriteClass: string(route.Scope),
 	}
 }
 
@@ -186,8 +195,8 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 			refusedOutside++
 			outside[outer]++
 			if refusal.Code != outer {
-				t.Errorf("%s answered %d %s, want its outer layer's %s (fenceOuterRefusal: its row's class %q, OAuth scopes %v)",
-					name, response.Code, response.Body.String(), outer, route.Scope, route.OAuthScopes)
+				t.Errorf("%s answered %d %s, want its outer layer's %s (fenceOuterRefusal: its row's class %q, caller rule %s)",
+					name, response.Code, response.Body.String(), outer, route.Scope, route.Caller.Kind)
 			}
 		default:
 			if response.Code != http.StatusConflict || refusal.Code != contracts.StaleEpochCode {

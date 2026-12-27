@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Auth: authAny,
+		Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Caller: callerRule{Kind: callerFenceRaiser},
 		Sight: sightPath,
 		Description: "Raise the Legion fence of the project its path names to the body's {epoch}, a whole number from 1 " +
 			"(400 FENCE_INPUT otherwise): a new leader of the project's Legion daemon raises it to its own epoch before " +
@@ -32,7 +32,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: putLegionFenceInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: legionFenceAnswer{}},
 		Scope: scopeProject, ProjectOf: projectPathProject,
-		RaisesFence: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.FenceRaisedByAnother, Code: apicode.FenceWriter},

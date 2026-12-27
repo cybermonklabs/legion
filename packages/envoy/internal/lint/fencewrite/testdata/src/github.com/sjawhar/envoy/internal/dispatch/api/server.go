@@ -32,6 +32,7 @@ func (s *server) routeLayers(route routeRow) http.HandlerFunc {
 	handler = s.nameWriteRecipients(handler)
 	handler = s.keyedWrites(handler)
 	handler = s.passReads(route, handler)
+	handler = s.gateCallerRuleLate(route, handler)
 	handler = s.fenceDaemonWrites(handler)
 	handler = s.outerGate(handler)
 	return handler
@@ -71,12 +72,6 @@ func (s *server) outerGate(next http.HandlerFunc) http.HandlerFunc {
 		_ = s.pool.Exec(r.Context(), "update gates set passed = true")
 		next(w, r)
 	}
-}
-
-// optionalActor resolves the caller, which fencewrite.Stops names.
-func (s *server) optionalActor(ctx context.Context) string {
-	_ = s.pool.Exec(ctx, "update tokens set used_at = now()")
-	return "actor"
 }
 
 // versionAtTheCut reads at a cut, which fencewrite.Stops names.

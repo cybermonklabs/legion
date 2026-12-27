@@ -36,6 +36,6 @@ func (s *server) expressedReplay() keyedReplay {
 func (s *server) postExpressedReplay(w http.ResponseWriter, r *http.Request) {}
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/expressed-replay", Handler: s.postExpressedReplay, Scope: scopeProject, Versions: onlyV2,
+	return routeRow{Method: http.MethodPost, Pattern: "/expressed-replay", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postExpressedReplay, Scope: scopeProject, Versions: onlyV2,
 		Replay: keyedReplay.recovered(s.expressedReplay())}
 })

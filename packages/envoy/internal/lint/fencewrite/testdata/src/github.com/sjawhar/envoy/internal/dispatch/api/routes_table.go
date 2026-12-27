@@ -11,8 +11,6 @@ const (
 	onlyV2
 )
 
-type routeScopeSet []string
-
 type writeScope string
 
 const (
@@ -26,13 +24,12 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, stored []byte)
 type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id string)
 
 type routeDecl struct {
-	Method      string
-	Pattern     string
-	Handler     func(*server, http.ResponseWriter, *http.Request)
-	TestHook    bool
-	OAuthScopes routeScopeSet
-	WriteClass  writeScope
-	Auth        routeAuth
+	Method     string
+	Pattern    string
+	Handler    func(*server, http.ResponseWriter, *http.Request)
+	TestHook   bool
+	WriteClass writeScope
+	Caller     callerRule
 }
 
 type routeRow struct {
@@ -40,8 +37,7 @@ type routeRow struct {
 	Pattern                string
 	Handler                http.HandlerFunc
 	Versions               routeVersions
-	OAuthScopes            routeScopeSet
-	OAuthAlternative       scopeRule
+	Caller                 callerRule
 	Scope                  writeScope
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
@@ -49,7 +45,6 @@ type routeRow struct {
 	Reread                 keyedReread
 	RefuseKey              func(http.ResponseWriter, *http.Request, error)
 	KeyedFor               func(*http.Request) (keyedRoute, bool)
-	RaisesFence            bool
 }
 
 var routeRegistry []routeDecl
@@ -66,124 +61,107 @@ func declareRow(row func(*server) routeRow) bool {
 	return true
 }
 
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments", Handler: (*server).postComment, WriteClass: scopeProject})
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments", Caller: callerRule{Kind: callerSignedIn}, Handler: (*server).postComment, WriteClass: scopeProject})
 
-var _ = declareRoute(routeDecl{Method: http.MethodGet, Pattern: "/api/v1/comments", Handler: (*server).getComments})
+var _ = declareRoute(routeDecl{Method: http.MethodGet, Pattern: "/api/v1/comments", Caller: callerRule{Kind: callerSignedIn}, Handler: (*server).getComments})
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Handler: s.putFence, Scope: scopeProject, RaisesFence: true}
+	return routeRow{Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Caller: callerRule{Kind: callerFenceRaiser}, Handler: s.putFence, Scope: scopeProject}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/broadcasts", Handler: s.postBroadcast, Scope: scopeDeployment}
+	return routeRow{Method: http.MethodPost, Pattern: "/broadcasts", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postBroadcast, Scope: scopeDeployment}
 })
 
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/tokens", Handler: (*server).postToken, OAuthScopes: routeScopeSet{"person"}, WriteClass: scopeSession})
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/tokens", Caller: callerRule{Kind: callerPerson}, Handler: (*server).postToken, WriteClass: scopeSession})
 
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/statuses", Handler: (*server).postStatus, OAuthScopes: routeScopeSet{"legion-status"}, WriteClass: scopeProject})
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/statuses", Caller: callerRule{Kind: callerStatusWriter}, Handler: (*server).postStatus, WriteClass: scopeProject})
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPut, Pattern: "/comments/{id}", Handler: s.putComment, Scope: scopeProject,
+	return routeRow{Method: http.MethodPut, Pattern: "/comments/{id}", Caller: callerRule{Kind: callerSignedIn}, Handler: s.putComment, Scope: scopeProject,
 		Replay: replayRecovered(s, s.replayComment)}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPut, Pattern: "/notes/{id}", Handler: s.putNote, Scope: scopeProject, Replay: s.replayNote}
+	return routeRow{Method: http.MethodPut, Pattern: "/notes/{id}", Caller: callerRule{Kind: callerSignedIn}, Handler: s.putNote, Scope: scopeProject, Replay: s.replayNote}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/going-requests", Handler: s.postGoing, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/going-requests", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postGoing, Scope: scopeProject, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/sessions", Handler: s.postSession, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/sessions", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postSession, Scope: scopeProject, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/records", Handler: s.postRecord, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/records", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postRecord, Scope: scopeProject, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/derived", Handler: s.postDerived, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/derived", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postDerived, Scope: scopeProject, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/clocked", Handler: s.postClocked, Scope: scopeProject, Versions: onlyV2}
-})
-
-// scopeRule is a rule a route names beside its OAuth scopes. The scope gate lets a credential that
-// proves its session, as a Legion daemon's does, past the scopes of a route that names
-// controllerRule, whose own gate runs inside the fence's wrapper.
-type scopeRule uint8
-
-const (
-	noScopeRule scopeRule = iota
-	controllerRule
-)
-
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPut, Pattern: "/projects/{key}/default-assignee", Handler: s.putDefaultAssignee,
-		OAuthScopes: routeScopeSet{"settings"}, OAuthAlternative: controllerRule, Scope: scopeProject}
+	return routeRow{Method: http.MethodPost, Pattern: "/clocked", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postClocked, Scope: scopeProject, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/lanes", Handler: s.postLane, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPut, Pattern: "/projects/{key}/default-assignee", Caller: callerRule{Kind: callerSettingsOrController}, Handler: s.putDefaultAssignee,
+		Scope: scopeProject}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/later", Handler: s.postLater, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/lanes", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postLane, Scope: scopeProject, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/uploads", Handler: s.postUpload, Scope: scopeProject, Versions: onlyV2,
+	return routeRow{Method: http.MethodPost, Pattern: "/later", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postLater, Scope: scopeProject, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/uploads", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postUpload, Scope: scopeProject, Versions: onlyV2,
 		Replay: replayRecovered(s, s.replayUpload(s.replayedUpload))}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/expressed", Handler: s.postExpressed, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/expressed", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postExpressed, Scope: scopeProject, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/comments/{id}/replies", Handler: s.postCommentReply, Scope: scopeProject, Versions: onlyV2,
+	return routeRow{Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postCommentReply, Scope: scopeProject, Versions: onlyV2,
 		Reread: (*server).rereadCommentReply}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/claims", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2, RefuseKey: s.refuseClaimKey,
+	return routeRow{Method: http.MethodPost, Pattern: "/claims", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2, RefuseKey: s.refuseClaimKey,
 		AuthorizeRequestKey: s.authorizeClaimKey}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPatch, Pattern: "/issues/{key}", Handler: s.patchIssue, Scope: scopeProject, Versions: onlyV2, KeyedFor: s.patchIssueKeyedRoute,
+	return routeRow{Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: callerRule{Kind: callerSignedIn}, Handler: s.patchIssue, Scope: scopeProject, Versions: onlyV2, KeyedFor: s.patchIssueKeyedRoute,
 		AuthorizeStoredSuccess: s.authorizeStoredIssue}
 })
 
-type routeAuth string
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/subscriptions", Caller: callerRule{Kind: callerBrowserSignIn}, Handler: (*server).postSubscription, WriteClass: scopeProject})
 
-const (
-	authAny     routeAuth = "any"
-	authBrowser routeAuth = "browser"
-)
-
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/subscriptions", Handler: (*server).postSubscription, WriteClass: scopeProject, Auth: authBrowser})
-
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/devices", Handler: (*server).postDevice, WriteClass: scopeProject, Auth: authAny})
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/devices", Caller: callerRule{Kind: callerSignedIn}, Handler: (*server).postDevice, WriteClass: scopeProject})
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/fenced-claims", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
+	return routeRow{Method: http.MethodPost, Pattern: "/fenced-claims", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
 		AuthorizeRequestKey: s.authorizeFencedClaim, AuthorizeStoredSuccess: s.authorizeFencedStoredIssue}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/unread-claims", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
+	return routeRow{Method: http.MethodPost, Pattern: "/unread-claims", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
 		AuthorizeRequestKey:    func(http.ResponseWriter, *http.Request) bool { return true },
 		AuthorizeStoredSuccess: func(http.ResponseWriter, *http.Request, []byte) bool { return true }}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/interfaced", Handler: s.postInterfaced, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/interfaced", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postInterfaced, Scope: scopeProject, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/coordination", Handler: s.postCoordination, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/coordination", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postCoordination, Scope: scopeProject, Versions: onlyV2}
 })

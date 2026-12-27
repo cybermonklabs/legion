@@ -17,7 +17,7 @@ const issueRoleHolderRevisionText = "revision, the fold's revision: 0 for a fold
 	"stored pairs raises the revision by one too"
 
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHoldersInput](r)
@@ -25,7 +25,7 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHolderSetInput](r)

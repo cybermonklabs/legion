@@ -493,7 +493,8 @@ func (rig *fenceRig) ageHeartbeat(t *testing.T, instance string, age time.Durati
 // FENCE_WRITER too, not answered that raise's 200, which the daemon's own repeat of the key is
 // answered. A caller an outer layer refuses gets that layer's code and counts no raise: FENCEB's
 // daemon at a private project it does not name 403 PROJECT_SCOPE, and a read-only token 403
-// READ_ONLY_TOKEN.
+// READ_ONLY_TOKEN. FENCEA's daemon on a credential that holds person beside legion-status, which no
+// token of the broker's gives (brokerTokenActor), is refused 403 FENCE_WRITER.
 func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -528,6 +529,13 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 			requireFenceRefusal(t, version+": "+caller.name, rig.serve(caller.request), http.StatusForbidden, apicode.FenceWriter.Name(), "")
 			refused++
 		}
+	}
+
+	for _, version := range fenceVersions {
+		response := rig.serveDaemonHoldingPerson(t, "PUT /api/"+version+"/projects/{key}/legion/fence",
+			rig.raiseRequest(t, version, fenceTestProject, fenceDaemonTokenOf(fenceTestProject), 3, ""))
+		requireFenceRefusal(t, version+": FENCEA's daemon on a credential that holds person", response, http.StatusForbidden, apicode.FenceWriter.Name(), "")
+		refused++
 	}
 
 	keyed := personRaise(t, "v2", fenceTestProject, 2, brokerTestPerson)
@@ -572,6 +580,52 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 		t.Errorf("the refused raise of %s left its fence %s, want 0", fencePrivateProject, describeFence(private))
 	}
 	rig.requireRaisesCounted(t, before, map[string]int64{"refused": refused})
+}
+
+// An outer layer's refusal comes first on every write: the early part of the role-holder writes'
+// caller rule refuses a credential that holds person, a daemon's session among them, 403
+// ROLE_HOLDER_FORBIDDEN below the fence and at it, before the fence's check counts the write, and
+// nothing is stored.
+func TestAnEarlyCallerRefusalComesBeforeTheFence(t *testing.T) {
+	t.Parallel()
+	rig := newFenceRig(t)
+	requireFenceAnswer(t, "the daemon's raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+	issue := rig.issues[fenceTestProject]
+	before := rig.checkCounts(t)
+	for _, epoch := range []int64{1, 2} {
+		response := rig.serveDaemonHoldingPerson(t, "PUT /api/v2/issues/{key}/role-holder-set",
+			rig.daemonWrite(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", epoch, map[string]any{
+				"holders": []map[string]any{{"role": "tester", "session": "s1"}}, "actor": daemonSessionOf(fenceTestProject),
+			}))
+		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.RoleHolderForbidden.Name() {
+			t.Errorf("at epoch %d under fence 2: %d %s, want 403 %s", epoch, response.Code, response.Body.String(), apicode.RoleHolderForbidden.Name())
+		}
+	}
+	if stored := countRows(t, rig.database, `select count(*) from issue_role_holders where issue_key = $1`, issue); stored != 0 {
+		t.Errorf("the refused writes stored %d role holders of %s, want none", stored, issue)
+	}
+	if after := rig.checkCounts(t); !maps.Equal(before, after) {
+		t.Errorf("the fence's checks moved from %v to %v, want none counted for a write the caller rule refuses first", before, after)
+	}
+}
+
+func (rig *fenceRig) serveDaemonHoldingPerson(t *testing.T, name string, request *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	routes := rig.served.routes()
+	at := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == name })
+	if at < 0 {
+		t.Fatalf("the server mounts no %s", name)
+	}
+	project, layers := fenceTestProject, withAPIVersion(routes[at].Version, rig.served.routeLayers(routes[at]))
+	caller := resolvedCaller{actor: model.Actor{Kind: "session", ID: fenceTestDaemon, Proven: true, Project: &project,
+		Credential: &model.Credential{Session: fenceTestDaemon, Scopes: []string{model.ScopeLegionStatus, model.ScopePerson}}}}
+	mux := http.NewServeMux()
+	mux.HandleFunc(name, func(w http.ResponseWriter, r *http.Request) {
+		layers(w, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, caller)))
+	})
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	return response
 }
 
 // TestARaiseInputIsAWholeNumber: an epoch of 0, -1, 1.5 or "x" is 400 FENCE_INPUT

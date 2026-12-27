@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Caller: callerRule{Kind: callerSignedIn},
 		Read:  readNoHistory,
 		Sight: sightPath,
 		Description: "The Legion fence of the project its path names, {project, epoch, raised_at, raised_by}: the " +

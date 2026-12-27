@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -100,14 +99,13 @@ func parseLegionEpoch(header http.Header, project string) (epoch int64, named bo
 	return epoch, true, nil
 }
 
-func (s *server) legionDaemonProject(r *http.Request) (project string, daemon, known bool) {
-	actor, resolved := s.brokerCredentialActor(r)
-	if !resolved {
-		_, presented := ciphertoken.Presented(r)
-		return "", false, !presented
+func (s *server) legionDaemonProject(r *http.Request) (project string, daemon bool, err error) {
+	actor, broker, err := s.brokerCredentialActor(r)
+	if err != nil || !broker {
+		return "", false, err
 	}
 	project, daemon = daemonSessionProject(actor)
-	return project, daemon, true
+	return project, daemon, nil
 }
 
 func daemonSessionProject(actor model.Actor) (string, bool) {
@@ -122,8 +120,8 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 	if s.fenceMounted != nil {
 		s.fenceMounted(name)
 	}
-	if route.RaisesFence {
-		return s.refuseFenceRaiseByAnother(handler)
+	if refuses := route.Caller.Kind.facts().fenceRefuses; refuses != nil {
+		return s.refusingGate(route, refuses, handler)
 	}
 	judgedTransaction := func(outcome string, stale *legion.StaleEpochError) {
 		s.countFenceCheck(fenceCheckTransaction, outcome)
@@ -133,9 +131,13 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		project, daemon, known := s.legionDaemonProject(r)
+		project, daemon, err := s.legionDaemonProject(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		if !daemon {
-			if known && len(r.Header.Values(contracts.LegionEpochHeader)) > 0 {
+			if len(r.Header.Values(contracts.LegionEpochHeader)) > 0 {
 				s.countFenceCheck(fenceCheckRequest, checkOutcomeIgnored)
 			}
 			handler(w, r)
@@ -210,24 +212,22 @@ func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (str
 	return legion.OutcomePassed, nil
 }
 
-func (s *server) refuseFenceRaiseByAnother(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		actor, _, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		project := r.PathValue("key")
-		if daemonOf, proved := daemonSessionProject(actor); proved && daemonOf == project &&
-			actor.Credential.Holds(model.ScopeLegionStatus) && !actor.Credential.Holds(model.ScopePerson) {
-			handler(w, r)
-			return
-		}
-		s.judgedRaise(project, raiseOutcomeRefused, "caller", actor.ID, "code", apicode.FenceWriter.Name())
-		writeError(w, r, apicode.FenceWriter, "only the Legion daemon of "+project+" raises its fence: a credential that proves the session "+
-			legionDaemonSessionPrefix+project+", holds the "+model.ScopeLegionStatus+" scope and does not hold "+model.ScopePerson+
-			"; the fence stays as it stood")
+func refusesFenceRaiser(_ *server, r *http.Request, actor model.Actor, _ bool) bool {
+	project, daemon := daemonSessionProject(actor)
+	return !daemon || project != r.PathValue(callerFenceRaiser.facts().path) ||
+		!actor.Credential.Holds(model.ScopeLegionStatus) || actor.Credential.Holds(model.ScopePerson)
+}
+
+func (s *server) refuseFenceRaiser(w http.ResponseWriter, r *http.Request, rule callerRule) {
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
 	}
+	project := r.PathValue(rule.Kind.facts().path)
+	s.judgedRaise(project, raiseOutcomeRefused, "caller", actor.ID, "code", rule.refusalCode().Name())
+	writeError(w, r, rule.refusalCode(), "only the Legion daemon of "+project+" raises its fence: a credential that proves the session "+
+		legionDaemonSessionPrefix+project+", holds the "+model.ScopeLegionStatus+" scope and does not hold "+model.ScopePerson+
+		"; the fence stays as it stood")
 }
 
 func (s *server) refuseFenceInput(handler http.HandlerFunc) http.HandlerFunc {
@@ -290,10 +290,8 @@ const (
 func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
 	epoch := int64(v2Body[putLegionFenceInput](r).Epoch)
-	// The caller check proved the session the raise records (refuseFenceRaiseByAnother).
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	raised, err := legion.RaiseFence(r.Context(), s.deps.Store.Pool, project, epoch, caller.ID, legion.RaiseHooks{AfterGate: s.afterRaiseGate})
@@ -327,9 +325,8 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getLegionFence(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	project := r.PathValue("key")

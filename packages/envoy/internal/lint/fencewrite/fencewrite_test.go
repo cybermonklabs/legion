@@ -64,13 +64,13 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 	})
 	want := []string{
 		at("api/settings.go", 8, "api.server.putDefaultAssignee", "a bare write: update projects set default_assignee = $1"),
-		at("api/handlers.go", 17, "api.server.postComment", "a bare write: insert into comments (id) values ($1)"),
-		at("api/handlers.go", 20, "the function literal at internal/dispatch/api/handlers.go:20 in api.server.postComment", "a bare write: update issues set seen = true"),
-		at("api/handlers.go", 47, "api.server.postStatus", "a bare write: insert into statuses (id) values ($1)"),
-		at("api/handlers.go", 109, "api.server.postDevice", "a bare write: insert into devices (id) values ($1)"),
-		at("api/handlers.go", 61, "api.server.replayComment", "a bare write: update comments set replayed = true"),
-		at("api/handlers.go", 67, "api.server.claimQueuedMention", "a bare write: update mention_deliveries set claimed_at = now()"),
-		at("api/handlers.go", 84, "the function literal at internal/dispatch/api/handlers.go:83 in api.server.goingSearch", "a bare write: insert into search_records (q) values ($1)"),
+		at("api/handlers.go", 16, "api.server.postComment", "a bare write: insert into comments (id) values ($1)"),
+		at("api/handlers.go", 19, "the function literal at internal/dispatch/api/handlers.go:19 in api.server.postComment", "a bare write: update issues set seen = true"),
+		at("api/handlers.go", 46, "api.server.postStatus", "a bare write: insert into statuses (id) values ($1)"),
+		at("api/handlers.go", 108, "api.server.postDevice", "a bare write: insert into devices (id) values ($1)"),
+		at("api/handlers.go", 60, "api.server.replayComment", "a bare write: update comments set replayed = true"),
+		at("api/handlers.go", 66, "api.server.claimQueuedMention", "a bare write: update mention_deliveries set claimed_at = now()"),
+		at("api/handlers.go", 83, "the function literal at internal/dispatch/api/handlers.go:82 in api.server.goingSearch", "a bare write: insert into search_records (q) values ($1)"),
 		at("api/expressed.go", 32, "the function literal at internal/dispatch/api/expressed.go:31 in api.server.expressedReplay", "a bare write: update expressed set replayed = true"),
 		at("api/lanes.go", 26, "api.server.sendOnLane", "a bare write: insert into lane_sends (id) values ($1)"),
 		at("api/mentions.go", 47, "api.server.sendCommentMention", "a bare write: update mention_attempts set sent = true"),
@@ -88,9 +88,12 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/refusals.go", 35, "api.server.refuseStatusKey", "a bare write: update issues set refused = true"),
 		at("api/refusals.go", 41, "api.server.authorizeClaimKey", "a bare write: update claims set authorized = true"),
 		at("api/refusals.go", 48, "api.server.authorizeStoredIssue", "a bare write: update issues set released = true"),
-		at("api/server.go", 47, "the function literal at internal/dispatch/api/server.go:45 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
-		at("api/server.go", 104, "the function literal at internal/dispatch/api/server.go:102 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
-		at("api/server.go", 111, "the function literal at internal/dispatch/api/server.go:109 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
+		at("api/server.go", 48, "the function literal at internal/dispatch/api/server.go:46 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
+		at("api/server.go", 99, "the function literal at internal/dispatch/api/server.go:97 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
+		at("api/server.go", 106, "the function literal at internal/dispatch/api/server.go:104 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
+		at("api/callers.go", 72, "api.refusesInTheLatePart", "a bare write: update callers set refused = true"),
+		at("api/callers.go", 77, "the function literal at internal/dispatch/api/callers.go:76 in api.server.gateDaemonWriter", "a bare write: update callers set judged = true"),
+		at("api/callers.go", 121, "api.server.putUngated", "a bare write: update ungated set written = true"),
 		at("api/coordination.go", 16, "api.server.postCoordination", "a bare write: insert into going_requests (id) values ('business-write')"),
 		at("duty/hold.go", 29, "duty.Hold.Lapse", "a bare write: update duty_holds set expired = true"),
 		at("duty/hold.go", 33, "duty.Hold.SetToken", "a bare write: update duty_holds set token = 'changed'"),
@@ -163,11 +166,15 @@ func TestEachKeyedCallbackTheRouteReaderCannotReadIsReported(t *testing.T) {
 		"cmd/tool: internal/dispatch/api/rereads.go:16: fencewrite: the route reader cannot read the Reread of a route of package api " +
 			"(a keyedRereads value for POST /api/v1/comments/{id}/reply that is no method of package api, as (*server).name or s.name writes one), " +
 			"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs",
-		"cmd/tool: internal/dispatch/api/routes_table.go:179: fencewrite: the route reader cannot read the AuthorizeRequestKey of a route of package api " +
+		"cmd/tool: internal/dispatch/api/routes_table.go:157: fencewrite: the route reader cannot read the AuthorizeRequestKey of a route of package api " +
 			"(a AuthorizeRequestKey that is no method of package api, as (*server).name or s.name writes one), " +
 			"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs",
-		"cmd/tool: internal/dispatch/api/routes_table.go:180: fencewrite: the route reader cannot read the AuthorizeStoredSuccess of a route of package api " +
+		"cmd/tool: internal/dispatch/api/routes_table.go:158: fencewrite: the route reader cannot read the AuthorizeStoredSuccess of a route of package api " +
 			"(a AuthorizeStoredSuccess that is no method of package api, as (*server).name or s.name writes one), " +
+			"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs",
+		"cmd/tool: internal/dispatch/api/callers.go:113: fencewrite: the route reader cannot read the Caller of a route of package api " +
+			"(a Caller of kind callerWithoutFacts, which has no facts the reader can read: ",
+		"cmd/tool: internal/dispatch/api/callers.go:116: fencewrite: the route reader cannot read the Caller of a route of package api (a declaration that names no Caller), " +
 			"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs",
 	}
 	for _, callback := range []struct {

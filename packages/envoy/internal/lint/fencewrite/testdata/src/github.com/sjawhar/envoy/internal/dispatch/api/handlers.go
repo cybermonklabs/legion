@@ -12,7 +12,6 @@ import (
 // server's background tracker.
 func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	_ = s.optionalActor(ctx)
 	s.versionAtTheCut(ctx)
 	_ = s.pool.Exec(ctx, "insert into comments (id) values ($1)")
 	_ = s.pool.Query(ctx, "select id from comments")

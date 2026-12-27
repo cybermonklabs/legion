@@ -120,7 +120,7 @@ func (s *server) selectionUnreached() {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/method-selections", Handler: s.postMethodSelections, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/method-selections", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postMethodSelections, Scope: scopeProject, Versions: onlyV2}
 })
 
 var selectionAssigned, SelectionInstalled func(*store.Pool, context.Context, string, ...any) error
@@ -219,7 +219,7 @@ func (s *server) postMethodRegressions(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/method-regressions", Handler: s.postMethodRegressions, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/method-regressions", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postMethodRegressions, Scope: scopeProject, Versions: onlyV2}
 })
 
 func (s *server) regressionNamedDetached(ctx context.Context) {
@@ -266,7 +266,7 @@ func (s *server) postTupleInvocations(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/tuple-invocations", Handler: s.postTupleInvocations, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/tuple-invocations", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postTupleInvocations, Scope: scopeProject, Versions: onlyV2}
 })
 
 func (s *server) regressionTupleInterface(ctx context.Context, statement string) {
@@ -334,7 +334,7 @@ func (s *server) postReceiverAlignment(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/receiver-alignment", Handler: s.postReceiverAlignment, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/receiver-alignment", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postReceiverAlignment, Scope: scopeProject, Versions: onlyV2}
 })
 
 func regressionContextSlotStart(pool *store.Pool, ctx context.Context) {
@@ -346,7 +346,7 @@ func (s *server) postContextSlot(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/context-slot", Handler: s.postContextSlot, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/context-slot", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postContextSlot, Scope: scopeProject, Versions: onlyV2}
 })
 
 func (regressionWorker) sendGeneric(dst regressionHolds) {
@@ -369,7 +369,7 @@ func (s *server) postGenericStored(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/generic-stored", Handler: s.postGenericStored, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/generic-stored", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postGenericStored, Scope: scopeProject, Versions: onlyV2}
 })
 
 func (regressionWorker) sendIntersection(dst regressionHolds) {
@@ -389,7 +389,7 @@ func (s *server) postGenericIntersection(w http.ResponseWriter, r *http.Request)
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/generic-intersection", Handler: s.postGenericIntersection, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/generic-intersection", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postGenericIntersection, Scope: scopeProject, Versions: onlyV2}
 })
 
 func (regressionWorker) runUnknownContext(callback func(context.Context)) {
@@ -427,7 +427,7 @@ func (s *server) postUnknownCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/unknown-callback", Handler: s.postUnknownCallback, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/unknown-callback", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postUnknownCallback, Scope: scopeProject, Versions: onlyV2}
 })
 
 var regressionReturnedCallback func()
@@ -504,7 +504,7 @@ func (s *server) postMixedAllowed(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/mixed-allowed", Handler: s.postMixedAllowed, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/mixed-allowed", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postMixedAllowed, Scope: scopeProject, Versions: onlyV2}
 })
 
 type regressionFieldKey struct{}
@@ -521,5 +521,5 @@ func (s *server) postRecurringFields(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/recurring-fields", Handler: s.postRecurringFields, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/recurring-fields", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postRecurringFields, Scope: scopeProject, Versions: onlyV2}
 })

@@ -38,7 +38,6 @@ type (
 // route, each with the reason what it runs is no write of the daemon's that the fence must check;
 // beside them the rule stops at keyedwrite.PoolStops.
 var Stops = []Exception{
-	{Function: Function{File: "internal/dispatch/api/server.go", Name: "server.optionalActor"}, Reason: "the caller's own bookkeeping, resolved before the fence's first check"},
 	{Function: Function{File: "internal/dispatch/api/document_as_of.go", Name: "server.versionAtTheCut"}, Reason: "reads at a cut, in a read-only transaction"},
 	{Function: Function{File: "internal/dispatch/delivery/attribution.go", Name: "Attributor.resolveAttributionCandidates"}, Reason: "reads a pull request's attribution candidates with a select"},
 	{Function: Function{File: "internal/dispatch/delivery/linked_pull_requests.go", Name: "Attributor.HeadAttributedTo"}, Reason: "reads whether a head is the issue's pull request's with a select"},
@@ -66,8 +65,9 @@ var Allowed = []Exception{
 }
 
 // Reached are the functions behind the daemon's routes the walk must reach: the writes of an
-// issue, an artifact, a message and a claim, and the going run's records of its sources and its
-// searches.
+// issue, an artifact, a message and a claim, the going run's records of its sources and its
+// searches, and two of the late parts of the caller gate, which run inside the fence's check: one a
+// kind's facts name and one gateCallerRuleLate calls.
 var Reached = []Function{
 	{File: "internal/dispatch/api/issue_patch_rank.go", Name: "server.writeIssue"},
 	{File: "internal/dispatch/api/artifacts.go", Name: "server.storeArtifact"},
@@ -75,6 +75,8 @@ var Reached = []Function{
 	{File: "internal/dispatch/api/issue_claim.go", Name: "server.claimWrite"},
 	{File: "internal/dispatch/api/going.go", Name: "server.recordGoingSources"},
 	{File: "internal/dispatch/api/search_record.go", Name: "server.insertSearchRecord"},
+	{File: "internal/dispatch/api/route_callers_late.go", Name: "server.gatePathSession"},
+	{File: "internal/dispatch/api/route_callers_late.go", Name: "server.gateUploadActor"},
 }
 
 const refusal = "a route a Legion daemon's write reaches runs, in %s, %s, outside the transactions the fence's step runs in. " +
@@ -103,8 +105,8 @@ const (
 )
 
 var unreadFields = []string{
-	routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOAuthScopes,
-	routes.FieldOAuthAlternative, routes.FieldWriteClass, routes.FieldScope, routes.FieldRaisesFence,
+	routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldCaller, routes.FieldTestHook, routes.FieldVersions,
+	routes.FieldWriteClass, routes.FieldScope,
 	routes.FieldReplay, routes.FieldReread, routes.FieldRefuseKey, routes.FieldKeyedFor,
 	routes.FieldAuthorizeRequestKey, routes.FieldAuthorizeStoredSuccess,
 }
@@ -173,9 +175,10 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 // Route is what of a mounted route decides whether the walk takes it (DaemonWrite): its method,
-// whether it is the raise of the fence, whether only a person signed in at a browser may call it
-// (api's authBrowser, in its Auth), its OAuth scopes, whether it names the controller rule (api's
-// controllerRule, in routeRow.OAuthAlternative) and its write class (routeRow.Scope). The rule
+// what the facts of its caller rule's kind say (api's callerKind.facts), and its write class
+// (routeRow.Scope). Of the facts it holds whether the kind is the raise of the fence
+// (fenceRefuses), whether it admits a person signed in at a browser alone (refusesAllButABrowser),
+// its OAuth scopes, and whether the controller rule stands beside them (alternative). The rule
 // reads them off the route's declaration (routeOf); api's tests off the row the server mounts.
 type Route struct {
 	Method         string
@@ -198,12 +201,13 @@ type Refusal string
 
 const (
 	// BrowserGate refuses a route that only a person signed in at a browser may call, which a
-	// daemon's broker token never is (api's gateBrowserSignIn), outside the scope gate.
+	// daemon's broker token never is (api's refusesAllButABrowser, in the early part of the caller
+	// gate).
 	BrowserGate Refusal = "the browser sign-in gate"
 	// ScopeGate refuses a route whose OAuth scopes name any scope but legion-status, the one a
-	// daemon's token holds, but a route that names the controller rule: the scope gate lets a
-	// credential that proves its session past it, as a daemon's does, and the controller rule's own
-	// gate (api's gateControllerRule) runs inside the wrapper.
+	// daemon's token holds, but a route that names the controller rule: the scope part of the caller
+	// gate (api's gateCallerScopes) lets a credential that proves its session past it, as a daemon's
+	// does, and the controller rule's own gate (api's gateControllerRule) runs inside the wrapper.
 	ScopeGate Refusal = "the scope gate"
 	// ProjectCheck refuses a write that belongs to the deployment, since a daemon's token names its
 	// one project.

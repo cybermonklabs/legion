@@ -5,9 +5,9 @@ import (
 	"net/http"
 )
 
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/messages/{id}/reply", Handler: (*server).postCommentReply, WriteClass: scopeProject})
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/messages/{id}/reply", Caller: callerRule{Kind: callerSignedIn}, Handler: (*server).postCommentReply, WriteClass: scopeProject})
 
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/reply", Handler: (*server).postCommentReply, WriteClass: scopeProject})
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/reply", Caller: callerRule{Kind: callerSignedIn}, Handler: (*server).postCommentReply, WriteClass: scopeProject})
 
 // keyedRereads names the rereads of the two /api/v1 replies by their methods and patterns, as
 // routes() puts them on the routes' rows; the comment reply's is no method.

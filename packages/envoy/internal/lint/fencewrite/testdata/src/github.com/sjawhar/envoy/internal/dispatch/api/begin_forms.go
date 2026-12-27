@@ -60,5 +60,5 @@ func (s *server) postBeginForms(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/begin-forms", Handler: s.postBeginForms, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/begin-forms", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postBeginForms, Scope: scopeProject, Versions: onlyV2}
 })

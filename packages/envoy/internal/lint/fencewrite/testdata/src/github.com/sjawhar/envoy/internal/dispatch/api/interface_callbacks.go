@@ -36,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 	var refuse refusedKey = s
 	var keyed routeKey = s
 	var replay replyReplay = s
-	return routeRow{Method: http.MethodPost, Pattern: "/interface-callbacks", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
+	return routeRow{Method: http.MethodPost, Pattern: "/interface-callbacks", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
 		AuthorizeStoredSuccess: stored.authorizeStoredIssue,
 		AuthorizeRequestKey:    request.authorizeClaimKey,
 		RefuseKey:              refuse.refuseClaimKey,
@@ -46,11 +46,11 @@ var _ = declareRow(func(s *server) routeRow {
 
 var _ = declareRow(func(s *server) routeRow {
 	var handler routeHandler = s
-	return routeRow{Method: http.MethodPost, Pattern: "/interface-handler", Handler: handler.postClaim, Scope: scopeProject, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/interface-handler", Caller: callerRule{Kind: callerSignedIn}, Handler: handler.postClaim, Scope: scopeProject, Versions: onlyV2}
 })
 
 var _ = declareRow(func(s *server) routeRow {
 	var reread replyReread
-	return routeRow{Method: http.MethodPost, Pattern: "/interface-reread", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
+	return routeRow{Method: http.MethodPost, Pattern: "/interface-reread", Caller: callerRule{Kind: callerSignedIn}, Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2,
 		Reread: reread.rereadCommentReply}
 })
