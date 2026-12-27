@@ -139,7 +139,8 @@ What the two processes share, and what each keeps to itself:
 
 - A delivery a process left behind is sent by another.
   No request of this build sends a delivery itself:
-  every delivery writer commits its attempt row `pending` and claimed beside one `delivery_intents` row, in its own transaction — the four that post something with the post and its event, the two Retries with the attempt they claim and no event — and the outbox's relay sends that intent after the commit (`api/relay_intent.go`, migration `20261222210717_delivery_intents`).
+  every delivery writer commits its attempt row `pending` and claimed beside one `delivery_intents` row, in its own transaction — the four that post something with the post and its event, the two Retries with the new attempt they open and no event — and the outbox's relay sends that intent after the commit (`api/relay_intent.go`, migration `20261222210717_delivery_intents`).
+  A Retry opens a new attempt also while an earlier one still waits: the earlier one stays pending behind it, and is not sent once the newer one was delivered.
   A broadcast's copies leave from the relay too, not from work behind the request.
   So an attempt a process left pending — killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike — is relayed by whichever process takes the publisher hold next, within six seconds of the killed process's last renewal, under its own attempt number and idempotency key, so the session is handed it once.
   No mention, direct message, broadcast copy or Retry is sent while no process holds the publisher hold: the relay and its claim renewal run only beside a held hold, a standby takes the hold only while its NATS client reads connected (`outbox/lease.go`, `standby`), and a holder gives it up 3 seconds after its NATS client loses its connection (`natsLossGrace`), although the relay itself sends over the listener's HTTP API.
@@ -763,9 +764,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - On a page of the earlier build, Retry on a carried post's comment card answers `404` and writes nothing, since that build finds no `comment.created` event of a carried post (`retryCommentMention`).
     The Retry on its message card works, and so does a Retry from a page of this build.
-
-  - A comment that a process of the earlier build answers names no key form, so its card on a page of this build offers Retry in the attempt's own mode alone.
-    A person sends it in another mode once a process of this build answers the page, or mentions the session in a new comment; after a rollback, only the new comment is left until this build serves again.
 
   - A message or a broadcast copy that the earlier build writes waits for its delivery while a process of this build holds the relay, as long as a process of the earlier build is live, and for at most 48 hours after its commit (`earlierBuildHold` and `leftToEarlierBuildOf` in `internal/dispatch/outbox/intents.go`); past that, this build sends it itself.
     A comment mention that the earlier build writes is relayed at once, since its intent is on the comment side.
