@@ -435,9 +435,11 @@ during the handshake fail naming the `-ERR` that dial was told, else the transpo
 never an earlier server's refusal; makes a dial whose caller aborted `abandonSignal` (the option
 `connectNats` passes, `src/nats-connection.ts`) look up no further name and dial no further
 address or server; keeps the server's authentication timeout, which says a CONNECT came late,
-out of the rule that closes a connection for good on a second authorization error; and makes the
-reader loop print only an error's name, on stderr, since a parse error's message can hold the
-CONNECT a peer echoed and stdout is the MCP stream in Claude Code's channel server. In the
+out of the rule that closes a connection for good on a second authorization error; fails only the
+dial at hand when a session's token file is not ready (`NatsTokenFileError`,
+`src/nats-credential.ts`), sending no CONNECT and keeping the connection for the file's next token;
+and makes the reader loop print only an error's name, on stderr, since a parse error's message can
+hold the CONNECT a peer echoed and stdout is the MCP stream in Claude Code's channel server. In the
 WebSocket transport (`ws_transport.js`) it verifies a `wss://` server's certificate whatever
 `NODE_TLS_REJECT_UNAUTHORIZED` says, fails a dial at once when the socket closes before the
 server's INFO, reports a socket's own error (a TLS refusal) as the dial's or the disconnect's, and
