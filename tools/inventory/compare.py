@@ -14,13 +14,11 @@ One rule holds for every document it reads: what the document does not say, what
 not read and what narrowed it is a finding, and a verdict with a finding is never a pass.
 """
 
-from inventory.evidence import ROLES, filters
+from inventory.evidence import RESULTS, ROLES, UNFINISHED, ends, filters
 
 SCHEMA = "legion.inventory.verdict.v1"
 # The findings that show a defect in the run. Any other finding is missing evidence.
 FAIL_KINDS = {"double-result", "undeclared-skip"}
-TERMINAL = {"pass", "fail"}
-RESULTS = {"pass", "fail", "skip"}
 EXIT = {"pass": 0, "fail": 1, "incomplete": 2}
 
 
@@ -44,29 +42,43 @@ def _name_attempt(key):
     return "run {0} shard {1} attempt {2}".format(*key)
 
 
-def _settle(actions):
-    """The one result of a test, or the reason its results are refused.
+def _runs(target):
+    """The run numbers a target had, as the observations name them, or None where the document
+    does not say: `--runs_per_test` runs each test more than once, and every one of those runs
+    must end every expected name."""
+    held = target.get("runs")
+    if not isinstance(held, list) or not held:
+        return None
+    if not all(type(number) is int for number in held):
+        return None
+    return sorted(held)
 
-    Two results from one test action are a double result, and so are two shards of one run
-    reporting the same test, which no shard mapping allows. Attempts of one shard are the
-    retries of that action, of which the last stands.
+
+def _settle(actions, *, children):
+    """What one run number's test actions say about a name: its result, or the reason they are
+    refused.
+
+    Two results from one test action are a double result. Two shards of one run reporting one
+    name are too, unless the run's report shows that name to have subtests: a target can shard
+    one test's own matrix, and then each shard runs a part of that test and reports it
+    (`//packages/envoy/scripts:forced_order_intake_test`). No shard mapping gives one leaf to
+    two shards. The attempts of one shard are the retries of that action, of which the last
+    stands; a failure in any shard that reported the name is its result.
     """
     for key, results in sorted(actions.items()):
         if len(results) > 1:
             return None, (f"reported {len(results)} times by {_name_attempt(key)} "
                           f"with the results {sorted(results)}")
-    runs = {}
-    for (run, shard, attempt), results in actions.items():
-        runs.setdefault(run, {}).setdefault(shard, {})[attempt] = results[0]
-    for run, shards in sorted(runs.items()):
-        if len(shards) > 1:
-            return None, f"reported by the shards {sorted(shards)} of run {run}, which share no test"
-    settled = {run: attempts[max(attempts)]
-               for run, shards in runs.items() for attempts in shards.values()}
-    results = set(settled.values())
-    if len(results) > 1:
-        return None, f"the runs {sorted(settled)} report the results {sorted(results)}"
-    return results.pop(), None
+    shards = {}
+    for (_, shard, attempt), results in actions.items():
+        shards.setdefault(shard, {})[attempt] = results[0]
+    if len(shards) > 1 and not children:
+        return None, f"reported by the shards {sorted(shards)}, which share no test"
+    held = [attempts[max(attempts)] for attempts in shards.values()]
+    for result in ("fail", UNFINISHED, "skip"):
+        if result in held:
+            return result, None
+    return held[0], None
 
 
 def _observed(target):
@@ -78,18 +90,23 @@ def _observed(target):
     return found
 
 
-def _unreported(target, result):
-    """Whether this result is the failure Bazel wrote for a test that wrote no report. A test of
-    many cases killed before it reported them leaves the same one failed case as a test of one
-    case that failed, so the result says that the test ended and not which tests ran."""
-    return result == "fail" and target.get("writers") == ["bazel"]
+def _has_children(observed, name):
+    """Whether the run's report shows this name to have subtests."""
+    return any(held.startswith(name + "/") for held in observed)
 
 
-def _ended(document):
-    """The names each target of a run ended in a pass, or in a failure the test itself reported."""
-    return {target["label"]: {row["name"] for row in target.get("tests", ())
-                              if row.get("result") in TERMINAL
-                              and not _unreported(target, row["result"])}
+def _ended_names(target, *, graph_named):
+    """The names one target of a run ended, by the one rule that decides it."""
+    return {row["name"] for row in target.get("tests", ())
+            if ends(row.get("result"), writers=target.get("writers"), graph_named=graph_named)}
+
+
+def _ended(document, expects=None):
+    """The names each target of a run ended. `expects` is the writer the inventory names for
+    each target, since a report Bazel wrote ends only the one case the rule graph gives."""
+    writers = expects or {}
+    return {target["label"]: _ended_names(target,
+                                          graph_named=writers.get(target["label"]) == "bazel")
             for target in document.get("targets", ())}
 
 
@@ -148,6 +165,11 @@ def _document_problems(findings, document, kind, commit, *, role=None):
             _finding(findings, f"{kind}-unknown",
                      "the run does not say whether the result came from a cache",
                      run=run, label=target["label"])
+        if _runs(target) is None:
+            _finding(findings, f"{kind}-unknown",
+                     "the run does not say which run numbers it had, so nothing holds each of "
+                     f"them to the expected tests (it says {target.get('runs')!r})",
+                     run=run, label=target["label"])
         for row in target.get("tests", ()):
             if row.get("result") not in RESULTS:
                 _finding(findings, f"{kind}-unknown",
@@ -174,11 +196,11 @@ def _document_problems(findings, document, kind, commit, *, role=None):
                  f"the run names the role {found_role!r} and is used as the {role}", run=run)
 
 
-def _reference_problems(findings, reference, commit, observed):
+def _reference_problems(findings, reference, commit, observed, writers):
     """Whether a reference run can hold the inventory to anything at all."""
     run = reference.get("run")
     _document_problems(findings, reference, "reference", commit, role="reference")
-    ended = _ended(reference)
+    ended = _ended(reference, writers)
     if not any(names for names in ended.values()):
         _finding(findings, "reference-empty",
                  "the reference run ended no test, so it holds the inventory to nothing", run=run)
@@ -196,14 +218,14 @@ def _reference_problems(findings, reference, commit, observed):
                  "run to its own names", run=run)
 
 
-def _against_reference(findings, expected, known, reference):
+def _against_reference(findings, expected, known, reference, writers):
     """Every name the reference run ended in a pass or a failure must be in the inventory: an
     inventory is only as good as the run it was derived from, and a name taken out of it by hand
     would otherwise agree with a run that never executed the test. A target the inventory names
     and could not read whole is already UNKNOWN, and its short list is no trimmed one; one it
     says it leaves out is accounted for where it says so."""
     run = reference.get("run")
-    for label, ended in sorted(_ended(reference).items()):
+    for label, ended in sorted(_ended(reference, writers).items()):
         if label not in expected:
             if ended and label not in known:
                 _finding(findings, "inventory-trimmed",
@@ -216,7 +238,7 @@ def _against_reference(findings, expected, known, reference):
                      run=run, label=label)
 
 
-def _reference_agreement(findings, references):
+def _reference_agreement(findings, references, writers):
     """Where two reference runs of one target ended different names, the comparison says so: a
     run that executed another subtest would read as complete against a count. A reference that
     did not run a target at all holds that target's names to nothing; one that ran it and ended
@@ -234,7 +256,7 @@ def _reference_agreement(findings, references):
             _finding(findings, "reference-repeated",
                      f"two references carry the invocation {invocation}, so one of them is a "
                      "second reading of the other", run=runs[first])
-    ended = [_ended(reference) for reference in references]
+    ended = [_ended(reference, writers) for reference in references]
     labels = sorted({label for document in ended for label in document})
     for label in labels:
         covering = [index for index, document in enumerate(ended) if label in document]
@@ -251,11 +273,11 @@ def _reference_agreement(findings, references):
                      label=label)
 
 
-def _reference_coverage(findings, compared, references):
+def _reference_coverage(findings, compared, references, writers):
     """Each target needs a reference run that ended a test of it: a reference of one target says
     nothing about the names of another, and a skip is no baseline."""
     covered = {label for reference in references
-               for label, names in _ended(reference).items() if names}
+               for label, names in _ended(reference, writers).items() if names}
     for target, _ in compared:
         if target["label"] not in covered:
             _finding(findings, "reference-uncovered",
@@ -278,6 +300,100 @@ def _writer_problems(findings, compared, document, kind):
                      f"the inventory expects the report {target['writer']} writes and this run's "
                      f"came from {', '.join(found) if found else 'no writer it names'}",
                      run=document.get("run"), label=target["label"])
+
+
+def _ended_in(target, name, number, *, graph_named):
+    """Whether one target of a run ended this name in that run number. A name no action of that
+    run number reported is ended by it nowhere."""
+    held = [row for row in target.get("tests", ())
+            if row["name"] == name and _attempt(row)[0] == number]
+    return bool(held) and all(
+        ends(row.get("result"), writers=target.get("writers"), graph_named=graph_named)
+        for row in held)
+
+
+def _skip_ended_elsewhere(test, name, number, targets, writers):
+    """The target the declaration of this skip names that ended the test in this run number,
+    and None where there is none. A test that skips itself in one configuration and must run in
+    another has both attempts in the run, and nothing but the declaration says which target the
+    other attempt is."""
+    for label in sorted((test.get("conditional") or {}).get("runs_in") or ()):
+        other = targets.get(label)
+        if other is not None and _ended_in(other, name, number,
+                                           graph_named=writers.get(label) == "bazel"):
+            return label
+    return None
+
+
+def _judge_test(findings, skips, counts, *, test, label, run, seen, observed, graph_named,
+                targets, writers, reference_ended):
+    """One expected test against one run: every run number the target had must end it.
+
+    A skip ends nothing. It is no finding only where the same test ended in another target of
+    this run, which the declaration of the skip names, and where no reference run ended it in
+    this target: a reference that ended it here ran it in this configuration, so this run left
+    it out. A skip the inventory declares nowhere is a defect of the run on top of that.
+    """
+    name = test["name"]
+    numbers = _runs(seen)
+    if numbers is None:
+        return
+    children = _has_children(observed, name)
+    actions = observed.get(name) or {}
+    ended, accepted = 0, 0
+    failed = False
+    for number in numbers:
+        held = {key: results for key, results in actions.items() if key[0] == number}
+        where = f"run {number}" if len(numbers) > 1 else "the run"
+        if not held:
+            _finding(findings, "test-not-observed",
+                     f"{name}: expected and {where} reports no result of it",
+                     run=run, label=label)
+            continue
+        result, refused = _settle(held, children=children)
+        if refused is not None:
+            _finding(findings, "double-result", f"{name}: {refused} of {where}",
+                     run=run, label=label)
+            continue
+        if result == "skip":
+            if "conditional" not in test:
+                _finding(findings, "undeclared-skip",
+                         f"{name}: reported skipped and the inventory gives it no conditional "
+                         "entry", run=run, label=label)
+            ran_in = _skip_ended_elsewhere(test, name, number, targets, writers)
+            if reference_ended.get(name):
+                _finding(findings, "test-skipped",
+                         f"{name}: {where} reported it skipped, and the reference "
+                         f"{', '.join(sorted(reference_ended[name]))} ended it in this target",
+                         run=run, label=label)
+            elif ran_in is None:
+                _finding(findings, "test-skipped",
+                         f"{name}: {where} reported it skipped, and no target its entry names "
+                         "ended it, so nothing ran it", run=run, label=label)
+            else:
+                accepted += 1
+                skips.append({"run": run, "label": label, "name": name, "number": number,
+                              "ended_in": ran_in})
+            continue
+        if not ends(result, writers=seen.get("writers"), graph_named=graph_named):
+            if list(seen.get("writers") or ()) == ["bazel"]:
+                _finding(findings, "test-unreported",
+                         f"{name}: the test wrote no report, so its one result of {where} is "
+                         "Bazel's and nothing says which of its tests ran",
+                         run=run, label=label)
+            else:
+                _finding(findings, "test-not-ended",
+                         f"{name}: {where} reports it {result!r}, which is no pass and no "
+                         "failure of the test itself", run=run, label=label)
+            continue
+        ended += 1
+        failed = failed or result == "fail"
+    if ended == len(numbers):
+        counts["ran"] += 1
+        counts["failed"] += 1 if failed else 0
+    elif accepted == len(numbers):
+        counts["skipped"] += 1
+
 
 
 def _inventory_problems(findings, inventory, observed, *, subset):
@@ -342,11 +458,15 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
     the inventory is judged as a selection of the public test targets, and a false
     `require_uncached` takes a result a cache served as a run of the test."""
     findings = []
+    skips = []
     waived = {"restricted": [], "cached": []}
     counts = {"targets": 0, "unknown": 0, "tests": 0, "ran": 0, "skipped": 0, "failed": 0}
     inventory_targets = inventory.get("targets", [])
     commit = inventory.get("commit")
     references = list(references)
+    # The writer the inventory names for each target, which decides whether a report Bazel
+    # wrote ends the one case the rule graph gives it.
+    writers = {target["label"]: target.get("writer") for target in inventory_targets}
     observed_runs = set()
     for observation in observations:
         observed_runs |= _identities(observation)
@@ -377,11 +497,11 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
                  "no reference run was given, so a name taken out of the inventory by hand "
                  "would agree with a run that never executed the test")
     for reference in references:
-        _reference_problems(findings, reference, commit, observed_runs)
+        _reference_problems(findings, reference, commit, observed_runs, writers)
     if references:
-        _reference_coverage(findings, compared, references)
+        _reference_coverage(findings, compared, references, writers)
     if len(references) > 1:
-        _reference_agreement(findings, references)
+        _reference_agreement(findings, references, writers)
     expected = {target["label"]: {test["name"] for test in target.get("tests", ())}
                 for target, whole in compared if whole}
     # Each target the inventory accounts for: the ones it holds, the ones a selection left out,
@@ -389,8 +509,17 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
     known = {target["label"] for target in inventory_targets} | set(restricted)
     known |= {row["label"] for row in inventory.get("excluded") or ()}
     for reference in references:
-        _against_reference(findings, expected, known, reference)
+        _against_reference(findings, expected, known, reference, writers)
         _writer_problems(findings, compared, reference, "reference")
+    # What each reference ended, by target and name: a reference that ran this target in this
+    # configuration and ended the name says that the run under test must end it here too, and no
+    # declaration of a skip takes it out of the matching.
+    reference_ended = {}
+    for reference in references:
+        for label, names in _ended(reference, writers).items():
+            for name in names:
+                reference_ended.setdefault(label, {}).setdefault(name, []).append(
+                    _run_name(reference.get("run")))
 
     if not observations:
         _finding(findings, "observation-unknown", "no observation file was given")
@@ -422,35 +551,13 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
                     waived["cached"].append({"run": run, "label": label})
             observed = _observed(seen)
             expected_names = {test["name"] for test in tests}
+            graph_named = writers.get(label) == "bazel"
             for test in tests:
-                name = test["name"]
                 counts["tests"] += 1
-                actions = observed.get(name)
-                if actions is None:
-                    _finding(findings, "test-not-observed",
-                             f"{name}: expected but the run reports no result", run=run, label=label)
-                    continue
-                result, refused = _settle(actions)
-                if refused is not None:
-                    _finding(findings, "double-result", f"{name}: {refused}", run=run, label=label)
-                    continue
-                if result == "skip":
-                    if "conditional" in test:
-                        counts["skipped"] += 1
-                    else:
-                        _finding(findings, "undeclared-skip",
-                                 f"{name}: reported skipped and the inventory gives it no "
-                                 "conditional entry", run=run, label=label)
-                elif _unreported(seen, result):
-                    _finding(findings, "test-unreported",
-                             f"{name}: the test failed and wrote no report, so its one result is "
-                             "Bazel's and nothing says which of its tests ran",
-                             run=run, label=label)
-                elif result == "fail":
-                    counts["failed"] += 1
-                    counts["ran"] += 1
-                elif result == "pass":
-                    counts["ran"] += 1
+                _judge_test(findings, skips, counts, test=test, label=label, run=run,
+                            seen=seen, observed=observed, graph_named=graph_named,
+                            targets=observed_targets, writers=writers,
+                            reference_ended=reference_ended.get(label, {}))
             if not whole:
                 continue
             for name in observed:
@@ -467,20 +574,22 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
         verdict = "pass"
     findings.sort(key=lambda finding: (finding["kind"], finding["run"] or "",
                                        finding["label"] or "", finding["detail"]))
+    skips.sort(key=lambda skip: (skip["label"], skip["name"], skip["number"]))
     return {
         "schema": SCHEMA,
         "commit": commit,
         "references": [reference.get("run") for reference in references],
         "verdict": verdict,
         "waived": waived,
+        "skips": skips,
         "findings": findings,
         "summary": counts,
     }
 
 
 def report(document):
-    """The lines the command prints: the references it was held to, the counts, what the caller
-    waived and every finding, each item named."""
+    """The lines the command prints: the references it was held to, the counts, each skip that
+    another target ran, what the caller waived and every finding, each item named."""
     counts = document["summary"]
     references = document["references"]
     lines = [
@@ -496,6 +605,9 @@ def report(document):
                      f"{len(waived['restricted'])} public test targets it leaves out")
     for row in waived["cached"]:
         lines.append(f"waived: {row['label']}: a cache served the result of {_run_name(row['run'])}")
+    for skip in document["skips"]:
+        lines.append(f"skipped: {skip['label']}: {skip['name']}: reported skipped, and "
+                     f"{skip['ended_in']} ended it in the same run")
     for finding in document["findings"]:
         where = finding["label"] or finding["run"] or ""
         lines.append(f"{finding['kind']}: {where}: {finding['detail']}".replace(": :", ":"))

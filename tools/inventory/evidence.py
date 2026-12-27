@@ -3,6 +3,10 @@
 Every reader raises `Incomplete` where it enumerated nothing rather than returning an
 empty answer that reads as a clean one: an empty `-test.list`, a report with no case, a
 declared-skip list with no row. The build and observe steps turn that into UNKNOWN.
+
+`ends` is the one place that decides whether a result ends a name, and every reader of a run
+calls it: two places deciding it is two rules, and the comparison is only as good as the
+stricter of them.
 """
 
 import json
@@ -11,7 +15,12 @@ import xml.etree.ElementTree as ElementTree
 
 MANGLE = re.compile(r"[^A-Za-z0-9._-]")
 ENV_TOKEN = re.compile(r"[A-Z][A-Z0-9_]+")
-CASE_FAIL = ("failure", "error")
+LABEL = re.compile(r"//[A-Za-z0-9_@./+-]*:[A-Za-z0-9_@./+-]+")
+# A case the converter could not see end: it says that the test started, and nothing more.
+UNFINISHED = "unfinished"
+# The results a report can hold for a case, and the two that can end a name.
+RESULTS = ("pass", "fail", "skip", UNFINISHED)
+TERMINAL = ("pass", "fail")
 ROLES = ("reference", "under-test", "decision", "control")
 # A run's own command line is read by one rule: a word is known, or it is UNKNOWN and named. A
 # reader that keeps the options it knows and drops the rest is blind to every option nobody
@@ -77,6 +86,35 @@ class Incomplete(Exception):
     """A reader enumerated nothing; the message names the artefact it could not read."""
 
 
+def ends(result, *, writers, graph_named=False):
+    """Whether this result ends a name: the one place that decides it.
+
+    A name is ended by a pass or by a failure that the test itself reported. A skip ends no
+    name, whatever declares it: a test that skipped ran nothing of itself. Neither does a case
+    the converter could not see end, which is what a killed, timed-out or panicking binary
+    leaves behind.
+
+    `writers` is who wrote the reports of the target, as `observe` records them. Bazel writes a
+    report only where the test wrote none: one case, named after the file it ran. Its failure is
+    the same whether a test of one case failed or a test of many was killed before it reported
+    them, so it ends nothing; its pass is the exit status of the program itself, so it ends the
+    one case the rule graph names for a target whose runner enumerates none of its own, which
+    `graph_named` says, and no name of a target that reports its own cases. Reports from both
+    writers say nothing of one name either, since one of the two is of a test that wrote none,
+    and a target whose reports had no writer at all left no report to read. `writers` is None
+    where the document says nothing of them, which `compare` names wherever the inventory
+    expects a writer.
+    """
+    if result not in TERMINAL:
+        return False
+    if writers is None:
+        return True
+    held = list(writers)
+    if held == ["bazel"]:
+        return result == "pass" and graph_named
+    return bool(held) and "bazel" not in held
+
+
 def mangle(label):
     """The on-disk name of a label: each character outside [A-Za-z0-9._-] becomes `_`."""
     return MANGLE.sub("_", label)
@@ -98,6 +136,24 @@ def _tree(path):
         raise Incomplete(f"{path}: cannot read the test report: {error}") from error
 
 
+def _case_result(case):
+    """What one case of a JUnit report says became of its test.
+
+    A `<failure>` is the failure the events of the run hold for the test itself. An `<error>` is
+    a case the converter could not see end: rules_go writes it with `Interrupted` for a test
+    that was running at the binary's timeout and with `No pass/skip/fail event found for test`
+    for every other state (`toXML` in its bzltestutil/xml.go), and Bazel's own writer with the
+    exit status of a test that wrote no report. None of those is a pass or a failure of the
+    test, so the result is `unfinished` and it ends nothing."""
+    if case.find("error") is not None:
+        return UNFINISHED
+    if case.find("failure") is not None:
+        return "fail"
+    if case.find("skipped") is not None:
+        return "skip"
+    return "pass"
+
+
 def _go_results(root, path):
     if root.tag != "testsuites":
         raise Incomplete(f"{path}: is not a rules_go testsuites report")
@@ -106,13 +162,7 @@ def _go_results(root, path):
         name = case.get("name")
         if not name:
             raise Incomplete(f"{path}: holds an unnamed testcase")
-        if any(case.find(tag) is not None for tag in CASE_FAIL):
-            result = "fail"
-        elif case.find("skipped") is not None:
-            result = "skip"
-        else:
-            result = "pass"
-        results.append((name, result))
+        results.append((name, _case_result(case)))
     if not results:
         raise Incomplete(f"{path}: the report holds no testcase")
     return results
@@ -120,7 +170,8 @@ def _go_results(root, path):
 
 def read_go_report(path):
     """The rules_go testsuites report as (name, result) pairs in document order, each result
-    `pass`, `fail` or `skip`. Duplicates are kept so the caller can find a double result."""
+    `pass`, `fail`, `skip` or `unfinished`. Duplicates are kept so the caller can find a double
+    result."""
     return _go_results(_tree(path), path)
 
 
@@ -141,14 +192,12 @@ def _bun_results(root, path, directory):
             if name is None:
                 raise Incomplete(f"{path}: a Bun case has no name")
             line = case.get("line", "")
-            skipped = case.find("skipped") is not None
-            failed = any(case.find(tag) is not None for tag in CASE_FAIL)
-            if line == "" and name == "(unnamed)" and skipped and not failed:
+            result = _case_result(case)
+            if line == "" and name == "(unnamed)" and result == "skip":
                 continue
             case_file = case.get("file", "")
             joined = f"{directory}/{case_file}" if directory else case_file
             parts = [joined, *parents, name]
-            result = "fail" if failed else "skip" if skipped else "pass"
             results.append((bun_case_id(parts), result))
         for child in suite.findall("testsuite"):
             child_name = child.get("name")
@@ -386,12 +435,23 @@ def env_tokens(prose):
     return found
 
 
+def labels(prose):
+    """Each Bazel label prose names, in the order of first appearance. A declared skip names in
+    its reason the target that runs the test in the configuration where it runs, and nothing
+    else says which target that is."""
+    found = []
+    for label in LABEL.findall(prose):
+        if label not in found:
+            found.append(label)
+    return found
+
+
 def read_declared_skips(path):
     """The rows of the EXPECTED_SKIPS list of a database-skips.sh. Each line is a JSON array of an
     import path, a test name and a reason, so that it carries any name exactly; the configuration
-    is every environment variable the reason names and `runs_when` is the reason. UNKNOWN where
-    the assignment is absent, holds no row or holds a line of another form, which a line that an
-    apostrophe of its own cuts short is."""
+    is every environment variable the reason names, `runs_in` is every target it names, and
+    `runs_when` is the reason. UNKNOWN where the assignment is absent, holds no row or holds a
+    line of another form, which a line that an apostrophe of its own cuts short is."""
     with open(path) as handle:
         text = handle.read()
     match = re.search(r"EXPECTED_SKIPS='", text)
@@ -420,6 +480,7 @@ def read_declared_skips(path):
             "test": test,
             "runs_when": prose,
             "configuration": env_tokens(prose),
+            "runs_in": labels(prose),
             "line": first_line + offset,
         })
     if not rows:
@@ -565,13 +626,13 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     by_label = {}
     for result in bep["results"]:
         by_label.setdefault(result["label"], []).append(result)
-    labels = sorted(set(by_label) | set(bep["summaries"]))
+    reported = sorted(set(by_label) | set(bep["summaries"]))
     targets = []
     unknown = [*(unreadable or ()), *unread, *run_problems(bep_path, bep, testlogs)]
     if unreadable is None:
         unknown.append(f"{bep_path}: nothing says what the gatherer of this run could not read, "
                        "so a gathering that reported UNKNOWN reads as one that found everything")
-    if not labels:
+    if not reported:
         unknown.append(f"{bep_path}: the build event file names no test action")
     if role not in ROLES:
         unknown.append(f"{bep_path}: the run names the role {role!r}, which is none of "
@@ -584,10 +645,10 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     named = commit or bep["commit"]
     if not named:
         unknown.append(f"{bep_path}: neither the run nor its events name a commit")
-    for label in labels:
+    for label in reported:
         attempts = by_label.get(label, [])
         cached = any(attempt["cached"] for attempt in attempts)
-        runs = len({attempt["run"] for attempt in attempts}) or 1
+        runs = sorted({attempt["run"] for attempt in attempts})
         status = bep["summaries"].get(label) or (attempts[0]["status"] if attempts else "NO_STATUS")
         found = report_paths(testlogs, label)
         if not attempts:
