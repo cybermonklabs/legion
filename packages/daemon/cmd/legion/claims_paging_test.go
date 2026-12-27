@@ -201,3 +201,22 @@ func TestClaimsRetryFailedPagesToTheEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimsRetryFailedReadsLegacyState(t *testing.T) {
+	t.Parallel()
+	const failed = "legion-legion-legion-209-implementer"
+	port, requests := listDaemon(t, false, []api.OperatorClaim{
+		{Token: "legion-legion-legion-208-architect", State: "working"},
+		{Token: failed, State: "failed"},
+		{Token: "legion-legion-legion-210-tester", State: "queued"},
+	})
+	code, _, errb := claimsAgainst(t, port, "retry", "--failed")
+	if code != 0 || errb != "" {
+		t.Fatalf("retry --failed exited %d; stderr %q", code, errb)
+	}
+	got := requests()
+	wantRetry := "POST /legion/v1/operator/claims/" + failed + "/retry?"
+	if len(got) != 2 || !strings.HasPrefix(got[0], "GET /legion/v1/operator/claims?") || got[1] != wantRetry {
+		t.Fatalf("retry --failed sent %q, want one list request followed by %q", got, wantRetry)
+	}
+}

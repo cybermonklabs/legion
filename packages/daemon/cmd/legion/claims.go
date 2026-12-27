@@ -417,7 +417,7 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	}
 	code := 0
 	for _, held := range list.Claims {
-		if held.State != string(api.ClaimFailedToStart) {
+		if held.State != string(api.ClaimFailedToStart) && held.State != "failed" {
 			continue
 		}
 		if c.send(ctx, op, http.MethodPost, "/"+url.PathEscape(string(held.Token))+"/retry", retry, printClaim) != 0 {
