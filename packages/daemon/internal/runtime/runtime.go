@@ -71,6 +71,10 @@ var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update roun
 
 var ErrHarnessUnconfirmed = errors.New("the serving launcher did not confirm the outcome of the client replacement")
 
+// ErrFreshHarnessRefused means the launcher confirmed both the retirement
+// and an unsuccessful fresh start, with no child or held session remaining.
+var ErrFreshHarnessRefused = errors.New("the launcher confirmed the fresh client failed to start")
+
 type AwaitingPodRound struct {
 	Pod    Locator
 	Reason string

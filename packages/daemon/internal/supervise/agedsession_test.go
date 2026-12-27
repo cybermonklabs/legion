@@ -67,6 +67,9 @@ func TestPreparedControllerKeepsOrdinarySessionPolicy(t *testing.T) {
 				if h.store.load(h.token).Session != original {
 					t.Fatal("rollover changed the incumbent before retirement")
 				}
+				if len(h.records.of(sessionAgedOutLine))+len(h.records.of(sessionReplacedLine)) != 0 {
+					t.Fatal("the old session was reported forgotten before retirement")
+				}
 				if tc.refuse {
 					return &runtime.HarnessStartPreserved{Previous: *prior.Locator, Cause: fmt.Errorf("refused before stop")}
 				}
@@ -80,6 +83,10 @@ func TestPreparedControllerKeepsOrdinarySessionPolicy(t *testing.T) {
 			err := h.m.launchNow(h.ctx, false, tc.exempt, false, endStalePlugin)
 			if tc.refuse != (err != nil) || r.next != generation+1 {
 				t.Fatalf("wrong preparation or result: next=%d err=%v", r.next, err)
+			}
+			diagnostics := len(h.records.of(sessionAgedOutLine)) + len(h.records.of(sessionReplacedLine))
+			if (diagnostics == 1) != (tc.fresh && !tc.refuse) || diagnostics > 1 {
+				t.Fatalf("reported %d replacements", diagnostics)
 			}
 			if tc.fresh {
 				h.wantCalls("Spawn", spawns+1)
@@ -134,4 +141,57 @@ func TestTheAgeRuleIsTheControllersAndSaysOnceItCannotReadAnAge(t *testing.T) {
 			t.Fatalf("the lines for an id the rule reads no age off are %d over two relaunches, want one", len(lines))
 		}
 	})
+}
+
+func TestPreparedControllerRetriesOnlyAConfirmedFreshFailure(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []string{"credential", "startup", "unconfirmed"} {
+		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
+			h := controllerUp(t)
+			h.withSessionAge(time.Hour)
+			old := agedSession(h.clock.Now(), 2*time.Hour)
+			h.m.claim.Session = old
+			h.m.deps.Runtime = &harnessPreflightRuntime{Runtime: h.rt}
+			generation := h.generation()
+			stops := len(h.calls("Stop"))
+			attempts := 0
+			h.rt.OnSpawn = func(ctx context.Context) error {
+				attempts++
+				publish := runtime.HarnessCredentialFrom(ctx)
+				if attempts > 1 {
+					if publish != nil {
+						t.Fatal("replayed the retired controller start")
+					}
+					return nil
+				}
+				if publish == nil {
+					t.Fatal("missing credential handoff")
+				}
+				if failure == "credential" {
+					h.store.fail("PutClaim", brokenConnection())
+				}
+				err := publish(ctx)
+				h.store.fail("PutClaim", nil)
+				if (err != nil) != (failure == "credential") {
+					t.Fatalf("publication: %v", err)
+				}
+				if failure == "unconfirmed" {
+					return runtime.ErrHarnessUnconfirmed
+				}
+				return runtime.ErrFreshHarnessRefused
+			}
+			err := h.m.launchNow(h.ctx, false, false, false, endStalePlugin)
+			h.wantCalls("Stop", stops)
+			if failure == "unconfirmed" {
+				if err == nil || attempts != 1 || h.claim().State != StateFailed {
+					t.Fatalf("ambiguous refusal retried: attempts=%d err=%v", attempts, err)
+				}
+				return
+			}
+			if err != nil || attempts != 2 || h.generation() != generation+2 || h.claim().Budgets.LaunchFailures != 1 || h.claim().Abandoned.Session != old {
+				t.Fatalf("wanted one charged fresh retry, attempts=%d generation=%d charges=%d err=%v", attempts, h.generation(), h.claim().Budgets.LaunchFailures, err)
+			}
+		})
+	}
 }

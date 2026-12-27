@@ -116,7 +116,6 @@ func (m *Machine) replacementSession(ctx context.Context, exempt bool) Abandoned
 	}
 	why := fmt.Sprintf("%d of its launches in a row ended before it finished a turn; the last %d: %s",
 		run.Ends, len(run.Endings), strings.Join(run.Endings, "; then "))
-	m.log.Warn(sessionReplacedLine, "session", old, "requirement", "R1", "reason", why, "endings", run.Endings)
 	return m.abandonedSession(why)
 }
 
@@ -144,8 +143,17 @@ func (m *Machine) agedSession(ctx context.Context, exempt bool) AbandonedSession
 	}
 	why := fmt.Sprintf("the session is older than controller_session_max_age_hours (%s): it started at %s, %s before this relaunch",
 		maxAge, started.UTC().Format(time.RFC3339), now.Sub(started).Round(time.Minute))
-	m.log.Warn(sessionAgedOutLine, "session", old, "requirement", "R3", "reason", why, "sessionStartedAt", started)
 	return m.abandonedSession(why)
+}
+
+func (m *Machine) replaceSession(old AbandonedSession) {
+	if run := m.claim.SessionRun; run.TurnFinished && run.Ends >= controllerSessionEnds {
+		m.log.Warn(sessionReplacedLine, "session", old.Session, "requirement", "R1", "reason", old.Why, "endings", run.Endings)
+	} else {
+		started, _ := sessionStarted(old.Session)
+		m.log.Warn(sessionAgedOutLine, "session", old.Session, "requirement", "R3", "reason", old.Why, "sessionStartedAt", started)
+	}
+	m.forget(old)
 }
 
 func sessionStarted(id string) (time.Time, bool) {

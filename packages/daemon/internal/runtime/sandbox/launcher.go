@@ -540,7 +540,7 @@ func (d *launchers) reconcilePrepared(ctx context.Context, token claim.Token, or
 
 // A delivered result and one recovered from a reconnect must agree with
 // the same launcher's child. An error string is not a retirement receipt.
-func (d *launchers) preparedResult(owner *launcherSession, command shimwire.LauncherStart, result shimwire.LauncherStartResult, published bool) bool {
+func (d *launchers) preparedResult(owner *launcherSession, command shimwire.LauncherStart, result shimwire.LauncherStartResult, retired, published bool) bool {
 	d.mu.Lock()
 	session := d.sessions[owner.token]
 	d.mu.Unlock()
@@ -568,9 +568,13 @@ func (d *launchers) preparedResult(owner *launcherSession, command shimwire.Laun
 	}
 	old := command.Replace.Generation
 	if result.PreservedGeneration != 0 {
-		return !published && result.Recovery == nil && result.PreservedGeneration == old && live(old)
+		return !retired && result.Recovery == nil && result.PreservedGeneration == old && live(old)
 	}
 	receipt := result.Recovery
+	if retired && owner.token.IsController() && receipt == nil && command.ResumeFile == "" && command.ResumeSession == "" {
+		return result.Session == "" && state.Child == nil && state.LastStart != nil && samePreparedResult(result, *state.LastStart) &&
+			state.LastExit != nil && (state.LastExit.Generation == old || state.LastExit.Generation == command.Generation)
+	}
 	return state.Child == nil && receipt != nil && receipt.StoppedGeneration == old &&
 		receipt.ID != "" && receipt.ID != command.PreparedHarness && receipt.Harness.Validate() == nil
 }
@@ -615,7 +619,7 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	// A launcher may finish a start before its child waiter sends the
 	// independent state frame. Reconnect once for the saved result and
 	// process state; never send another start to discover what happened.
-	if result, ok := answer.(shimwire.LauncherStartResult); ok && err == nil && command.PreparedHarness != "" && (result.OK || result.Recovery != nil) {
+	if result, ok := answer.(shimwire.LauncherStartResult); ok && err == nil && command.PreparedHarness != "" && (retired || result.OK || result.Recovery != nil) {
 		session.mu.Lock()
 		fresh := session.stateSequence != before
 		if retired {
@@ -649,7 +653,7 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 		}
 		return fmt.Errorf("launcher %s start: got %T", token, answer)
 	}
-	if command.PreparedHarness != "" && !d.preparedResult(session, command, result, published) {
+	if command.PreparedHarness != "" && !d.preparedResult(session, command, result, retired, published) {
 		return runtime.ErrHarnessUnconfirmed
 	}
 	if !result.OK {
@@ -660,6 +664,9 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 			}
 		}
 		refused := startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session}
+		if retired && result.Recovery == nil {
+			return errors.Join(runtime.ErrFreshHarnessRefused, refused)
+		}
 		if receipt := result.Recovery; receipt != nil && command.PreparedHarness != "" && command.Replace != nil &&
 			result.PreservedGeneration == 0 && receipt.StoppedGeneration == command.Replace.Generation &&
 			receipt.ID != "" && receipt.Harness.Validate() == nil && session.id != "" {
