@@ -86,6 +86,9 @@ func URL(t testing.TB) string {
 		_, address := StartConfig(t, ownConfig, []string{"-js"}, false)
 		server.uri = fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, strings.TrimPrefix(address, "nats://"))
 	})
+	if server.uri == "" {
+		t.Fatalf("testnats: an earlier call by %s failed to start its NATS server", name)
+	}
 	return server.uri
 }
 

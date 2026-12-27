@@ -54,8 +54,9 @@ func TestCallsOfOneTestAtOnceGetOneServer(t *testing.T) {
 		calls.Go(func() { addresses[i] = testnats.URL(t) })
 	}
 	calls.Wait()
-	if distinct := slices.Compact(slices.Sorted(slices.Values(addresses))); len(distinct) != 1 {
-		t.Fatalf("calls of one test at once got the servers %v, want one", distinct)
+	first := addresses[0]
+	if first == "" || slices.ContainsFunc(addresses, func(address string) bool { return address != first }) {
+		t.Fatalf("calls of one test at once got the servers %q, want one address for all", addresses)
 	}
 }
 
