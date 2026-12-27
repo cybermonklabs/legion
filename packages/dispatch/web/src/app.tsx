@@ -92,6 +92,7 @@ import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
+import type { CommandInput } from "./features/going/CommandPanel";
 import { SearchPalette } from "./features/search/SearchPalette";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
@@ -175,6 +176,7 @@ import {
   textTransparent,
 } from "./theme/shell-classes";
 
+const CommandPanel = lazy(() => import("./features/going/CommandPanel"));
 const noPushUI = () => ({ default: () => null });
 const PushBrowser = lazy(() =>
   import("./features/push/PushBrowser").then(
@@ -625,6 +627,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
+  const [command, setCommand] = useState<{ login: string; input: CommandInput }>();
+  if (command !== undefined && command.login !== user.login) setCommand(undefined);
   useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
@@ -1163,7 +1167,18 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             />
           </ErrorBoundary>
         </PageReadTogether>
-        <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
+        <SearchPalette
+          onClose={() => setBarOpen(false)}
+          onCommand={(input) => setCommand({ login, input })}
+          open={barOpen}
+        />
+        {command?.login === login ? (
+          <ErrorBoundary region="the command panel" resetKey={login}>
+            <Suspense fallback={null}>
+              <CommandPanel input={command.input} key={login} login={login} />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         {inboxDrawer !== "unopened" ? (
           <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
             <Suspense fallback={null}>

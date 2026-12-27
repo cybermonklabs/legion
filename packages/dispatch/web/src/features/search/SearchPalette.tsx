@@ -54,6 +54,7 @@ import {
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
+import type { CommandInput } from "../going/CommandPanel";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -492,9 +493,11 @@ function useSearchNarrowing({
 
 export function SearchPalette({
   onClose,
+  onCommand,
   open,
 }: {
   onClose: () => void;
+  onCommand?: ((input: CommandInput) => void) | undefined;
   open: boolean;
 }): ReactNode {
   const pendingAction = useRef<(() => void) | null>(null);
@@ -516,6 +519,7 @@ export function SearchPalette({
         pendingAction.current = run;
       }}
       onClose={onClose}
+      onCommand={onCommand}
     />
   );
 }
@@ -523,9 +527,11 @@ export function SearchPalette({
 function PaletteDialog({
   onAction,
   onClose,
+  onCommand,
 }: {
   onAction: (run: () => void) => void;
   onClose: () => void;
+  onCommand: ((input: CommandInput) => void) | undefined;
 }): ReactNode {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
@@ -586,6 +592,13 @@ function PaletteDialog({
   cardInput.current.context = scope.context;
   cardInput.current.words = searchText;
   const stopAnswer = useRef<() => boolean>(undefined);
+  const [selectedHitFor, selectHitFor] = useState("");
+  const canOpenPanel = answerAllowed && configured && login !== undefined && onCommand;
+  const openPanel = (line: "ask" | "do") => {
+    if (!canOpenPanel) return;
+    canOpenPanel({ words: searchText, context: scope.context, line });
+    onClose();
+  };
   const actionOptions = actions
     .filter((action) => action.label.toLowerCase().includes(needle))
     .map((action) => {
@@ -708,7 +721,8 @@ function PaletteDialog({
   const listedQuery = showHits ? asked : "";
   const chosen = rows.findIndex((row) => row.id === active.id);
   const reranked = listedQuery !== "" && listedQuery === active.hits;
-  const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
+  const askFirst = canOpenPanel && selectedHitFor !== searchText;
+  const activeIndex = askFirst ? -1 : chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
   const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
@@ -785,7 +799,15 @@ function PaletteDialog({
             ? 0
             : walkable - 1
           : stepActive(activeIndex, delta, walkable);
+      selectHitFor(searchText);
       setActive({ hits: listedQuery, id: rows[next]?.id ?? null });
+    } else if (
+      canOpenPanel &&
+      ((event.key === "Enter" && askFirst) ||
+        (event.key.toLowerCase() === "k" && event.shiftKey && (event.metaKey || event.ctrlKey)))
+    ) {
+      event.preventDefault();
+      openPanel("ask");
     } else if (event.key === "Enter" && activeRow !== undefined) {
       event.preventDefault();
       selectRow(activeRow);
@@ -855,6 +877,8 @@ function PaletteDialog({
                 inputRef={inputRef}
                 key={`${project}\0${login}\0${searchText}`}
                 login={login}
+                onOpen={canOpenPanel ? () => openPanel("ask") : undefined}
+                onPropose={canOpenPanel ? () => openPanel("do") : undefined}
                 project={project}
                 started={pausedAt}
                 stopRef={stopAnswer}

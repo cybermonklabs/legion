@@ -156,6 +156,7 @@ interface RenderPaletteOptions {
   entries?: string[];
   index?: number;
   onClose?: () => void;
+  onCommand?: (input: { words: string; line: "ask" | "do" }) => void;
   queryClient?: QueryClient;
 }
 
@@ -164,6 +165,7 @@ function renderPalette({
   entries = ["/"],
   index,
   onClose = () => {},
+  onCommand,
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: RenderPaletteOptions = {}): { queryClient: QueryClient; unmount: () => void } {
   const view = render(
@@ -172,7 +174,7 @@ function renderPalette({
         <KeymapProvider>
           <CurrentRoute />
           {control}
-          <SearchPalette onClose={onClose} open />
+          <SearchPalette onClose={onClose} onCommand={onCommand} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -2681,6 +2683,36 @@ test("with the answer card preview on, the same question reads the capability an
   const on = await askAfterAPause(true);
   expect(on.capabilityReads).toBe(1);
   expect(on.note?.textContent).toBe("Answers are off on this Dispatch: it has no answering model.");
+});
+
+test("a paused preview opens one signed-in panel request only on Enter", async () => {
+  const user = userOnFakeClock();
+  window.localStorage.setItem(ANSWER_CARD_KEY, "on");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: true, model: "fixture" },
+    model_configured: true,
+  });
+  const words = "where does the astrolabe log stand";
+  const sent: string[] = [];
+  const view = renderPalette({
+    queryClient: signedInClient(),
+    onCommand: (input) => sent.push(`${input.line}: ${input.words}`),
+  });
+  try {
+    const input = await searchFor(user, words);
+    await tick(MEANING_PAUSE_MS);
+    await settle();
+    expect(sent).toEqual([]);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(sent).toEqual([`ask: ${words}`]);
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+    window.localStorage.removeItem(ANSWER_CARD_KEY);
+    search.mockRestore();
+    capability.mockRestore();
+  }
 });
 
 async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): Promise<T> {
