@@ -19,6 +19,40 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// Where an executor cannot collect evidence — no delegated cgroup subtree, so it can read no
+// group that is the session's to kill — its refusal must leave the incarnation owing evidence,
+// and the stop must wait rather than complete on an unproven reading. An authenticated fence is
+// the other way out: a fresh incarnation of the same executor fences the old one, and that
+// clears the wait. The test requires both halves: the wait while only the refusal has happened,
+// and the completion once the fence is in the log.
+func TestAFenceCompletesAStopWhoseEvidenceCannotBeCollected(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) {
+		return calls(toolCall{"call", "bash", `{"command":"sleep 30"}`}), nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "start", "go")
+	r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindStopRequested,
+		event.AuthorGateway, event.StopRequested{DeliveryID: "stop"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.await(sid, "the driver to ask for evidence", kind(event.KindEvidenceAsked))
+	status, err := r.log.StopStatus(testwait.Context(t), sid)
+	if err != nil || len(status.Pending) != 1 || len(status.AwaitingEvidence) == 0 {
+		t.Fatalf("stop status %+v, %v; want the stop pending and an incarnation owing evidence", status, err)
+	}
+	if slices.ContainsFunc(r.events(sid), kind(event.KindStopComplete)) {
+		t.Fatal("the stop completed while the evidence was still owed")
+	}
+	r.registerExecutor("http://127.0.0.1:1", execToken)
+	r.await(sid, "the fence of the old incarnation", kind(event.KindCallsFenced))
+	r.await(sid, "the stop to complete", kind(event.KindStopComplete))
+}
+
 func TestStopAbortsTheModelCall(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -162,9 +163,11 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	return r
 }
 
-// reportToolRecords writes what a failed test left behind: every session's ordered events, and
-// every file under the executor's record directory. Both go with the temporary files the moment
-// the test ends, and together they say how far a call got.
+// reportToolRecords writes how far a failed test's calls got. It emits an allowlist: a session's
+// event order and each event's kind, author and epoch, and the names and sizes of the files the
+// executor left. No event body, no prompt, no tool argument, no result and no credential is
+// written, because a failure report is read by more eyes than the run that made it.
+// TestTheFailureReportDisclosesNothingPlanted is the control.
 func (r *rig) reportToolRecords() {
 	r.t.Cleanup(func() {
 		if !r.t.Failed() {
@@ -173,19 +176,99 @@ func (r *rig) reportToolRecords() {
 		for _, sid := range r.made {
 			evs, err := r.log.Range(context.WithoutCancel(testwait.Context(r.t)), sid, 1, math.MaxInt64)
 			r.t.Logf("session %s holds %d events (%v)", sid, len(evs), err)
-			for _, ev := range evs {
-				r.t.Logf("  seq %d %s by %s epoch %d: %s", ev.Seq, ev.Kind, ev.Author, ev.Epoch, ev.Body)
+			for _, line := range sequenceLines(evs) {
+				r.t.Log("  " + line)
 			}
 		}
-		_ = filepath.WalkDir(r.execDir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			body, readErr := os.ReadFile(path)
-			r.t.Logf("executor record %s (%d bytes, %v): %s", path, len(body), readErr, body)
-			return nil
-		})
+		for _, line := range recordLines(r.execDir) {
+			r.t.Log(line)
+		}
 	})
+}
+
+// sequenceLines names each event's place, kind, author and epoch, and nothing it carries.
+func sequenceLines(evs []event.Event) []string {
+	lines := make([]string, 0, len(evs))
+	for _, ev := range evs {
+		lines = append(lines, fmt.Sprintf("seq %d %s by %s epoch %d (%d body bytes)",
+			ev.Seq, ev.Kind, ev.Author, ev.Epoch, len(ev.Body)))
+	}
+	return lines
+}
+
+// recordLines names the files under an executor's record directory and their sizes, never their
+// contents: a record holds a call's arguments, its output and the environment it ran with. A
+// path component the executor does not name itself is elided too, since a tool's own string can
+// reach a file name.
+func recordLines(dir string) []string {
+	var lines []string
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(dir, path)
+		if relErr != nil {
+			rel = d.Name()
+		}
+		size := int64(-1)
+		if info, statErr := d.Info(); statErr == nil {
+			size = info.Size()
+		}
+		lines = append(lines, fmt.Sprintf("executor record %s (%d bytes)", knownPath(rel), size))
+		return nil
+	})
+	return lines
+}
+
+// knownName matches the names the executor and the harness choose themselves: the fixed ones, a
+// session or attempt identifier, and a call the driver numbered.
+var knownName = regexp.MustCompile(`^(\.identity|\.lock|epoch|record\.json|` +
+	`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|t[0-9]+s[0-9]+_[a-z0-9]+)(\.[a-z]+)?$`)
+
+// knownPath keeps those names and elides any other component to its extension.
+func knownPath(rel string) string {
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		if knownName.MatchString(part) {
+			continue
+		}
+		parts[i] = "<elided>" + filepath.Ext(part)
+	}
+	return strings.Join(parts, string(filepath.Separator))
+}
+
+// A failure report says how far a call got and never what it carried. The control plants one
+// string in every place the report reads from — an event body, a file the executor left, and a
+// file name — and requires that none of it reaches the report. Without the allowlist both the
+// body and the file's contents would be written.
+func TestTheFailureReportDisclosesNothingPlanted(t *testing.T) {
+	t.Parallel()
+	const planted = "planted-secret-aa12bb34"
+	evs := []event.Event{
+		mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{
+			DeliveryID: planted, Items: []event.Item{event.Text(event.RoleUser, planted)}}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+			CallID: "c1", Turn: 1, Name: "bash", Args: json.RawMessage(`{"command":"echo ` + planted + `"}`)}),
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "session-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session-1", planted+".log"), []byte("token="+planted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines := append(sequenceLines(evs), recordLines(dir)...)
+	if len(lines) != 3 {
+		t.Fatalf("the report holds %d lines (%v); want one per event and one per file", len(lines), lines)
+	}
+	for _, line := range lines {
+		if strings.Contains(line, planted) {
+			t.Errorf("the report line %q holds the planted string", line)
+		}
+	}
+	if !strings.Contains(lines[1], "tool_planned") || !strings.Contains(lines[2], "bytes") {
+		t.Errorf("the report lost the sequencing it is for: %v", lines)
+	}
 }
 
 func (r *rig) openExecutor() {
