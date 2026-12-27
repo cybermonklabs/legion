@@ -164,6 +164,7 @@ func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
 }
 
 func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
+	// Not parallel: it sets PATH for the whole process and writes the package variable workspaceReadLaunch.
 	requireRoleNamespaces(t)
 	for _, tool := range []string{"git", "jj"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -288,6 +289,7 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 	ran()
 }
 
+//nolint:paralleltest // it writes the package variables workspaceReadLaunch, virtualRoot, virtualStateDir and vwsAdminDir.
 func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
@@ -339,6 +341,7 @@ func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing
 	}
 }
 
+//nolint:paralleltest // it writes the package variables virtualRoot, virtualStateDir and vwsAdminDir.
 func TestAFallbackReadPreservesEditsAndPrivateRevsets(t *testing.T) {
 	root := namespaceScratch(t, "")
 	home := filepath.Join(root, "home")
@@ -405,6 +408,7 @@ func TestAFallbackReadPreservesEditsAndPrivateRevsets(t *testing.T) {
 }
 
 func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
+	// Not parallel: it sets PATH for the whole process and writes the package variable workspaceReadLaunch.
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")
@@ -480,6 +484,7 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 }
 
 func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
+	// Not parallel: it sets PATH for the whole process and writes the package variable workspaceReadLaunch.
 	if !inMicroVMStage(t) {
 		return
 	}
