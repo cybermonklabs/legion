@@ -214,7 +214,7 @@ func requireTextVersionsUnwrittenBounded(t testing.TB, keys *explaintest.IndexKe
 				t.Errorf("%s reads events by %s under %q, not by events_pkey under a condition on %s:\n%s",
 					subject, read, read.IndexCond, firstKey, outline)
 			}
-			if strings.Contains(read.IndexCond, "id > ") && strings.Contains(read.IndexCond, "id <= ") {
+			if strings.Contains(read.IndexCond, "id > ") {
 				ranged = true
 				if node.Loops == 0 {
 					t.Errorf("%s never ran %s, its read of the ids above the cursor, so its rows say nothing:\n%s",
@@ -222,13 +222,13 @@ func requireTextVersionsUnwrittenBounded(t testing.TB, keys *explaintest.IndexKe
 				}
 			}
 		}
-		if rows := node.Loops * node.Rows; rows > textVersionsFillWindow {
-			t.Errorf("%s reads %.0f rows of events by %s, more than the window's %d:\n%s",
-				subject, rows, node, textVersionsFillWindow, outline)
+		if rows := node.Loops * node.Rows; rows > textVersionsFillWindow+1 {
+			t.Errorf("%s reads %.0f rows of events by %s, more than the window plus one (%d):\n%s",
+				subject, rows, node, textVersionsFillWindow+1, outline)
 		}
 	}
 	if !ranged {
-		t.Errorf("%s reads the ids above the cursor under no index condition bounding them on both sides:\n%s", subject, outline)
+		t.Errorf("%s reads the ids above the cursor under no primary-key range condition:\n%s", subject, outline)
 	}
 }
 

@@ -301,6 +301,14 @@ resources. Keep `deletionProtection` enabled outside deliberate teardown-and-reb
 deleting the Cloud SQL instance deletes its backups. A teardown therefore takes an `up` with
 `deletionProtection: false` before `destroy`.
 
+### Restoring the database
+
+Stop every Dispatch process before restoring the database.
+Restore it, then start Dispatch.
+At each start Dispatch raises the event sequence to the database's clock in milliseconds, above the ids of the lost events, so NATS and readers do not mistake new events for old ones.
+This requires Dispatch to write fewer than 1,000 events a second on average since its last start.
+The same rule applies to every restore, including another restore of the same backup.
+
 ### Checking migration versions before an image update
 
 The `migrateStep` Job is part of `pulumi up`; the command below is a separate, read-only check.

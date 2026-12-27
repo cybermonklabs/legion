@@ -31,10 +31,12 @@
 // to every later statement, or it rolled back and g is a gap for good.
 //
 // The id-draw rule: online event writers draw each event id through the insert's column default;
-// nothing else may draw an event id or move events_id_seq, and no event row takes its id any other
-// way. Two tests check the migrations for the conditions below, and for no others; semantic review
-// covers every other route by which an event id could be drawn, or events_id_seq moved, outside
-// that default.
+// no event row takes its id any other way. RaiseIDs alone may move events_id_seq while a server
+// runs, and only upward. Its ALTER SEQUENCE takes ShareRowExclusiveLock, waiting for every
+// transaction that drew an id to release its RowExclusiveLock, and blocks new draws until it
+// commits. Draws therefore stay in time order across a raise. Nothing else may draw an event id
+// or move the sequence. Two tests check the migrations for the conditions below, and for no
+// others; semantic review covers every other route outside that default and RaiseIDs.
 //
 // store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault reads the migrations the store runs,
 // each *.up.sql but a migration baseline (below). It fails when it reads none, and otherwise
@@ -166,8 +168,10 @@
 // function's SET clause sets one of eventidtest.TextReadingSettings; and each function in a
 // language other than sql or plpgsql was made by initdb or belongs to an extension.
 //
-// Three writers set event ids on purpose, outside these checks. The offline seed copies events
-// with explicit ids and setvals events_id_seq past them
+// Four writers set event ids on purpose, outside these checks. RaiseIDs raises events_id_seq to
+// the database's clock before a server or an event-writing command writes its first event; it
+// waits for earlier draws and blocks new ones until commit, and only moves upward. The offline
+// seed copies events with explicit ids and setvals events_id_seq past them
 // (packages/envoy/cmd/dispatch-seed/write_events.go), into an empty database it migrated, which
 // no server is expected to serve while it runs; the seed does not enforce that. The E2E reset
 // deletes the events and restarts their sequence between browser scenarios
@@ -188,10 +192,10 @@
 // store package's template ladder (openMigratedTestStore) applies each file and only records the
 // baseline, so store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads what the files built;
 // storetest.Open's template runs the baseline. Go statements must keep the same writer invariant
-// and id-draw rule. The Go insert guard
-// (api.TestOnlyTheBrokerInsertsEvents) counts INSERT spelling, not COPY or UPDATE; Go review also
-// covers indirect writer forms outside the SQL guards' stated coverage. LatestEventID reads the
-// insert's currval through pg_catalog's own functions and draws nothing.
+// and id-draw rule. The Go insert guard, the analyzer internal/lint/eventinsert, counts INSERT
+// spelling, not COPY or UPDATE; Go review also covers indirect writer forms outside the SQL
+// guards' stated coverage. LatestEventID reads the insert's currval through pg_catalog's own
+// functions and draws nothing.
 //
 // Every insert holds RowExclusiveLock even if its transaction also holds a stronger lock; a
 // maintenance lock of another mode alone holds no event id. A lock whose transaction id is not

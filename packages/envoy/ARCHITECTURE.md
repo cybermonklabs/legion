@@ -126,6 +126,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Invariants
 
+- Dispatch never reuses an event id, across a database restore too, provided it writes fewer than 1,000 events a second on average since its last start: every event-writing process raises the sequence to at least the database clock in milliseconds before its first event.
+
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
