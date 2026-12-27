@@ -344,7 +344,7 @@ func (r *reader) body(fn *funcNode) *bodyRead {
 			}
 			it := item{kind: kindUnresolved, callee: h.fn.FullName(), reason: bodylessReason, defect: true, call: h.via, in: fn.holder()}
 			if h.via != nil {
-				it.pos, it.site = h.via.call.Pos(), h.via.call.Pos()
+				it.pos, it.site = h.via.call.Pos(), h.via.at()
 				it.text = fmt.Sprintf("%s: hands %s, %s, to code that may call it", h.via.callExpr(), h.fn.FullName(), bodylessReason)
 			} else {
 				it.pos, it.site = fn.pos(), fn.pos()
@@ -371,7 +371,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 		objs := s.sourceObjects(b.callback)
 		if !slices.ContainsFunc(objs, callable) {
 			reason := "its callback holds no value the walk can see"
-			read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: b.site.callExpr() + ": " + reason, in: in, site: b.pos, callee: b.expr, reason: reason, call: b.site, callback: true}, b.holder})
+			read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: b.site.callExpr() + ": " + reason, in: in, site: b.site.at(), callee: b.expr, reason: reason, call: b.site, callback: true}, b.holder})
 		}
 		var queue []*funcNode
 		var unseen []string
@@ -399,7 +399,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 				} else if s.p.inRepo(o.fn.Pkg()) {
 					bodyless(o.fn)
 				} else if label := r.s.p.socketOp(o.fn); label != "" {
-					it := item{kind: kindSocket, pos: b.pos, text: label, in: in, site: b.pos, callee: o.fn.FullName()}
+					it := item{kind: kindSocket, pos: b.pos, text: label, in: in, site: b.site.at(), callee: o.fn.FullName()}
 					read.items = append(read.items, heldItem{it, nil})
 					read.sockets = append(read.sockets, heldItem{it, b.holder})
 				}
@@ -414,7 +414,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 			const cannotSee = "its callback is a value the walk cannot see, so it cannot see what runs in the bubble: "
 			text := b.site.callExpr() + ": " + cannotSee + unseen[0]
 			for _, why := range reasonKeys(unseen) {
-				read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: text, in: in, site: b.pos, callee: b.expr, reason: cannotSee + why, call: b.site, callback: true,
+				read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: text, in: in, site: b.site.at(), callee: b.expr, reason: cannotSee + why, call: b.site, callback: true,
 					defect: defects[why]}, b.holder})
 			}
 		}
@@ -571,7 +571,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			const hides = "%s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see"
 			text := u.site.callExpr() + ": " + fmt.Sprintf(hides, u.why, c)
 			for _, why := range u.reasons {
-				items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: text, in: u.site.holder.holder(), site: u.site.call.Pos(), callee: u.site.funExpr(), reason: fmt.Sprintf(hides, why, c), defect: u.defect, call: u.site}, u.site.holder})
+				items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: text, in: u.site.holder.holder(), site: u.site.at(), callee: u.site.funExpr(), reason: fmt.Sprintf(hides, why, c), defect: u.defect, call: u.site}, u.site.holder})
 			}
 		}
 	}
@@ -987,7 +987,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 	expr := site.funExpr()
 	operating := map[string]bool{}
 	add := func(kind int, pos token.Pos, text, callee, reason string) {
-		*items = append(*items, heldItem{item{kind: kind, pos: pos, text: text, in: in, site: site.call.Pos(), callee: callee, reason: reason}, holder})
+		*items = append(*items, heldItem{item{kind: kind, pos: pos, text: text, in: in, site: site.at(), callee: callee, reason: reason}, holder})
 		if kind == kindSocket {
 			operating[callee] = true
 		}

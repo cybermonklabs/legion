@@ -221,8 +221,19 @@ func (g *generator) useValue(instr ssa.Instruction, fn *ssa.Function) {
 
 func (g *generator) body() {
 	for _, b := range g.fn.Blocks {
+		added := map[ssa.Instruction]bool{}
 		for _, instr := range b.Instrs {
-			g.transfer(instr)
+			if mc, ok := instr.(*ssa.MakeClosure); ok && mc.Fn.(*ssa.Function).Parent() == nil {
+				_, parts := selectedFrom(mc)
+				for _, part := range parts {
+					added[part] = true
+				}
+			}
+		}
+		for _, instr := range b.Instrs {
+			if !added[instr] {
+				g.transfer(instr)
+			}
 		}
 	}
 }
@@ -606,17 +617,17 @@ func (g *generator) fieldValue(f *types.Var, t types.Type, base func() []source,
 	if !g.p.tracked(f.Type()) {
 		return nil
 	}
-	if !g.p.inRepo(f.Pkg()) {
-		if isNATS(f.Type()) && !isFunc(f.Type()) {
-			if base == nil {
-				return g.unseen(pos, varPlace(f), f.Type(), "the field %s, copied from a struct of another type", f.Name())
-			}
-			return base()
-		}
+	if g.p.outsideVar(f) {
 		n := g.p.varNode(f)
-		if !n.socketOnly {
+		nats := isNATS(f.Type()) && !isFunc(f.Type())
+		switch {
+		case !nats && !n.socketOnly:
 			g.t().flows = append(g.t().flows, flow{from: source{obj: g.p.made(nil, nil)}, to: n})
 			return []source{{node: n}}
+		case base == nil:
+			return g.unseen(pos, varPlace(f), f.Type(), "the field %s, copied from a struct of another type", f.Name())
+		case nats:
+			return base()
 		}
 		read := g.p.newNode(f.Type())
 		g.sockFlowAll(base(), read)
@@ -646,7 +657,7 @@ func (g *generator) closure(mc *ssa.MakeClosure) []source {
 	if !ok || len(mc.Bindings) != 1 || !strings.HasPrefix(fn.Synthetic, "bound") {
 		defect("the closure %s in %s is neither a literal nor a method value", mc, g.fn)
 	}
-	from := selectedFrom(mc)
+	from, _ := selectedFrom(mc)
 	recv := g.srcOf(from)
 	if n := g.p.syntheticNode(fn, g.node.pkg, from.Type()); n != nil {
 		if g.p.tracked(n.recv) {
@@ -657,31 +668,31 @@ func (g *generator) closure(mc *ssa.MakeClosure) []source {
 	return []source{{obj: g.bound(m, from.Type(), recv)}}
 }
 
-func selectedFrom(mc *ssa.MakeClosure) ssa.Value {
+func selectedFrom(mc *ssa.MakeClosure) (from ssa.Value, added []ssa.Instruction) {
 	bound := mc.Bindings[0]
 	if !types.IsInterface(bound.Type()) {
-		return bound
+		return bound, nil
 	}
 	before := mc.Block().Instrs[:slices.Index(mc.Block().Instrs, ssa.Instruction(mc))]
 	if conv, ok := bound.(ssa.Instruction); ok && len(before) > 0 && before[len(before)-1] == conv {
 		if _, asserted := bound.(*ssa.TypeAssert); !asserted {
-			before = before[:len(before)-1]
+			before, added = before[:len(before)-1], append(added, conv)
 		}
 	}
 	if len(before) == 0 {
-		return bound
+		return bound, nil
 	}
 	check, ok := before[len(before)-1].(*ssa.TypeAssert)
 	switch {
 	case !ok || check.CommaOk || check.Pos().IsValid() && check.Pos() != mc.Pos():
-		return bound
+		return bound, nil
 	case check.Pos().IsValid():
-		return check.X
+		return check.X, append(added, check)
 	}
 	if conv, ok := check.X.(*ssa.ChangeInterface); ok {
-		return conv.X
+		return conv.X, append(added, check, conv)
 	}
-	return bound
+	return bound, nil
 }
 
 func (g *generator) bound(m *types.Func, t types.Type, recv []source) *object {

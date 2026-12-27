@@ -321,6 +321,13 @@ type callSite struct {
 	callText string
 }
 
+func (c *callSite) at() token.Pos {
+	if c.call.Lparen.IsValid() {
+		return c.call.Lparen
+	}
+	return c.call.Pos()
+}
+
 func (c *callSite) methodName() string { return "(" + typeText(c.iface) + ")." + c.method.Id() }
 
 func (c *callSite) funExpr() string {
@@ -348,27 +355,28 @@ type addresses struct {
 }
 
 type program struct {
-	readVars  sync.Map
-	l         *listing
-	fset      *token.FileSet
-	prog      *ssa.Program
-	repo      map[*types.Package]*typedPkg
-	pkgs      map[*typedPkg]*ssa.Package
-	decls     map[*types.Func]*funcNode
-	lits      map[litKey]*funcNode
-	byFn      map[*ssa.Function]*funcNode
-	instances map[*ssa.Function]*funcNode
-	synth     map[synthKey]*funcNode
-	methods   map[methodKey]methodTarget
-	unnamedIn map[methodKey][]*typedPkg
-	instVars  map[instVarKey]*types.Var
-	roots     map[*typedPkg][]*funcNode
-	specs     map[*typedPkg][]*funcNode
-	taken     map[*typedPkg]addresses
-	calls     map[token.Pos]*ast.CallExpr
-	cases     map[token.Pos]bool
-	locals    map[localKey][]*types.Var
-	ids       typeutil.Map
+	readVars      sync.Map
+	unnamedFields sync.Map
+	l             *listing
+	fset          *token.FileSet
+	prog          *ssa.Program
+	repo          map[*types.Package]*typedPkg
+	pkgs          map[*typedPkg]*ssa.Package
+	decls         map[*types.Func]*funcNode
+	lits          map[litKey]*funcNode
+	byFn          map[*ssa.Function]*funcNode
+	instances     map[*ssa.Function]*funcNode
+	synth         map[synthKey]*funcNode
+	methods       map[methodKey]methodTarget
+	unnamedIn     map[methodKey][]*typedPkg
+	instVars      map[instVarKey]*types.Var
+	roots         map[*typedPkg][]*funcNode
+	specs         map[*typedPkg][]*funcNode
+	taken         map[*typedPkg]addresses
+	calls         map[token.Pos]*ast.CallExpr
+	cases         map[token.Pos]bool
+	locals        map[localKey][]*types.Var
+	ids           typeutil.Map
 
 	vars        map[*types.Var]*node
 	elems       map[types.Type]*node
@@ -513,7 +521,7 @@ func (p *program) setResults(n *funcNode) {
 		if !p.tracked(v.Type()) {
 			continue
 		}
-		if v.Name() != "" && v.Name() != "_" {
+		if v.Name() != "" && v.Name() != "_" && n.fn.Origin() == nil {
 			n.results[i] = p.varNode(v)
 		} else {
 			n.results[i] = p.newNode(v.Type())
@@ -537,7 +545,7 @@ func (p *program) varNode(v *types.Var) *node {
 		return n
 	}
 	socketOnly := !p.follows(v.Type())
-	outside := v.Pkg() != nil && !p.inRepo(v.Pkg()) && (v.IsField() || v.Parent() == v.Pkg().Scope())
+	outside := v.Pkg() != nil && p.outsideVar(v) && (v.IsField() || v.Parent() == v.Pkg().Scope())
 	p.nodesMu.Lock()
 	defer p.nodesMu.Unlock()
 	n, ok := p.vars[v]
@@ -621,7 +629,30 @@ func (p *program) field(st types.Type, i int) *types.Var {
 	if named, ok := st.(*types.Named); ok && named.TypeArgs().Len() == 0 {
 		return s.Field(i).Origin()
 	}
-	return p.intern(st).Underlying().(*types.Struct).Field(i)
+	canonical := p.intern(st)
+	f := canonical.Underlying().(*types.Struct).Field(i)
+	if s, unnamed := canonical.(*types.Struct); unnamed {
+		if _, known := p.unnamedFields.Load(f); !known {
+			p.unnamedFields.Store(f, p.sealedOutside(s))
+		}
+	}
+	return f
+}
+
+func (p *program) sealedOutside(s *types.Struct) bool {
+	for i := range s.NumFields() {
+		if f := s.Field(i); !f.Exported() && !p.inRepo(f.Pkg()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *program) outsideVar(v *types.Var) bool {
+	if sealed, unnamed := p.unnamedFields.Load(v); unnamed {
+		return sealed.(bool)
+	}
+	return !p.inRepo(v.Pkg())
 }
 
 func (p *program) obj(k objKey) *object {
@@ -757,8 +788,14 @@ func declaredName(obj *types.TypeName) string {
 	}
 	in, name := enclosingFunc(pkg, obj.Pos())
 	name += obj.Name()
-	if n := typesBefore(in, obj); n > 0 {
-		name += fmt.Sprintf("#%d", n+1)
+	var before int
+	if in == nil {
+		before = initializerTypesBefore(pkg, obj)
+	} else {
+		before = typesNamed(in, obj.Name(), func(at token.Pos) bool { return at < obj.Pos() })
+	}
+	if before > 0 {
+		name += fmt.Sprintf("#%d", before+1)
 	}
 	return pkg.Path() + "." + name
 }
@@ -779,16 +816,36 @@ func enclosingFunc(pkg *types.Package, pos token.Pos) (*types.Scope, string) {
 			}
 		}
 	}
-	return pkg.Scope(), "the initializers."
+	return nil, "the initializers."
 }
 
-func typesBefore(scope *types.Scope, obj *types.TypeName) int {
+func initializerTypesBefore(pkg *types.Package, obj *types.TypeName) int {
 	n := 0
-	if other, ok := scope.Lookup(obj.Name()).(*types.TypeName); ok && scope != obj.Pkg().Scope() && other.Pos() < obj.Pos() {
-		n++
+	for i := range pkg.Scope().NumChildren() {
+		file := pkg.Scope().Child(i)
+		here := file.Contains(obj.Pos())
+		for j := range file.NumChildren() {
+			body := file.Child(j)
+			if in, _ := enclosingFunc(pkg, body.Pos()); in == nil {
+				n += typesNamed(body, obj.Name(), func(at token.Pos) bool { return !here || at < obj.Pos() })
+			}
+		}
+		if here {
+			break
+		}
+	}
+	return n
+}
+
+func typesNamed(scope *types.Scope, name string, counts func(at token.Pos) bool) int {
+	n := 0
+	if t, ok := scope.Lookup(name).(*types.TypeName); ok && counts(t.Pos()) {
+		if _, param := t.Type().(*types.TypeParam); !param {
+			n++
+		}
 	}
 	for i := range scope.NumChildren() {
-		n += typesBefore(scope.Child(i), obj)
+		n += typesNamed(scope.Child(i), name, counts)
 	}
 	return n
 }

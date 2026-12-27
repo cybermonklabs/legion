@@ -355,6 +355,7 @@ A call resolves through these rules, and through nothing else:
   A method of the standard library or the NATS client reached this way is classified as a call outside the repository.
 
 - A value made outside the repository: the result of a call of a function outside it, a variable or a field of a package outside it, and a method value of a method outside it.
+  A field of a struct written with no name is of no package, so it is not one of these unless the struct has an unexported field of a package outside the repository.
   It resolves, and where it names a function or method outside the repository, such as a method value `conn.Close`, it is classified as that function.
   A function value that a call of code outside the repository returns may call each function value that call was handed, so a body handed to `sync.OnceFunc` runs where the function `sync.OnceFunc` returns is called.
 
@@ -453,6 +454,7 @@ Each piece of evidence has one key for each bubble that reaches it, each callee 
 
 The rows count the occurrences of each key at the head and at the base.
 A clock occurrence is one bubble start and one call site; any other occurrence is one call site.
+A call site is a call's opening parenthesis, so each call of a chain, as in `b.Add(x).Add(y)`, is one of its own.
 A test's key counts the occurrences in that test's evidence.
 The instances of one generic function share its call sites, so a key counts a site once however many instances reach it, and an instance whose callee or reason differs at a site gives a key of its own there.
 A binary's key counts, at each end, the occurrences in that binary's own reach alone.

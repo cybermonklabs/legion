@@ -1117,12 +1117,13 @@ func (s *state) escape(o *object, to escapeTo) {
 	if to.call != nil {
 		in = s.natsInputs(to.call)
 	}
-	params := body.sig.Params()
-	for i := range params.Len() {
-		v := params.At(i)
+	params := body.sig.Params().Len()
+	receivers := len(body.fn.Params) - params
+	for i := range params {
+		v := s.p.paramVar(body.fn, receivers+i)
 		var target *node
 		switch {
-		case body.sig.Variadic() && i == params.Len()-1:
+		case body.sig.Variadic() && i == params-1:
 			target = s.p.elemNode(containerElem(v.Type()))
 		case s.p.tracked(v.Type()):
 			target = s.p.varNode(v)
