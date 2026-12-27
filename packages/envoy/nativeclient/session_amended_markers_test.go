@@ -2,6 +2,7 @@ package nativeclient_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sync"
 	"testing"
@@ -30,12 +31,8 @@ func TestSessionSavedSourcePlaceHoldsFirstHandleForSessionAndRole(t *testing.T) 
 		events = append(events, event)
 		mu.Unlock()
 	}
-	role := heldRole(1, 7, map[string]listenerwire.RoleClaimProject{
-		roleProject: {HandledPosition: 10, ExpiryFloor: 10},
-	})
-	role.Claim.Holder.ClientInstanceID = "instance-1"
 	r := startPreparedSessionRig(t, pos, func(cfg *nativeclient.SessionConfig) {
-		cfg.Roles = []nativeclient.HeldRole{role}
+		cfg.Roles = []nativeclient.HeldRole{sessionHeldRole()}
 	}, func(r *sessionRig) {
 		r.host.savedSource = func(ctx context.Context, sid, cid string, src *nativeclient.SourcePlace) {
 			if sid != session || cid != r.ctx || src == nil || *src != (nativeclient.SourcePlace{StreamID: sourceStream, Seq: 77}) {
@@ -66,55 +63,10 @@ func TestSessionSavedSourcePlaceHoldsFirstHandleForSessionAndRole(t *testing.T) 
 	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 4)
 	r.read(r.requestOf(listenerwire.CatchupVerbCatchup, 1), 4, 4)
 
-	roleSubject, err := native.RoleMailboxSubject(roleProject, roleName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roleRead := r.roleReadOf(1)
-	roleReq := roleRead.req
-	roleHeader, err := native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject:   roleOrigin,
-		Sender:          "s9",
-		PublicationID:   native.MsgIDPublicationID("role-pub-11"),
-		OriginProject:   roleProject,
-		MailboxSubject:  roleSubject,
-		MailboxStreamID: streamA,
-		Predecessor:     10,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	roleFrame, err := native.BuildServiceFrame(native.ServiceFrame{
-		Kind:         native.FrameKindCatchup,
-		Stored:       native.StoredCopy{Subject: roleSubject, Sequence: 11, StoredAt: storedAt(11), Headers: roleHeader.Map()},
-		ReadStreamID: streamA,
-		RequestID:    roleReq.Request,
-		LastSequence: 10,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.frame(message{header: roleFrame.Map(), data: envelopeBody(t, 11)})
-	roleAns, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{
-		Request:         roleReq.Request,
-		MailboxStreamID: streamA,
-		Frames:          1,
-		LastSeq:         11,
-	}, roleReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.inject(&nats.Msg{Subject: roleRead.p.msg.Reply, Data: roleAns})
+	roleSubject := serveSessionRoleCopy(r, 1)
 
-	testwait.Until(t, "both session and role Deliver effects emitted while blocked", func() (int, bool) {
-		r.checkMu.Lock()
-		n := len(r.inv.calls)
-		r.checkMu.Unlock()
-		mu.Lock()
-		early := len(copies)
-		mu.Unlock()
-		return n, n == 2 || early != 0
-	})
+	r.frame(message{})
+	r.countOf(nativeclient.CountFrameRefused, 1)
 	mu.Lock()
 	early := slices.Clone(events)
 	mu.Unlock()
@@ -156,6 +108,161 @@ func TestSessionSavedSourcePlaceHoldsFirstHandleForSessionAndRole(t *testing.T) 
 	if calls := r.host.sources.all(); len(calls) != 1 {
 		t.Fatalf("SavedSourcePlace calls %d, want 1", len(calls))
 	}
+}
+
+func sessionHeldRole() nativeclient.HeldRole {
+	role := heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {HandledPosition: 10, ExpiryFloor: 10}})
+	role.Claim.Holder.ClientInstanceID = "instance-1"
+	return role
+}
+
+// serveSessionRoleCopy answers the session's nth role read with role copy 11, on the connection
+// that asked, and returns the role's mailbox.
+func serveSessionRoleCopy(r *sessionRig, nth int) string {
+	r.t.Helper()
+	subject, err := native.RoleMailboxSubject(roleProject, roleName)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	read := r.roleReadOf(nth)
+	header, err := native.BuildRoleCopyHeader(native.RoleCopy{
+		OriginSubject:   roleOrigin,
+		Sender:          "s9",
+		PublicationID:   native.MsgIDPublicationID("role-pub-11"),
+		OriginProject:   roleProject,
+		MailboxSubject:  subject,
+		MailboxStreamID: streamA,
+		Predecessor:     10,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	frame, err := native.BuildServiceFrame(native.ServiceFrame{
+		Kind:         native.FrameKindCatchup,
+		Stored:       native.StoredCopy{Subject: subject, Sequence: 11, StoredAt: storedAt(11), Headers: header.Map()},
+		ReadStreamID: streamA,
+		RequestID:    read.req.Request,
+		LastSequence: 10,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	read.p.link.in <- &nats.Msg{Subject: r.live, Header: nats.Header(frame.Map()), Data: envelopeBody(r.t, 11)}
+	r.answerRoleRead(read.p, native.RoleCatchupAnswer{Request: read.req.Request, MailboxStreamID: streamA, Frames: 1, LastSeq: 11}, read.req)
+	return subject
+}
+
+func registerSession(r *sessionRig, reg published, seq uint64) {
+	r.t.Helper()
+	answerOn(r, reg, listenerwire.CatchupRegisterResult{
+		Commit: commitOf(r.registerRequest(reg), seq, 20, t0), MailboxStreamID: streamA, AccountedSeq: 20, AccountedAt: t0,
+	}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
+}
+
+func handledOf(r *sessionRig, mailbox string) int {
+	n := 0
+	for _, c := range r.host.calls.all() {
+		if c.copy != nil && c.copy.MailboxSubject == mailbox {
+			n++
+		}
+	}
+	return n
+}
+
+func TestAReplayBeforeTheFirstWriteDoesNotStopTheStart(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, nil, nil)
+	reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
+	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 20)
+	r.frame(replayFrame(t, copyHeader(t, r.mailbox, streamA, 8), r.mailbox, 8, 7, "operator-1", envelopeBody(t, 8)))
+	r.frame(message{})
+	r.countOf(nativeclient.CountFrameRefused, 1)
+	registerSession(r, reg, registrationSeq)
+	if call := r.hostCall(1); call.copy == nil || call.copy.MailboxSeq != 8 || call.copy.Replay != "operator-1" {
+		t.Fatalf("the host got %+v, want the replayed copy 8", call)
+	}
+	if told := r.host.sources.all(); len(told) != 1 || told[0].source != nil {
+		t.Fatalf("the host was told the saved places %+v before the replay, want none saved, once", told)
+	}
+	if p, _, stores := r.bucket.held(t); stores == 0 || p.RegistrationSeq != registrationSeq {
+		t.Fatalf("the start stored %+v in %d writes, want its registration %d", p, stores, registrationSeq)
+	}
+}
+
+func TestAReturnDoesNotStrandARoleMessageThatWaitsForTheSavedPlace(t *testing.T) {
+	t.Parallel()
+	gate := make(chan struct{})
+	open := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(open)
+	r := startPreparedSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) {
+		cfg.Roles = []nativeclient.HeldRole{sessionHeldRole()}
+	}, func(r *sessionRig) { r.bucket.gate = gate })
+	registerSession(r, r.requestOf(listenerwire.CatchupVerbRegister, 1), registrationSeq)
+	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 20)
+	testwait.Until(t, "the first write on its way", func() (bool, bool) {
+		r.bucket.mu.Lock()
+		defer r.bucket.mu.Unlock()
+		return r.bucket.gate == nil, r.bucket.gate == nil
+	})
+	mailbox := serveSessionRoleCopy(r, 1)
+	r.frame(message{})
+	r.countOf(nativeclient.CountFrameRefused, 1)
+	accessSessionMove(r, "scope-n")
+	accessSessionMove(r, "scope-o")
+	r.clock.Advance(2 * sessionPeriods.Heartbeat)
+	again := r.publishedOn(verbSubject(t, listenerwire.CatchupVerbRegister, r.ctx), 2)
+	open()
+	r.answerTail(r.publishedOn(verbSubject(t, listenerwire.CatchupVerbTail, r.ctx), 2), 20)
+	registerSession(r, again, registrationSeq+1)
+	role := sessionHeldRole()
+	claim, err := json.Marshal(role.Claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.HoldRole(testwait.Context(t), r.ctx, role.Role, claim); err != nil {
+		t.Fatal(err)
+	}
+	if n := handledOf(r, mailbox); n != 0 {
+		t.Fatalf("the host got the role message %d times before its context's new run read it", n)
+	}
+	serveSessionRoleCopy(r, 2)
+	testwait.Until(t, "the role message at the host", func() (int, bool) { n := handledOf(r, mailbox); return n, n == 1 })
+}
+
+func TestARoleMessageThatWaitsForTheSavedPlaceWaitsForTheOwnLossCheckToo(t *testing.T) {
+	t.Parallel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), func(cfg *nativeclient.SessionConfig) {
+		cfg.Roles = []nativeclient.HeldRole{sessionHeldRole()}
+	}, func(r *sessionRig) {
+		r.host.savedSource = func(ctx context.Context, _, _ string, _ *nativeclient.SourcePlace) {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	})
+	testwait.Receive(t, "SavedSourcePlace entered", entered)
+	r.connect(3)
+	r.readDone()
+	mailbox := serveSessionRoleCopy(r, 1)
+	r.frame(republished(t, amendedMarker(native.GapKindContextUnknown, r.ctx), r.mailbox, 12, 3, nil))
+	tail := r.requestOf(listenerwire.CatchupVerbTail, 2)
+	free()
+	testwait.Until(t, "the machine to take the saved place", func() (bool, bool) {
+		r.checkMu.Lock()
+		defer r.checkMu.Unlock()
+		waits := slices.ContainsFunc(nativeclient.HostLanes(r.inv.m), func(l nativeclient.HostLane) bool { return l.Untold })
+		return !waits, !waits
+	})
+	if n := handledOf(r, mailbox); n != 0 {
+		t.Fatalf("the host got the role message %d times while the check after the context's own loss had no answer", n)
+	}
+	r.answerTail(tail, 12)
+	testwait.Until(t, "the role message at the host", func() (int, bool) { n := handledOf(r, mailbox); return n, n == 1 })
 }
 
 func TestSessionSavedSourcePlaceAbsentConflictLifecycleAndClose(t *testing.T) {
@@ -305,7 +412,7 @@ func TestSessionSavedSourcePlaceAbsentConflictLifecycleAndClose(t *testing.T) {
 		}
 	})
 
-	t.Run("Close releases blocked Deliver without calling Handle", func(t *testing.T) {
+	t.Run("Close ends a blocked call and no Handle follows", func(t *testing.T) {
 		t.Parallel()
 		entered := make(chan struct{})
 		handled := make(chan struct{}, 1)
@@ -322,12 +429,8 @@ func TestSessionSavedSourcePlaceAbsentConflictLifecycleAndClose(t *testing.T) {
 		testwait.Receive(t, "SavedSourcePlace entered", entered)
 		r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 4)
 		r.read(r.requestOf(listenerwire.CatchupVerbCatchup, 1), 4, 4)
-		testwait.Until(t, "copy 4 Deliver emitted while SavedSourcePlace blocked", func() (int, bool) {
-			r.checkMu.Lock()
-			n := len(r.inv.calls)
-			r.checkMu.Unlock()
-			return n, n == 1 || len(r.host.calls.all()) != 0
-		})
+		r.frame(message{})
+		r.countOf(nativeclient.CountFrameRefused, 1)
 		if err := r.s.Close(); err != nil {
 			t.Fatal(err)
 		}

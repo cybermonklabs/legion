@@ -409,7 +409,7 @@ func (r *historyRun) tailAnswer(id string, s *history) nativeclient.TailAnswer {
 // run steps l with in and carries out what follows until l waits: the host takes each copy and gap at
 // once, and each position write lands at once.
 func (r *historyRun) run(l *librarySession, s *history, in nativeclient.Input) error {
-	effects := l.m.Step(in)
+	effects := stepTold(l.m, in)
 	for len(effects) > 0 {
 		e := effects[0]
 		effects = effects[1:]
@@ -438,7 +438,7 @@ func (r *historyRun) run(l *librarySession, s *history, in nativeclient.Input) e
 			return fmt.Errorf("the library emitted %T", e)
 		}
 		if answer != nil {
-			effects = append(effects, l.m.Step(answer)...)
+			effects = append(effects, stepTold(l.m, answer)...)
 		}
 	}
 	return nil

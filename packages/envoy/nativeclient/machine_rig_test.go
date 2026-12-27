@@ -325,9 +325,23 @@ func (r *rig) step(in nativeclient.Input) []nativeclient.Effect {
 	r.t.Helper()
 	r.record(in)
 	before := r.inv.snapshot()
-	effects := r.m.Step(in)
+	effects := stepTold(r.m, in)
 	r.inv.observe(in, effects, before)
 	return effects
+}
+
+// stepTold steps m with in and answers each TellSavedSource it calls for at once. It returns every
+// other effect, in order.
+func stepTold(m *nativeclient.Machine, in nativeclient.Input) []nativeclient.Effect {
+	var out []nativeclient.Effect
+	for _, e := range m.Step(in) {
+		if tell, ok := e.(nativeclient.TellSavedSource); ok {
+			out = append(out, stepTold(m, nativeclient.SavedSourceTold{Now: nativeclient.InputTime(in), Context: tell.Context, Ticket: tell.Ticket})...)
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // record keeps the registration in force that answer in names, as catch-up holds it: a commit

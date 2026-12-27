@@ -543,6 +543,10 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 				MailboxStreamID: streamName(r.post.sid), TailSeq: *head, TailAt: epochTime(r.post.now), LastFrameSeq: *head,
 			},
 		}}}, nil
+	case client.TellSavedSource:
+		return []client.Input{client.SavedSourceTold{Now: now, Context: e.Context, Ticket: e.Ticket}}, nil
+	case client.ScopeChanged:
+		return nil, e.Err
 	case client.Deliver:
 		c := r.byID[e.Context]
 		if r.leaving[c] {

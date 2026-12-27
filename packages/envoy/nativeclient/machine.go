@@ -226,6 +226,7 @@ type contextState struct {
 	pos     native.NativePosition
 	written native.NativePosition
 
+	source     savedSource
 	registered bool
 	accepted   []string
 	// unmatched says pos is a start's or found record whose pair still needs confirmation by a
@@ -690,7 +691,36 @@ func (c *contextState) startAt(p native.NativePosition) error {
 		return fmt.Errorf("nativeclient: context %s: its position names no mailbox stream", c.id)
 	}
 	c.pos, c.written, c.unmatched = p, p, true
+	c.source.learn(&p)
 	return nil
+}
+
+type savedSource struct {
+	known  bool
+	place  *SourcePlace
+	ticket uint64
+	told   bool
+}
+
+func (s *savedSource) learn(p *native.NativePosition) {
+	if s.known {
+		return
+	}
+	s.known = true
+	if p != nil && p.SourceStreamID != "" && p.SourceSeq != 0 {
+		s.place = &SourcePlace{StreamID: p.SourceStreamID, Seq: p.SourceSeq}
+	}
+}
+
+func (m *Machine) tellSource(c *contextState) {
+	s := &c.source
+	if c.reg != nil && c.reg.failed != nil {
+		s.learn(nil)
+	}
+	if !s.known || s.ticket != 0 || c.leaving() {
+		return
+	}
+	m.hostCall(func(t uint64) Effect { return TellSavedSource{Context: c.id, Ticket: t, Source: s.place} }, func(t uint64) { s.ticket = t })
 }
 
 // Step takes one input and returns the effects it calls for, in order. An input of a context the
@@ -769,6 +799,12 @@ func (m *Machine) Step(in Input) []Effect {
 		m.reconcilePosition(c, in)
 	case ContextResumed:
 		m.resumed(c, in.Position)
+	case SavedSourceTold:
+		if in.Ticket == c.source.ticket {
+			c.source.told = true
+		} else {
+			m.count(c, CountStaleAnswer, "saved source")
+		}
 	case RoleHeld:
 		m.roleHeld(c, in.Role)
 	case RoleCatchupAnswer:
@@ -908,7 +944,7 @@ func (m *Machine) emit(e Effect) bool {
 // tells, a count, a dead letter refused for good, the end's report and its close.
 func endEffect(e Effect) bool {
 	switch e := e.(type) {
-	case SendRetirement, WritePosition, Disarm, TopicsChanged, DropChange, WithheldCopies, Count, DeadLetterRefused, EndReport, Close:
+	case SendRetirement, WritePosition, Disarm, TopicsChanged, ScopeChanged, DropChange, WithheldCopies, Count, DeadLetterRefused, EndReport, Close:
 		return true
 	case Arm:
 		return e.Timer.Kind == TimerRetirement || e.Timer.Kind == TimerWrite || e.Timer.Kind == TimerRepeats

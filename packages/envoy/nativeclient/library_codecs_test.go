@@ -997,7 +997,7 @@ func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
 			if s, ok := frame["mailbox_session"].(string); ok {
 				sid = s
 			}
-			effects := vectorMachine(t, sid, ctx, nil).Step(nativeclient.LiveMessage{Now: t0, Context: ctx, Header: header, Data: body})
+			effects := stepTold(vectorMachine(t, sid, ctx, nil), nativeclient.LiveMessage{Now: t0, Context: ctx, Header: header, Data: body})
 			refused := slices.ContainsFunc(all[nativeclient.Count](effects), func(c nativeclient.Count) bool { return c.Reason == nativeclient.CountFrameRefused })
 			if refused != (frame == nil) {
 				t.Errorf("the library refused %s's %s frame %q: %t, want %t, among %s", list[0], list[1], name, refused, frame == nil, show(effects))
@@ -1011,7 +1011,7 @@ func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
 			continue
 		}
 		built++
-		effects := vectorMachine(t, "ses_a", ctx, nil).Step(nativeclient.LiveMessage{Now: t0, Context: ctx, Header: header, Data: body})
+		effects := stepTold(vectorMachine(t, "ses_a", ctx, nil), nativeclient.LiveMessage{Now: t0, Context: ctx, Header: header, Data: body})
 		if slices.ContainsFunc(all[nativeclient.Count](effects), func(c nativeclient.Count) bool { return c.Reason == nativeclient.CountFrameRefused }) {
 			t.Errorf("the library refused the retention gap item %q the contracts' frame builder writes, among %s", name, show(effects))
 		}
@@ -1037,17 +1037,17 @@ func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
 		MailboxStreamID: stream, MailboxSubject: mailbox, MailboxSeq: last, RegistrationSeq: registrationSeq, RegistrationStream: registrationStream,
 		ReadSeq: last, SourceStreamID: sourceStream, SourceSeq: last, AccountedSeq: last, AccountedAt: stamp, Outcome: native.OutcomeHandled, Activated: true,
 	})
-	tail := one[nativeclient.SendTail](t, m.Step(nativeclient.Subscribed{Now: now, Context: mailboxCtx}))
-	read := one[nativeclient.SendCatchup](t, m.Step(nativeclient.TailAnswer{Now: now, Context: mailboxCtx, Answer: listenerwire.CatchupTailAnswer{
+	tail := one[nativeclient.SendTail](t, stepTold(m, nativeclient.Subscribed{Now: now, Context: mailboxCtx}))
+	read := one[nativeclient.SendCatchup](t, stepTold(m, nativeclient.TailAnswer{Now: now, Context: mailboxCtx, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: tail.Request.RequestID,
 		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: last, TailAt: now, Registration: tailRegistration(stream, now)},
 	}}))
-	m.Step(nativeclient.CatchupAnswer{Now: now, Context: mailboxCtx, Answer: listenerwire.CatchupCatchupAnswer{
+	stepTold(m, nativeclient.CatchupAnswer{Now: now, Context: mailboxCtx, Answer: listenerwire.CatchupCatchupAnswer{
 		RequestID: read.Request.RequestID,
 		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: stream, TailSeq: last, TailAt: now, LastFrameSeq: last},
 	}})
 	body := nativeVector(t, "envelope", "formats", "absent", "body")
-	effects := m.Step(nativeclient.LiveMessage{Now: now, Context: mailboxCtx, Header: header, Data: []byte(body)})
+	effects := stepTold(m, nativeclient.LiveMessage{Now: now, Context: mailboxCtx, Header: header, Data: []byte(body)})
 	delivered := one[nativeclient.Deliver](t, effects).Copy
 	copyOf := frame["item"].(map[string]any)["copy"].(map[string]any)
 	if delivered.PublicationDigest != copyOf["publication_digest"] || delivered.Origin.Subject != copyOf["origin_subject"] || delivered.Origin.Project != copyOf["origin_project"] {
@@ -1098,7 +1098,7 @@ func TestTheLibraryCodecsOfAMailboxPredecessorItReads(t *testing.T) {
 		}
 		carried := maps.Clone(header)
 		carried[predecessor] = []string{value}
-		effects := vectorMachine(t, frame["mailbox_session"].(string), ctx, nil).Step(nativeclient.LiveMessage{Now: t0, Context: ctx, Header: carried})
+		effects := stepTold(vectorMachine(t, frame["mailbox_session"].(string), ctx, nil), nativeclient.LiveMessage{Now: t0, Context: ctx, Header: carried})
 		got := slices.ContainsFunc(all[nativeclient.Count](effects), func(c nativeclient.Count) bool { return c.Reason == nativeclient.CountFrameRefused })
 		if got != refused {
 			t.Errorf("the library refused a copy whose predecessor is %q (%s): %t, want %t, among %s", value, name, got, refused, show(effects))

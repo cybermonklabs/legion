@@ -303,6 +303,7 @@ type Session struct {
 	stepMachine   func(*Machine, Input) []Effect
 	queue         []Input
 	stepping      bool
+	scopeRefused  error
 	contexts      map[string]*contextLink
 	timers        map[Timer]*armedTimer
 	armed         uint64
@@ -339,8 +340,6 @@ type contextLink struct {
 	// says the start read no record there, which the first write's conflict then finds.
 	revision    uint64
 	unconfirmed bool
-	sourceReady chan struct{}
-	sourceTold  bool
 	run         uint64
 	resuming    bool
 	stopWrites  *atomic.Bool
@@ -414,9 +413,6 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 	}
 	go s.run()
 	s.post(func() {
-		if !c.unconfirmed {
-			s.savedSourcePlace(c, read.Position)
-		}
 		s.linkUp(c, c.gen, l)
 		s.armPresence()
 	})
@@ -505,7 +501,7 @@ func newContextLink(sid, cid string) (*contextLink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nativeclient: %w", err)
 	}
-	return &contextLink{id: cid, live: live, replyStem: prefix + ".", stopWrites: &atomic.Bool{}, sourceReady: make(chan struct{}), pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
+	return &contextLink{id: cid, live: live, replyStem: prefix + ".", stopWrites: &atomic.Bool{}, pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
 }
 
 // abandon ends a session whose start failed, before its loop ran.
@@ -709,11 +705,6 @@ func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, 
 		why = "the session holds context " + c.id + " already"
 	}
 	if why == "" {
-		var pending *contextState
-		held := s.m.contexts[c.id]
-		if held != nil {
-			pending = held.returning
-		}
 		s.step(ChangeScope{Now: s.now(), From: s.current, To: ContextConfig{
 			ID:       c.id,
 			Scope:    token.Scope,
@@ -722,8 +713,8 @@ func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, 
 			Topics:   topics,
 			Position: position,
 		}})
-		if n := s.m.contexts[c.id]; n == nil || n == held && n.returning == pending {
-			why = "the machine took no scope change to it (an invalid_scope_change count says why)"
+		if s.scopeRefused != nil {
+			why = s.scopeRefused.Error()
 		}
 	}
 	if why != "" {
@@ -738,9 +729,6 @@ func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, 
 	s.current, s.token = c.id, token
 	s.mu.Unlock()
 	if l != nil {
-		if !c.unconfirmed {
-			s.savedSourcePlace(c, position)
-		}
 		s.linkUp(c, c.gen, l)
 	} else {
 		s.writePresence()
@@ -888,7 +876,6 @@ func (s *Session) step(in Input) {
 		for _, e := range s.stepMachine(s.m, next) {
 			s.apply(e)
 		}
-		s.settleSavedSources()
 	}
 	s.queue = nil
 	s.stepping = false
@@ -938,6 +925,10 @@ func (s *Session) apply(e Effect) {
 		s.requestOn(e.Context, e)
 	case Deliver:
 		s.deliver(e)
+	case TellSavedSource:
+		s.tellSavedSource(e)
+	case ScopeChanged:
+		s.scopeRefused = e.Err
 	case ReportGap:
 		s.reportGap(e)
 	case AskContextIsNew:
@@ -1019,13 +1010,7 @@ func (s *Session) deliver(e Deliver) {
 	if c == nil {
 		return
 	}
-	ready := c.sourceReady
 	s.tasks.Go(func() {
-		select {
-		case <-ready:
-		case <-s.ctx.Done():
-			return
-		}
 		if s.ctx.Err() != nil {
 			return
 		}
@@ -1035,38 +1020,11 @@ func (s *Session) deliver(e Deliver) {
 	})
 }
 
-func (s *Session) savedSourcePlace(c *contextLink, p *native.NativePosition) {
-	if c.sourceTold {
-		return
-	}
-	c.sourceTold = true
-	var source *SourcePlace
-	if p != nil && p.SourceStreamID != "" && p.SourceSeq != 0 {
-		source = &SourcePlace{StreamID: p.SourceStreamID, Seq: p.SourceSeq}
-	}
-	ready := c.sourceReady
+func (s *Session) tellSavedSource(e TellSavedSource) {
 	s.tasks.Go(func() {
-		defer close(ready)
-		s.host.SavedSourcePlace(s.ctx, s.sid, c.id, source)
+		s.host.SavedSourcePlace(s.ctx, s.sid, e.Context, e.Source)
+		s.post(func() { s.step(SavedSourceTold{Now: s.now(), Context: e.Context, Ticket: e.Ticket}) })
 	})
-}
-
-func (s *Session) settleSavedSources() {
-	for cid, c := range s.contexts {
-		if c.sourceTold || !c.unconfirmed && !(c.resuming && s.m.ending) {
-			continue
-		}
-		mc := s.m.contexts[cid]
-		if mc == nil {
-			continue
-		}
-		if mc.writing != nil || mc.writeQueued {
-			continue
-		}
-		if s.m.ending || mc.leaving() || (mc.reg != nil && mc.reg.failed != nil) {
-			s.savedSourcePlace(c, nil)
-		}
-	}
 }
 
 // reportGap bounds a keyed report's answer. A result after its deadline is no answer even when the
@@ -1165,7 +1123,6 @@ func (s *Session) writePosition(e WritePosition) {
 			}
 			if err == nil {
 				c.revision, c.unconfirmed = stored, false
-				s.savedSourcePlace(c, nil)
 			}
 			if stopped.Load() {
 				return
@@ -1180,7 +1137,6 @@ func (s *Session) writePosition(e WritePosition) {
 					c.revision = read.Revision
 					if c.unconfirmed && read.Position != nil {
 						c.unconfirmed = false
-						s.savedSourcePlace(c, read.Position)
 						s.step(PositionFound{Now: s.now(), Context: e.Context, Write: e.Write, Position: *read.Position})
 						return
 					}
@@ -1322,7 +1278,6 @@ func (s *Session) resumeContext(cid string) {
 	c.run++
 	c.endWrites()
 	c.resuming, c.unconfirmed = true, false
-	c.sourceReady, c.sourceTold = make(chan struct{}), false
 	for token, p := range c.pending {
 		if !p.slot.kind.role() {
 			c.endRequest(token, p)
@@ -1354,9 +1309,6 @@ func (s *Session) resumePosition(c *contextLink) {
 			}
 			c.resuming = false
 			c.revision, c.unconfirmed = read.Revision, read.Position == nil
-			if !c.unconfirmed {
-				s.savedSourcePlace(c, read.Position)
-			}
 			s.step(ContextResumed{Now: s.now(), Context: c.id, Position: read.Position})
 			s.step(Subscribed{Now: s.now(), Context: c.id})
 		})

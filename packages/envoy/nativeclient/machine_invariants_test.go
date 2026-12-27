@@ -561,6 +561,8 @@ func (v *invariants) effect(e nativeclient.Effect) {
 		v.fail("invariant: the session's end emitted %T %+v, which is no retirement or position write", e, e)
 	}
 	switch e := e.(type) {
+	case nativeclient.ResumeContext:
+		v.subscribed[e.Context] = false
 	case nativeclient.Deliver:
 		v.call(invariantCall{lane: laneOf(e.Context, e.Copy.MailboxSubject), context: e.Context, ticket: e.Ticket, kind: "deliver"}, nil)
 	case nativeclient.ReportGap:
@@ -1008,7 +1010,7 @@ func (v *invariants) roleReads(in nativeclient.Input, effects []nativeclient.Eff
 
 // roleReadHeld says a role read that lane i of lanes owes waits for something the context still
 // expects: its subscription, its identity, the answer or the retry of a tail check, the host's
-// answer for the lane's own item, or the handover of the mailbox by another lane that still works
+// answer for the lane's own item or for the saved source place, or the handover of the mailbox by another lane that still works
 // it; or that nothing may start it, in a context a scope change stops, at an ended pair or behind a
 // newer-format copy. The report a new identity owes holds the read only while it is the lane's
 // item, so a report that never went to the host is a stall too.
@@ -1016,7 +1018,7 @@ func (v *invariants) roleReadHeld(lanes []nativeclient.HostLane, i int) bool {
 	l := lanes[i]
 	view, _ := v.m.View(l.Context)
 	_, tail := v.armed[nativeclient.Timer{Kind: nativeclient.TimerTail, Context: l.Context}]
-	if !v.subscribed[l.Context] || view.Held == "" || tail || l.Item != 0 || l.Refused || l.Leaving || l.Ended || l.FormatWaiting {
+	if !v.subscribed[l.Context] || view.Held == "" || tail || l.Item != 0 || l.Refused || l.Leaving || l.Ended || l.FormatWaiting || l.Untold {
 		return true
 	}
 	for j, o := range lanes {

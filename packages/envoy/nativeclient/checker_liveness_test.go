@@ -644,7 +644,7 @@ func (r *rig) stepWriting(in nativeclient.Input, change func(*native.NativePosit
 	r.t.Helper()
 	r.record(in)
 	before := r.inv.snapshot()
-	effects := r.m.Step(in)
+	effects := stepTold(r.m, in)
 	one[nativeclient.WritePosition](r.t, effects)
 	for i, e := range effects {
 		if w, ok := e.(nativeclient.WritePosition); ok {
@@ -1002,7 +1002,7 @@ func (r *rig) stepBroken(in nativeclient.Input, fault func()) []nativeclient.Eff
 	r.t.Helper()
 	r.record(in)
 	before := r.inv.snapshot()
-	effects := r.m.Step(in)
+	effects := stepTold(r.m, in)
 	fault()
 	r.inv.observe(in, effects, before)
 	return effects

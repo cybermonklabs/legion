@@ -671,7 +671,7 @@ func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 			}
 			for !c.formatWaiting && !c.markerCheck {
 				m.routeRole(c, mb, now)
-				if !m.nextRole(c, mb) {
+				if !c.source.told || !m.nextRole(c, mb) {
 					break
 				}
 			}
@@ -871,7 +871,7 @@ func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *entry) {
 // redeliverRole gives the host again the copy or gap it answered wait or error for, under a new
 // ticket, only when the end's gate lets the call go.
 func (m *Machine) redeliverRole(c *contextState, mb *roleMailbox) {
-	if c.markerCheck {
+	if c.markerCheck || !c.source.told {
 		return
 	}
 	it := mb.item

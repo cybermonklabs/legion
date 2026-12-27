@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"cmp"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -70,14 +71,17 @@ func (m *Machine) changeScope(in ChangeScope) {
 	case to != nil && (!to.leaving() || to.returning != nil):
 		why = "context " + in.To.ID + " is held already"
 	}
-	if why != "" {
-		m.emit(Count{Context: in.From, Reason: CountInvalidScopeChange, Detail: why})
-		return
-	}
 	if to != nil {
 		in.To.Position = nil
 	}
-	n, err := newContextState(m.session, in.To)
+	var n *contextState
+	var err error
+	if why != "" {
+		err = errors.New(why)
+	} else {
+		n, err = newContextState(m.session, in.To)
+	}
+	m.emit(ScopeChanged{Context: in.To.ID, Err: err})
 	if err != nil {
 		m.emit(Count{Context: in.From, Reason: CountInvalidScopeChange, Detail: err.Error()})
 		return

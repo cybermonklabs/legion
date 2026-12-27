@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -19,6 +20,9 @@ import (
 
 // Link is the connection a session drives (link), which a test's fake implements.
 type Link = link
+
+// InputTime is the time input in came.
+func InputTime(in Input) time.Time { return in.when() }
 
 // PositionRead is what a read of a context's position found (positionRead).
 type PositionRead = positionRead
@@ -234,8 +238,8 @@ type HostLane struct {
 	// context. Ended says the role's pair ended, so the mailbox takes nothing. ReadHold says the
 	// mailbox's ordered read waits for its timer before it asks again. ReadOwed says the mailbox
 	// owes or wants an ordered read, Replacing that it owes the report of a new identity, Page that
-	// a page of its read is in flight, and FormatWaiting that a newer-format copy stops the
-	// context's reads.
+	// a page of its read is in flight, FormatWaiting that a newer-format copy stops the context's
+	// reads, and Untold that the host has not taken the start's saved source place yet.
 	Receipt       bool
 	Claimed       bool
 	Leaving       bool
@@ -245,6 +249,7 @@ type HostLane struct {
 	Replacing     bool
 	Page          bool
 	FormatWaiting bool
+	Untold        bool
 }
 
 // HostLanes is every lane of host calls m holds, by context in order.
@@ -271,7 +276,7 @@ func HostLanes(m *Machine) []HostLane {
 		}
 		for _, mb := range mailboxes {
 			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended, ReadHold: mb.readHold, Leaving: mb.role.left,
-				ReadOwed: mb.owed || mb.reading, Replacing: mb.replacing != "", Page: mb.read != nil && !mb.read.closed, FormatWaiting: c.formatWaiting}
+				ReadOwed: mb.owed || mb.reading, Replacing: mb.replacing != "", Page: mb.read != nil && !mb.read.closed, FormatWaiting: c.formatWaiting, Untold: !c.source.told}
 			lane.Claimed = mb.receipt != nil && mb.receipt.state == receiptClaimed
 			if it := mb.item; it != nil {
 				lane.Refused = it.refused()
@@ -333,15 +338,6 @@ func InheritedPending(ctx context.Context, s *Session, cid string) (bool, error)
 // owner loop. A presence period that falls due meanwhile writes none.
 func PresenceWriting(ctx context.Context, s *Session) (bool, error) {
 	return onLoop(s, ctx, func() bool { return s.presenceBusy })
-}
-
-// SessionHostBusy says a host call of context cid is outstanding on session s: the machine has given
-// the host a copy or a gap, whether or not the host's own method runs yet.
-func SessionHostBusy(ctx context.Context, s *Session, cid string) (bool, error) {
-	return onLoop(s, ctx, func() bool {
-		c := s.m.contexts[cid]
-		return c != nil && c.hostBusy(nil)
-	})
 }
 
 // SessionRoleView is the session's machine's RoleView, read on the session's owner loop.

@@ -71,7 +71,9 @@ func TestGoVAmendedMarkersCase6RestoredConversation(t *testing.T) {
 			host2 := newAmendedMarkerHost(durable.run(nil))
 			host2.handledSources = host1.handledSources
 			savedEntered, savedRelease := host2.gateSavedSource()
+			tap2 := newWireTap()
 			s2 := r.startWith(r.cluster.URLs(), "nativeclient-run2-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+				tap2.on(cfg)
 				cfg.Host = host2
 				cfg.Roles = []nativeclient.HeldRole{liveHeldRole(1, 7, 10)}
 			})
@@ -79,17 +81,9 @@ func TestGoVAmendedMarkersCase6RestoredConversation(t *testing.T) {
 			if read := svc.read(1); read.req.Position != 10 {
 				t.Fatalf("role read %+v, want position 10", read.req)
 			}
-			r.until("the new message to be given to the host", func() bool {
-				if got := host2.copies.all(); len(got) != 0 {
-					t.Fatalf("Handle ran while SavedSourcePlace was blocked: %+v", got)
-				}
-				busy, err := nativeclient.SessionHostBusy(testwait.Context(t), s2, r.ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return busy
-			})
+			r.readResult(tap2, serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx), prefixOf(t, r.ctx), 0)
 			r.flushed(s2)
+			r.view(s2, "the read that waits for the saved place", func(v nativeclient.ContextView) bool { return v.Reading })
 			if got := host2.copies.all(); len(got) != 0 {
 				t.Fatalf("Handle ran while SavedSourcePlace was blocked: %+v", got)
 			}

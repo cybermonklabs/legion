@@ -141,7 +141,7 @@ func (sm *sessionMachine) step(in nativeclient.Input) {
 	for len(sm.queue) > 0 {
 		next := sm.queue[0]
 		sm.queue = sm.queue[1:]
-		for _, e := range sm.m.Step(next) {
+		for _, e := range stepTold(sm.m, next) {
 			sm.apply(e)
 		}
 	}

@@ -150,6 +150,13 @@ type ContextResumed struct {
 	Position *native.NativePosition
 }
 
+// SavedSourceTold answers the TellSavedSource effect of its ticket, once the host's call returned.
+type SavedSourceTold struct {
+	Now     time.Time
+	Context string
+	Ticket  uint64
+}
+
 // RoleCatchupAnswer is the answer to a SendRoleCatchup request, which comes after the read's last
 // frame, as native.DecodeRoleCatchupAnswer took it against the request it names.
 type RoleCatchupAnswer struct {
@@ -319,6 +326,7 @@ func (in PositionWritten) contextID() string     { return in.Context }
 func (in PositionWriteFailed) contextID() string { return in.Context }
 func (in PositionFound) contextID() string       { return in.Context }
 func (in ContextResumed) contextID() string      { return in.Context }
+func (in SavedSourceTold) contextID() string     { return in.Context }
 func (in RoleHeld) contextID() string            { return in.Context }
 func (in RoleCatchupAnswer) contextID() string   { return in.Context }
 func (in ReceiptAnswer) contextID() string       { return in.Context }
@@ -348,6 +356,7 @@ func (in PositionWritten) when() time.Time     { return in.Now }
 func (in PositionWriteFailed) when() time.Time { return in.Now }
 func (in PositionFound) when() time.Time       { return in.Now }
 func (in ContextResumed) when() time.Time      { return in.Now }
+func (in SavedSourceTold) when() time.Time     { return in.Now }
 func (in RoleHeld) when() time.Time            { return in.Now }
 func (in RoleCatchupAnswer) when() time.Time   { return in.Now }
 func (in ReceiptAnswer) when() time.Time       { return in.Now }
@@ -587,6 +596,26 @@ type WritePosition struct {
 	Write    uint64
 	Position native.NativePosition
 }
+
+// TellSavedSource tells the host the source place in the position that context Context starts from,
+// or that there was none (Source nil), once for each start of the context and for each return to
+// it. The machine gives the host no copy of the context until SavedSourceTold names Ticket.
+type TellSavedSource struct {
+	Context string
+	Ticket  uint64
+	Source  *SourcePlace
+}
+
+func (TellSavedSource) effect() {}
+
+// ScopeChanged says whether the machine took the ChangeScope to context Context: Err is nil where
+// it did, and why not where it changed nothing.
+type ScopeChanged struct {
+	Context string
+	Err     error
+}
+
+func (ScopeChanged) effect() {}
 
 // StopPositionWrites ends the wait for the context's position write in flight, which a scope change
 // no longer waits for. The driver makes no further attempt of it and answers it no more. An attempt

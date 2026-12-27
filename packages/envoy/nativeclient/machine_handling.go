@@ -28,6 +28,7 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 	if m.ending {
 		return
 	}
+	m.tellSource(c)
 	if !c.leaving() {
 		for {
 			m.route(c, now)
@@ -86,7 +87,7 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 	if c.markerCheck {
 		return false
 	}
-	if j := c.first(entryReplay); j >= 0 {
+	if j := c.first(entryReplay); j >= 0 && c.source.told {
 		m.replay(c, j)
 		return true
 	}
@@ -97,8 +98,14 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		return true
 	}
 	if k := m.nextKept(c, i); k >= 0 {
+		if !c.source.told {
+			return false
+		}
 		m.takeKept(c, k)
 		return true
+	}
+	if a := c.inherited.attempt; a != nil && a.validated && c.awaitsSource(c.first(entryInherited)) || c.awaitsSource(i) {
+		return false
 	}
 	if m.nextInherited(c, now) {
 		return true
@@ -125,6 +132,10 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		return true
 	}
 	return false
+}
+
+func (c *contextState) awaitsSource(i int) bool {
+	return !c.source.told && i >= 0 && c.buf[i].copy != nil
 }
 
 func (m *Machine) keep(c *contextState, e *entry) {
@@ -434,7 +445,7 @@ func (m *Machine) redeliver(c *contextState) {
 			it.ticket, c.hostWaiting = t, false
 		})
 	}
-	if c.markerCheck {
+	if c.markerCheck || !c.source.told {
 		return
 	}
 	for _, r := range c.roles {
@@ -679,6 +690,7 @@ func (m *Machine) positionWritten(c *contextState, id uint64) {
 	}
 	c.writing = nil
 	c.writeHold = false
+	c.source.learn(nil)
 	m.disarm(c, TimerWrite)
 	m.flushWrite(c)
 }
@@ -720,6 +732,7 @@ func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 	c.writeHold, c.writeQueued = false, false
 	m.disarm(c, TimerWrite)
 	c.pos, c.written = stored, stored
+	c.source.learn(&stored)
 	if c.replacing != "" && c.replacing == stored.MailboxStreamID {
 		c.replacing, c.replaceQueued = "", false
 		c.notices = slices.DeleteFunc(c.notices, func(n notice) bool { return n.kind == noticeReplaced })
