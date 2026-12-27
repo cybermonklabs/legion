@@ -19,6 +19,8 @@ body: |-
   `internal/storesites/sites.json` lists each stream request of these processes, the stores each
   one needs and the maker of each store; the compiled `storesites` code rule in `code_rules_vet`
   holds it to the code and rejects stream requests whose verbs it cannot classify.
+  Dispatch's CI-record revision watcher is included in that register, and its retry wait obeys
+  `DISPATCH_PERIOD_CAP` without changing its production backoff, record probe or cache windows.
   The rule covers legacy and modern object-store methods that can send stream requests, including
   calls through helpers; it requires the store a server-named link opens to be listed apart from
   the receiver's, also where neither name is known.

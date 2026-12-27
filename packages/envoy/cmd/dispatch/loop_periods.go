@@ -1,4 +1,5 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/mergestate dispatch://INFRA-7349
 package main
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -36,6 +38,7 @@ type dispatchPeriods struct {
 	privateProjects        time.Duration
 	mergeStateReader       time.Duration
 	recordWatchLastRetry   time.Duration
+	revisionWatchLastRetry time.Duration
 	keptExpiry             time.Duration
 	missingStoreLog        time.Duration
 	retryMax               time.Duration
@@ -61,6 +64,7 @@ func (boot *bootConfig) loopPeriods() dispatchPeriods {
 		privateProjects:        capped(privateprojects.Interval),
 		mergeStateReader:       capped(mergestate.PassInterval),
 		recordWatchLastRetry:   capped(delivery.RecordWatchLastRetry),
+		revisionWatchLastRetry: capped(cistore.RevisionsLastRetry),
 		keptExpiry:             capped(outbox.KeptExpiryReadEvery),
 		missingStoreLog:        capped(missingStoreLogEvery),
 		retryMax:               capped(retry.MaxDelay),

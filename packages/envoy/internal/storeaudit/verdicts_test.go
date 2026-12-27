@@ -1197,7 +1197,9 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 		watches := `time=2026-12-25T02:31:51.1Z level=INFO msg="ci verify requests cache warm-up" outcome=complete` + "\n" +
 			`time=2026-12-25T02:31:51.2Z level=INFO msg="dispatch delivery: the CI record watch attached and marked every issue with an open head" mark_all=false` + "\n"
-		lines := watches + `time=2026-12-25T02:31:51.3Z level=INFO msg="ci reconcile pass" heads_unread=0 heads_recorded=0` + "\n"
+		revisions := `time=2026-12-25T02:31:51.2Z level=INFO msg="cistore: the CI record revision watch attached"` + "\n"
+		reconcile := `time=2026-12-25T02:31:51.3Z level=INFO msg="ci reconcile pass" heads_unread=0 heads_recorded=0` + "\n"
+		lines := watches + revisions + reconcile
 		with := &result{requested: requested, tasks: shownTasks(list, p.Name, settings, requested, lines)}
 		if problems := addedSettingsProblems(p.Name, with, with); len(problems) != 0 {
 			t.Fatalf("a run that showed each task, held to itself, fails with %q", problems)
@@ -1205,7 +1207,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		skipped := maps.Clone(requested)
 		delete(skipped, storeVerb{store: "KV_envoy_private_projects", verb: storesites.VerbInfo})
 		unopened := `time=2026-12-25T02:31:51.4Z level=INFO msg="ci reconcile pass bound no CI record writer" error="KV_envoy_ci_state: bucket is missing"` + "\n"
-		for task, output := range map[string]string{"private-projects-writer": lines, "ci-reconcile": watches + unopened} {
+		for task, output := range map[string]string{"private-projects-writer": lines, "ci-reconcile": watches + revisions + unopened, "ci-record-revisions": watches + reconcile} {
 			held := requested
 			if task == "private-projects-writer" {
 				held = skipped
@@ -1219,14 +1221,14 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 				t.Errorf("a run held to one that showed no pass of %s fails with %q, want the task held to none named", task, problems)
 			}
 		}
-		if shown := shownTasks(list, p.Name, settings, requested, ""); shown["ci-reconcile"] != "" || shown["ci-verify"] != "" || shown["intake-takeover"] != "" {
-			t.Errorf("a request of a bucket three tasks and an event open shows one of them ran: %q", shown)
+		if shown := shownTasks(list, p.Name, settings, requested, ""); shown["ci-reconcile"] != "" || shown["ci-verify"] != "" || shown["intake-takeover"] != "" || shown["ci-record-revisions"] != "" {
+			t.Errorf("a request of a bucket four tasks and an event open shows one of them ran: %q", shown)
 		}
 		reached := map[storesites.SiteKey]bool{}
 		for _, site := range opensOf(list, p.Name, settings) {
 			reached[site] = true
 		}
-		if shown := reachedTasks(list, p.Name, settings, reached, watches+unopened); shown["ci-reconcile"] != "no line of its own" || shown["private-projects-writer"] != "a site reached" {
+		if shown := reachedTasks(list, p.Name, settings, reached, watches+unopened); shown["ci-reconcile"] != "no line of its own" || shown["ci-record-revisions"] != "no line of its own" || shown["private-projects-writer"] != "a site reached" {
 			t.Errorf("a storeaudit run whose reconcile pass never opened the bucket that the verify loop opens at the same site shows %q", shown)
 		}
 	})

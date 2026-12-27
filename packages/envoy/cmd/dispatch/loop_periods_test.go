@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -37,6 +38,7 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the private-projects writer", privateprojects.Interval, func(p dispatchPeriods) time.Duration { return p.privateProjects }},
 		{"the merge-state reader", mergestate.PassInterval, func(p dispatchPeriods) time.Duration { return p.mergeStateReader }},
 		{"the CI record watch's longest retry", delivery.RecordWatchLastRetry, func(p dispatchPeriods) time.Duration { return p.recordWatchLastRetry }},
+		{"the CI record revision watch's longest retry", cistore.RevisionsLastRetry, func(p dispatchPeriods) time.Duration { return p.revisionWatchLastRetry }},
 		{"the outbox's kept-copy expiry pass", outbox.KeptExpiryReadEvery, func(p dispatchPeriods) time.Duration { return p.keptExpiry }},
 		{"the line that names a missing store again", missingStoreLogEvery, func(p dispatchPeriods) time.Duration { return p.missingStoreLog }},
 		{"the outbox's and the delivery relay's longest retry", retry.MaxDelay, func(p dispatchPeriods) time.Duration { return p.retryMax }},

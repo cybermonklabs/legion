@@ -473,9 +473,10 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 }
 
 var taskLines = map[string]string{
-	"ci-reconcile":    `msg="ci reconcile pass"`,
-	"ci-verify":       ciVerifyWatcher + " cache warm-up",
-	"intake-takeover": "dispatch delivery: the CI record watch attached",
+	"ci-reconcile":        `msg="ci reconcile pass"`,
+	"ci-verify":           ciVerifyWatcher + " cache warm-up",
+	"intake-takeover":     "dispatch delivery: the CI record watch attached",
+	"ci-record-revisions": "cistore: the CI record revision watch attached",
 }
 
 func loggedTask(task, output string) string {

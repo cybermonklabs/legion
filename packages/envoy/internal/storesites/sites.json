@@ -4874,6 +4874,29 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/cistore",
+      "function": "(*RecordRevisions).watch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_ci_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>",
+            "DISPATCH_MERGE_WINDOW_REPOS": "<set>"
+          },
+          "use": "open",
+          "when": "start",
+          "by": "loop:ci-record-revisions"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/cistore",
       "function": "Open",
       "call": "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue",
       "store": "KV_envoy_ci_state",
