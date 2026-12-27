@@ -139,7 +139,7 @@ func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project strin
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return legacyWaitsCheck(ctx, q, applied, columns) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return obsoleteHoldsCheck(ctx, q, applied) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome {
-			return suspensionCheck(ctx, q, applied, columns, suspensionCheckVersions(), 0)
+			return suspensionCheck(ctx, q, applied, columns, suspensionCheckVersions(), 0, cutover.converts(applied))
 		}),
 	}, versions)
 }
@@ -211,7 +211,7 @@ func RecheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project str
 	return precheckOf([]upgradeCheckOutcome{
 		census,
 		checkInSavepoint(ctx, tx, func() upgradeCheckOutcome {
-			return suspensionCheck(ctx, tx, applied, columns, pending, version)
+			return suspensionCheck(ctx, tx, applied, columns, pending, version, cutover.converts(applied))
 		}),
 	}, versions)
 }
@@ -794,7 +794,7 @@ func obsoleteHoldsShape(read []obsoleteHoldsRow) bool {
 }
 
 func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[int64]bool, columns relationColumns,
-	versions []int64, reading int64) upgradeCheckOutcome {
+	versions []int64, reading int64, converting bool) upgradeCheckOutcome {
 	report := reading == 0
 	workflow := columns.holds("issues.key", "issues.status")
 	if report && !workflow {

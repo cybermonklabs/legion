@@ -92,6 +92,7 @@ The checks:
 
 - `suspension_preservation` reads each class of every guarded migration the store does not record, and refuses on the six whose rows carry a stop or a hold that the upgrade would lose: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`, counting only the rows of issues still in the workflow.
   Every other class, and the out-of-workflow rows of those six, go to `reported`.
+  None of the six refuses where this release converts the store, which keeps every such row: a store whose recorded versions this release all embeds, with a migration the conversion carries still pending, and no cutover row that reads `converted` or `native`. Their rows go to `reported` there, as every other class does.
 
 ## What to do with the answer
 
