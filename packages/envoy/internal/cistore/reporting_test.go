@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2693,8 +2692,7 @@ func TestOnlyAListingMakesKnownWhatALostRecordHeld(t *testing.T) {
 
 func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
-	asked := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
-	key := Key("Example-Org", "Example-Repo", h.number, h.sha)
+	other := head{"Example-Org", "Example-Repo", h.number, h.sha}
 	review := func(r *missedRig, key string) error {
 		st, _, _, _, err := leaderRecord(context.Background(), r.store.kv(), key)
 		if err != nil {
@@ -2702,68 +2700,89 @@ func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 		}
 		return r.store.reviewHead(key, cachedOf(st, 1, ""))
 	}
-	betweenWrites := func(t *testing.T, r *missedRig, list func()) {
-		first := ""
+	through := func(t *testing.T, r *missedRig, call func() error) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- call() }()
+		if err := testwait.Until(t, "the call to end, its retry's pause included", func() (err error, ended bool) {
+			r.fake.Advance(time.Millisecond)
+			select {
+			case err = <-done:
+				return err, true
+			default:
+				return nil, false
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reviewAt := func(t *testing.T, r *missedRig, at, reviewed string) {
 		r.store.casHook = func(written string) {
-			if first = cmp.Or(first, written); first != written {
+			if written == at {
 				r.store.casHook = nil
-				if err := review(r, first); err != nil {
-					t.Errorf("review %s: %v", first, err)
+				if err := review(r, reviewed); err != nil {
+					t.Errorf("review %s: %v", reviewed, err)
 				}
 			}
 		}
-		list()
 	}
-	added := appRun(h, "lint", 103, "success")
+	remember := func(t *testing.T, r *missedRig) {
+		siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+		r.settle(h)
+	}
+	remake := func(t *testing.T, r *missedRig) {
+		remember(t, r)
+		r.expire(other.key())
+		siblingOf(t, r, func(st *State) { st.Checks, st.Others = sameAppCheck(), nil })
+	}
 	for _, tc := range []struct {
 		name  string
-		added []contracts.CIObservation
-		run   func(t *testing.T, r *missedRig, list func())
+		asked head
+		adds  bool
+		run   func(t *testing.T, r *missedRig, list func() error)
 	}{
-		{"between its writes to a whole record and an incomplete one", []contracts.CIObservation{added}, func(t *testing.T, r *missedRig, list func()) {
-			siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
-			r.settle(h)
-			betweenWrites(t, r, list)
+		{"between its writes to a whole record and an incomplete one", h, true, func(t *testing.T, r *missedRig, list func() error) {
+			remember(t, r)
+			reviewAt(t, r, other.key(), h.key())
+			through(t, r, list)
 		}},
-		{"between its writes to two incomplete records", []contracts.CIObservation{added}, func(t *testing.T, r *missedRig, list func()) {
-			siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+		{"between its writes to two incomplete records", h, true, func(t *testing.T, r *missedRig, list func() error) {
+			remember(t, r)
 			r.put(h, func(st *State) { st.RunsWhole = false })
 			r.settle(h)
 			r.settle(h)
-			betweenWrites(t, r, list)
+			reviewAt(t, r, h.key(), other.key())
+			through(t, r, list)
 		}},
-		{"begun before it and written after it", nil, func(t *testing.T, r *missedRig, list func()) {
-			siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
-			r.settle(h)
-			r.expire(key)
-			siblingOf(t, r, func(st *State) { st.Checks, st.Others = sameAppCheck(), nil })
+		{"between its writes to a record made again and the one that remembers it", other, true, func(t *testing.T, r *missedRig, list func() error) {
+			remake(t, r)
+			reviewAt(t, r, h.key(), h.key())
+			through(t, r, list)
+		}},
+		{"begun before it and written after it", h, false, func(t *testing.T, r *missedRig, list func() error) {
+			remake(t, r)
 			r.store.casHook = func(string) {
 				r.store.casHook = nil
-				list()
-			}
-			done := make(chan error, 1)
-			go func() { done <- review(r, h.key()) }()
-			if err := testwait.Until(t, "the review to end, its retry's pause included", func() (err error, ended bool) {
-				r.fake.Advance(time.Millisecond)
-				select {
-				case err = <-done:
-					return err, true
-				default:
-					return nil, false
+				if err := list(); err != nil {
+					t.Error(err)
 				}
-			}); err != nil {
-				t.Fatalf("review: %v", err)
 			}
+			through(t, r, func() error { return review(r, h.key()) })
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newMissedRig(t)
 			r.record(passedAppRun(h))
-			tc.run(t, r, func() {
-				listing := HeadListing{Runs: append([]contracts.CIObservation{passedAppRun(h)}, tc.added...)}
-				if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), asked, listing); err != nil || !changed {
-					t.Errorf("GitHub's whole listing changed the head: %t, %v", changed, err)
+			runs := []contracts.CIObservation{passedAppRun(tc.asked)}
+			if tc.adds {
+				runs = append(runs, appRun(tc.asked, "lint", 103, "success"))
+			}
+			tc.run(t, r, func() error {
+				changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: tc.asked.owner, Repo: tc.asked.repo, Number: tc.asked.number, SHA: tc.asked.sha}, HeadListing{Runs: runs})
+				if err == nil && !changed {
+					err = errors.New("GitHub's whole listing changed no record")
 				}
+				return err
 			})
 			if r.store.casHook != nil {
 				t.Fatal("the listing and the review did not overlap")
@@ -2771,7 +2790,7 @@ func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 			r.settle(h)
 			r.settle(h)
 			for repo, sum := range latestSettlements(t, r.pub) {
-				if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1 + len(tc.added)}) {
+				if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: len(runs)}) {
 					t.Errorf("GitHub's whole listing settled %s as %+v, want its passes current", repo, sum.RunCounts)
 				}
 			}

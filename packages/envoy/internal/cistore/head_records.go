@@ -104,8 +104,8 @@ func namesHead(key string, st State, head contracts.CIHead) error {
 // observations (Live) apart from those that had overflowed (Stopped), and the keys of those whose runs were not all known
 // (Partial). A record expires on its own, and its loss shows neither that a run ended nor that it was replaced, so what it
 // held keeps its part in every later report of the head (headReport). What was not known of it is known only once GitHub's
-// whole listing is written into this record or that one (RecordHeadRuns, State.Listed): a record made anew under its key
-// says nothing of the runs that went. Only the report reads this evidence: in State.Runs and State.Suites it would move the name-level fields, the
+// whole listing is written into this record or completes that one (RecordHeadRuns, State.Listed): a record made anew under
+// its key says nothing of the runs that went. Only the report reads this evidence: in State.Runs and State.Suites it would move the name-level fields, the
 // readiness rule and the hash that earlier builds read.
 type OtherRecords struct {
 	Partial []string    `json:"partial,omitempty"`
@@ -537,7 +537,7 @@ func (s *Store) writeSibling(ctx context.Context, head contracts.CIHead, found S
 	var otherHead error
 	wrote, err := s.updateHeld(ctx, found.Owner, found.Repo, found.Number, found.SHA, "", func(st *State) bool {
 		otherHead = namesHead(Key(found.Owner, found.Repo, found.Number, found.SHA), *st, head)
-		return otherHead == nil && !st.Overflowed && st.RunsWhole == found.RunsWhole && fold(st)
+		return otherHead == nil && !st.Overflowed && (found.RunsWhole || !st.RunsWhole) && fold(st)
 	})
 	return wrote, cmp.Or(err, otherHead)
 }
