@@ -30,6 +30,7 @@ import {
 } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
 import { type UndoAction, undoKeyOf } from "./textarea-history";
+import { transferOf, withTransfer } from "./transfers";
 
 const liveUndoManagers = new WeakMap<EditorView, EditorUndoManager>();
 
@@ -87,6 +88,8 @@ function movePart(
   first: Transaction | undefined
 ): Transaction {
   const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
+  const transfer = transferOf(tr);
+  if (transfer !== undefined) withTransfer(part, transfer);
   if (first) part.setMeta("appendedTransaction", first);
   else closeHistory(part);
   if (index === tr.steps.length - 1) {

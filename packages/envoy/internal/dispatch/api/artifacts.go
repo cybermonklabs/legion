@@ -1524,7 +1524,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 		var blocks *[]model.ArtifactBlock
 		if options.blocks {
-			rendered, listed, err := docs.VersionBlocks(*stored)
+			rendered, listed, err := docs.VersionBlocks(artifact.ID, *stored)
 			if err == nil && options.taskIdentities {
 				err = docs.AddVersionTaskIdentities(ctx, pool, artifact.ID, artifact.RefKey, number, listed)
 			}
@@ -1546,6 +1546,14 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
 		reader.resolve()
+		if answer.MarkdownTree != nil {
+			stamped, err := pmdoc.VersionDisplayTree(artifact.ID, answer.MarkdownTree)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			answer.MarkdownTree = stamped
+		}
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}

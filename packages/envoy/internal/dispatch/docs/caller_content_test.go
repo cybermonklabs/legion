@@ -285,7 +285,7 @@ func TestEveryCallerWritesAtTheCurrentCount(t *testing.T) {
 		t.Run("AcceptSuggestion/"+caller.name+"/made at count 0 and accepted at count 1", func(t *testing.T) {
 			before := readStoredDocument(t, database, artifactID)
 			err := contentTransaction(caller.context(context.Background()), service, func(ctx context.Context) error {
-				return service.AcceptSuggestion(ctx, artifactID, "s-page", "Notes, as suggested.", pageActor)
+				return service.AcceptSuggestion(ctx, artifactID, "", "s-page", "Notes, as suggested.", pageActor)
 			})
 			if err != nil {
 				t.Fatalf("the accept answered %v, want it stored", err)

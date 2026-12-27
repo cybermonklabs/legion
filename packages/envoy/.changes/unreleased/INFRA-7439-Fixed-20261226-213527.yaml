@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The settings reader check recognizes test-support importers without exempting their direct
+  environment reads. Count-filters tests include the design contrast types imported by their web
+  rules.
+time: 2026-12-26T21:35:27Z
+custom:
+    Issue: INFRA-7439

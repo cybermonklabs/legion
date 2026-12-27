@@ -32,6 +32,7 @@ func (startup *startupState) startStoreLoops() {
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases := leases.blockIndex, leases.refsForms
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
+	anchorSpellingFillLeases := leases.anchorSpellingFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
 	registered := &startup.registered
 	go (&schemanodes.Installer{
@@ -54,6 +55,7 @@ func (startup *startupState) startStoreLoops() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
 	}()
+	go api.RunAnchorArtifactSpellingFill(ctx, documentService, anchorSpellingFillLeases)
 	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
 	startup.startSearchIndexBuild()
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)

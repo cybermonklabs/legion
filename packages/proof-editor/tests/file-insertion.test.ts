@@ -786,6 +786,49 @@ test("office paste: image-only whitespace ignores Office header text and uploads
   );
 });
 
+function whileComposing<T>(view: EditorView, run: () => T): T {
+  const { input } = view as unknown as { input: { composing: boolean } };
+  input.composing = true;
+  try {
+    return run();
+  } finally {
+    input.composing = false;
+  }
+}
+
+test("a PNG pasted during a composition inserts its pending picture", async () => {
+  await withTwoEditors(
+    WORD,
+    ({ alice, aliceHandle }) => {
+      const calls = host(aliceHandle);
+      placeCaret(alice, GAP);
+      expect(whileComposing(alice, () => paste(alice, [png()])).defaultPrevented).toBe(true);
+      expect(calls).toHaveLength(1);
+      expectGap(alice.state.doc, calls[0][0].picture);
+    },
+    SHARED_UNDO
+  );
+});
+
+test("a PNG pasted with HTML during a composition inserts its pending picture and not the HTML", async () => {
+  await withTwoEditors(
+    WORD,
+    ({ alice, aliceHandle }) => {
+      const calls = host(aliceHandle);
+      placeCaret(alice, GAP);
+      expect(
+        whileComposing(alice, () =>
+          paste(alice, [png()], "<p>Clipboard HTML must not appear.</p>", "Not pasted")
+        ).defaultPrevented
+      ).toBe(true);
+      expect(calls).toHaveLength(1);
+      expectGap(alice.state.doc, calls[0][0].picture);
+      expect(alice.state.doc.textContent).toBe(WORD);
+    },
+    SHARED_UNDO
+  );
+});
+
 test("P32: paste keeps the selected text and inserts at the selection's end", async () => {
   await withTwoEditors(
     WORD,

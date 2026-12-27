@@ -1,6 +1,6 @@
 /** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
  *  reload; needs a session reply delivered live */
-import type { CreateBroadcastInput, Message } from "../web/src/api/types";
+import type { CreateBroadcastInput, Message, MessageRead } from "../web/src/api/types";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import {
   agentFilter,
@@ -315,8 +315,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
   }
 });
 
-// SLOW(>=2s): the Agents page's load and an opened card, then a send Dispatch answers only after
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): load Agents, send through the relay and await the page's queued-delivery read.
 test("a message to an agent no store knows any more is queued for it, and its card says so", async ({
   browser,
 }) => {
@@ -333,24 +332,56 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     await setSessionRecord(planner.session_id, "absent");
 
     const body = "Pick up the release notes when you are back.";
+    const messagesPath = `/api/v1/agents/${planner.session_id}/messages`;
     const sent = page.waitForResponse(
       (response) =>
-        response.request().method() === "POST" &&
-        response.url().endsWith(`/api/v1/agents/${planner.session_id}/messages`)
+        response.request().method() === "POST" && new URL(response.url()).pathname === messagesPath
     );
+    const createdMessage = sent.then(async (response) =>
+      response.status() === 201 ? ((await response.json()) as Message) : undefined
+    );
+    let outcome: MessageRead | undefined;
+    const read = page.waitForResponse(async (answer) => {
+      if (
+        answer.request().method() !== "GET" ||
+        new URL(answer.url()).pathname !== messagesPath ||
+        answer.status() !== 200
+      ) {
+        return false;
+      }
+      const created = await createdMessage;
+      if (created === undefined) return false;
+      const entries = (await answer.json()) as MessageRead[];
+      const match = entries.find((entry) => entry.message.id === created.id);
+      if (
+        match === undefined ||
+        match.message.deliveries === undefined ||
+        match.message.deliveries === null ||
+        match.message.deliveries.length === 0 ||
+        match.message.deliveries.some((delivery) => delivery.state === "pending")
+      ) {
+        return false;
+      }
+      outcome = match;
+      return true;
+    });
     await composer.fill(body);
     await composer.press("Control+Enter");
     const response = await sent;
+    if (response.status() !== 201) void read.catch(() => {});
     expect(response.status()).toBe(201);
     expect(keyedWrite(response.request())).toEqual({
       input: { body, delivery: "steer" },
       key: expect.any(String),
     });
-    const message = (await response.json()) as {
-      deliveries: { delivery: string; state: string }[];
-      id: string;
-    };
-    expect(message.deliveries).toEqual([
+    const message = await createdMessage;
+    expect(message).toBeDefined();
+    if (message === undefined) throw new Error("created message missing");
+    const readResponse = await read;
+    expect(readResponse.status()).toBe(200);
+    expect(new URL(readResponse.url()).pathname).toBe(messagesPath);
+    expect(outcome?.message.id).toBe(message.id);
+    expect(outcome?.message.deliveries).toEqual([
       expect.objectContaining({ delivery: "steer", state: "queued" }),
     ]);
 

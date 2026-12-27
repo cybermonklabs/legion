@@ -9,14 +9,17 @@ import {
   cellAlignments,
   cellHolding,
   cellPositions,
+  DOM_GLOBALS,
   delimiterAlignments,
   pasteClipboard,
+  pasteEvent,
   pasteHtml,
   pastePlainText,
   placeCaret,
   selectCells,
   storedAlignments,
   tableRows,
+  withDomGlobals,
   withHTMLElementGlobal,
 } from "./paste";
 
@@ -80,6 +83,29 @@ test("pasting plain text with a soft line break preserves a visible hardbreak", 
       { type: "text", text: "alpha", marks: 0 },
       { type: "hardbreak", isInline: false, marks: 0 },
       { type: "text", text: "beta", marks: 0 },
+    ]);
+  });
+});
+
+// Catches: a paste that leaves the items of a pasted ordered list with the bullet marker the parse
+// gives every item, which Milkdown's list-order sync sets right only for a batch of generic
+// transactions, so a transaction of the paste that carries a meta keeps the bullet. The paste is
+// a paste event, so the editor's classification of it runs as it does for a person's paste.
+test("a plain-text paste of an ordered list, task items among them, keeps each item's ordered marker", async () => {
+  await withMarksEditor("", ({ view }) => {
+    withHTMLElementGlobal(() => pasteHtml(view, "", "1. [ ] first\n2. [x] second\n3. third\n"));
+
+    const items: Array<[unknown, unknown, unknown]> = [];
+    view.state.doc.descendants((node) => {
+      if (node.type.name === "list_item") {
+        items.push([node.attrs.listType, node.attrs.label, node.attrs.checked]);
+      }
+      return true;
+    });
+    expect(items).toEqual([
+      ["ordered", "1.", false],
+      ["ordered", "2.", true],
+      ["ordered", "3.", null],
     ]);
   });
 });
@@ -228,7 +254,7 @@ test("a pasted table cell reads no iframe's fallback and no template's content",
 });
 
 function inertCell(cellHtml: string): Element {
-  const cell = inertCells(`<table><tr><td>${cellHtml}</td></tr></table>`)?.[0]?.[0];
+  const cell = inertCells(`<table><tr><td>${cellHtml}</td></tr></table>`, () => true)?.[0]?.[0];
   if (cell === undefined) throw new Error("the HTML is no copy of cells");
   return cell;
 }
@@ -329,6 +355,57 @@ test("a pasted table cell is rebuilt in an inert document with no window", async
     expect(cell.ownerDocument.defaultView).toBeNull();
     expect(elementsUnder(cell)).toEqual([["strong"]]);
     expect(cell.textContent).toBe("hello world");
+  });
+});
+
+function blockIdsOf(doc: ProseMirrorNode): unknown[] {
+  const ids: unknown[] = [];
+  doc.descendants((node) => {
+    if (node.isBlock) ids.push(node.attrs.blockId);
+    return true;
+  });
+  return ids;
+}
+
+const FORM_CLOSED_INSIDE_MATHML = "<form><math><mtext></form><form><mglyph>";
+
+for (const [held, html, text] of [
+  [
+    "a paragraph in an xmp after a form closed inside MathML",
+    `<p data-block-id="a">Y</p>${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p>`,
+    "Alpha.YX",
+  ],
+  [
+    "a paragraph's markup as text in a noscript",
+    '<p data-block-id="a">Y</p><noscript>&lt;/noscript&gt;&lt;p data-block-id="foreign"&gt;X&lt;/p&gt;</noscript>',
+    "Alpha.Y",
+  ],
+] as const) {
+  test(`a paste of HTML holding ${held} gives no pasted block an id the HTML names`, async () => {
+    await withMarksEditor("Alpha.\n", ({ view }) => {
+      placeCaret(view, positionAfter(view, "Alpha."));
+      withDomGlobals(DOM_GLOBALS, () => pasteEvent(view, { html, text: "Y X" }));
+
+      expect(view.state.doc.textContent).toBe(text);
+      expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+      expect(blockIdsOf(view.state.doc)).not.toContain("a");
+    });
+  });
+}
+
+test("a paste into a table cell of cells holding a paragraph in an xmp after a form closed inside MathML gives no cell an id the HTML names", async () => {
+  await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
+    placeCaret(view, positionAfter(view, "body"));
+    withDomGlobals(DOM_GLOBALS, () =>
+      pasteEvent(view, {
+        html: `<table><tr><td data-block-id="a">${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p></td></tr></table>`,
+        text: "X",
+      })
+    );
+
+    expect(tableRows(view.state.doc)[1]?.[0]).toContain("X");
+    expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+    expect(blockIdsOf(view.state.doc)).not.toContain("a");
   });
 });
 

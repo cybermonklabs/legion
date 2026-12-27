@@ -205,6 +205,13 @@ The history of this check.
     await expect(reads).toHaveText(
       Array.from({ length: 12 }, (_, index) => `Run ${12 - index} counted.`)
     );
+    let coverageRequests = 0;
+    const countCoverage = (request: { url(): string }) => {
+      if (new URL(request.url()).pathname === `/api/v1/issues/${issue.key}/coverage`) {
+        coverageRequests += 1;
+      }
+    };
+    page.on("request", countCoverage);
     const dashboardResults = page.waitForResponse((answer) => {
       const url = new URL(answer.url());
       return url.pathname === path && url.searchParams.get("comparisons") === "none";
@@ -214,14 +221,16 @@ The history of this check.
     );
     await page.getByRole("tab", { name: "Dashboard" }).click();
     const [compact, coverage] = await Promise.all([dashboardResults, dashboardCoverage]);
-    for (const answer of [compact, coverage]) {
-      expect(answer.ok()).toBe(true);
-      expect(answer.request().headers()["dispatch-trees"]).toBeUndefined();
-    }
+    expect(compact.ok()).toBe(true);
+    expect(compact.request().headers()["dispatch-trees"]).toBeUndefined();
+    expect(coverage.ok()).toBe(true);
+    expect(coverage.request().headers()["dispatch-trees"]).toBe("1");
     await expect(page.getByRole("meter", { name: "Checks passed" })).toHaveAttribute(
       "aria-valuenow",
       "1"
     );
+    page.off("request", countCoverage);
+    expect(coverageRequests).toBe(1);
     const { checks } = await compact.json();
     expect(checks[0].compared_with).toEqual([]);
     expect(checks[0].pass_stands.subjects).toBeUndefined();

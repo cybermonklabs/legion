@@ -98,23 +98,30 @@ function prefersClipboardHtml(html: string): boolean {
   );
 }
 
+/**
+ * Takes the files a paste's clipboard holds as pending pictures at the selection's end, and
+ * answers whether it took them: it leaves a paste to the editor where the view has no host for
+ * files, the place takes no picture, or the clipboard's HTML is a table or Office text, which the
+ * paste reads instead. A paste during a composition asks it before the editor puts that paste
+ * off (./composition-paste.ts).
+ */
+export function takePastedFiles(view: EditorView, event: ClipboardEvent): boolean {
+  const files = event.clipboardData?.files;
+  if (!files?.length || view.isDestroyed || !view.editable || !insertHostOf(view)) return false;
+  if (prefersClipboardHtml(event.clipboardData?.getData("text/html") ?? "")) return false;
+  const { $to } = view.state.selection;
+  if (!acceptsImage($to)) return false;
+  event.preventDefault();
+  insertPendingPictures(view, $to.pos, Array.from(files));
+  return true;
+}
+
 export const fileIntakePlugin = $prose(
   () =>
     new Plugin({
       props: {
         handleDOMEvents: {
-          paste(view, event) {
-            const files = event.clipboardData?.files;
-            if (!files?.length || view.isDestroyed || !view.editable || !insertHostOf(view)) {
-              return false;
-            }
-            if (prefersClipboardHtml(event.clipboardData?.getData("text/html") ?? "")) return false;
-            const { $to } = view.state.selection;
-            if (!acceptsImage($to)) return false;
-            event.preventDefault();
-            insertPendingPictures(view, $to.pos, Array.from(files));
-            return true;
-          },
+          paste: takePastedFiles,
           drop(view, event) {
             const files = event.dataTransfer?.files;
             if (

@@ -625,6 +625,8 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
   bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
+The walk enables the scripted command-bar model and the reader's answer-card preference, then opens the real search answer card to load its lazy assets.
+
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
 It is one build where B's web dist holds the same files with the same bytes as A's, and two builds otherwise, with each direction's witnesses: the lazily loaded files only the outgoing build of a roll holds.
 The walk and focus rows run either kind.
