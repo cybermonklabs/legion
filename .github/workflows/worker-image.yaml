@@ -1,5 +1,5 @@
 name: Publish Legion packages and worker
-# agent-infra's daemon-release-read.sh pins the worker signer to this workflow filename.
+# The deployment's worker signer checks this workflow filename.
 on:
   workflow_call:
     inputs:

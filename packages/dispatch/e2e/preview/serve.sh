@@ -11,7 +11,7 @@ if [ "${1:-}" != copy ]; then
 fi
 
 render() {
-  local template=$1 text pair marker key pattern="'@([A-Z_]+)@'"
+  local template=$1 text pair marker key pattern="'@([A-Z][A-Z0-9_]*)@'"
   local -A values=()
   text=$(< "$here/$template")
   shift
@@ -104,14 +104,15 @@ case "${1:-}" in
     require_bucket
     archive=$(jq -ces 'select(length == 1) | .[0] | objects' "$receipt") || die "expected one JSON object in the receipt"
     bucket_uri="gs://$PREVIEW_BUCKET/"
-    object=$(jq -er '.object | strings' <<< "$archive") || die "the receipt has no archive object"
+    object=$(jq -er '.object | strings | select(test("[\u0000\r\n]") | not)' <<< "$archive") ||
+      die "the receipt has no valid archive object"
     [[ $object == "$bucket_uri"?* ]] || die "the archive object must be in PREVIEW_BUCKET ($PREVIEW_BUCKET)"
-    commit=$(jq -er '.commit | strings' <<< "$archive") || die "the receipt has no commit"
-    [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "the receipt commit must be 40 hex characters"
-    generation=$(jq -er '.generation | strings' <<< "$archive") || die "the receipt has no archive generation"
-    [[ $generation =~ ^[1-9][0-9]*$ ]] || die "the receipt archive generation must be a positive integer"
-    sha256=$(jq -er '.sha256 | strings' <<< "$archive") || die "the receipt has no SHA-256 checksum"
-    [[ $sha256 =~ ^[0-9a-fA-F]{64}$ ]] || die "the receipt SHA-256 checksum must be 64 hex characters"
+    commit=$(jq -er '.commit | strings | select(test("\\A[0-9a-f]{40}\\z"))' <<< "$archive") ||
+      die "the receipt commit must be 40 hex characters"
+    generation=$(jq -er '.generation | strings | select(test("\\A[1-9][0-9]*\\z"))' <<< "$archive") ||
+      die "the receipt archive generation must be a positive integer"
+    sha256=$(jq -er '.sha256 | strings | select(test("\\A[0-9a-fA-F]{64}\\z"))' <<< "$archive") ||
+      die "the receipt SHA-256 checksum must be 64 hex characters"
     # shellcheck source=packages/dispatch/e2e/preview/tailnet-join.sh
     . "$here/tailnet-join.sh"
     clients=$(preview_tailscale_clients 2> /dev/null) ||

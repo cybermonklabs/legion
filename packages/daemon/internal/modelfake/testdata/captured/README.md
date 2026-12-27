@@ -17,7 +17,7 @@ AUDIENCE=<the audience of a Google service account's identity token, "How a call
   ./capture.sh
 ```
 
-Both values are in theorem-labs/agent-infra `model-gateway/README.md`, under those section titles.
+Both values come from the gateway operator.
 Each file holds the body of the answer exactly as the gateway sent it, but for two values.
 The `safety_identifier` of each Responses answer, which names the gateway's account at OpenAI, reads `example-safety-identifier` (`redact_account` in `capture.sh`).
 Each `encrypted_content` and `encrypted_index` of `anthropic-web-search.json` holds, inside its base64, a protobuf header with a UUID in plain text; nobody has said what it names, so it reads `00000000-0000-4000-8000-000000000000`, the same length, and each blob stays well formed (`redact_blob_uuids`).

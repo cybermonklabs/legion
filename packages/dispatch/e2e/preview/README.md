@@ -49,12 +49,13 @@ The last line of the run counts what it copied and what it skipped per issue.
 
 ## Who reaches it
 
-The live prototype uses `builds/dispatch-preview-serve`.
-The installation's `cluster-grants/dispatchpreviewserve.go` admits that ServiceAccount on Jobs named `dispatch-preview-serve-<suffix>` created by a Legion worker or a dev box account, with a projected token of audience `theorem.dev/tailnet/dispatch-preview-serve`.
-The Job templates carry the installation's scheduling and accounting metadata.
-Each worker's Tailscale identity in `root/dispatchpreviewtailnet.go` trusts that account and audience and lets the pod join as an ephemeral, pre-authorized node with `tag:dispatch-preview`.
-`tailnet-join.sh` selects the configured client ID for the exact token issuer and passes the token to `tailscale up` as a file.
-The join refuses a missing or unknown issuer before `tailscale up`.
+The deployment's admission policy requires the configured Kubernetes ServiceAccount and token
+audience on `dispatch-preview-serve-` Jobs. Only approved worker and dev-box accounts can create
+these Jobs.
+`tailnet-join.sh` selects the configured client ID for the exact token issuer and passes the token
+to `tailscale up` as a file. The join refuses a missing or unknown issuer before `tailscale up`.
+Tailscale verifies the token for the matching workload identity and authorizes an ephemeral node
+with `tag:dispatch-preview`. The manifest contains no Tailscale key or token value.
 
 The tailnet policy lets members' devices alone reach `tag:dispatch-preview`, on 443, and the tag
 reaches nothing but DNS. `preview-proxy.ts` answers only a member's own device, which `tailscale
@@ -66,12 +67,10 @@ traffic from a tagged device. A machine a member signed in as themselves, untagg
 member's own device and passes. Serve also fills the header for a user a share brings in; the
 policy grants such users (`autogroup:shared`) no reach to `tag:dispatch-preview`.
 
-The copy reaches the harness by `kubectl port-forward` to local port 8766, past the proxy: the
-server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is answered 421
-`HOST_MISMATCH`. Port-forward in `builds` is granted to the dev boxes' identity (agent-infra
-`cluster-grants/boxaccess.go`, `declareBoxBuildAccess`, Role `builds/port-forward`; check it with
-`kubectl auth can-i create pods --subresource=portforward -n builds`) and to the accounts
-`team-port-forward` binds, the company's staff dev boxes and the access-box group.
+The copy uses `kubectl port-forward` to reach the harness on local port 8766, without the proxy.
+The harness accepts `Host: 127.0.0.1:8766`. It refuses other hosts with `421 HOST_MISMATCH`.
+The deployment grants access to dev-box identities and to approved staff and access-box accounts.
+On a worker context, check access with `kubectl auth can-i create pods --subresource=portforward -n builds`.
 
 ## What you need
 
