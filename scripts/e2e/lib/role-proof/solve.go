@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/types"
 	"maps"
@@ -487,24 +488,73 @@ func dispatchable(o *object) bool {
 	return false
 }
 
+type owed struct {
+	site            *callSite
+	noCallee        bool
+	tagged          bool
+	empty, callback string
+	files           []candidateSite
+}
+
+func (o owed) any() bool {
+	return o.tagged || o.empty != "" || o.callback != "" || len(o.files) > 0
+}
+
+func (s *state) owedAt(site *callSite) owed {
+	if s.bin.zeroCallee(site) {
+		return owed{}
+	}
+	callees := s.siteCallees(site)
+	holds := func(kind objKind) bool {
+		return slices.ContainsFunc(callees, func(o *object) bool { return o.kind == kind })
+	}
+	o := owed{site: site, noCallee: !slices.ContainsFunc(callees, callable), tagged: site.iface == nil && holds(objType)}
+	switch {
+	case s.isEmptied(site):
+	case o.noCallee:
+		o.empty = "callee holds no value the walk can see"
+	case s.recvUnseen(site):
+		o.empty = "receiver holds no dynamic type the walk can see"
+	}
+	sig := s.unseenCallback(site)
+	if sig != nil && s.callbackReason(site) == "" {
+		o.callback = "callback holds no value the walk can see"
+	}
+	if !s.candidates {
+		return o
+	}
+	if sig != nil && !s.isFiled(filing{site, true}) {
+		o.files = append(o.files, candidateSite{site: site, sig: sig, callback: true})
+	}
+	if site.iface == nil && (o.noCallee || holds(objUnknown)) && !s.isFiled(filing{site, false}) {
+		if sig := calleeSig(site); sig != nil {
+			o.files = append(o.files, candidateSite{site: site, sig: sig})
+		}
+	}
+	return o
+}
+
 func (s *state) unsettled() []*funcNode {
 	if s.settled == nil {
 		return s.reachable()
 	}
 	seed := s.settled[len(s.settled)-1]
-	touched := seed.touchedIn(s)
+	due := seed.dueIn(s)
 	var layer []*funcNode
 	if len(s.settled) > 1 {
-		layer = s.parent.order
-		for _, fn := range s.settled[0].bodies {
-			if i, ok := seed.at[fn]; ok {
-				touched[i] = true
+		above := s.settled[0]
+		for i, again := range above.dueIn(s) {
+			fn := above.bodies[i]
+			if at, ok := seed.at[fn]; ok {
+				due[at] = again
+			} else if again {
+				layer = append(layer, fn)
 			}
 		}
 	}
 	var out []*funcNode
 	for i, fn := range seed.bodies {
-		if touched[i] {
+		if due[i] {
 			out = append(out, fn)
 		}
 	}
@@ -514,59 +564,36 @@ func (s *state) unsettled() []*funcNode {
 func (s *state) settle() {
 	for {
 		s.solve()
-		var empty []*callSite
-		var reasons []string
-		var files []candidateSite
-		var noCallee []bool
+		var due []owed
 		for _, fn := range s.unsettled() {
-			t := s.p.template(fn)
-			for _, site := range t.calls {
-				if s.bin.zeroCallee(site) {
-					continue
+			for _, site := range s.p.template(fn).calls {
+				o := s.owedAt(site)
+				if o.callback != "" {
+					s.unseenCbs[site] = "its " + o.callback
 				}
-				calleeless := s.noCallable(site)
-				if !s.isEmptied(site) {
-					switch {
-					case calleeless:
-						empty, reasons = append(empty, site), append(reasons, "its callee holds no value the walk can see")
-					case s.recvUnseen(site):
-						empty, reasons = append(empty, site), append(reasons, "its receiver holds no dynamic type the walk can see")
-					}
-				}
-				sig := s.unseenCallback(site)
-				if sig != nil && s.callbackReason(site) == "" {
-					s.unseenCbs[site] = "its callback holds no value the walk can see"
-				}
-				if !s.candidates {
-					continue
-				}
-				if sig != nil && !s.isFiled(filing{site, true}) {
-					files = append(files, candidateSite{site: site, sig: sig, callback: true})
-					noCallee = append(noCallee, calleeless)
-				}
-				unseen := slices.ContainsFunc(s.siteCallees(site), func(o *object) bool { return o.kind == objUnknown })
-				if site.iface == nil && (calleeless || unseen) && !s.isFiled(filing{site, false}) {
-					if sig := calleeSig(site); sig != nil {
-						files = append(files, candidateSite{site: site, sig: sig})
-						noCallee = append(noCallee, calleeless)
-					}
+				if o.empty != "" || len(o.files) > 0 {
+					due = append(due, o)
 				}
 			}
 		}
-		if len(empty) == 0 && len(files) == 0 {
+		if len(due) == 0 {
 			s.checkRoles()
 			return
 		}
-		for i, site := range empty {
-			s.emptied[site] = reasons[i]
-			s.unknownResults(site)
-		}
-		for i, cs := range files {
-			s.filed[filing{cs.site, cs.callback}] = true
-			if !cs.callback && noCallee[i] {
-				s.calleeless[cs.site] = true
+		for _, o := range due {
+			if o.empty != "" {
+				s.emptied[o.site] = "its " + o.empty
+				s.unknownResults(o.site)
 			}
-			s.addValueSite(cs)
+		}
+		for _, o := range due {
+			for _, cs := range o.files {
+				s.filed[filing{cs.site, cs.callback}] = true
+				if !cs.callback && o.noCallee {
+					s.calleeless[cs.site] = true
+				}
+				s.addValueSite(cs)
+			}
 		}
 	}
 }
@@ -582,21 +609,12 @@ func (s *state) checkRoles() {
 }
 
 func (s *state) unaccounted(site *callSite) string {
-	if s.bin.zeroCallee(site) {
-		return ""
-	}
-	callees := s.siteCallees(site)
-	switch {
-	case site.iface == nil && slices.ContainsFunc(callees, func(o *object) bool { return o.kind == objType }):
+	o := s.owedAt(site)
+	switch why := cmp.Or(o.empty, o.callback); {
+	case o.tagged:
 		return "callee holds a type tag"
-	case s.isEmptied(site):
-	case s.noCallable(site):
-		return "callee holds no value the walk can see, with no recorded reason"
-	case s.recvUnseen(site):
-		return "receiver holds no dynamic type the walk can see, with no recorded reason"
-	}
-	if s.unseenCallback(site) != nil && s.callbackReason(site) == "" {
-		return "callback holds no value the walk can see, with no recorded reason"
+	case why != "":
+		return why + ", with no recorded reason"
 	}
 	return ""
 }

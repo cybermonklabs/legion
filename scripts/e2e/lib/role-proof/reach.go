@@ -297,6 +297,7 @@ type reader struct {
 	mu           sync.RWMutex
 	bodies       map[*funcNode]*bodyRead
 	bubbles      map[*callSite]*bubbleRead
+	counted      map[countedCall]string
 	reused, made atomic.Int64
 }
 
@@ -318,7 +319,7 @@ func cached[K comparable, V any](mu *sync.RWMutex, cache map[K]V, key K, make fu
 }
 
 func newReader(s *state) *reader {
-	return &reader{s: s, bodies: map[*funcNode]*bodyRead{}, bubbles: map[*callSite]*bubbleRead{}}
+	return &reader{s: s, bodies: map[*funcNode]*bodyRead{}, bubbles: map[*callSite]*bubbleRead{}, counted: map[countedCall]string{}}
 }
 
 func (r *reader) body(fn *funcNode) *bodyRead {
@@ -587,9 +588,9 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 		case it.defect:
 			always = "a runner defect: " + bodylessReason
 		case byTest:
-			always = r.countedTarget(it, s)
+			always = cached(&r.mu, r.counted, countedCall{it.call, it.callback}, func() string { return r.countedTarget(it, s) })
 		default:
-			always = r.countedTarget(it, seed)
+			always = cached(&r.bin.countedMu, r.bin.counted, countedCall{it.call, it.callback}, func() string { return r.countedTarget(it, seed) })
 		}
 		site := it.site
 		if !site.IsValid() {
@@ -672,6 +673,11 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 		}
 	}
 	return found
+}
+
+type countedCall struct {
+	call     *callSite
+	callback bool
 }
 
 func (r *reader) countedTarget(it item, st *state) string {

@@ -43,6 +43,8 @@ type binary struct {
 	zero        *zeroLocations
 	wide        *state
 	statePlaces map[place]bool
+	countedMu   sync.RWMutex
+	counted     map[countedCall]string
 	hidden      sync.Mutex
 	seedIndex   *sigIndex
 	seedHidden  map[*callSite]string
@@ -65,9 +67,18 @@ type baseReads struct {
 	bodies  []*funcNode
 	at      map[*funcNode]int
 	reads   []*bodyRead
+	owes    []bool
 	nodes   map[*node][]int
 	sites   map[*callSite][]int
 	holders map[*funcNode][]int
+}
+
+func (r *baseReads) dueIn(s *state) []bool {
+	due := r.touchedIn(s)
+	for i, owes := range r.owes {
+		due[i] = due[i] || owes
+	}
+	return due
 }
 
 func (r *baseReads) touchedIn(s *state) []bool {
@@ -114,6 +125,7 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 		paths:   map[string]bool{},
 		taken:   addresses{vars: map[*types.Var]bool{}, elems: map[types.Type]bool{}},
 		holders: map[types.Type]bool{},
+		counted: map[countedCall]string{},
 	}
 	for _, id := range append(slices.Clone(b.testIDs), deps...) {
 		if t := p.l.typed[id]; t != nil && t.types != nil {
@@ -169,13 +181,7 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 	b.state.settle()
 	b.state.freeze()
 	b.wide = b.candidateState()
-	b.succ = map[*funcNode][]*funcNode{}
-	for from, tos := range b.state.edges {
-		for to := range tos {
-			b.succ[from] = append(b.succ[from], to)
-		}
-		slices.SortFunc(b.succ[from], func(x, y *funcNode) int { return x.id - y.id })
-	}
+	b.succ = b.state.next
 	b.inCommon = make([]bool, p.funcs+1)
 	b.common = b.closure(b.shared, b.inCommon, nil)
 	b.read = newReader(b.state)
@@ -315,17 +321,15 @@ func (b *binary) releaseOriginal() {
 }
 
 func (b *binary) readsOn(base *state, bodies []*funcNode) *baseReads {
-	r := &baseReads{bodies: bodies, at: make(map[*funcNode]int, len(bodies)), reads: make([]*bodyRead, len(bodies)),
+	r := &baseReads{bodies: bodies, at: make(map[*funcNode]int, len(bodies)), reads: make([]*bodyRead, len(bodies)), owes: make([]bool, len(bodies)),
 		nodes: map[*node][]int{}, sites: map[*callSite][]int{}, holders: map[*funcNode][]int{}}
 	tracks := make([]*consulted, len(bodies))
 	parallel(b.p.l.r, len(bodies), nil, func() struct{} { return struct{}{} }, func(_, i int, _ struct{}) {
 		tracks[i] = newConsulted()
-		view := &state{p: base.p, bin: b, parent: base, track: tracks[i]}
+		view := &state{p: base.p, bin: b, parent: base, candidates: base.candidates, track: tracks[i]}
 		r.reads[i] = newReader(view).body(bodies[i])
 		for _, site := range b.p.template(bodies[i]).calls {
-			view.noCallable(site)
-			view.recvUnseen(site)
-			view.unseenCallback(site)
+			r.owes[i] = view.owedAt(site).any() || r.owes[i]
 		}
 	})
 	for i, fn := range bodies {
