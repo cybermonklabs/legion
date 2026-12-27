@@ -59,10 +59,17 @@ The three share one module, which pins their dependency versions, and one image;
   A missing viewer refuses that read, while the server's own reads use `model.ServerReader`.
   Only readable supporting rows choose the placed node's parent, parent version and issue key.
   Pages choose the block lookup's one-block or several-block form from the whole read's readable placements.
-  Several readable documents can hold a placed block's old address, and every read names the same one, though the table states no order.
+
+- Several readable documents can hold one block address, since a block keeps the address it was first indexed at when its document moves, and the table states no order.
+  Every read that resolves a block, as a link's source, as its target or as a placed item's parent, picks one of them by the same order.
   A block looked up alone takes a document that moved away before the one at the address, the oldest block row first.
   A block looked up with others takes the document at the address, or else the oldest moved document that a looked-up address reaches.
   Rows of one age go by document id.
+  A whole read still lists rows its reader may not read, and an address among them must not decide the document of another row.
+  So a link's source counts as looked up only where the reader may read a document that wrote the link, or a document at the address where the row names no writer.
+  A target that a text names always counts, as the address of a block no document holds does, and one that only a stored tie reaches counts where the reader may read a document at it.
+  This count decides only between several holders: a block that one document holds is looked up among every address of the call.
+  Where a hidden document and a readable one hold the same address, the read names the readable one.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
