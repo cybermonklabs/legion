@@ -34,13 +34,12 @@ type site struct {
 	file, location string
 	kind           siteKind
 	statement      string
-	lock           TriggerLock
 	at             token.Pos
 }
 
 type located struct {
-	function, value, statement, text string
-	at                               ast.Expr
+	function, value, statement string
+	at                         token.Pos
 }
 
 type call struct {
@@ -60,7 +59,6 @@ type file struct {
 	rel        string
 	sites      []site
 	statements map[string][]string
-	spelled    map[site][]ast.Expr
 	calls      []call
 	ranges     []rangeLoop
 	locals     map[ast.Node]foldedLocals
@@ -69,7 +67,7 @@ type file struct {
 var helperNames = []string{"ExecLockWait", "ExecLockWaitTag", "QueueLockWait"}
 
 func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel string) *file {
-	f := &file{syntax: syntax, rel: rel, statements: map[string][]string{}, spelled: map[site][]ast.Expr{}, locals: map[ast.Node]foldedLocals{}}
+	f := &file{syntax: syntax, rel: rel, statements: map[string][]string{}, locals: map[ast.Node]foldedLocals{}}
 	for _, declared := range syntax.Decls {
 		if function, ok := declared.(*ast.FuncDecl); ok {
 			if locals := r.foldableLocals(function); len(locals) > 0 {
@@ -78,6 +76,7 @@ func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel 
 		}
 	}
 	fields := r.builderFields(syntax)
+	seen := map[site]bool{}
 	for _, statement := range r.lockStatements(syntax, statements, f.locals) {
 		s := site{file: rel, location: statement.function, kind: inAFunction, statement: strings.TrimSpace(statement.statement)}
 		if statement.function == "" {
@@ -87,35 +86,17 @@ func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel 
 			}
 		}
 		f.statements[s.location] = append(f.statements[s.location], s.statement)
-		for _, s := range r.sitesOf(s, statement.text) {
-			f.spelled[s] = append(f.spelled[s], statement.at)
-			if len(f.spelled[s]) > 1 {
-				continue
-			}
-			s.at = statement.at.Pos()
-			f.sites = append(f.sites, s)
+		if seen[s] || !takesALockThatWaits(s.statement, r.lockFunctions) {
+			continue
 		}
+		seen[s] = true
+		s.at = statement.at
+		f.sites = append(f.sites, s)
 	}
 	for _, declared := range syntax.Decls {
 		r.readCalls(f, declared)
 	}
 	return f
-}
-
-func (r *reader) sitesOf(whole site, text string) []site {
-	if !takesALockThatWaits(whole.statement, r.lockFunctions) {
-		return nil
-	}
-	locks := triggerLocks(text, r.lockFunctions)
-	if len(locks) == 0 {
-		return []site{whole}
-	}
-	sites := make([]site, len(locks))
-	for index, lock := range locks {
-		sites[index] = whole
-		sites[index].statement, sites[index].lock = lock.Statement, lock
-	}
-	return sites
 }
 
 func (r *reader) lockStatements(syntax *ast.File, statements []sqltext.Statement, locals map[ast.Node]foldedLocals) []located {
@@ -129,8 +110,7 @@ func (r *reader) lockStatements(syntax *ast.File, statements []sqltext.Statement
 		if refolded[function] {
 			continue
 		}
-		text, _ := r.folded.Text(statement.Expr)
-		found = append(found, located{function: function, value: statement.Value, statement: statement.Text, text: text, at: statement.Expr})
+		found = append(found, located{function: function, value: statement.Value, statement: statement.Text, at: statement.Expr.Pos()})
 	}
 	for _, declared := range syntax.Decls {
 		if function, ok := declared.(*ast.FuncDecl); ok && refolded[function.Name.Name] {
@@ -140,24 +120,17 @@ func (r *reader) lockStatements(syntax *ast.File, statements []sqltext.Statement
 			}
 		}
 	}
-	rendered := map[ast.Expr]bool{}
 	eachLocatedNode(syntax, func(node ast.Node, function, value string) {
 		ast.Inspect(node, func(visited ast.Node) bool {
 			if called, ok := visited.(*ast.CallExpr); ok {
 				if text, ok := r.sprintfText(called); ok {
-					statement := normalSQL(text)
-					rendered[ast.Unparen(called.Args[0])] = takesALockThatWaits(statement, r.lockFunctions)
-					found = append(found, located{function: function, value: value, statement: statement, text: text, at: called})
+					found = append(found, located{function: function, value: value, statement: normalSQL(text), at: called.Pos()})
 				}
 			}
 			return true
 		})
 	})
-	// The rendered text of a Sprintf holds its format's lock, which would otherwise count as a second one. A trigger
-	// function's text keeps both, since an entry can name the function by its verb.
-	return slices.DeleteFunc(found, func(l located) bool {
-		return rendered[ast.Unparen(l.at)] && len(triggerLocks(l.text, r.lockFunctions)) == 0
-	})
+	return found
 }
 
 func ownName(function string) string {
@@ -557,7 +530,7 @@ func (r *reader) foldedStatementsIn(node ast.Node, locals foldedLocals) []locate
 		}
 		texts := r.foldedTexts(expression, locals)
 		for _, text := range texts {
-			statements = append(statements, located{statement: sqltext.Collapse(text), text: text, at: expression})
+			statements = append(statements, located{statement: sqltext.Collapse(text), at: expression.Pos()})
 		}
 		return len(texts) == 0
 	})

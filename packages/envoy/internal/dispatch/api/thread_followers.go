@@ -76,7 +76,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if !ok {
 		return
 	}
-	state, err := readThreadFollow(ctx, tx, root, sessionID)
+	state, err := readThreadFollowState(ctx, tx, root, sessionID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -224,7 +224,7 @@ func writeThreadRootless(w http.ResponseWriter, r *http.Request, commentID strin
 		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth))
 }
 
-func readThreadFollow(ctx context.Context, q queryer, root, sessionID string) (threadFollowState, error) {
+func readThreadFollowState(ctx context.Context, q queryer, root, sessionID string) (threadFollowState, error) {
 	var state threadFollowState
 	var follows *bool
 	var since *time.Time

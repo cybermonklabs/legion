@@ -3,13 +3,12 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerReadsIssueInheritance},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
 		Method:     http.MethodGet, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
 		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/issues"),
@@ -22,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		TimeFields: v2IssueTimes, CrossProject: true,
 		Query:       issueListV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.IssueSummary]{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: issueListPageV2{}},
 		List:        v2IssueList,
 		Authorities: []authorityRule{issuePinnedAuthority, issueUnreadAuthority},
 		Refusals:    issueListRefusals(issueRefInvalidRefusal),

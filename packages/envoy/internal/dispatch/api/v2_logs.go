@@ -177,7 +177,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(r.Context())
+	through, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -199,9 +199,14 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), who, arguments)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	arguments = append(arguments, query.Limit, query.Offset)
-	statement += marks + fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := answerEvents(s.readEventRows(r.Context(), who, statement, arguments...))
+	statement += marks + visible + fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
+	events, err := answerEvents(s.readEventRows(r.Context(), who, prefix+statement, arguments...))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

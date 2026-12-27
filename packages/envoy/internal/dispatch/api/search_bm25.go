@@ -844,7 +844,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	}
 	read := searchBM25Read{engine: engine, path: candidates.path}
 	if candidates.statement != "" {
-		if err := store.AsOwner(ctx, tx, store.OwnerReadsSearchCandidates, func(tx pgx.Tx) error {
+		if err := candidates.ranked(ctx, tx, func(tx pgx.Tx) error {
 			var err error
 			read, err = candidates.read(ctx, tx)
 			return err
@@ -876,7 +876,7 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParamete
 	read := first
 	// AsOwner rolls back a transaction that it cannot give back, so a read that ends at its bound is undone before the
 	// rule ends.
-	err = store.AsOwner(ctx, tx, store.OwnerReadsSearchCandidates, func(tx pgx.Tx) error {
+	err = candidates.ranked(ctx, tx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
 			return err
 		}
@@ -910,15 +910,22 @@ type searchBM25Candidates struct {
 	engine          searchEngine
 	path, statement string
 	arguments       []any
+	builtin         bool
 }
 
 func (p searchParameters) bm25Candidates(ctx context.Context, tx pgx.Tx, engine searchEngine) (searchBM25Candidates, error) {
-	path, err := searchBM25PathFor(ctx, tx, p, engine)
+	path, statement, names, err := p.candidateRead(ctx, tx, engine)
 	if err != nil {
 		return searchBM25Candidates{}, err
 	}
-	statement, names := p.bm25Read(path)
-	return searchBM25Candidates{engine: engine, path: path.String(), statement: statement, arguments: searchBM25ReadArguments(p, engine, names)}, nil
+	return searchBM25Candidates{engine: engine, path: path, statement: statement, arguments: searchBM25ReadArguments(p, engine, names), builtin: p.builtin}, nil
+}
+
+func (c searchBM25Candidates) ranked(ctx context.Context, tx pgx.Tx, read func(tx pgx.Tx) error) error {
+	if c.builtin {
+		return read(tx)
+	}
+	return store.AsOwner(ctx, tx, store.OwnerReadsSearchCandidates, read)
 }
 
 func (c searchBM25Candidates) read(ctx context.Context, tx pgx.Tx) (searchBM25Read, error) {
@@ -929,6 +936,19 @@ func (c searchBM25Candidates) read(ctx context.Context, tx pgx.Tx) (searchBM25Re
 	read, err := scanBM25Read(rows, c.engine)
 	read.path = c.path
 	return read, err
+}
+
+func (p searchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine searchEngine) (path, read string, names bool, err error) {
+	if p.builtin {
+		read, names = p.builtinRead()
+		return searchBuiltinPath, read, names, nil
+	}
+	ranked, err := searchBM25PathFor(ctx, tx, p, engine)
+	if err != nil {
+		return "", "", false, err
+	}
+	read, names = p.bm25Read(ranked)
+	return ranked.String(), read, names, nil
 }
 
 func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool) {
@@ -1042,29 +1062,29 @@ func searchBroadenedSnippetQuery(ranked string) string {
 
 var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
 
-func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchIndexSet, error) {
+func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchRead, error) {
 	if err := s.searchItemsReady(ctx); err != nil {
-		return 0, err
+		return store.SearchRead{}, err
 	}
-	missing, err := s.searchIndexesMissing(ctx)
+	read, err := s.searchRead(ctx)
 	if err != nil {
-		return 0, err
+		return store.SearchRead{}, err
 	}
-	return missing, s.drainSearchItemsBeforeSearch(ctx)
+	return read, s.drainSearchItemsBeforeSearch(ctx)
 }
 
-func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet, error) {
-	if s.searchIndexesBuilt.Load() {
-		return 0, nil
+func (s *server) searchRead(ctx context.Context) (store.SearchRead, error) {
+	if settled := s.searchReadSettled.Load(); settled != nil {
+		return *settled, nil
 	}
-	missing, err := s.deps.Store.MissingSearchIndexes(ctx)
+	read, err := s.deps.System.SearchRead(ctx, s.deps.System.Pool)
 	if err != nil {
-		return 0, err
+		return store.SearchRead{}, err
 	}
-	if missing == 0 {
-		s.searchIndexesBuilt.Store(true)
+	if read.Missing == 0 {
+		s.searchReadSettled.Store(&read)
 	}
-	return missing, nil
+	return read, nil
 }
 
 func (s *server) searchItemsReady(ctx context.Context) error {

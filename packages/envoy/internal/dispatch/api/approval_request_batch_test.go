@@ -31,7 +31,7 @@ import (
 // (TestApprovalRequestOpensAnAskWhoseAnswerPinsAReviewToTheDocumentVersion).
 func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testing.T) {
 	t.Parallel()
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		return documents
@@ -92,6 +92,7 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 			t.Fatalf("document %s approval = %#v, want awaiting its open request", artifactID, got.Approval)
 		}
 	}
+	testwait.Returns(t, "the display-tree stores that the answers detached to end", served.detached.Wait)
 	if use := database.Pool.Use(); use.InUse != 0 {
 		t.Fatalf("connections still in use after every request answered: %d", use.InUse)
 	}

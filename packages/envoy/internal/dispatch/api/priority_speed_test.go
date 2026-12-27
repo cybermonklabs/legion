@@ -34,10 +34,8 @@ const (
 )
 
 const (
-	speedPageWalks    = 3
-	speedPageWalksAre = "the walk up every page row's chain (subjects_chain), the advances filter's walk (advancing) and the priority filter's walk (priority_inherited)"
-	// A generic plan cannot know that the request does not ask for own=true, so it keeps the walk of that filter.
-	speedGenericPageWalks = speedPageWalks + 1
+	speedPageWalks    = 4
+	speedPageWalksAre = "the walk up every page row's chain (subjects_chain), the advances filter's walk down (advances_spread) and its walk up (advances_above), and the priority filter's walk (priority_inherited_chain)"
 )
 
 type speedWork struct {
@@ -164,7 +162,7 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 	t.Helper()
 	corpus := seedSpeedCorpus(t)
 	withRelation := listingTextsV1.walk.paged
-	withoutRelation := issueSummaryQuery(false, true, false, listingWalk)
+	withoutRelation := issueSummaryQuery(false, true, false, listingWalk, false)
 	arguments := speedPageArguments(speedCorpusPage, 0)
 
 	assertSpeedPage(t, corpus, withRelation, arguments, true)
@@ -185,13 +183,10 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 		t.Fatalf("%s holds %d walks, want %d: %s; the plan was not read whole, so nothing was measured",
 			unread.name, unread.walks, speedPageWalks, speedPageWalksAre)
 	}
-	for _, read := range []struct {
-		speedWork
-		want int
-	}{{readings.advancesCustom, speedPageWalks}, {readings.advancesGeneric, speedGenericPageWalks}} {
-		if read.walks != read.want {
-			t.Fatalf("%s holds %d walks, want %d, since the relation reads the walk the page's other values read: the plan was not read whole, so nothing was measured",
-				read.name, read.walks, read.want)
+	for _, read := range []speedWork{readings.advancesCustom, readings.advancesGeneric} {
+		if read.walks != readings.advancesUnread.walks {
+			t.Fatalf("%s holds %d walks and the page without the relation %d, want the same, since the relation reads the walk the page's other values read: the plan was not read whole, so nothing was measured",
+				read.name, read.walks, readings.advancesUnread.walks)
 		}
 	}
 	readings.priorityGrowth = growSpeedPriorities(t, corpus)
@@ -339,7 +334,7 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 					name, node.RelationName)
 			}
 			work.nodes++
-			if node.NodeType == "Recursive Union" || node.FunctionName == inheritanceFunction {
+			if node.NodeType == "Recursive Union" {
 				work.walks++
 			}
 			work.rows += node.Loops * (node.Rows + node.RemovedByFilter + node.RemovedByJoin + node.RemovedByRecheck)
@@ -513,6 +508,7 @@ type speedTrace struct {
 }
 
 type speedStatement struct {
+	sent      string
 	sql       string
 	arguments []any
 }
@@ -532,7 +528,14 @@ func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sent = append(s.sent, speedStatement{sql: sql, arguments: arguments})
+	s.sent = append(s.sent, speedStatement{sent: sql, sql: cursorQuery(sql), arguments: arguments})
+}
+
+func cursorQuery(sent string) string {
+	if query, ok := splitCursorDeclare(sent); ok {
+		return query
+	}
+	return sent
 }
 
 func (s *speedTrace) TraceQueryStart(ctx context.Context, connection *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -605,10 +608,11 @@ func speedLiterals(t *testing.T, arguments []any) string {
 			}
 			literals = append(literals, "array["+strings.Join(elements, ", ")+"]")
 		case []int16:
-			if len(value) > 0 {
-				t.Fatalf("write %v as a literal: only the empty list is written", value)
+			elements := make([]string, 0, len(value))
+			for _, element := range value {
+				elements = append(elements, strconv.Itoa(int(element)))
 			}
-			literals = append(literals, "'{}'")
+			literals = append(literals, "'{"+strings.Join(elements, ",")+"}'")
 		case *string:
 			if value == nil {
 				literals = append(literals, "null")
@@ -616,6 +620,10 @@ func speedLiterals(t *testing.T, arguments []any) string {
 			}
 			literals = append(literals, quote(*value))
 		case []byte:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
 			if !json.Valid(value) {
 				t.Fatalf("write %q as a literal: only a JSON document is written", value)
 			}

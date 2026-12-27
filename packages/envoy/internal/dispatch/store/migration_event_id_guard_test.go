@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,17 +11,39 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+// runTimeSQLRead is each statement of a migration that runs SQL made at run time and that review read in the guard's
+// place: its migration, the words that name it, and why that SQL draws no event id.
+var runTimeSQLRead = []struct{ migration, names, reason string }{
+	{"20261225193617_search_items_candidates.up.sql", "create function public.dispatch_search_items(",
+		"runs the SELECT of dispatch_search_items_statement, made of string constants that the guard reads and index names from a closed list"},
+	{"20261225193617_search_items_candidates.up.sql", "create function public.dispatch_search_condition_words(",
+		"runs that SELECT for one fixed mode, inside a constant SELECT of two of its columns"},
+	{"20261227064953_text_tree_partition_access.up.sql", "do $partitions$",
+		"puts the regclass names of the partitions of text_trees, and a quoted comment, into row security, policy, revoke and comment statements"},
+	{"20261227150000_search_builtin_candidates.up.sql", "create function public.dispatch_search_builtin_candidates(",
+		"runs that SELECT for one fixed mode, inside a constant SELECT that scores its rows and calls no sequence function"},
+}
+
+func runTimeSQLReadAs(path string, finding eventidtest.Finding) string {
+	for _, read := range runTimeSQLRead {
+		if finding.Name == "execute" && path == "migrations/"+read.migration && strings.Contains(finding.Statement, read.names) {
+			return read.names
+		}
+	}
+	return ""
+}
+
 // migrationEventIDOffences reads a whole migration with PostgreSQL's parser. Each offence names the
 // migration and the line of the call, or of the statement that holds it (a routine's body, an
 // EXECUTE the parser reads), with that statement's text. A sequence call that draws no event id
 // (eventidtest.Finding.Safe: store.LatestEventID's pg_catalog.currval read, a nextval or setval of
-// one plain literal naming another sequence) is no offence.
-func migrationEventIDOffences(path, sql string) []string {
+// one plain literal naming another sequence) is no offence. Run-time SQL that runTimeSQLRead names is
+// none either, and listed holds the names of each such statement.
+func migrationEventIDOffences(path, sql string) (offences, listed []string) {
 	analysis, err := eventidtest.Analyze(sql)
 	if err != nil {
-		return []string{path + ": cannot parse SQL: " + err.Error()}
+		return []string{path + ": cannot parse SQL: " + err.Error()}, nil
 	}
-	var offences []string
 	for _, finding := range analysis.Findings {
 		at := fmt.Sprintf("%s:%d: ", path, 1+strings.Count(sql[:min(max(finding.Location, 0), len(sql))], "\n"))
 		switch finding.Kind {
@@ -36,12 +59,16 @@ func migrationEventIDOffences(path, sql string) []string {
 		case eventidtest.SequenceAlter:
 			offences = append(offences, at+"may change the events id sequence or default ("+finding.Name+"): "+finding.Statement)
 		case eventidtest.DynamicSQL:
+			if names := runTimeSQLReadAs(path, finding); names != "" {
+				listed = append(listed, names)
+				continue
+			}
 			offences = append(offences, at+"runs SQL a static guard cannot read ("+finding.Name+"): "+finding.Statement)
 		default:
 			offences = append(offences, at+string(finding.Kind)+": "+finding.Statement)
 		}
 	}
-	return offences
+	return offences, listed
 }
 
 // TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault refuses, in each embedded migration the
@@ -55,7 +82,7 @@ func migrationEventIDOffences(path, sql string) []string {
 // constant query strings eventidtest.Analyze reads.
 func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 	t.Parallel()
-	var offences []string
+	var offences, listed []string
 	read := 0
 	if err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".up.sql") {
@@ -69,7 +96,8 @@ func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 			return nil
 		}
 		read++
-		offences = append(offences, migrationEventIDOffences(path, string(data))...)
+		found, passed := migrationEventIDOffences(path, string(data))
+		offences, listed = append(offences, found...), append(listed, passed...)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -84,6 +112,13 @@ func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 			"and an id drawn any other way is held where the lock table cannot show it. Change a setting only "+
 			"by its literal name, and never %s: this guard reads SQL text under PostgreSQL's default settings.",
 			strings.Join(offences, "\n\t"), textReadingSettingNames())
+	}
+	for _, statement := range runTimeSQLRead {
+		if !slices.Contains(listed, statement.names) {
+			t.Errorf("runTimeSQLRead names %q of %s, which passes this guard without it", statement.names, statement.migration)
+			continue
+		}
+		t.Logf("%s %s", statement.names, statement.reason)
 	}
 	t.Logf("read %d migration files", read)
 }

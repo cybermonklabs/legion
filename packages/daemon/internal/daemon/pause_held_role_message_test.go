@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,17 +60,30 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	noRowLeft(t, r, issue, "role_message/", "supervise/start")
 	r.settled(worker)
 
-	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
-		t.Fatalf("the role message reached the role %d times (%+v), want once with its body", len(sent), sent)
-	}
-	var launchedAfter int
-	for _, launch := range r.rt.launches()[before:] {
-		if launch.claim == worker {
-			launchedAfter++
+	deliveredOnce := func() string {
+		if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
+			return fmt.Sprintf("the role message reached the role %d times (%+v), want once with its body", len(sent), sent)
 		}
+		var launchedAfter int
+		for _, launch := range r.rt.launches()[before:] {
+			if launch.claim == worker {
+				launchedAfter++
+			}
+		}
+		if launchedAfter != 1 {
+			return fmt.Sprintf("the implementer launched %d times after the resume, want once", launchedAfter)
+		}
+		if wakes := r.linesOf(supervise.WakeRanMessage, worker); len(wakes) != 1 {
+			return fmt.Sprintf("the implementer took %d wakes after the resume, want one", len(wakes))
+		}
+		return ""
 	}
-	if launchedAfter != 1 {
-		t.Fatalf("the implementer launched %d times after the resume, want once", launchedAfter)
+	var again string
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		again = deliveredOnce()
+		return again != ""
+	}) {
+		t.Fatal(again)
 	}
 }
 
@@ -101,8 +116,85 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	r.envoy.hold(worker)
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	noRowLeft(t, r, issue, "role_message/")
-	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
+	var sent []pauseEnvoyPublish
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		sent = r.envoy.publishedTo(worker)
+		return len(sent) != 1 || sent[0].message != body
+	}) {
 		t.Fatalf("the held role message reached the role %d times once its row ran between the role's ready and its role claim, want once with its body", len(sent))
+	}
+}
+
+func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheRoleIsBack(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	worker := r.token(issue, claim.RoleImplementer)
+	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
+	r.envoy.gone(worker)
+	r.boot()
+
+	first := r.pauseProject()
+	r.awaitState(worker, supervise.StateQueued, "the first pause stops the idle implementer")
+	testwait.Eventually(t, "the first pause's stop to end stopped", func() bool {
+		return r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = 'stopped'`,
+			first.ID, string(worker)) == 1
+	})
+	const body = "The checks of your head settled."
+	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
+	attempts := heldRowAttempts(t, r, message)
+	workerBefore := len(r.rt.launchesOf(worker))
+	r.resumeProject()
+	testwait.Eventually(t, "the held role message's first attempt after the first resume", func() bool { return attempts() != 0 })
+	if attempts() == -1 {
+		t.Fatalf("the held role message's row ended at its first attempt after the first resume, want it waiting for the role")
+	}
+	r.awaitLaunch(worker, workerBefore+1)
+	testwait.Eventually(t, "the implementer's first launch to record its process before its ready", func() bool {
+		c := r.claim(worker)
+		return c.State == supervise.StateLaunching && c.Locator != nil
+	})
+
+	second := r.pauseProject()
+	stopped := r.awaitState(worker, supervise.StateQueued, "the second pause ends the launch before the role is back")
+	if stopped.Locator != nil {
+		t.Fatalf("the implementer retains its process %+v after the second pause, want it queued with no process", stopped.Locator)
+	}
+	testwait.Eventually(t, "the second pause's stop to end stopped, not cancelled", func() bool {
+		return r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = 'stopped'`,
+			second.ID, string(worker)) == 1
+	})
+	if n := r.makeDue(record.OutboxKindRoleMessage, issue); n != 1 {
+		t.Fatalf("%d role message rows of %s made due while the second pause stands, want the held one", n, issue)
+	}
+	mark := r.mark()
+	r.resumeProject()
+	var held int64
+	if err := r.pool.QueryRow(r.ctx, `select coalesce((select coalesce(held_by_pause, 0) from outbox where id = $1), -1)`,
+		message).Scan(&held); err != nil {
+		t.Fatalf("read the pause outbox row %d is marked with: %v", message, err)
+	}
+	if held != second.ID {
+		t.Fatalf("the held role message's row is marked with pause %d after the second resume (-1: the row has ended), want the second pause, %d",
+			held, second.ID)
+	}
+	r.applyFact("listener", "held-role-message-gone-2", intake.ListenerWake{Kind: intake.ListenerWakeRole,
+		Role: string(worker), At: r.clock.Now(), Report: "report-of-the-held-role-message-2"})
+	r.awaitLaunch(worker, workerBefore+2)
+	wakes := slices.DeleteFunc(r.linesAfter(mark, supervise.WakeRanMessage), func(line map[string]any) bool { return line["claim"] != string(worker) })
+	if len(wakes) == 0 || wakes[len(wakes)-1]["paced"] != true {
+		t.Fatalf("the implementer's launch after the second resume wrote %v, want a wake line that says paced", wakes)
+	}
+	r.ready(worker)
+	r.envoy.hold(worker)
+	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
+	noRowLeft(t, r, issue, "role_message/")
+	var sent []pauseEnvoyPublish
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		sent = r.envoy.publishedTo(worker)
+		return len(sent) != 1 || sent[0].message != body
+	}) {
+		t.Fatalf("the held role message reached the role %d times across a second pause, want once with its body", len(sent))
 	}
 }
 
@@ -171,7 +263,11 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	}, func(api.State) {})
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	noRowLeft(t, r, issue, "role_message/")
-	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
+	var sent []pauseEnvoyPublish
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		sent = r.envoy.publishedTo(worker)
+		return len(sent) != 1 || sent[0].message != body
+	}) {
 		t.Fatalf("the held role message reached the role %d times across a second pause whose stop its resume cancelled, want once with its body", len(sent))
 	}
 }

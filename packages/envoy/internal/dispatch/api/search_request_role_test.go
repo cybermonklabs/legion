@@ -130,6 +130,17 @@ func requireKeywordProtectionRows(t *testing.T, requests *store.Store, viewer st
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatal(err)
 	}
+	require := func(name, statement string, args ...any) {
+		t.Helper()
+		rows, err := tx.Query(ctx, statement, args...)
+		if err != nil {
+			t.Fatalf("%s candidates: %v", name, err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s candidates %v: %v; want %v", name, got, err, want)
+		}
+	}
 	for _, scan := range []struct {
 		mode, index string
 	}{
@@ -157,15 +168,10 @@ func requireKeywordProtectionRows(t *testing.T, requests *store.Store, viewer st
 				null::text[], null::jsonb) s order by s.id`
 			args = []any{keywordProtectionWord, kind}
 		}
-		rows, err := tx.Query(ctx, statement, args...)
-		if err != nil {
-			t.Fatalf("%s %s candidates: %v", scan.mode, scan.index, err)
-		}
-		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("%s %s candidates %v: %v; want %v", scan.mode, scan.index, got, err, want)
-		}
+		require(scan.mode+" "+scan.index, statement, args...)
 	}
+	require("built-in", `select c.id from public.dispatch_search_builtin_candidates($1, $1, ''::tsquery, '{}'::text[], array[$2]::text[],
+		'', '', null, null, null::jsonb) c order by c.id`, keywordProtectionWord, kind)
 	kinds, ok := parseSearchKinds([]string{kind})
 	if !ok {
 		t.Fatalf("invalid keyword fixture kind %q", kind)
@@ -201,6 +207,7 @@ func requireKeywordProtectionIndexes(t *testing.T, database *store.Store, viewer
 		{"body", searchBM25Index},
 		{"title", searchBM25KindNameIndex(kind)},
 		{"condition_words", searchBM25CountIndex},
+		{"condition", searchBM25CountIndex},
 	} {
 		if scan.mode == "title" && !searchBM25Named(kind) {
 			continue
@@ -209,7 +216,7 @@ func requireKeywordProtectionIndexes(t *testing.T, database *store.Store, viewer
 			t.Fatal(err)
 		}
 		index := scan.index
-		if scan.mode == "condition_words" {
+		if scan.index == searchBM25CountIndex {
 			index = ""
 			if _, err := tx.Exec(ctx, `set local enable_bitmapscan = on; set local work_mem = '16MB'`); err != nil {
 				t.Fatal(err)

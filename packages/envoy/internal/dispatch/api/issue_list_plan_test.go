@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -79,16 +81,36 @@ func (node analyzedNode) everyNode() []analyzedNode {
 
 const inheritanceFunction = "dispatch_issue_inheritance"
 
-// inheritanceWalk is one climb from a list's issues to their parents. The climb is a function's, since a parent can be
-// hidden from the reader, so the plan shows only the function's call and the read of the keys it starts from.
-type inheritanceWalk struct {
+// parentWalk is one climb from a list's issues to their parents, with the read of the keys it starts from.
+type parentWalk struct {
 	term        string
 	call, start analyzedNode
 }
 
-func (node analyzedNode) inheritanceWalks(t *testing.T) []inheritanceWalk {
+// parentWalks is every climb of the plan. The text of a limited reader climbs through a call of
+// dispatch_issue_inheritance, since a parent can be hidden from that reader, and every other text
+// climbs by a recursive union, which starts from its first input.
+func (node analyzedNode) parentWalks(t *testing.T, limited bool) []parentWalk {
 	t.Helper()
-	var walks []inheritanceWalk
+	if limited {
+		return node.inheritanceWalks(t)
+	}
+	var walks []parentWalk
+	for _, union := range node.everyNode() {
+		if union.NodeType != "Recursive Union" {
+			continue
+		}
+		if len(union.Plans) == 0 {
+			t.Fatalf("the walk of %s has no base term", union.SubplanName)
+		}
+		walks = append(walks, parentWalk{term: strings.TrimPrefix(union.SubplanName, "CTE "), call: union, start: union.Plans[0]})
+	}
+	return walks
+}
+
+func (node analyzedNode) inheritanceWalks(t *testing.T) []parentWalk {
+	t.Helper()
+	var walks []parentWalk
 	var visit func(node analyzedNode, term string, starts []analyzedNode)
 	visit = func(node analyzedNode, term string, starts []analyzedNode) {
 		if name, isTerm := strings.CutPrefix(node.SubplanName, "CTE "); isTerm {
@@ -103,7 +125,7 @@ func (node analyzedNode) inheritanceWalks(t *testing.T) []inheritanceWalk {
 			if len(starts) != 1 {
 				t.Fatalf("the walk of %s has %d reads that can give its keys, want one", term, len(starts))
 			}
-			walks = append(walks, inheritanceWalk{term: term, call: node, start: starts[0]})
+			walks = append(walks, parentWalk{term: term, call: node, start: starts[0]})
 		}
 		for _, child := range node.Plans {
 			visit(child, term, starts)
@@ -134,24 +156,19 @@ func analyzePlan(t *testing.T, database *store.Store, statement string, argument
 func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
+	page := []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", 5, 10}
+	pinned := []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", "alice", 2, 1}
 	for _, listing := range []struct {
 		name      string
+		limited   bool
 		statement string
 		arguments []any
 		limit     int
 	}{
-		{
-			name:      "the paged listing",
-			statement: listingTextsV1.walk.paged,
-			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", 5, 10},
-			limit:     5,
-		},
-		{
-			name:      "the paged pinned listing",
-			statement: listingTextsV1.walk.pinnedPaged,
-			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", "alice", 2, 1},
-			limit:     2,
-		},
+		{name: "the paged listing", statement: listingTextsV1.walk.paged, arguments: page, limit: 5},
+		{name: "the paged pinned listing", statement: listingTextsV1.walk.pinnedPaged, arguments: pinned, limit: 2},
+		{name: "a limited reader's paged listing", limited: true, statement: listingTextsV1Limited.walk.paged, arguments: page, limit: 5},
+		{name: "a limited reader's paged pinned listing", limited: true, statement: listingTextsV1Limited.walk.pinnedPaged, arguments: pinned, limit: 2},
 	} {
 		t.Run(listing.name, func(t *testing.T) {
 			plan, text := analyzePlan(t, fixture.database, listing.statement, listing.arguments...)
@@ -166,15 +183,19 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 			if len(joins) < 6 {
 				t.Errorf("%s attaches its values through %d joins, want one for each of the six:\n%s", name, len(joins), text)
 			}
-			walks := plan.inheritanceWalks(t)
+			walks := plan.parentWalks(t, listing.limited)
 			for _, walk := range walks {
-				if walk.start.Rows > float64(limit) || walk.start.Loops > 1 || walk.call.Loops > 1 {
+				if walk.start.Rows > float64(limit) || walk.start.Loops > 1 || listing.limited && walk.call.Loops > 1 {
 					t.Errorf("%s starts the walk of %s from %.0f keys over %.0f loops and runs it %.0f times, want at most the page's %d once:\n%s",
 						name, walk.term, walk.start.Rows, walk.start.Loops, walk.call.Loops, limit, text)
 				}
 			}
-			if len(walks) != speedPageWalks {
-				t.Errorf("%s runs %d parent walks, want %d: %s:\n%s", name, len(walks), speedPageWalks, speedPageWalksAre, text)
+			want, wantAre := speedPageWalks, speedPageWalksAre
+			if listing.limited {
+				want, wantAre = 3, "the walk up every page row's chain (subjects_chain), the advances filter's walk (advancing) and the priority filter's walk (priority_inherited)"
+			}
+			if len(walks) != want {
+				t.Errorf("%s runs %d parent walks, want %d: %s:\n%s", name, len(walks), want, wantAre, text)
 			}
 		})
 	}
@@ -244,7 +265,7 @@ func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 		var plan analyzedNode
 		var text string
 		if listing.generic {
-			plan, text = analyzeGenericListingPlan(t, fixture.database, "{}", false, listing.moved)
+			plan, text = analyzeGenericListingPlan(t, fixture.database, listingTextsV1.walk.unpaged, "{}", false, listing.moved)
 		} else {
 			plan, text = analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged,
 				"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, listing.moved, false, "", "")
@@ -278,38 +299,49 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 		`select count(*) from issues where project_key = 'LIST' and priority is null`).Scan(&candidates); err != nil {
 		t.Fatalf("count LIST's issues with no priority of their own: %v", err)
 	}
-	for _, listing := range []struct {
+	type filteredListing struct {
 		name    string
 		levels  []int16
 		literal string
 		none    bool
 		generic bool
-	}{
+		limited bool
+	}
+	listings := []filteredListing{
 		{name: "a listing by priority 0", levels: []int16{0}, literal: "{0}"},
 		{name: "a listing by priority 0, under the generic plan", levels: []int16{0}, literal: "{0}", generic: true},
 		{name: "a listing by none", levels: []int16{}, literal: "{}", none: true},
 		{name: "a listing by none, under the generic plan", levels: []int16{}, literal: "{}", none: true, generic: true},
 		{name: "a listing that names no priority", levels: []int16{}, literal: "{}"},
 		{name: "a listing that names no priority, under the generic plan", levels: []int16{}, literal: "{}", generic: true},
-	} {
+	}
+	for _, listing := range slices.Clone(listings) {
+		listing.name, listing.limited = listing.name+", in a limited reader's text", true
+		listings = append(listings, listing)
+	}
+	for _, listing := range listings {
 		t.Run(listing.name, func(t *testing.T) {
+			statement, term := listingTextsV1.walk.unpaged, "priority_inherited_chain"
+			if listing.limited {
+				statement, term = listingTextsV1Limited.walk.unpaged, "priority_inherited"
+			}
 			var plan analyzedNode
 			var text string
 			if listing.generic {
-				plan, text = analyzeGenericListingPlan(t, fixture.database, listing.literal, listing.none, false)
+				plan, text = analyzeGenericListingPlan(t, fixture.database, statement, listing.literal, listing.none, false)
 			} else {
-				plan, text = analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged,
+				plan, text = analyzePlan(t, fixture.database, statement,
 					"LIST", []string{}, "", nil, []string{}, false, listing.levels, listing.none, nil, nil, []string{}, false, false, false, false, "", "")
 			}
 			name, filtered := listing.name, len(listing.levels) > 0 || listing.none
 			walks := 0
-			for _, walk := range plan.inheritanceWalks(t) {
-				if walk.term != "priority_inherited" {
+			for _, walk := range plan.parentWalks(t, listing.limited) {
+				if walk.term != term {
 					continue
 				}
 				walks++
 				switch {
-				case !filtered && (walk.start.Loops != 0 || walk.call.Loops != 0):
+				case !filtered && (walk.start.Loops != 0 || listing.limited && walk.call.Loops != 0):
 					t.Errorf("%s reads the keys of the priority filter's walk over %.0f loops and runs it %.0f times, want never:\n%s",
 						name, walk.start.Loops, walk.call.Loops, text)
 				case filtered && (walk.call.Loops != 1 || walk.start.Loops != 1):
@@ -344,7 +376,66 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 	}
 }
 
-func analyzeGenericListingPlan(t *testing.T, database *store.Store, levels string, none, moved bool) (analyzedNode, string) {
+func TestAnAdvancesListingAtACutStepsIntoChildrenOncePerLevel(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := newIssueAtCutServer(t)
+	const project, priority = "ACWK", "asof-walk-levels"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A walk read at a cut"}, "alice")
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "Advanced by a tree"}, "alice")
+	root := asOfIssue(t, handler, map[string]any{"project": project, "title": "Root", "advances": []string{priority}})
+	walked := 1
+	for child := range 3 {
+		middle := asOfIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Child %d", child), "parent": root.Key})
+		walked++
+		for leaf := range 20 {
+			asOfIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Leaf %d.%d", child, leaf), "parent": middle.Key})
+			walked++
+		}
+	}
+	for other := range 30 {
+		asOfIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Other %d", other)})
+	}
+	settle()
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
+	if _, err := database.Pool.Exec(context.Background(), "analyze"); err != nil {
+		t.Fatalf("analyze the seeded tables: %v", err)
+	}
+
+	bound, err := asof.Bind(listIssuesQueryAtCut, cut)
+	if err != nil {
+		t.Fatalf("bind the listing to the cut %s: %v", cut, err)
+	}
+	const levels = 3
+	plan, text := analyzePlan(t, database, bound,
+		project, []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, true, false, false, "", "")
+	walks := 0
+	for _, node := range plan.everyNode() {
+		if node.SubplanName != "CTE advances_spread" {
+			continue
+		}
+		walks++
+		if node.NodeType != "Recursive Union" || len(node.Plans) != 2 {
+			t.Fatalf("the listing at the cut plans advances_spread as %s with %d inputs, want a recursive union of two terms:\n%s",
+				node.name(), len(node.Plans), text)
+		}
+		if node.Rows < float64(walked) {
+			t.Fatalf("the walk at the cut holds %.0f rows, want at least the %d issues under the root that advances %s:\n%s",
+				node.Rows, walked, priority, text)
+		}
+		for _, step := range node.Plans[1].everyNode() {
+			if step.RelationName == "issues" && step.Loops > levels+1 {
+				t.Errorf("the walk at the cut reads issues at %s over %.0f loops, want at most %d, one for each level of the walk and its last, empty one:\n%s",
+					step.name(), step.Loops, levels+1, text)
+			}
+		}
+	}
+	if walks != 1 {
+		t.Fatalf("the listing at the cut plans %d walks of advances_spread, want one:\n%s", walks, text)
+	}
+}
+
+func analyzeGenericListingPlan(t *testing.T, database *store.Store, listing, levels string, none, moved bool) (analyzedNode, string) {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := database.Pool.Acquire(ctx)
@@ -354,7 +445,7 @@ func analyzeGenericListingPlan(t *testing.T, database *store.Store, levels strin
 	defer conn.Release()
 	for _, statement := range []string{
 		"set plan_cache_mode = force_generic_plan",
-		"prepare generic_listing as " + listingTextsV1.walk.unpaged,
+		"prepare generic_listing as " + listing,
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("prepare the generic listing: %v", err)

@@ -43,10 +43,9 @@
 // routines and DO blocks (each PL/pgSQL expression read as SQL), constant EXECUTE strings, the
 // statement an EXECUTE's integer format() call (defined below) runs, read with 0 in each %s and
 // '0' in each %L, the statement an EXECUTE's session-name format() call (defined below) runs, read
-// with each literal as %L writes it and the placeholder text in each %I, the statement an EXECUTE's
-// partition-DDL format() call (defined below) runs, read with placeholder identifiers for its
-// proven regclass and partition-name arguments, and the constant query of a direct ts_stat or
-// ts_rewrite call.
+// with each literal as %L writes it and the placeholder text in each %I, and the constant query of
+// a direct ts_stat or ts_rewrite call. SQL made at run time that it cannot read passes only in a
+// statement that the test's list runTimeSQLRead names, which review read.
 // Here a name is a String node of that tree, compared whole: a part of a name list (a type,
 // operator, collation or column reference, or an object that a CREATE FUNCTION, DROP, COMMENT or
 // other statement names by a name list), an enum label of a CREATE TYPE ... AS ENUM, or an option's
@@ -106,12 +105,9 @@
 //     ts_rewrite the same, except that a direct call's query is parsed and read when it is one
 //     string constant with no cast (ts_rewrite's three-tsquery form runs none and passes); a
 //     PL/pgSQL FOR ... IN EXECUTE, OPEN ... FOR EXECUTE or RETURN QUERY EXECUTE whose query is not
-//     one string constant with no cast or an audited call of public.dispatch_search_items_statement
-//     in public.dispatch_search_items or public.dispatch_search_condition_words (whose generated
-//     statements store.TestSearchItemsGeneratedStatementsDrawNoEventIDs reads across every
-//     accepted mode, index and flag of the installed generator), and an EXECUTE whose query is not
-//     that, an integer format() call, a session-name format() call or a partition-DDL format()
-//     call, a query being read as any of them only where it is the
+//     one string constant with no cast, and an EXECUTE whose query is not that, an integer format()
+//     call or a session-name format() call, a query being read as any of them only where it is the
+//     one target of a SELECT with nothing else (no FROM, WHERE, GROUP BY, HAVING, WINDOW, ORDER BY,
 //     LIMIT, OFFSET, DISTINCT, locking clause or set operation); COPY with PROGRAM; and a CREATE
 //     EXTENSION of anything but btree_gin, pg_textsearch and vector. An integer format() call calls
 //     format, spelled bare or as pg_catalog's, with no VARIADIC and no aggregate or window clause
@@ -144,10 +140,7 @@
 //     the statement changes that name's default while it reads and runs nothing by it, so any name
 //     is harmless (why a bare current_database(), which may be a migration's own function, may
 //     stand), and the formatted statement is walked as a constant EXECUTE string, which judges the
-//     setting it names. A partition-DDL format() call is a format() call inside a FOR record IN
-//     SELECT loop over pg_catalog whose %s/%I/%L arguments are proven regclass columns, quote_ident
-//     of a plain partition-name column, or string/integer literals, walked with placeholder
-//     identifiers and allowed only for partition DDL on non-events relations;
+//     setting it names;
 //   - a routine or DO block in a language other than sql or plpgsql, a routine with a
 //     SQL-standard body in a language other than sql, or a routine or DO block whose body the
 //     guard does not find or libpg_query cannot parse; a constant EXECUTE string, constant query

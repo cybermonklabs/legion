@@ -19,7 +19,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(), priorityPageTexts.statements())
+var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV1Limited.statements(), plainV2KeysTexts(), priorityListingStatements)
+
+func plainV2KeysTexts() []string {
+	var texts []string
+	for key, text := range v2IssueListBuiltByKey {
+		if !key.filters.hasFilter() && !key.count && !key.routes {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
+func plainV2CountTexts() []string {
+	var texts []string
+	for key, text := range v2IssueListBuiltByKey {
+		if !key.filters.hasFilter() && key.count {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
 
 func (texts listingTexts) statements() []string {
 	var all []string
@@ -37,20 +57,29 @@ func (sources priorityPageSources) statements() []string {
 	return all
 }
 
+var priorityListingStatements = slices.Concat(priorityPageTexts.statements(), priorityPageTextsLimited.statements())
+
 func isPriorityListingText(statement string) bool {
-	return slices.Contains(priorityPageTexts.statements(), statement)
+	return slices.Contains(priorityListingStatements, statement)
 }
 
 func isPriorityPageText(statement string) bool {
-	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
-		if statement == shapes.atOffset || statement == shapes.after {
-			return true
+	for _, sources := range []priorityPageSources{priorityPageTexts, priorityPageTextsLimited} {
+		for _, shapes := range []priorityPageShapes{sources.stored, sources.resolved} {
+			if statement == shapes.atOffset || statement == shapes.after {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, speedStatement) {
+	t.Helper()
+	return requestStatement(t, handler, trace, target, listingStatements)
+}
+
+func requestStatement(t *testing.T, handler http.Handler, trace *speedTrace, target string, texts []string) (*httptest.ResponseRecorder, speedStatement) {
 	t.Helper()
 	trace.take()
 	request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
@@ -61,11 +90,11 @@ func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, targe
 		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
 	}
 	sent, _ := trace.take()
-	listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(listingStatements, statement.sql) })
-	if len(listings) != 1 {
-		t.Fatalf("%s sent %d listing statements of the %d statements the trace saw, want one", target, len(listings), len(sent))
+	matched := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(texts, statement.sql) })
+	if len(matched) != 1 {
+		t.Fatalf("%s sent %d of the statements read here of the %d statements the trace saw, want one", target, len(matched), len(sent))
 	}
-	return response, listings[0]
+	return response, matched[0]
 }
 
 func newGeneralListingServer(t *testing.T, database *store.Store) (http.Handler, *speedTrace) {
@@ -185,10 +214,7 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 	if err := connection.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
 		t.Fatalf("read the connection's settings: %v", err)
 	}
-	if err := connection.QueryRow(ctx, "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
-		statement.sql).Scan(&reading.generic, &reading.custom); err != nil {
-		t.Fatalf("read how the connection planned the listing: %v", err)
-	}
+	reading.generic, reading.custom = plannedRuns(t, connection, statement)
 	ran, other := reading.custom, reading.generic
 	if p.mode == "force_generic_plan" {
 		ran, other = reading.generic, reading.custom
@@ -254,6 +280,17 @@ type explainedPlan struct {
 		SharedHitBlocks  float64 `json:"Shared Hit Blocks"`
 		SharedReadBlocks float64 `json:"Shared Read Blocks"`
 	} `json:"Serialization"`
+}
+
+func plannedRuns(t *testing.T, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, statement speedStatement) (generic, custom int64) {
+	t.Helper()
+	if err := q.QueryRow(context.Background(), "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
+		statement.sent).Scan(&generic, &custom); err != nil {
+		t.Fatalf("read how the connection planned the listing: %v", err)
+	}
+	return generic, custom
 }
 
 func (r forcedPlanReading) buffers() float64 {

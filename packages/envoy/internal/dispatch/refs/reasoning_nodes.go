@@ -341,6 +341,7 @@ var _ = declareNodeKind(graphstore.KindLensBlock, authoredKind(loadReasoningNode
 var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes))
 
 func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	kind = registeredKind(kind)
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,

@@ -24,14 +24,18 @@ func searchCandidateKinds(kinds searchKinds) string {
 	return "array[" + strings.Join(names, ", ") + "]::text[]"
 }
 
-func searchCandidateSource(mode, words, condition string, projects searchProjectScope, kinds searchKinds, p searchBM25Params, index string, most int, items, ids string) string {
+func searchCandidateFilters(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	until := "null::timestamptz"
 	if p.until != 0 {
 		until = searchParam(p.until) + "::timestamptz"
 	}
+	return searchCandidateProjects(projects) + ", " + searchCandidateKinds(kinds) + ", " + searchParam(p.status) + ", " + searchParam(p.author) + ", " +
+		searchParam(p.since) + "::timestamptz, " + until
+}
+
+func searchCandidateSource(mode, words, condition string, projects searchProjectScope, kinds searchKinds, p searchBM25Params, index string, most int, items, ids string) string {
 	return "public.dispatch_search_items(" + store.QuoteLiteral(mode) + ", " + words + ", (" + condition + ")::tsquery, " +
-		searchCandidateProjects(projects) + ", " + searchCandidateKinds(kinds) + ", " + searchParam(p.status) + ", " + searchParam(p.author) + ", " +
-		searchParam(p.since) + "::timestamptz, " + until + ", " + store.QuoteLiteral(index) + ", " + strconv.Itoa(most) + ", " + items + ", " + ids + ", " + searchCandidateCredential(p) + ")"
+		searchCandidateFilters(projects, kinds, p) + ", " + store.QuoteLiteral(index) + ", " + strconv.Itoa(most) + ", " + items + ", " + ids + ", " + searchCandidateCredential(p) + ")"
 }
 
 func searchCandidateKeyed(projects searchProjectScope, kinds searchKinds, p searchBM25Params, items, ids string, most int) string {

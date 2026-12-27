@@ -127,6 +127,23 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	blockers := waits.targets
+	advances, err := normalizeIssueAdvances(input.Advances)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var assignee *string
+	if input.Unassigned {
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if assignee != nil {
+			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
+			return
+		}
+	}
 	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	parentKey := ""
 	if input.Parent != nil {
@@ -139,7 +156,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
 			return
 		}
-		var err error
 		externalRepo, externalNumber, err = externalRef(input.External)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -191,43 +207,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	advances, err := normalizeIssueAdvances(input.Advances)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var assignee *string
-	if input.Unassigned {
-		// Validate before an existing external reference can return its issue.
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if assignee != nil {
-			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
-			return
-		}
-	}
 	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+		existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
 		if err == nil {
-			var existingProject string
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select project_key from issues where key = $1
-			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
-				return
-			}
 			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
 			return
 		}
@@ -376,6 +358,25 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if input.External != "" {
+		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(externalRepo, externalNumber)}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, externalRepo, externalNumber)
+		switch {
+		case err == nil:
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			return
+		case !errors.Is(err, pgx.ErrNoRows):
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
 	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
@@ -621,7 +622,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		if _, err := tx.Exec(r.Context(), `
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
 		`, key, externalURL(externalRepo, externalNumber)); err != nil {
-			if !isUniqueViolation(err) {
+			if !isExternalImportCollision(err) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -629,12 +630,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to an issue of another project, so it cannot be imported into project %s", input.External, input.Project))
-				return
-			}
+			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -657,17 +653,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	issue.LastSeq++
-	recorded, err := s.ownerIssueRead(r.Context(), tx, issue)
+	issue, err = s.ownerIssueRead(r.Context(), tx, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, recorded, false)
+	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	payload, err := newIssueEventPayload(r.Context(), tx, recorded, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, recorded))
+	payload, err := newIssueEventPayload(r.Context(), tx, issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -901,6 +897,35 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 	return nearCopyOutcome{NearCopyCheck: nearCopyCheckUnrecorded(outcome.Refuse[0]), Check: &check}
 }
 
+const hiddenIssueHolder = "an issue of another project"
+
+// externalIssueForImport finds an existing import and checks that it belongs to the destination
+// project before its key can be returned to the caller. It answers pgx.ErrNoRows where there is none.
+func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, number string) (string, error) {
+	holder, err := resolveImportHolder(ctx, q, ref, repo, number)
+	if err != nil {
+		return "", err
+	}
+	if holder == nil {
+		return "", pgx.ErrNoRows
+	}
+	if !holder.hidden && holder.project == project {
+		return holder.key, nil
+	}
+	linked := hiddenIssueHolder
+	if !holder.hidden {
+		linked = fmt.Sprintf("%s of project %s", holder.key, holder.project)
+	}
+	return "", errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
+}
+
+func isExternalImportCollision(err error) bool {
+	state := store.ReadSQLState(err)
+	failure := state.PgError()
+	return state.Is(pgerrcode.UniqueViolation) && failure != nil && failure.SchemaName == "public" &&
+		failure.TableName == "issue_external_links" && failure.ConstraintName == "issue_external_links_url"
+}
+
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds
 // with that issue. Nothing was created, so no related-item check is made, and the result says so
 // (and the check is recorded as not made, reason already_exists).
@@ -926,6 +951,11 @@ func (s *server) respondWithExistingExternalIssue(
 		return
 	}
 	existing, err := s.loadIssue(r.Context(), adviceReadTx, existingKey)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	existing, err = s.ownerIssueRead(r.Context(), adviceReadTx, existing)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

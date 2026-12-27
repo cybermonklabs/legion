@@ -64,7 +64,12 @@ func TestTheKeywordCandidateStatementReadsNoTableItself(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		statement, names := parameters.bm25Read(path)
+		names := false
+		if parameters.builtin {
+			statement, names = parameters.builtinRead()
+		} else {
+			statement, names = parameters.bm25Read(path)
+		}
 		return statement, searchBM25ReadArguments(parameters, engine, names)
 	}
 	comments, _ := parseSearchKinds([]string{"comment"})
@@ -78,21 +83,24 @@ func TestTheKeywordCandidateStatementReadsNoTableItself(t *testing.T) {
 					{project: "PLANA", until: &until}, {projects: []string{"PLANA", "PLANB"}, until: &until},
 				} {
 					parameters.text, parameters.kinds, parameters.missingIndexes = text, kinds, missing
-					for path := range searchBM25Paths {
-						name := fmt.Sprintf("the %s read of %q, kinds %d, missing indexes %d, project %q, projects %v, until %t",
-							path, text, kinds, missing, parameters.project, parameters.projects, parameters.until != nil)
+					for path := range searchBM25Paths + 1 {
+						parameters.builtin = path == searchBM25Paths
+						name := fmt.Sprintf("the read of %q, built-in %t, path %q, kinds %d, missing indexes %d, project %q, projects %v, until %t",
+							text, parameters.builtin, path, kinds, missing, parameters.project, parameters.projects, parameters.until != nil)
 						statement, arguments := read(parameters, path)
 						if tables := tablesOf(name, statement, arguments); len(tables) > 0 {
-							t.Errorf("%s names the tables %v, which the owner reads past every policy; want each row from a function that applies the caller's", name, tables)
+							t.Errorf("%s names the tables %v; want each row from a function that applies the caller's policy", name, tables)
 						}
 					}
 				}
 			}
 		}
-		statement, arguments := read(searchParameters{text: text, project: "PLANA"}, searchBM25Narrow)
-		planted := strings.Replace(statement, "from public.dispatch_status_comments() c", "from public.comments c", 1)
-		if tables := tablesOf("the control", planted, arguments); !slices.Contains(tables, "comments") {
-			t.Errorf("the plan of %q with a read of comments planted names the tables %v, so the check would miss one", text, tables)
+		for _, builtin := range []bool{false, true} {
+			statement, arguments := read(searchParameters{text: text, project: "PLANA", builtin: builtin}, searchBM25Narrow)
+			planted := strings.Replace(statement, "from public.dispatch_status_comments() c", "from public.comments c", 1)
+			if tables := tablesOf("the control", planted, arguments); !slices.Contains(tables, "comments") {
+				t.Errorf("the plan of %q, built-in %t, with a read of comments planted names the tables %v, so the check would miss one", text, builtin, tables)
+			}
 		}
 	}
 }
@@ -168,6 +176,21 @@ func TestOnlyTheOwnerRuleRanksTheKeywordCandidates(t *testing.T) {
 		inRequest(t, ctx, func(tx pgx.Tx) {
 			if read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 				t.Errorf("the candidates are %v, %v; want the rule refused", read.ids, err)
+			}
+			requireRequest(t, ctx, tx)
+		})
+	})
+	t.Run("the built-in ranking on that route", func(t *testing.T) {
+		ctx := store.WithOwnerRules(reader, "GET /probe", nil)
+		builtin := parameters
+		builtin.builtin = true
+		inRequest(t, ctx, func(tx pgx.Tx) {
+			read, err := readBM25ForTest(ctx, tx, builtin, searchStatementBound)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ids := slices.Compact(slices.Sorted(slices.Values(read.ids))); !slices.Equal(ids, []string{visible}) {
+				t.Errorf("the candidates are %v, want %s alone", ids, visible)
 			}
 			requireRequest(t, ctx, tx)
 		})

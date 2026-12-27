@@ -23,7 +23,7 @@ import (
 func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
 	columns, posts := "v.kind, v.id, ", searchAsOfPosts
 	if ranksFirst {
-		columns, posts = "v.kind, v.id, v.project_key, ", searchAsOfBoundedPosts(seen)
+		columns, posts = "v.kind, v.id, v.issue_key, v.project_key, ", searchAsOfBoundedPosts(seen)
 	}
 	onlyKinds := ""
 	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
@@ -57,7 +57,7 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 
 func searchAsOfProjectedStatusComments(cut string) string {
 	return `status_comment_versions as materialized (
-  select 'comment'::text as kind, c.id::text as id, v.project_key,
+  select 'comment'::text as kind, c.id::text as id, c.issue_key, v.project_key,
          ` + searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("v.body", searchViewer)) + ` as search
     from public.comments c
    cross join ` + searchAsOfVersionAt("comment", "c.id::text", "n.body, n.project_key", cut) + `
@@ -89,17 +89,39 @@ var searchAsOfPosts = `text_posts as materialized (
 `
 
 func searchAsOfBoundedPosts(seen int) string {
-	standing := func(kind, deleted string) string {
-		arm := `  select v.kind, v.id, v.r
-    from ` + searchAsOfMatchedItems + `
-   where v.kind = '` + kind + `' and ` + searchOneProject.ofReadable("v.project_key") + `
-     and item.id is not null`
-		if deleted != "" {
-			arm += `
-     and not exists (select from public.` + deleted + ` d where d.id = item.id and d.deleted_at is not null)`
+	readable := func(kind string) string {
+		project := searchOneProject.ofReadable("v.project_key")
+		if kind == "message" {
+			return project
 		}
-		return arm
+		table, file := "comments", "owned_post.artifact_id"
+		if kind == "ask" {
+			table, file = "asks", store.FallbackKey("owned_post.artifact_id", "owned_post.block_artifact_id")
+		}
+		return `(case when v.issue_key is not null then ` + project + `
+       else exists (
+         select from public.` + table + ` owned_post
+         left join public.issues owned_issue on owned_issue.key = owned_post.issue_key
+         left join public.artifacts owned_file on owned_file.id = ` + file + `
+          where owned_post.id = item.id
+            and ` + searchOneProject.of("coalesce(owned_issue.project_key, owned_file.project_key)") + `
+            and ` + searchStoredReadable(table, "owned_post") + `
+          offset 0) end)`
 	}
+	standing := func(kind, shown string) string {
+		return `  select v.kind, v.id, v.r
+    from ` + searchAsOfMatchedItems + `
+   where v.kind = '` + kind + `' and ` + readable(kind) + `
+     and item.id is not null
+     and ` + shown
+	}
+	undeleted := func(table string) string {
+		return `exists (select from public.` + table + ` d where d.id = item.id and d.deleted_at is null and ` + searchStoredReadable(table, "d") + `)`
+	}
+	// An ask on an issue of a readable project is hidden only where it is kept for one reader. Without such an ask,
+	// a private project or a limited member, no ask needs a read of its row.
+	shownAsk := `(case when (select public.dispatch_every_search_item_readable()) then true
+       else ` + searchAsOfSourceReadable("asks", "item") + ` end)`
 	bound := func(kind string) string {
 		return `  select '` + kind + `' as kind, (
            select min(top.r) from (
@@ -114,11 +136,11 @@ func searchAsOfBoundedPosts(seen int) string {
    where w.kind = '` + kind + `'`
 	}
 	return `text_standing as materialized (
-` + standing("comment", "comments") + `
+` + standing("comment", undeleted("comments")) + `
   union all
-` + standing("ask", "") + `
+` + standing("ask", shownAsk) + `
   union all
-` + standing("message", "messages") + `
+` + standing("message", undeleted("messages")) + `
 ),
 text_bounds as materialized (
 ` + bound("comment") + `

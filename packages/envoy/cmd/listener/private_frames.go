@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -115,19 +116,19 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		if _, _, err := exactFrameField(msg.Data, "role"); err != nil {
 			return nil, frameKeyWithheld(err).reason, issue
 		}
-		frame, err := readRoleFrame(msg.Data)
+		frame, err := roleframe.Read(msg.Data)
 		if err != nil {
 			return nil, withheldFrameUnread, issue
 		}
-		topic, topicErr := fieldText("topic", frame.topic)
-		mark, markErr := fieldText("role", frame.mark)
+		topic, topicErr := roleframe.FieldText("topic", frame.Topic)
+		mark, markErr := roleframe.FieldText("role", frame.Mark)
 		if topicErr != nil || markErr != nil {
 			return nil, withheldFrameUnread, issue
 		}
 		if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			named = topicNamedProjects(topic)
 		}
-		roles := []string{frame.role}
+		roles := []string{frame.Role}
 		if mark != "" {
 			roles = append(roles, store.RoleClaimKeyOf(mark))
 		}
@@ -192,13 +193,35 @@ func dispatchAnnouncement(subject, topic string, data []byte) bool {
 		return false
 	}
 	fields, err := exactJSONObject(json.RawMessage(raw))
-	if err != nil || len(fields) != 2 {
+	if err != nil || !jsonKeysAmong(fields, "commit", "started_at", "emits", "emits_fields") {
 		return false
 	}
 	for _, key := range []string{"commit", "started_at"} {
 		var text string
-		if json.Unmarshal(fields[key], &text) != nil {
+		if value := fields[key]; len(value) == 0 || value[0] != '"' || json.Unmarshal(value, &text) != nil {
 			return false
+		}
+	}
+	for _, key := range []string{"emits", "emits_fields"} {
+		value, present := fields[key]
+		if !present {
+			continue
+		}
+		var entries []string
+		if json.Unmarshal(value, &entries) != nil {
+			return false
+		}
+		for _, entry := range entries {
+			if entry == "" {
+				return false
+			}
+			if key == "emits_fields" {
+				event, field, found := strings.Cut(entry, ":")
+				if !found || event == "" || field == "" || strings.Contains(field, ":") ||
+					strings.ContainsAny(entry, "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff") {
+					return false
+				}
+			}
 		}
 	}
 	return true

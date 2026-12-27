@@ -31,16 +31,30 @@ func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asRequestRole, system.sizes.Request)
 }
 
-// OpenRequestStore is system with a request pool of its own (OpenRequestPool) in place of the system
-// pool.
+// OpenRequestStore is system on a request pool of its own (OpenRequestPool, WithPool).
 func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
 	pool, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		return nil, err
 	}
-	requests := *system
-	requests.Pool = pool
-	return &requests, nil
+	return system.WithPool(pool), nil
+}
+
+// WithPool is s on another pool of its database. It has decided no search ranking: the ranking that
+// a boot settled, and the end of its move to BM25, are read from the store that settled it
+// (SearchRead).
+func (s *Store) WithPool(pool *Pool) *Store {
+	return &Store{
+		Pool:                           pool,
+		TextVersionsReachMargin:        s.TextVersionsReachMargin,
+		IssueSessionsFillRows:          s.IssueSessionsFillRows,
+		CursorFillBatchSize:            s.CursorFillBatchSize,
+		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
+		beforeBaseline:                 s.beforeBaseline,
+		inBaseline:                     s.inBaseline,
+		retirementHooks:                s.retirementHooks,
+		locking:                        s.locking,
+	}
 }
 
 // OpenRequestPoolForTest is OpenRequestPool with at most the connections that system itself may

@@ -695,20 +695,10 @@
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //
-// Go writes the text of some trigger functions for a migration to install (internal/dispatch/store,
-// row_security_*.go) and never sends it. A lock in one waits inside the statement that fired the
-// trigger, and that statement's own bounds end the wait. lockwaits.Exemptions names each such lock in
-// an entry of its own: the one for key share of a trigger function (triggerFunctionText), the one for
-// update of a generated trigger on the row that fired it (generatedSelfRowUpgrade), the ones that a
-// propagation takes in order on the rows above and below a changed row (propagationLock), and the two
-// on the id of a session that has no agent_sessions row: a row that names the session takes it shared
-// (absentSessionLock), and an insert of the session takes it alone (firstUseTriggerLock).
-// An entry says what ends the wait. It does not say that the order of the
-// locks is free of deadlocks.
-//
-// Go writes the text of a lock function for a migration too (RowSecurityLockBodySQL). Its locks have
-// a reason of their own (lockFunctionText), since the server calls the function through a lock-wait
-// helper, as api's recordGoingSources calls public.dispatch_lock_going_inputs.
+// Go writes the text of some triggers and functions for a migration to install
+// (internal/dispatch/store, row_security_*.go) and never sends it, so the analyzer lockwaits (below)
+// does not read those files. A lock in one waits inside the statement that calls it, and that
+// statement's own bounds end the wait.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
@@ -760,10 +750,8 @@
 //   - A plpgsql or sql lock-only body with anything beside begin, end, table locks, and bare select
 //     or perform calls of waiting advisory locks or known lock functions (such as a declare
 //     section, a trailing return;, control flow, a row lock, or an advisory lock with a from
-//     clause): the body check cannot prove that any other statement does no work. A function that
-//     returns void may also hold the forms that RowSecurityLockBodySQL writes: a perform of 1 that
-//     takes the rows of one alias for key share, and the loop that locks the sessions of a list,
-//     with its one declared text variable. What they read may call only lockwaits' readFunctions.
+//     clause): the body check admits only those statements and cannot prove that a declare or
+//     other statement does no work.
 //   - A lock-only function whose name a later migration defines again with different argument
 //     types (such as lock-only f(int) followed by non-lock-only f(text)): the scan keys functions
 //     by name alone and deletes the name on the later definition.
