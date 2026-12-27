@@ -14,53 +14,71 @@ import (
 type SuperviseOp string
 
 type SuperviseRequest struct {
-	Op                   SuperviseOp    `json:"op"`
-	Tree                 string         `json:"tree"`
-	Role                 claim.Role     `json:"role"`
-	Claim                claim.Token    `json:"claim,omitempty"`
-	Task                 string         `json:"task,omitempty"`
-	MinPluginContract    int            `json:"minPluginContract,omitempty"`
-	OwnerStep            *NoticeStep    `json:"ownerStep,omitempty"`
-	WaitID               string         `json:"waitId,omitempty"`
-	PlanTask             string         `json:"planTask,omitempty"`
-	Branch               string         `json:"branch,omitempty"`
-	Kept                 *KeptDecisions `json:"kept,omitempty"`
-	Awaiting             *Awaiting      `json:"awaiting,omitempty"`
-	Generation           uint64         `json:"generation"`
-	Phase                phase.Phase    `json:"phase,omitempty"`
-	Entry                int64          `json:"entry,omitempty"`
-	OwedEffect           int64          `json:"owedEffect,omitempty"`
-	Obligation           *ObligationRef `json:"obligation,omitempty"`
-	ObligationGeneration uint64         `json:"obligationGeneration,omitempty"`
-	News                 bool           `json:"news,omitempty"`
-	ResendEntry          bool           `json:"resendEntry,omitempty"`
-	ResumeTask           bool           `json:"resumeTask,omitempty"`
-	RoundNamed           bool           `json:"roundNamed,omitempty"`
-	RuleResume           bool           `json:"ruleResume,omitempty"`
-	NeedsSlot            bool           `json:"needsSlot,omitempty"`
-	Relaunch             bool           `json:"relaunch,omitempty"`
-	Assignment           string         `json:"assignment,omitempty"`
-	FreshSession         bool           `json:"freshSession,omitempty"`
-	Readmission          *Readmission   `json:"readmission,omitempty"`
-	Agent                plan.AgentID   `json:"agent,omitempty"`
-	Linger               uint64         `json:"linger,omitempty"`
-	Reason               string         `json:"reason,omitempty"`
-	TurnStart            *time.Time     `json:"turnStart,omitempty"`
-	CutsTurn             bool           `json:"cutsTurn,omitempty"`
-	CheckLook            int            `json:"checkLook,omitempty"`
-	CheckOpenedAt        time.Time      `json:"checkOpenedAt,omitzero"`
-	LookID               string         `json:"lookId,omitempty"`
-	LookReissue          bool           `json:"lookReissue,omitempty"`
-	Reported             bool           `json:"reported,omitempty"`
-	RetroRun             uint64         `json:"retroRun,omitempty"`
-	RetroWake            bool           `json:"retroWake,omitempty"`
-	Pause                int64          `json:"pause,omitempty"`
-	Issue                string         `json:"issue,omitempty"`
-	WakeKind             string         `json:"wakeKind,omitempty"`
-	StartAt              *StartAt       `json:"startAt,omitempty"`
-	WakeDetail           string         `json:"wakeDetail,omitempty"`
-	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
-	FirstMessage         bool           `json:"firstMessage,omitempty"`
+	Op                   SuperviseOp      `json:"op"`
+	Tree                 string           `json:"tree"`
+	Role                 claim.Role       `json:"role"`
+	Claim                claim.Token      `json:"claim,omitempty"`
+	Task                 string           `json:"task,omitempty"`
+	MinPluginContract    int              `json:"minPluginContract,omitempty"`
+	OwnerStep            *NoticeStep      `json:"ownerStep,omitempty"`
+	WaitID               string           `json:"waitId,omitempty"`
+	PlanTask             string           `json:"planTask,omitempty"`
+	Branch               string           `json:"branch,omitempty"`
+	Kept                 *KeptDecisions   `json:"kept,omitempty"`
+	Awaiting             *Awaiting        `json:"awaiting,omitempty"`
+	Generation           uint64           `json:"generation"`
+	Phase                phase.Phase      `json:"phase,omitempty"`
+	Entry                int64            `json:"entry,omitempty"`
+	OwedEffect           int64            `json:"owedEffect,omitempty"`
+	Obligation           *ObligationRef   `json:"obligation,omitempty"`
+	ObligationGeneration uint64           `json:"obligationGeneration,omitempty"`
+	News                 bool             `json:"news,omitempty"`
+	ResendEntry          bool             `json:"resendEntry,omitempty"`
+	ResumeTask           bool             `json:"resumeTask,omitempty"`
+	RoundNamed           bool             `json:"roundNamed,omitempty"`
+	RuleResume           bool             `json:"ruleResume,omitempty"`
+	NeedsSlot            bool             `json:"needsSlot,omitempty"`
+	Relaunch             bool             `json:"relaunch,omitempty"`
+	Assignment           string           `json:"assignment,omitempty"`
+	FreshSession         bool             `json:"freshSession,omitempty"`
+	Readmission          *Readmission     `json:"readmission,omitempty"`
+	Agent                plan.AgentID     `json:"agent,omitempty"`
+	Linger               uint64           `json:"linger,omitempty"`
+	Reason               string           `json:"reason,omitempty"`
+	TurnStart            *time.Time       `json:"turnStart,omitempty"`
+	CutsTurn             bool             `json:"cutsTurn,omitempty"`
+	CheckLook            int              `json:"checkLook,omitempty"`
+	CheckOpenedAt        time.Time        `json:"checkOpenedAt,omitzero"`
+	LookID               string           `json:"lookId,omitempty"`
+	LookReissue          bool             `json:"lookReissue,omitempty"`
+	RoundFence           *CheckStartRound `json:"roundFence,omitempty"`
+	Reported             bool             `json:"reported,omitempty"`
+	RetroRun             uint64           `json:"retroRun,omitempty"`
+	RetroWake            bool             `json:"retroWake,omitempty"`
+	Pause                int64            `json:"pause,omitempty"`
+	Issue                string           `json:"issue,omitempty"`
+	WakeKind             string           `json:"wakeKind,omitempty"`
+	StartAt              *StartAt         `json:"startAt,omitempty"`
+	WakeDetail           string           `json:"wakeDetail,omitempty"`
+	AfterSignOff         bool             `json:"afterSignOff,omitempty"`
+	FirstMessage         bool             `json:"firstMessage,omitempty"`
+}
+
+// CheckStartRound binds the outstanding production start to its Pod replacement.
+// An empty pair requires a launch that will not consume another start's mark.
+type CheckStartRound struct {
+	TreeGeneration uint64 `json:"treeGeneration"`
+	PodUID         string `json:"podUid,omitempty"`
+	Operation      string `json:"operation,omitempty"`
+}
+
+func (f CheckStartRound) valid() bool {
+	return f.TreeGeneration > 0 && f.TreeGeneration <= maxInt64 && (f.PodUID == "") == (f.Operation == "")
+}
+
+func (r SuperviseRequest) canFenceRound() bool {
+	return r.Op == "start" && r.Tree != "" && worksCheck(r.Role) && r.Generation > 0 &&
+		r.CheckLook > 0 && !r.CheckOpenedAt.IsZero() && r.LookID != ""
 }
 
 func (r SuperviseRequest) validateObligation() error {

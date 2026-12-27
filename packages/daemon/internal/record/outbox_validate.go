@@ -313,6 +313,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.LookID != "" && (value.Op != "start" || value.CheckLook == 0) {
 			return fmt.Errorf("a supervise %s names a look id; only the start of a look names one", value.Op)
 		}
+		if value.RoundFence != nil && (!value.canFenceRound() || !value.RoundFence.valid()) {
+			return fmt.Errorf("a Pod round fence needs the original production check start and both parts of its mark, or neither")
+		}
 		if value.LookReissue && value.LookID == "" {
 			return fmt.Errorf("a supervise %s marks the new task of an open look and names no look id; only a start that names the look id is marked so", value.Op)
 		}
