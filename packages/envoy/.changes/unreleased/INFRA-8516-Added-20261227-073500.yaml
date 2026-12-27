@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The build refuses a registration-refusal cause that the listener declares and
+  `registrationRefusalCauses` does not name. That list holds the cause labels of
+  `envoy_registrations_refused_total`, and any other cause counts under `other`. The code rule
+  `registrationcauses` also reports an element of the list that is no declared cause, that repeats
+  another's value or that holds `other`, and a cause written as a literal outside the list or made
+  from a value that is no constant.
+time: 2026-12-27T07:35:00Z
+custom:
+  Issue: INFRA-8516

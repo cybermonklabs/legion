@@ -7,12 +7,16 @@ type registrationRefusal string
 const (
 	refusedMethod      registrationRefusal = "method"
 	refusedInvalidJSON registrationRefusal = "invalid_json"
+	refusedRepeated    registrationRefusal = "method"
+	refusedOther       registrationRefusal = "other"
 	refusedLeftOut     registrationRefusal = "left_out" // want `refusedLeftOut is a refusal cause that registrationRefusalCauses does not name`
 )
 
 var registrationRefusalCauses = []registrationRefusal{
 	refusedMethod,
 	refusedInvalidJSON,
+	refusedRepeated,               // want `refusedRepeated holds "method", which an earlier element of registrationRefusalCauses holds`
+	refusedOther,                  // want `refusedOther holds "other", the label envoy_registrations_refused_total keeps for a cause outside registrationRefusalCauses`
 	registrationRefusal("ad_hoc"), // want `an element of registrationRefusalCauses that is no identifier of a registrationRefusal constant`
 }
 

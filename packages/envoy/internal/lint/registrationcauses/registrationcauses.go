@@ -3,13 +3,15 @@
 //
 // Every constant of type registrationRefusal that the listener declares, at any scope, is an
 // element of registrationRefusalCauses, the cause labels of envoy_registrations_refused_total, and
-// every element of that list is an identifier of such a constant. A constant expression of the
-// type whose value no listed constant holds, and a conversion or sum that makes a value of the type
-// from a value that is no constant, are reported too. So the list holds every cause the code
-// declares or writes as a constant. A value of the type made at run time in another way, as by a
-// generic function or by decoding, is no element of it, and the counter counts it as other.
+// every element of that list is an identifier of such a constant. No two elements hold one value,
+// and none holds other, the label the counter keeps for a cause outside the list. A constant
+// expression of the type whose value no listed constant holds, and a conversion or sum that makes a
+// value of the type from a value that is no constant, are reported too. So the list holds every
+// cause the code declares or writes as a constant. A value of the type made at run time in another
+// way, as by a generic function or by decoding, is no element of it, and the counter counts it as
+// other.
 // TestTheRefusalCausesAreTheDocsList (cmd/listener) holds docs/architecture.md's list of
-// registration refusals to registrationRefusalCauses and other.
+// registration refusals to registrationRefusalCauses.
 package registrationcauses
 
 import (
@@ -27,7 +29,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "registrationcauses",
-	Doc:  "reports, in cmd/listener, a registrationRefusal constant of a non-test file, at any scope, that registrationRefusalCauses does not name, an element of that list that is no identifier of such a constant, and a cause written as a constant outside the list or made from a value that is no constant",
+	Doc:  "reports, in cmd/listener, a registrationRefusal constant of a non-test file, at any scope, that registrationRefusalCauses does not name, an element of that list that is no identifier of such a constant, that repeats a value or that holds other, and a cause written as a constant outside the list or made from a value that is no constant",
 	Run:  run,
 }
 
@@ -35,6 +37,7 @@ const (
 	listenerPackage = report.ModulePath + "/cmd/listener"
 	causeType       = "registrationRefusal"
 	census          = "registrationRefusalCauses"
+	unlisted        = "other"
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -81,7 +84,14 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		listed[object] = true
-		values[constant.StringVal(object.Val())] = true
+		value := constant.StringVal(object.Val())
+		if value == unlisted {
+			report.Reportf(pass, element.Pos(), "%s holds %q, the label envoy_registrations_refused_total keeps for a cause outside %s: give the cause a value of its own", object.Name(), value, census)
+		}
+		if values[value] {
+			report.Reportf(pass, element.Pos(), "%s holds %q, which an earlier element of %s holds: two causes under one label cannot be told apart", object.Name(), value, census)
+		}
+		values[value] = true
 	}
 	for object, name := range declared {
 		if !listed[object] {
@@ -113,7 +123,7 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 func test(pass *analysis.Pass, at token.Pos) bool {
-	return strings.HasSuffix(pass.Fset.Position(at).Filename, "_test.go")
+	return strings.HasSuffix(pass.Fset.File(at).Name(), "_test.go")
 }
 
 func causeExpression(pass *analysis.Pass, expression ast.Expr, cause types.Type, listed map[*types.Const]bool, values map[string]bool) bool {
