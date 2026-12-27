@@ -339,7 +339,11 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		next.RepositoryID = in.repoID
 	}
 	in.note(&next.rowFacts)
-	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) {
+	tie := in.read != nil && carries && found && held.State != nil && newest.StatusID == nil && held.CreatedAt != nil &&
+		newest.CreatedAt != nil && newest.CreatedAt.Equal(*held.CreatedAt) && in.readsAfterMarker(held.rowFacts)
+	repeats := tie && newest.State != nil && *newest.State == *held.State &&
+		newest.TargetURL == held.TargetURL && newest.Description == held.Description
+	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) && (!tie || repeats) {
 		next.BodyOmitted = false
 	}
 	confirms, replaced := carries, false
@@ -354,11 +358,9 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		replaced = true
 	default:
 		order := cievidence.CompareStatus(held.status(in.context), newest.status(in.context))
-		if in.read != nil && newest.StatusID == nil && held.CreatedAt != nil && newest.CreatedAt != nil &&
-			newest.CreatedAt.Equal(*held.CreatedAt) && in.readsAfterMarker(held.rowFacts) {
+		if tie {
 			order = cievidence.Older
-			if newest.State != nil && held.State != nil && *newest.State == *held.State &&
-				newest.TargetURL == held.TargetURL && newest.Description == held.Description {
+			if repeats {
 				order = cievidence.Equal
 			}
 		}
