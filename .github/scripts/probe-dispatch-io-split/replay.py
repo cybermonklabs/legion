@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import textwrap
@@ -53,15 +54,18 @@ def assert_routed(selected, wanted):
 def replay_selector(edit, baseline, changed, wanted):
     run_temp = out / edit
     run_temp.mkdir()
+    selector_temp = Path(os.environ['RUNNER_TEMP']) / f'dispatch-selector-temporary-{edit}'
+    selector_temp.mkdir()
     step = ci_selector()
     (out / 'selector.sh').write_text(step)
     env = os.environ.copy()
     env.pop('LEGION_SELECT_ALL', None)
-    env.update(RUNNER_TEMP=str(run_temp), GITHUB_WORKSPACE=str(workspace), GITHUB_ENV=str(run_temp / 'github.env'),
+    env.update(RUNNER_TEMP=str(selector_temp), GITHUB_WORKSPACE=str(workspace), GITHUB_ENV=str(run_temp / 'github.env'),
                LEGION_BASE_SHA=baseline, TESTED_SHA=changed)
     assert logged(run_temp / 'selection.log', ['bash', '-s'], env=env, input_text=step) == 0
     assert (run_temp / 'github.env').read_text().strip() == f'LEGION_SELECTION_COMPLETE={changed}'
     patterns = run_temp / 'affected-targets.txt'
+    shutil.copyfile(selector_temp / 'affected-targets.txt', patterns)
     selected = {line.lstrip('@') for line in patterns.read_text().splitlines() if line}
     assert selected and '//...' not in selected, 'selector produced an empty or full-repository fallback'
     # A selection missing the execution label must fail this check, even if its other labels exist.
