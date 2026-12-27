@@ -175,6 +175,28 @@ func TestProjectWakeDecodesLikeItsSharedCopy(t *testing.T) {
 	}
 }
 
+// The listener's liveness report wakes nothing on any wake subject, so its copy on a project
+// subject cannot stand in for a wake that the shared subject would refuse.
+func TestTheListenersLivenessReportWakesNothingOnAProjectSubject(t *testing.T) {
+	t.Parallel()
+	data := envelopeJSON(t, "ready-1", "envoy", `{"kind":"listener_ready","at":1793610000000}`)
+	for _, subject := range []string{
+		legionWakeSubject,
+		"notifications.legion.capture.wake",
+		"private.CAPTURE.notifications.legion.capture.wake",
+	} {
+		t.Run(subject, func(t *testing.T) {
+			got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Fact != nil {
+				t.Fatalf("the liveness report on %s decodes to the fact %+v, want none", subject, got.Fact)
+			}
+		})
+	}
+}
+
 func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	t.Parallel()
 	if legionWakeSubject != "notifications.legion.wake" {
