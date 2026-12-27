@@ -380,8 +380,10 @@ type unansweredLine struct {
 // answer still in its window find a pairing whenever one exists. An answer with no line is no
 // fault: nats.go handles some answers inside itself, and they reach no call site. A STREAM.INFO
 // answer on a KV_ stream is left out (apiAnswerWindow), so a line of one fails, naming the stream.
-// It also returns the largest lag of a matched line.
-func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) ([]unansweredLine, time.Duration) {
+// It also returns the largest lag, how long after its answer's audit a matched line was written, and
+// the largest lead, how long before it. Where no line is left over, a lead over 0 is a line that
+// needed apiAuditAfterLine; an extra line can also lead, by taking a later line's answer.
+func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) (left []unansweredLine, lag, lead time.Duration) {
 	t.Helper()
 	type kvAnswer struct {
 		at     time.Time
@@ -416,8 +418,6 @@ func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) ([]un
 		kind := apiErrorKind{family: family, code: int(number(line, "code"))}
 		byKind[kind] = append(byKind[kind], written{at: at, line: line})
 	}
-	var left []unansweredLine
-	var largest time.Duration
 	for kind, ws := range byKind {
 		answers := answered[kind]
 		slices.SortFunc(answers, time.Time.Compare)
@@ -437,11 +437,12 @@ func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) ([]un
 				left = append(left, missing)
 				continue
 			}
-			largest = max(largest, w.at.Sub(answers[next]))
+			lag = max(lag, w.at.Sub(answers[next]))
+			lead = max(lead, answers[next].Sub(w.at))
 			next++
 		}
 	}
-	return left, largest
+	return left, lag, lead
 }
 
 func (r *linesRun) readConsumers(t *testing.T) {
