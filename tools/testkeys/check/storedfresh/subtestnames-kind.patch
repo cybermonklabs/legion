@@ -1,0 +1,144 @@
+--- a/testkeys/check/subtestnames/main.go
++++ b/testkeys/check/subtestnames/main.go
+@@ -55,6 +55,11 @@
+ 	Parent string `json:"parent,omitempty"`
+ 	Where  string `json:"where,omitempty"`
+ 	Reason string `json:"reason,omitempty"`
++	// Kind is what the source says of the name of a refused call of Run: "constant" where the
++	// source fixes it, "computed" where the code makes it, and "opaque" where the refused place
++	// is no call of Run at all, so it names nothing. It is of the text form alone, so that the
++	// JSON form of this copy stays the JSON form of the program this patch is of.
++	Kind string `json:"-"`
+ }
+ 
+ func main() {
+@@ -111,7 +116,7 @@
+ 	}
+ 	line := r.Dir + "\t" + r.Name
+ 	if r.Name == "" {
+-		line = r.Dir + "\t?" + r.Parent + "\t" + r.Where + "\t" + r.Reason
++		line = r.Dir + "\t?" + r.Parent + "\t" + r.Where + "\t" + r.Reason + "\t" + r.Kind
+ 	}
+ 	_, err := fmt.Fprintln(out, line)
+ 	return err
+@@ -401,14 +406,26 @@
+ 	active    map[any]bool
+ 	seen      map[*ast.CallExpr]bool
+ 	records   []record
++	kind      string
+ }
+ 
++// classify says what the source says of the name of the next refused call of Run.
++func (w *walker) classify(value constant.Value, e env) {
++	w.kind = "computed"
++	if value != nil && !e.computed {
++		w.kind = "constant"
++	}
++}
++
+ // env is where the walk is: the package of the code, the test that runs it, and why this program
+ // cannot say that the code runs exactly once, if it cannot.
+ type env struct {
+ 	src    *source
+ 	test   string
+ 	unsure string
++	// computed is whether a refused subtest around the code has a name the code makes: every
++	// name under it is made too, whatever its last part is.
++	computed bool
+ }
+ 
+ func (e env) because(reason string) env {
+@@ -464,6 +481,7 @@
+ 					e := env{src: f.src, test: decl.Name.Name}
+ 					w.records = append(w.records, record{Dir: w.dir, Name: e.test})
+ 					if kind == "Fuzz" {
++						w.kind = "computed"
+ 						w.refuse(decl, e.test, "its seed corpus names its subtests", decl.Name)
+ 						e.unsure = "a fuzz target decides whether it runs"
+ 					}
+@@ -485,6 +503,7 @@
+ 		ast.Inspect(f.file, func(n ast.Node) bool {
+ 			if call, ok := n.(*ast.CallExpr); ok && !w.seen[call] {
+ 				if id := callee(call); id != nil && l.key(f.src.info.Uses[id]) == l.run {
++					w.classify(f.src.info.Types[call.Args[0]].Value, env{})
+ 					w.refuse(call, "", "no test that this program follows reaches it", call.Args[0])
+ 				}
+ 			}
+@@ -537,13 +556,16 @@
+ 
+ func (w *walker) refuse(at ast.Node, test, reason string, what ast.Expr) {
+ 	position := w.fset.Position(at.Pos())
+-	r := record{Dir: w.dir, Parent: test, Where: position.Filename + ":" + strconv.Itoa(position.Line), Reason: reason + ": " + types.ExprString(what)}
++	r := record{Dir: w.dir, Parent: test, Where: position.Filename + ":" + strconv.Itoa(position.Line), Reason: reason + ": " + types.ExprString(what), Kind: cmp.Or(w.kind, "opaque")}
++	w.kind = ""
+ 	if wd, err := os.Getwd(); err == nil {
+ 		if short, ok := strings.CutPrefix(r.Where, wd+string(filepath.Separator)); ok {
+ 			r.Where = short
+ 		}
+ 	}
+-	if !slices.Contains(w.records, r) {
++	// Kind is no part of what makes two records one: with it in the comparison, two refusals
++	// that the program keeps as one would be kept as two.
++	if !slices.ContainsFunc(w.records, func(other record) bool { other.Kind = r.Kind; return other == r }) {
+ 		w.records = append(w.records, r)
+ 	}
+ }
+@@ -551,6 +573,14 @@
+ func (w *walker) walk(n ast.Node, e env) {
+ 	ast.Inspect(n, func(n ast.Node) bool {
+ 		switch n := n.(type) {
++		case *ast.BlockStmt:
++			at := e
++			for _, stmt := range n.List {
++				w.walk(stmt, at)
++				if returns(stmt) {
++					at = at.because("a return above it decides whether it runs")
++				}
++			}
+ 		case *ast.IfStmt:
+ 			if n.Init != nil {
+ 				w.walk(n.Init, e)
+@@ -599,6 +629,22 @@
+ 	})
+ }
+ 
++// returns reports whether the code can end the function it is in, so that nothing says that what
++// follows it runs.
++func returns(n ast.Node) bool {
++	found := false
++	ast.Inspect(n, func(n ast.Node) bool {
++		switch n.(type) {
++		case *ast.FuncLit:
++			return false
++		case *ast.ReturnStmt:
++			found = true
++		}
++		return !found
++	})
++	return found
++}
++
+ func (w *walker) children(parent ast.Node, e env) {
+ 	ast.Inspect(parent, func(n ast.Node) bool {
+ 		if n != nil && n != parent {
+@@ -670,7 +716,7 @@
+ 		if b.params != nil {
+ 			w.bind(b.src, b.params, args, e)
+ 		}
+-		w.walk(b.code, env{src: b.src, test: e.test, unsure: e.unsure})
++		w.walk(b.code, env{src: b.src, test: e.test, unsure: e.unsure, computed: e.computed})
+ 		delete(w.active, key)
+ 	}
+ }
+@@ -728,8 +774,10 @@
+ 	if reason != "" {
+ 		test = cmp.Or(test, e.test)
+ 		w.poison(test, base, value != nil)
++		w.classify(value, e)
++		computed := w.kind == "computed"
+ 		w.refuse(call, test, reason, name)
+-		w.body(code, env{src: e.src, test: test, unsure: "the subtest around it is refused"})
++		w.body(code, env{src: e.src, test: test, unsure: "the subtest around it is refused", computed: computed})
+ 		return
+ 	}
+ 	w.records = append(w.records, record{Dir: w.dir, Name: w.unique(test, subname)})

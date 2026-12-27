@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
+load(":traced.bzl", "traced_binary")  # keep
+
+all_files()
+
+traced_binary(
+    name = "testkeys_traced",
+    binary = "//tools/testkeys",
+)
+
+tool_harness_test(
+    name = "build_traced_testkeys_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    src = "build-traced-testkeys.test.sh",
+    args = [
+        "--traced",
+        "$(rootpath :testkeys_traced)",
+        "--plain",
+        "$(rootpath //tools/testkeys)",
+    ],
+    data = [
+        "build-traced-testkeys.sh",
+        "goroot-trace.patch",
+        ":testkeys_traced",
+        "//bazel/sh:test-lib.sh",
+        "//tools/testkeys",
+    ] + glob(["testdata/fixture/**"]),
+    tags = ["block-network"],
+    tools = ["go_sdk"],
+)
