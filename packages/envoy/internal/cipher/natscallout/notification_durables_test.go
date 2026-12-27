@@ -54,7 +54,7 @@ func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 			}
 		}
 	}
-	for _, durable := range []string{natsgrant.OSSVFindDurable, natsgrant.ProofFrontierDurablePrefix + "EXAMPLE", bus.ListenerDurable("example-machine")} {
+	for _, durable := range []string{natsgrant.OSSVFindDurable, natsgrant.ProofFrontierDurablePrefix + reviewedProject, bus.ListenerDurable("example-machine")} {
 		require.True(t, named[durable], "no grant named %s, so the reading of the grants above found nothing: %v", durable, named)
 	}
 }
