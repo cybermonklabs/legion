@@ -138,7 +138,12 @@ func seedLongRows(t *testing.T, s *Store, rows int) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := tx.Exec(context.Background(), `set local statement_timeout = 0`); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
 		taken, err := DrainSearchItemsQueueIn(context.Background(), tx, versions.HeadForm)
+		drainRecord(t, "seeding batch, no limit", map[string]any{"taken": taken, "batch_s": time.Since(started).Seconds()})
 		if err == nil {
 			err = tx.Commit(context.Background())
 		}
@@ -332,8 +337,12 @@ func TestMeasureAFullWorkerBatchWithTheWordCountTriggers(t *testing.T) {
 		{"one word changed", `update search_items s set text = 'zqedited ' || s.text, search = s.search || array_to_tsvector(array['zqedited'])
 			from drain_measure_rows r where s.kind = r.kind and s.id = r.id`},
 	}
+	repeats := 3
+	if os.Getenv("DRAIN_MEASURE_LONG_ROWS") != "" {
+		repeats = 1
+	}
 	measure := func(triggers string) {
-		for repeat := 1; repeat <= 3; repeat++ {
+		for repeat := 1; repeat <= repeats; repeat++ {
 			for _, setup := range setups {
 				var changed, homeless int64
 				unbound("set up: "+setup.name, func(tx pgx.Tx) error {
