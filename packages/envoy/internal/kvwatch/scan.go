@@ -55,17 +55,42 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 	return scan, err
 }
 
+// ScanWritesSince hands visitLive each put of keys that the bucket holds from revision from on, in
+// stream order. A watch made while a write replaces a message can end its first delivery before
+// that write, so the scan watches again from the last revision delivered until it has passed the
+// newest one the stream's leader held.
 func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, from uint64, idle time.Duration, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
 	if from == 0 {
 		return KeyScan{}, fmt.Errorf("%s: the starting revision must be at least 1", what)
 	}
-	watchCtx, cancel := context.WithCancel(ctx)
-	watcher, err := kv.WatchKeys(watchCtx, keys, jetstream.ResumeFromRevision(from))
-	if err != nil {
-		cancel()
-		return KeyScan{}, err
+	var whole KeyScan
+	var newest uint64
+	for {
+		watchCtx, cancel := context.WithCancel(ctx)
+		watcher, err := kv.WatchKeys(watchCtx, keys, jetstream.ResumeFromRevision(from))
+		if err != nil {
+			cancel()
+			return KeyScan{}, err
+		}
+		var last uint64
+		scan, err := scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, func(live Entry) {
+			last = live.Revision
+		})
+		if err != nil {
+			return KeyScan{}, err
+		}
+		whole.Puts += scan.Puts
+		whole.Markers += scan.Markers
+		from = max(from, last+1)
+		if newest == 0 || last == 0 {
+			if newest, err = kv.LastRevisionFromLeader(ctx, keys); err != nil {
+				return KeyScan{}, fmt.Errorf("%s: read the bucket's newest revision: %w", what, err)
+			}
+		}
+		if newest < from {
+			return whole, nil
+		}
 	}
-	return scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, nil)
 }
 
 func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered bool, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {

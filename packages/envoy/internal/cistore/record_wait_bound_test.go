@@ -78,6 +78,15 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
+	t.Run("headKeys", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(streamInfo, `"subjects_filter":"$KV.`+bus.CIStateBucket+`.*.*.pr`)
+		r.bound("headKeys", held, func() error {
+			_, err := headKeys(context.Background(), r.fake, r.store().kv(), h.number, h.sha, h.key())
+			return err
+		})
+	})
+
 	t.Run("askOwedReads", func(t *testing.T) {
 		r := newBoundRig(t)
 		now := r.fake.Now().UnixMilli()

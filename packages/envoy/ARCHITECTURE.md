@@ -249,6 +249,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
+- A read that takes a key for absent lists the bucket's keys from the stream's leader (`bus.KeyValue.StoredKeys`) and never from a new watch.
+  A watch made while a write replaces a message can deliver its end marker before that key, with no error.
+  A list that is refused, cut or late is an error and no empty list.
+
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
   Every listener but an edge listener holds each broker token to the private projects it names from a synced listing.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.

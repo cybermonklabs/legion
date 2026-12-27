@@ -1,0 +1,92 @@
+package cistore_test
+
+import (
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	rewrittenReads   = 8000
+	rewrittenSpan    = 15 * time.Second
+	rewrittenReaders = 8
+	rewritesInFlight = 1024
+)
+
+// TestARecordRewrittenWithoutPauseIsNeverReadAsMissing: the settler's readers read one record while
+// a writer writes it again without pause, with the value it holds. Every read finds it, and none
+// fails. The control is the same readers over a watch's first delivery: the server counts a
+// consumer's pending messages down as it removes the message a write replaces and up again as it
+// signals the new one, so a watch made between the two reads no message pending and delivers its
+// end marker before the key.
+func TestARecordRewrittenWithoutPauseIsNeverReadAsMissing(t *testing.T) {
+	r := newReaderRig(t)
+	h := readerHead{"acme", "widgets", "70"}
+	r.webhook(h.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
+	ctx := testnats.Context(t)
+	end := r.rewriteWithoutPause(h.key())
+	var started, reads, missing, failed atomic.Int64
+	var readers sync.WaitGroup
+	began := time.Now()
+	for range rewrittenReaders {
+		reader := r.reader(cistore.WithSettlerLookup())
+		readers.Go(func() {
+			for started.Add(1) <= rewrittenReads && time.Since(began) < rewrittenSpan {
+				_, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha())
+				reads.Add(1)
+				switch {
+				case err != nil:
+					failed.Add(1)
+					t.Logf("a read of the rewritten record: %v", err)
+				case !held:
+					missing.Add(1)
+				}
+			}
+		})
+	}
+	readers.Wait()
+	took := time.Since(began)
+	writes := end()
+	t.Logf("%d reads of the record beside %d writes of it in %s: %d missing, %d failed", reads.Load(), writes, took, missing.Load(), failed.Load())
+	if missing.Load() != 0 || failed.Load() != 0 || writes < reads.Load() {
+		t.Fatalf("%d of %d reads beside %d writes of the record answered that it is missing, and %d failed; want none, beside at least one write for each read",
+			missing.Load(), reads.Load(), writes, failed.Load())
+	}
+}
+
+func (r *readerRig) rewriteWithoutPause(key string) (end func() (writes int64)) {
+	r.t.Helper()
+	stored, err := ciBucket(r.t, r.conn).Get(testnats.Context(r.t), key)
+	if err != nil {
+		r.t.Fatalf("read %s: %v", key, err)
+	}
+	js, err := testnats.Connect(r.t, r.conn.ConnectedUrl()).JetStream(natsgo.PublishAsyncMaxPending(rewritesInFlight))
+	if err != nil {
+		r.t.Fatalf("open the rewriter's JetStream: %v", err)
+	}
+	var ended atomic.Bool
+	written := make(chan int64, 1)
+	go func() {
+		var writes int64
+		for ; !ended.Load(); writes++ {
+			if _, err := js.PublishAsync("$KV."+bus.CIStateBucket+"."+key, stored.Value(), natsgo.StallWait(time.Minute)); err != nil {
+				r.t.Errorf("write %s again: %v", key, err)
+				break
+			}
+		}
+		<-js.PublishAsyncComplete()
+		written <- writes
+	}()
+	return func() int64 {
+		ended.Store(true)
+		return testwait.Receive(r.t, "the rewriter to end", written)
+	}
+}
