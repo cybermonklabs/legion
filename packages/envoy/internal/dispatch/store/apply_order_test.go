@@ -506,6 +506,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"check_states.head_sha":  {meets: "check_states_head_sha_check", literal: seedCommitSHA},
 	"check_states.state":     {meets: "check_states_state_check", literal: "'yes'"},
+	"choice_offers.state":    {meets: "choice_offers_state_check", literal: "'current'"},
 	"ci_event_parked.reason": {meets: "ci_event_parked_reason_check", literal: "'no_handler'"},
 	"ci_loss_recovery.phase": {meets: "ci_loss_recovery_phase_check", literal: "'waiting'"},
 	"ci_reconcile_passes": {

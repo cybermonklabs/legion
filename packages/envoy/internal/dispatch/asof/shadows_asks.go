@@ -11,6 +11,16 @@ func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 
 func askEvents(id string) string { return ownEvents("id", id, askStateList, true) }
 
+func askStateEvents(id string) string {
+	return `(` + askEvents(id) + `)
+		union all
+		select restored.id, restored.type, restored.created_at, restored.payload, restored.actor
+		from public.choice_offers c
+		join public.events restored on restored.issue_key = c.issue_key
+		where c.ask_id = ` + id + ` and restored.type = 'ask.restored'
+			and restored.payload->>'id' = c.ask_id::text and restored.created_at > '-infinity'`
+}
+
 func AskEventsAtCut(ids, cut string) string {
 	return `(select ev.id, ev.type, ev.created_at, ev.payload, ev.actor
 		from (select distinct u.id from unnest(` + ids + `) as u(id)) u
@@ -138,7 +148,7 @@ func asksShadow(cut string) string {
 		null::text as node_address
 	from public.asks a
 	cross join lateral (
-		select ev.payload from (` + askEvents("a.id") + `) ev
+		select ev.payload from (` + askStateEvents("a.id") + `) ev
 		where ev.created_at <= ` + cut + `
 		order by ev.id desc limit 1
 	) s`

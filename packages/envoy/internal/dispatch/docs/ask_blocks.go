@@ -463,6 +463,7 @@ func (r *settlementReconciliation) nameVersion(
 	artifactID string,
 	owner artifactOwner,
 	version int,
+	markdown string,
 ) error {
 	for index, event := range r.events {
 		switch payload := event.Payload.(type) {
@@ -472,6 +473,11 @@ func (r *settlementReconciliation) nameVersion(
 		case model.BlockInvalidEventPayload:
 			payload.Version = version
 			r.events[index].Payload = payload
+		case model.AskEventPayload:
+			if payload.ChoiceOffer != nil {
+				payload.ChoiceOffer.DocumentVersion = version
+				payload.ChoiceOffer.DocumentSHA256 = choiceTextSHA(markdown)
+			}
 		}
 	}
 	for _, ask := range r.retracted {
@@ -557,6 +563,13 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
+	var choiceOffers map[string]heldChoiceOffer
+	if owner.IssueKey != nil && len(blocks) != 0 {
+		choiceOffers, err = documentChoiceOffers(ctx, tx, *owner.IssueKey, artifactID)
+		if err != nil {
+			return settlementReconciliation{}, err
+		}
+	}
 
 	actor := credit.actor
 	// kept for one release: roll-window-attributes
@@ -628,6 +641,7 @@ func (s *Service) reconcileAskBlocks(
 	}
 	for _, block := range blocks {
 		ask, exists := rows[block.id]
+		offer, registered := choiceOffers[block.id]
 		if !exists {
 			if source, copied := sources[block.id]; copied {
 				if reconciled.repairAskInStep(block.node, block.id, twoBuilds, shown(source.ask), source.document, nil) {
@@ -641,6 +655,10 @@ func (s *Service) reconcileAskBlocks(
 			if !known {
 				continue
 			}
+			if registered && (offer.state != "current" || offer.ask != nil || offer.stopped ||
+				choiceBlockFingerprint(block) != offer.wording) {
+				continue
+			}
 			if issueClosed || owner.Retired {
 				reconciled.repair(block.node, block.id, unindexedAskWrite(twoBuilds))
 				if _, stored := credit.askSources.recorded[block.id]; !stored {
@@ -651,39 +669,26 @@ func (s *Service) reconcileAskBlocks(
 				}
 				continue
 			}
-			var opening openedFollow
-			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor)
+			ask, opening, changes, err := s.planNewBlockAsk(ctx, tx, artifactID, owner, block, blockActor)
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
+			if registered {
+				if err := recordChoiceAsk(ctx, tx, offer.ChoiceOffer, ask.ID); err != nil {
+					return settlementReconciliation{}, err
+				}
+			}
 			reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
-			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
-			// The tree this settles holds the new ask's block, which the version's block index
-			// may write after this, so the ask's own block_id is what that index will record
-			// (refs.AskIndexedText).
-			indexed := refs.AskIndexedText(ask, ask.BlockID != nil)
-			changes, index, err := planAskReferences(ctx, tx, reader, ask, indexed)
-			if err != nil {
-				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
-			}
-			if err := write(ctx, tx, index); err != nil {
-				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
-			}
-			changes, parts, err := planAskPartsCounted(ctx, tx, reader, ask, indexed, ask.CreatedAt, true, changes)
-			if err != nil {
-				return settlementReconciliation{}, fmt.Errorf("index the parts of new ask block %s: %w", ask.ID, err)
-			}
-			if err := write(ctx, tx, parts); err != nil {
-				return settlementReconciliation{}, fmt.Errorf("index the parts of new ask block %s: %w", ask.ID, err)
-			}
 			reconciled.follows = append(reconciled.follows, opening)
 			if reconciled.opened == nil {
 				reconciled.opened = map[string]string{}
 			}
 			reconciled.opened[block.id] = ask.ID
-			reconciled.events = append(reconciled.events, documentAskEvent(
-				owner, artifactID, "ask.opened", blockActor, model.NewAskEventPayload(ask, changes, artifactID),
-			))
+			payload := model.NewAskEventPayload(ask, changes, artifactID)
+			if registered {
+				payload.ChoiceOffer = &model.ChoiceOfferEvent{ChoiceOffer: offer.ChoiceOffer}
+			}
+			reconciled.events = append(reconciled.events, documentAskEvent(owner, artifactID, "ask.opened", blockActor, payload))
 			reconciled.repairAsk(block.node, block.id, askReadableWrite(twoBuilds, ask, ""), nil)
 			continue
 		}
@@ -692,7 +697,9 @@ func (s *Service) reconcileAskBlocks(
 		delete(rows, block.id)
 
 		stated := false
-		if settlementRetracted(ask) && !issueClosed {
+		restoreChoice := registered && offer.ask != nil && *offer.ask == ask.ID && !offer.stopped &&
+			choiceBlockFingerprint(block) == offer.wording
+		if settlementRetracted(ask) && !issueClosed && (!registered || restoreChoice) {
 			var held graphstore.Uncaused
 			restored, err := restoreRetractedAsk(ctx, tx, ask, actor, &held)
 			if err != nil {
@@ -701,7 +708,18 @@ func (s *Service) reconcileAskBlocks(
 			ask, stated = restored, true
 			recordAskBlock(ctx, tx, artifactID, ask)
 			eventType := "ask.opened"
-			if ask.State == "answered" {
+			if registered {
+				eventType = "ask.restored"
+				opened, err := events.OpenedEventIDs(ctx, tx, []string{ask.ID})
+				if err != nil {
+					return settlementReconciliation{}, err
+				}
+				original, ok := opened[ask.ID]
+				if !ok {
+					return settlementReconciliation{}, fmt.Errorf("restore choice ask %s: missing opening", ask.ID)
+				}
+				ask.OpenedEventID = &original
+			} else if ask.State == "answered" {
 				eventType = "ask.answered"
 			}
 			reconciled.answers = append(reconciled.answers, settledAnswer{ask: ask.ID, eventType: eventType, held: held})
@@ -1113,6 +1131,30 @@ func recordAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, ask model
 	ledger.askBlocks[artifactID][*ask.BlockID] = ask
 }
 
+func (s *Service) planNewBlockAsk(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, block askBlock, actor model.Actor) (model.Ask, openedFollow, model.ReferenceChanges, error) {
+	ask, opening, err := createAskBlock(ctx, tx, artifactID, owner, block, actor)
+	if err != nil {
+		return model.Ask{}, openedFollow{}, model.ReferenceChanges{}, err
+	}
+	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
+	indexed := refs.AskIndexedText(ask, ask.BlockID != nil)
+	changes, index, err := planAskReferences(ctx, tx, reader, ask, indexed)
+	if err != nil {
+		return model.Ask{}, openedFollow{}, model.ReferenceChanges{}, fmt.Errorf("index new ask block: %w", err)
+	}
+	if err := write(ctx, tx, index); err != nil {
+		return model.Ask{}, openedFollow{}, model.ReferenceChanges{}, fmt.Errorf("index new ask block: %w", err)
+	}
+	changes, parts, err := planAskPartsCounted(ctx, tx, reader, ask, indexed, ask.CreatedAt, true, changes)
+	if err != nil {
+		return model.Ask{}, openedFollow{}, model.ReferenceChanges{}, fmt.Errorf("index the parts of new ask block %s: %w", ask.ID, err)
+	}
+	if err := write(ctx, tx, parts); err != nil {
+		return model.Ask{}, openedFollow{}, model.ReferenceChanges{}, fmt.Errorf("index the parts of new ask block %s: %w", ask.ID, err)
+	}
+	return ask, opening, changes, nil
+}
+
 func createAskBlock(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -1273,7 +1315,7 @@ func blockArtifactOf(owner artifactOwner, artifactID string, ask model.Ask) *mod
 
 func settlementEventLogins(event model.Event) *events.Logins {
 	switch event.Type {
-	case "ask.opened", "ask.answered", "ask.resolved":
+	case "ask.opened", "ask.answered", "ask.resolved", "ask.restored":
 		if payload, ok := event.Payload.(model.AskEventPayload); ok {
 			return events.ThreadLoginsOf(payload.ID)
 		}

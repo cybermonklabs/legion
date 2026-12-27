@@ -65,7 +65,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
+	storedMarkdown := st.latest.markdown
+	if versioning {
+		storedMarkdown = markdown
+	}
+	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion, storedMarkdown); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	at := time.Now().UTC()

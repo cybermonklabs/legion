@@ -2217,6 +2217,12 @@
 ["TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild"]	300
 ["TestChildsResultAgainstAnAncestorsCheckStandsAtNoBasisAtTheChildsHead"]	300
 ["TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab"]	300
+["TestChoiceBrowserRestorationRetainsOpeningAndRespectsStop"]	300
+["TestChoiceIssueReopenRetainsOpeningAndRespectsStop"]	300
+["TestChoiceOpeningChecksPublicWording"]	300
+["TestChoiceOpeningSerializesWithDocumentSettlement"]	300
+["TestChoiceReplacementChecksLivePredecessorInBothDocuments"]	300
+["TestChoiceStopRequiresTheOriginalNativeAnswer"]	300
 ["TestCitationsOfAnIDDecodingToNULDoNotFailTheWrite"]	300
 ["TestClaimAndReleaseEventsNameTheIssuesAncestors"]	300
 ["TestClaimAndStatusMoveIndependently"]	300

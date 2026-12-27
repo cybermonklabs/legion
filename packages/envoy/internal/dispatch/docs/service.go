@@ -1601,9 +1601,9 @@ func referenceSource(event model.Event, artifactID string) (string, string, bool
 	switch event.Type {
 	case "artifact.version":
 		return "artifact", artifactID, true
-	case "ask.opened":
-		if opened, ok := event.Payload.(model.AskEventPayload); ok {
-			return "ask", opened.Ask.ID, true
+	case "ask.opened", "ask.restored":
+		if ask, ok := event.Payload.(model.AskEventPayload); ok {
+			return "ask", ask.ID, true
 		}
 	case "ask.edited":
 		if edit, ok := event.Payload.(model.AskEditEventPayload); ok {

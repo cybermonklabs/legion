@@ -128,6 +128,7 @@ type restoration struct {
 	leftResolved     []askWithScope
 	leftResolvedHeld []graphstore.Uncaused
 	versions         []docs.ClosedIssueVersion
+	choiceAsks       map[string]bool
 	at               time.Time
 }
 
@@ -139,7 +140,26 @@ func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey str
 	if err != nil {
 		return restoration{}, err
 	}
-	result := restoration{at: time.Now().UTC()}
+	stops, err := docs.ChoiceAskStops(ctx, tx, issueKey, scopedAskIDs(withdrawn))
+	if err != nil {
+		return restoration{}, err
+	}
+	result := restoration{at: time.Now().UTC(), choiceAsks: stops}
+	eligible := withdrawn[:0]
+	for _, read := range withdrawn {
+		if !stops[read.ask.ID] {
+			eligible = append(eligible, read)
+			continue
+		}
+		var held graphstore.Uncaused
+		resolved, err := docs.WriteAskResolution(ctx, tx, read.ask, "resolved", "The Choice study stopped.", actor, &held)
+		if err != nil {
+			return restoration{}, err
+		}
+		result.leftResolved = append(result.leftResolved, askWithScope{ask: resolved, scope: read.scope})
+		result.leftResolvedHeld = append(result.leftResolvedHeld, held)
+	}
+	withdrawn = eligible
 	requests, others := splitRestoredAsks(withdrawn)
 	othersHeld := make([]graphstore.Uncaused, len(others))
 	if err := docs.WriteRestoredAsks(ctx, tx, others, actor, result.at, othersHeld); err != nil {
@@ -248,8 +268,14 @@ func (s *server) queueRestoredAskEvents(ctx context.Context, tx pgx.Tx, ledger *
 		if err != nil {
 			return nil, err
 		}
+		eventType := "ask.opened"
+		payload := model.NewAskEventPayload(ask, changes, restored.scope)
+		if _, registered := restore.choiceAsks[ask.ID]; registered {
+			eventType = "ask.restored"
+			payload.Restored = true
+		}
 		event, err := s.queueLoggedEvent(ledger, eventOwner.event(
-			"ask.opened", actor, model.NewAskEventPayload(ask, changes, restored.scope),
+			eventType, actor, payload,
 		), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 		if err != nil {
 			return nil, err

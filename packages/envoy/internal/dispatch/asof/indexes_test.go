@@ -270,9 +270,10 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 			order by e.payload->>'id', e.id`
 		t.Run("at "+at, func(t *testing.T) {
 			for _, read := range []struct {
-				name, statement string
-				arguments       []any
-				indexes         []string
+				name, statement    string
+				arguments          []any
+				indexes            []string
+				choiceRestorations bool
 			}{
 				{
 					name:      "the page's read of one comment hit",
@@ -323,16 +324,18 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_message_state"},
 				},
 				{
-					name:      "an ask",
-					statement: `select a.question, a.state from asks a where a.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_ask_state"},
+					name:               "an ask",
+					statement:          `select a.question, a.state from asks a where a.id = $1`,
+					arguments:          []any{post},
+					indexes:            []string{"events_ask_state"},
+					choiceRestorations: true,
 				},
 				{
-					name:      "an ask's hand-back reply",
-					statement: `select a.handed_back_reply_id from asks a where a.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_ask_state", "events_comment_state"},
+					name:               "an ask's hand-back reply",
+					statement:          `select a.handed_back_reply_id from asks a where a.id = $1`,
+					arguments:          []any{post},
+					indexes:            []string{"events_ask_state", "events_comment_state"},
+					choiceRestorations: true,
 				},
 				{
 					name:      "the asks whose wording no record gives",
@@ -411,18 +414,21 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 						t.Fatalf("Bind(%q): %v", read.statement, err)
 					}
 					plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
-					requireEventsReadThrough(t, keys, plan, read.name+" at "+at, read.indexes...)
+					requireEventsReadThrough(t, keys, plan, read.name+" at "+at, read.choiceRestorations, read.indexes...)
 				})
 			}
 		})
 	}
 }
 
-func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
+func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, choiceRestorations bool, indexes ...string) {
 	t.Helper()
 	read := map[string]bool{}
-	keyed := func(scan explaintest.Node) bool {
-		if !slices.Contains(indexes, scan.Index) || !explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index)) {
+	keyed := func(scan explaintest.Node, alias string) bool {
+		expected := slices.Contains(indexes, scan.Index)
+		choiceHistory := choiceRestorations && strings.HasPrefix(alias, "restored") &&
+			(scan.Index == "events_issue_key_seq_key" || scan.Index == "events_issue_activity")
+		if !(expected || choiceHistory) || !explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index)) {
 			return false
 		}
 		read[scan.Index] = true
@@ -433,7 +439,7 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
-		if !keyed(node) {
+		if !keyed(node, node.Alias) {
 			t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
 		}
 	}
@@ -442,7 +448,7 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 			t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
 		}
 		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
+			if !keyed(bitmap, scan.Scan.Alias) {
 				t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
 					subject, bitmap, bitmap.IndexCond, want, plan)
 			}

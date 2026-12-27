@@ -2430,17 +2430,36 @@ type AskLastReply struct {
 // AskEventPayload is the wire payload of every `ask.*` event that carries the ask row: the ask
 // itself, flat, plus what the write moved in the reference graph. NewAskEventPayload is the only
 // way to build one, and it takes the changes, so a producer whose question text can cite
-// something cannot append an event that stays silent about it. Restored marks the `ask.opened` or
-// `ask.answered` settlement appends when a person's edit restores an ask block it retracted:
-// the ask returns to the state it had, and the event records no new answer (an `ask.answered`
-// restore carries the answer given before the retraction, credited to the editor who restored it).
+// something cannot append an event that stays silent about it. Restored marks an ask returned to
+// its prior state, including a registered Choice ask whose restoration keeps the original opening.
+// A restored answer carries the earlier answer and credits the editor with the restoration.
 type AskEventPayload struct {
 	Ask
 	ReferenceChangesPayload
-	Restored        bool     `json:"restored,omitempty"`
-	Quiet           bool     `json:"quiet,omitempty"`
-	ThreadLogins    []string `json:"thread_logins,omitzero"`
-	ScopeArtifactID string   `json:"scope_artifact_id,omitempty"`
+	Restored        bool              `json:"restored,omitempty"`
+	Quiet           bool              `json:"quiet,omitempty"`
+	ThreadLogins    []string          `json:"thread_logins,omitzero"`
+	ScopeArtifactID string            `json:"scope_artifact_id,omitempty"`
+	ChoiceOffer     *ChoiceOfferEvent `json:"choice_offer,omitempty"`
+}
+
+// ChoiceOffer names a registered presentation in one issue's study.
+type ChoiceOffer struct {
+	StudyID            string `json:"study_id"`
+	Generation         int64  `json:"generation"`
+	ArtifactID         string `json:"artifact_id"`
+	BlockID            string `json:"block_id"`
+	PresentationSHA256 string `json:"presentation_sha256"`
+}
+
+// ChoiceOfferEvent binds the offer to the exact write or document settlement that committed it.
+type ChoiceOfferEvent struct {
+	ChoiceOffer
+	PreviousGeneration *int64 `json:"previous_generation,omitempty"`
+	WriteID            string `json:"write_id,omitempty"`
+	RequestSHA256      string `json:"request_sha256,omitempty"`
+	DocumentVersion    int    `json:"document_version,omitempty"`
+	DocumentSHA256     string `json:"document_sha256,omitempty"`
 }
 
 // NewReferenceChangesPayload states what a write moved on a typed event payload.

@@ -406,7 +406,7 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 }
 
 var askEventKinds = func() map[string]bool {
-	kinds := map[string]bool{}
+	kinds := map[string]bool{"ask.restored": true}
 	for _, kind := range asof.AskStateTypes() {
 		kinds[kind] = true
 	}
