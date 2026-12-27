@@ -247,7 +247,7 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 		t.Fatal(err)
 	}
 	defer observer.Release()
-	holderPID := holder.Conn().PgConn().PID()
+	holderPID := BackendPID(holder)
 	var held bool
 	if err := observer.QueryRow(ctx, `
 		select exists (select 1 from pg_locks where pid = $1 and granted
@@ -256,12 +256,17 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 		t.Fatalf("reader %d does not hold the form table: held=%t, err=%v", holderPID, held, err)
 	}
 
-	attempt, err := store.Pool.Begin(ctx)
+	migrating, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrating.Release()
+	attempt, err := migrating.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer attempt.Rollback(context.Background())
-	attemptPID := attempt.Conn().PgConn().PID()
+	attemptPID := migrating.Conn().PgConn().PID()
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	finished := make(chan error, 1)
 	exited := make(chan struct{})
