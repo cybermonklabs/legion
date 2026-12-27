@@ -262,7 +262,8 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			if err := r.e.Kill(ctx, Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch}); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.log.FinishExecutorStop(ctx, r.e.cfg.ID, inc, stop); err != nil {
+			credential := sessionlog.ExecutorCredential{ExecutorID: r.e.cfg.ID, Incarnation: inc, Token: "test"}
+			if err := r.log.FinishExecutorStop(ctx, credential, stop); err != nil {
 				t.Fatal(err)
 			}
 		}
