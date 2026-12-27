@@ -718,6 +718,105 @@ func TestMergeStateInstallationEventListsWithAFreshToken(t *testing.T) {
 	}
 }
 
+// TestMergeStateWakeListsWithOneTokenWhenTheListingKeepsFailing: after an `added` event, listings
+// of the installation's repositories that GitHub answers 502 retry on the ladder with the one token
+// the wake's first listing minted, and the topic resolves once a listing answers.
+func TestMergeStateWakeListsWithOneTokenWhenTheListingKeepsFailing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var mu sync.Mutex
+	minted, failures, listings := 0, 0, 0
+	base := githubtest.Server(t, githubtest.Spec{
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.Method + " " + r.URL.Path {
+			case "GET /app/installations":
+				if r.URL.Query().Get("page") != "1" {
+					fmt.Fprint(w, `[]`)
+					return
+				}
+				fmt.Fprint(w, `[{"id":7,"account":{"login":"acme"},"permissions":{"metadata":"read","pull_requests":"read"}}]`)
+			case "GET /app/installations/7", "GET /repos/acme/widgets/installation":
+				fmt.Fprint(w, `{"id":7,"account":{"login":"acme"},"permissions":{"metadata":"read","pull_requests":"read"}}`)
+			case "POST /app/installations/7/access_tokens":
+				minted++
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"token":"ghs_listing_%d","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, minted, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+			case "GET /installation/repositories":
+				listings++
+				if failures > 0 {
+					failures--
+					w.WriteHeader(http.StatusBadGateway)
+					fmt.Fprint(w, `{"message":"Server Error"}`)
+					return
+				}
+				name := "acme/other"
+				if r.Header.Get("Authorization") != "Bearer ghs_listing_1" {
+					name = "acme/widgets"
+				}
+				fmt.Fprintf(w, `{"repositories":[{"full_name":%q}]}`, name)
+			case "POST /graphql":
+				fmt.Fprint(w, `{"data":{"repository":{"p7":{"number":7,"state":"OPEN","headRefOid":"h1","baseRefName":"main","mergeable":"MERGEABLE"}}}}`)
+			default:
+				githubtest.Unexpected(t, w, r)
+			}
+		},
+	})
+	counts := func() (int, int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return minted, failures, listings
+	}
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7", TopicOnly: true}
+	bucket := &mergeStateMemBucket{values: map[string]mergeStateMemValue{}}
+	now := time.Unix(100, 0)
+	clock := func() time.Time { return now }
+	quiet := slog.New(slog.DiscardHandler)
+	listener := &mergestate.Listener{Bucket: bucket, Subscribers: mergeStateOneSubscriber{topic}, Publisher: mergeStateNoPublisher{}, Log: quiet, Now: clock}
+	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: newAppMergeStates(client), Log: quiet, Now: clock,
+		NewResolver: func() mergestate.RepositoryResolver {
+			return mergestate.NewRepositoryResolver(appRepositoryCatalog{client})
+		}}
+	passes := func(d time.Duration) {
+		for start := now; now.Before(start.Add(d)); now = now.Add(mergestate.PassInterval) {
+			if now.Sub(start)%mergestate.ScanInterval == 0 {
+				if err := listener.Scan(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader.Pass(ctx)
+		}
+	}
+	passes(time.Hour)
+	injected := 12
+	mu.Lock()
+	failures = injected
+	mu.Unlock()
+	before, _, listedBefore := counts()
+	added := map[string]any{"action": "added", "installation": map[string]any{"id": float64(7), "account": map[string]any{"login": "acme"}},
+		"repositories_added": []any{map[string]any{"name": "widgets", "full_name": "acme/widgets"}}}
+	if err := listener.Observe(ctx, "installation_repositories", added); err != nil {
+		t.Fatal(err)
+	}
+	passes(10 * time.Minute)
+	mints, failuresLeft, listed := counts()
+	if failuresLeft != 0 || listed-listedBefore <= injected {
+		t.Fatalf("after the added event %d listings were asked and %d of the failing ones never were, want every failing listing asked and one more", listed-listedBefore, failuresLeft)
+	}
+	if _, _, err := bucket.Get(mergestate.Key(mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"})); err != nil {
+		t.Fatalf("the topic did not resolve after its listings recovered: %v", err)
+	}
+	if mints-before != 1 {
+		t.Fatalf("listings that GitHub answered 502 after the added event cost %d mints, want 1", mints-before)
+	}
+}
+
 type mergeStateSubscribers []mergestate.PullRequest
 
 func (s mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {

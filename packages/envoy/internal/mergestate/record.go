@@ -67,7 +67,8 @@ type Record struct {
 	// added to an installation may not see them. A read or listing that drops the cached token
 	// spends it (FreshTokenMinted), so one that fails before then, as an installations listing
 	// GitHub answers 502 does, leaves it for the next try, and one that fails after then retries
-	// with the token it minted.
+	// with the token it minted. An installation event during that call keeps the fresh read it
+	// marks, since the call's token may predate the event.
 	FreshRead bool `json:"fresh_read,omitempty"`
 	// AwaitsEvent names the event a read waits for instead of the 30-second ladder:
 	// AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.

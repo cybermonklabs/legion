@@ -45,7 +45,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		resolveCtx, fresh := withFreshToken(ctx, rec.FreshRead)
 		canonicals, err := resolve(resolveCtx, rec.PullRequest)
 		if fresh != nil && fresh.minted {
-			spendFreshRead(b, rec.PullRequest)
+			spendFreshRead(b, rec.PullRequest, rec.OwedSeq)
 		}
 		if err == nil && len(canonicals) == 0 {
 			err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
@@ -172,7 +172,7 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	answers, readErr := r.GitHub.MergeStates(readCtx, owner, repo, numbers)
 	if minted != nil && minted.minted {
 		for _, n := range numbers {
-			spendFreshRead(b, PullRequest{Owner: owner, Repo: repo, Number: n})
+			spendFreshRead(b, PullRequest{Owner: owner, Repo: repo, Number: n}, claims[n].Seq)
 		}
 	}
 	var errs []error
@@ -214,10 +214,12 @@ func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, bool, error) {
 
 // spendFreshRead clears the record's one fresh read, once a call for it has minted and cached a
 // token: until then the record keeps it, so the next try mints instead of reading with the token
-// the wake was meant to replace.
-func spendFreshRead(b Bucket, p PullRequest) {
+// the wake was meant to replace. It clears it only while the record still owes the read the call
+// was for (seq): an installation event that arrives during the call owes the record again and
+// marks a fresh read for the token minted after it, which the call's token may predate.
+func spendFreshRead(b Bucket, p PullRequest, seq uint64) {
 	_, _, _ = update(b, p, false, func(current *Record) error {
-		if !current.FreshRead {
+		if !current.FreshRead || current.OwedSeq != seq {
 			return ErrUnchanged
 		}
 		current.FreshRead = false

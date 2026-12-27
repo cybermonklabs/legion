@@ -252,6 +252,118 @@ func TestReviewInstallationEventKeepsItsFreshReadWhenTheReadNeverMints(t *testin
 	}
 }
 
+// installationTokens models an installation's cached token: one minted before a repository was
+// added to the installation does not see that repository.
+type installationTokens struct {
+	generation  int
+	visibleFrom int
+	fresh       int
+	during      func()
+}
+
+func (k *installationTokens) sees(ctx context.Context) bool {
+	if FreshToken(ctx) {
+		k.fresh++
+		if during := k.during; during != nil {
+			k.during = nil
+			during()
+		}
+		k.generation++
+		FreshTokenMinted(ctx)
+	}
+	return k.visibleFrom != 0 && k.generation >= k.visibleFrom
+}
+
+func (k *installationTokens) addDuringMint() { k.visibleFrom = k.generation + 2 }
+
+type tokenCatalog struct{ tokens *installationTokens }
+
+func (c tokenCatalog) ReadInstallations(context.Context) ([]Installation, error) {
+	return []Installation{{ID: 7, AccountLogin: "acme"}}, nil
+}
+
+func (c tokenCatalog) ReadInstallationRepositoriesByID(ctx context.Context, _ int64) ([]string, error) {
+	if c.tokens.sees(ctx) {
+		return []string{"acme/other", "acme/newrepo"}, nil
+	}
+	return []string{"acme/other"}, nil
+}
+
+type tokenGitHub struct{ tokens *installationTokens }
+
+func (g tokenGitHub) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
+	if !g.tokens.sees(ctx) {
+		return nil, fmt.Errorf("%w: the token does not see %s/%s", ErrNoInstalledRepository, owner, repo)
+	}
+	answers := map[string]Answer{}
+	for _, n := range numbers {
+		answers[n] = Answer{PullRequest: PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "head", Base: "main", Mergeable: Mergeable}
+	}
+	return answers, nil
+}
+
+// TestReviewInstallationEventDuringAFreshListingKeepsItsFreshRead: a repository added while the
+// wake's fresh listing mints its token may be missing from that token's listing. The `added` event
+// that arrives during the call marks a fresh read the call does not spend, so the next listing mints
+// a token that sees the repository and the topic resolves.
+func TestReviewInstallationEventDuringAFreshListingKeepsItsFreshRead(t *testing.T) {
+	ctx := context.Background()
+	subject := PullRequest{Owner: "acme", Repo: "newrepo", Number: "1", TopicOnly: true}
+	listener, bucket, _ := newTestListener(nil)
+	listener.Subscribers = namespaceSubscribers{subject: subject}
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	tokens := &installationTokens{}
+	reader := catalogReader(bucket, &namespaceGitHub{}, listener.Now, tokenCatalog{tokens})
+	passesFor(t, listener, reader, &now, time.Hour)
+	tokens.during = func() {
+		tokens.addDuringMint()
+		if err := listener.Observe(ctx, "installation_repositories", addedBody("acme", "newrepo")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := listener.Observe(ctx, "installation", installationBody("unsuspend", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	passesFor(t, listener, reader, &now, 10*time.Minute)
+	if record, _ := readRecord(t, bucket, subject); !record.Resolved {
+		t.Fatalf("the topic is unresolved after the added event, awaiting %q, after %d fresh listings", record.AwaitsEvent, tokens.fresh)
+	}
+	if tokens.fresh != 2 {
+		t.Fatalf("the unsuspend and the added event cost %d fresh listings, want one for each", tokens.fresh)
+	}
+}
+
+// TestReviewInstallationEventDuringAFreshReadKeepsItsFreshRead: as for a listing, an `added` event
+// that arrives while the wake's fresh read mints its token marks a fresh read that read does not
+// spend, so the next read mints a token that sees the repository and the pull request is read.
+func TestReviewInstallationEventDuringAFreshReadKeepsItsFreshRead(t *testing.T) {
+	ctx := context.Background()
+	p := PullRequest{Owner: "acme", Repo: "newrepo", Number: "1"}
+	listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	tokens := &installationTokens{}
+	reader := catalogReader(bucket, tokenGitHub{tokens}, listener.Now, &mergeCatalog{})
+	passesFor(t, listener, reader, &now, time.Hour)
+	tokens.during = func() {
+		tokens.addDuringMint()
+		if err := listener.Observe(ctx, "installation_repositories", addedBody("acme", "newrepo")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := listener.Observe(ctx, "installation", installationBody("unsuspend", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	passesFor(t, listener, reader, &now, 10*time.Minute)
+	if record, _ := readRecord(t, bucket, p); record.Owed {
+		t.Fatalf("the pull request is unread after the added event, awaiting %q, after %d fresh reads", record.AwaitsEvent, tokens.fresh)
+	}
+	if tokens.fresh != 2 {
+		t.Fatalf("the unsuspend and the added event cost %d fresh reads, want one for each", tokens.fresh)
+	}
+}
+
 // TestReviewRepositoryEventEndsTheWaitOfItsTopic: a repository's creation, rename or transfer under
 // a topic's owner and name, which GitHub sends for a repository an installation already covers,
 // ends that topic's wait, and the same event for another repository ends nothing.

@@ -158,10 +158,10 @@ func (l *Listener) installed(ctx context.Context, trigger installedTrigger) erro
 			case current.TopicOnly && !current.Resolved:
 				current.Owe("")
 				current.NextReadAt = 0
-			case !current.TopicOnly && (current.AwaitsEvent == AwaitsInstallation || current.AwaitsEvent == "" && current.waits(now)):
-				current.AwaitsEvent, current.NextReadAt = "", 0
 			case !current.TopicOnly && current.Claim != nil:
 				current.Owe("")
+			case !current.TopicOnly && (current.AwaitsEvent == AwaitsInstallation || current.AwaitsEvent == "" && current.waits(now)):
+				current.AwaitsEvent, current.NextReadAt = "", 0
 			default:
 				return ErrUnchanged
 			}
