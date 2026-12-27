@@ -549,6 +549,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	refKeys = slices.DeleteFunc(refKeys, func(key string) bool { return !viewerReads(viewer, legionProjectOf(key)) })
 	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2, requestKeyLogin(caller, human))
 }
 
@@ -587,7 +588,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		if _, ok := s.issueListLoginV2(w, r, filters); !ok {
 			return
 		}
-		// The token's own refusals come before a filter's, which its digest of the filters answers.
 		if advances, noAdvances, anyAdvances, err := parseAdvancesFilter(filters.Advances); err == nil {
 			accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
 		}
@@ -733,27 +733,14 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 		return
 	case filters.Continuation:
-		unfiltered := !filterSet.hasFilter()
-		keyFilters := filterSet
-		if unfiltered {
-			keyFilters.ProjectScan = len(projects) == 1
-		}
-		var stored, drops bool
-		if unfiltered {
-			stored, drops = s.plainListStored(r.Context(), priorities, unsetPriority, namesAdvances)
-		}
-		switch {
-		case unfiltered && index && !board:
-			read.continued = v2IssueListTextKey{filters: keyFilters, order: order, continued: true, index: true}
-		case stored:
-			read.continued = v2IssueListTextKey{
-				filters: keyFilters, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true, stored: true, drops: drops,
-			}
-		default:
-			read.continued = v2IssueListTextKey{
-				filters: keyFilters, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true,
-				terms: v2IssueFilterTermsOf(!unfiltered, namesPriority, namesAdvances, filters.Own),
-			}
+		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true}
+		if filterSet.hasFilter() {
+			read.continued.terms = v2IssueFilterTerms{Priority: namesPriority, Advances: namesAdvances}
+		} else {
+			read.continued.filters.ProjectScan = len(projects) == 1
+			read.continued.index = index && !board
+			read.continued.stored = namesPriority || namesAdvances
+			read.continued.drops = namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
 		}
 		s.answerContinuedIssueListV2(w, r, read, owner)
 		return
@@ -761,10 +748,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerFilteredIssueListV2(w, r, read)
 		return
 	}
-	var stored, drops bool
-	if plainPage {
-		stored, drops = s.plainListStored(r.Context(), priorities, unsetPriority, namesAdvances)
-	}
+	stored := plainPage && (namesAdvances || namesPriority)
+	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
 	if len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
@@ -805,12 +790,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		}
 	}
 	s.answerPlainIssueListV2(w, r, plain)
-}
-
-func (s *server) plainListStored(ctx context.Context, priorities []int16, unsetPriority, namesAdvances bool) (stored, drops bool) {
-	namesPriority := len(priorities) > 0 || unsetPriority
-	stored = namesAdvances || namesPriority
-	return stored, stored && namesPriority && s.prioritySideDrops(ctx, priorities, unsetPriority)
 }
 
 func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {

@@ -584,12 +584,12 @@ func pageItemRows(rep issueScanReport, planKind string) (own, children, blockers
 	return own, children, blockers, lastEvent
 }
 
-func keyStatementName(prefix string, pinned, priority, advances, own, routes bool) string {
+func keyStatementName(prefix string, pinned, priority, advances, routes bool) string {
 	name := prefix
 	for _, part := range []struct {
 		set  bool
 		name string
-	}{{pinned, "_pinned"}, {priority, "_priority"}, {advances, "_advances"}, {advances && own && strings.HasPrefix(prefix, "plain"), "_own"}, {routes, "_routes"}} {
+	}{{pinned, "_pinned"}, {priority, "_priority"}, {advances, "_advances"}, {routes, "_routes"}} {
 		if part.set {
 			name += part.name
 		}
@@ -660,17 +660,14 @@ func filterReadsOf(reads map[string]bool) []string {
 
 func requireKeyStatementReads(t testing.TB, name string, reads map[string]bool) {
 	t.Helper()
-	priority, advances, own := strings.Contains(name, "_priority"), strings.Contains(name, "_advances"), strings.Contains(name, "_own")
-	plain, stored := strings.HasPrefix(name, "plain"), strings.Contains(name, "_stored_")
+	priority, advances := strings.Contains(name, "_priority"), strings.Contains(name, "_advances")
+	stored := strings.Contains(name, "_stored_")
 	needs := map[string]bool{
 		"issue_resolved":   stored,
 		"priority_members": stored,
-		"priority_tuples":  !stored && advances,
-		"advances_above":   !stored && plain && own,
-		"advances_spread":  !stored && plain && advances && !own,
-		"filter_chain":     !plain && (priority || advances),
-		"filter_priority":  !plain && priority,
-		"priority_descent": !stored && plain && priority,
+		"priority_tuples":  advances,
+		"filter_chain":     priority || advances,
+		"filter_priority":  priority,
 	}
 	var want []string
 	for _, read := range keyStatementFilterReads {
@@ -760,7 +757,8 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation is the inventory of the first page's
 // key statements: one row for each key statement the builder writes in the status order, each set
 // of ancestor= and key=, pinned or not, in each form of the filter terms (priority=, advances=,
-// advances= with own=true, both and none) and each in its routes form under route_status, on both
+// advances= with own=true, both and none), the plain list with none of them and, for each, from the
+// stored membership, and each in its routes form under route_status, on both
 // routes, listed by name from v2IssueListBuiltByKey so a key statement with no row fails, one row
 // for ref=, the index form with status= on both routes (the statuses that hold more than a page,
 // short of all), in each other order of sort= the index form on both routes and ancestor=, whose
@@ -784,8 +782,8 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // of the stored rows its row's side names (requireStoredPrioritySide). No statement reads a
 // summary of a key past the page: no statement but the read by key names a summary term, and the
 // read by key's own rows read through issues_pkey (issueScanReport's page_item scans) are at most
-// the page's length. Eight tests read the rows, each on a corpus of its own: this one and its parts
-// 2 to 8 (firstPageWalkedParts, firstPageStoredParts), so that none holds Bazel's 60 s case cap.
+// the page's length. Seven tests read the rows, each on a corpus of its own: this one and its parts
+// 2 to 7 (firstPageParts), so that none holds Bazel's 60 s case cap.
 // Each holds the rows to the builder.
 func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	t.Parallel()
@@ -822,27 +820,13 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart7(t *testing.
 	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 6)
 }
 
-func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuationPart8(t *testing.T) {
-	t.Parallel()
-	everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t, 7)
-}
-
-// The rows that read the stored membership need a corpus whose fills are done, and the others one
-// whose fills are not, so each part reads rows of one of the two kinds and seeds one corpus.
-const (
-	firstPageWalkedParts = 5
-	firstPageStoredParts = 3
-)
+const firstPageParts = 7
 
 func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part int) {
 	roster := &fakeRoster{}
 	listenerURL := newFakeListenerServer(t, roster)
 	database := storetest.Open(t)
 	corpus := newContinuationCorpus(t, database)
-	storedPart, turn, parts := false, part, firstPageWalkedParts
-	if part >= firstPageWalkedParts {
-		storedPart, turn, parts = true, part-firstPageWalkedParts, firstPageStoredParts
-	}
 	roster.set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, listenerURL)
 	texts := builtV2IssueListTexts(rig.served)
@@ -910,13 +894,16 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 		}{{plainPrefix, false, false}, {"ancestor", true, false}, {"key", false, true}, {"ancestor_key", true, true}} {
 			for _, pinned := range []bool{false, true} {
 				for _, form := range forms {
+					if set.prefix == plainPrefix && (form.priority || form.advances) {
+						continue
+					}
 					for _, routes := range []bool{false, true} {
 						limit := limit
 						if set.key {
 							limit = keyLimit
 						}
 						query := url.Values{"limit": {strconv.Itoa(limit)}}
-						openOnly := !set.ancestor && !set.key && !pinned && !form.priority && !form.advances && !routes
+						openOnly := !set.ancestor && !set.key && !pinned && !routes
 						if openOnly {
 							query.Set("open", "true")
 						}
@@ -942,7 +929,7 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 							query.Set("route_status", model.RouteLive)
 						}
 						rows = append(rows, row{
-							name: keyStatementName(set.prefix, pinned, form.priority, form.advances, form.own, routes),
+							name: keyStatementName(set.prefix, pinned, form.priority, form.advances, routes),
 							path: on.path, route: on.route, query: query, limit: limit, routeStatus: routes,
 							crossesChunk: !set.key && !form.priority && !form.advances,
 							keep: func(m storedIssueMeta) bool {
@@ -1107,7 +1094,7 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 			keep: func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject },
 		},
 		row{
-			name: keyStatementName("key", false, false, false, false, false), label: " by ref",
+			name: keyStatementName("key", false, false, false, false), label: " by ref",
 			path: "/api/v2/issues", route: "GET /api/v2/issues",
 			query: url.Values{"limit": {"1"}, "ref": {corpus.ghRef}}, limit: 1,
 			keep: func(m storedIssueMeta) bool { return corpus.linked[m.Key] },
@@ -1136,9 +1123,8 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 			t.Errorf("the key statement %s has a row on %d route(s), want at least %d", name, len(routesOf[name]), wantRoutes)
 		}
 	}
-	mine := slices.DeleteFunc(rows, func(r row) bool { return r.stored != storedPart })
-	for at := turn; at < len(mine); at += parts {
-		r := mine[at]
+	for at := part; at < len(rows); at += firstPageParts {
+		r := rows[at]
 		t.Run(r.name+" on "+r.path+r.label, func(t *testing.T) {
 			if r.stored {
 				rig.served.prioritySide = prioritySideKeep
@@ -1445,7 +1431,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 					if prefix == "plain" && path != "/api/v2/issues" {
 						prefix = "plain_project"
 					}
-					name := keyStatementName(prefix, false, false, false, false, routeStatus)
+					name := keyStatementName(prefix, false, false, false, routeStatus)
 					inTransaction := aroundKeyStatement(texts, name)
 					if len(decodeV2IssueListPage(t, opted.resp).Items) > 0 {
 						inTransaction = append(inTransaction, texts["key_paged"])

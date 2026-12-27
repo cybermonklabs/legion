@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -15,8 +16,7 @@ import (
 // TestAContinuedRouteStatusListAnswersAsThePlainOneWhileTheListenerJudgesNoRoute holds a first page
 // with continuation=true and route_status to the same request without continuation=true, for each
 // route status the listener has to judge, with the listener down and with it refilling. A list that
-// holds no routed issue its reader may see is an empty page, so a ref= of a hidden issue, by its key
-// or by a GitHub link, with key= beside it or without, answers what a ref= of nothing answers. A list that holds one is refused, and
+// holds no routed issue its reader may see is an empty page. A list that holds one is refused, and
 // keeps no continuation.
 func TestAContinuedRouteStatusListAnswersAsThePlainOneWhileTheListenerJudgesNoRoute(t *testing.T) {
 	t.Parallel()
@@ -126,4 +126,96 @@ func TestAContinuedRouteStatusListAnswersAsThePlainOneWhileTheListenerJudgesNoRo
 			}
 		})
 	}
+}
+
+// TestARefOfAHiddenIssueReadsAsARefOfNothing holds ref= of an issue its reader may not read, by its
+// key or by a GitHub link, with key= beside it or without, to a ref= of no issue: the same answer,
+// an empty page of total 0, with and without continuation=true, and no call to the listener, whose
+// answer a reader would wait for. A number that links two issues, one by its issue address and one
+// by its pull request address, names the readable one alone, and a reader
+// who sees both projects reads each issue the ref= names.
+func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		t.Fatalf("seed AccessTree: %v", err)
+	}
+	openIssue := func(project string) (key string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select min(key) from issues where project_key = $1 and closed_at is null`, project).Scan(&key); err != nil {
+			t.Fatalf("read an open issue of %s: %v", project, err)
+		}
+		return key
+	}
+	hidden, seen := openIssue(corpus.PrivateProject), openIssue(corpus.PublicProject)
+	const live = "sre"
+	seedExec(t, database, "route both issues", `update issues set route = 'role:' || $1::text where key in ($2, $3)`, live, hidden, seen)
+	seedExec(t, database, "link one number to the hidden issue alone and one to both", `
+		insert into issue_external_links (issue_key, url, kind) values
+			($1, 'https://github.com/example-org/refs/issues/1', 'github_issue'),
+			($1, 'https://github.com/example-org/refs/issues/2', 'github_issue'),
+			($2, 'https://github.com/example-org/refs/pull/2', 'github_pr')`, hidden, seen)
+	hiddenLink, bothLink, noLink := url.QueryEscape("example-org/refs#1"), url.QueryEscape("example-org/refs#2"), url.QueryEscape("example-org/refs#3")
+	missing := corpus.PrivateProject + "-999999"
+
+	roster := &fakeRoster{}
+	roster.set("ses_refs_live", live)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: database, identity: headerIdentity(database), envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held(),
+	})
+	served.rosters.ttl, served.rosters.silenceTTL = 0, 0
+	read := func(t *testing.T, login, query string) (resp *httptest.ResponseRecorder, lookups int32) {
+		t.Helper()
+		before := roster.lookups.Load()
+		resp = dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?"+query, nil, login)
+		if resp.Code != http.StatusOK || len(resp.Header().Values("Link")) > 0 {
+			t.Fatalf("GET /api/v2/issues?%s as %s: status=%d Link=%q body=%s, want 200 and no link", query, login, resp.Code, resp.Header().Values("Link"), resp.Body)
+		}
+		return resp, roster.lookups.Load() - before
+	}
+
+	for _, form := range []string{"", "&continuation=true", "&route_status=live", "&route_status=live&continuation=true"} {
+		t.Run("limit=5"+form, func(t *testing.T) {
+			for _, pair := range []struct{ hidden, missing string }{
+				{"ref=" + hidden, "ref=" + missing},
+				{"ref=" + hiddenLink, "ref=" + noLink},
+				{"key=" + hidden + "&ref=" + hidden, "key=" + missing + "&ref=" + missing},
+				{"key=" + seen + "&ref=" + hidden, "key=" + seen + "&ref=" + missing},
+			} {
+				got, lookups := read(t, corpus.Outsider, "limit=5&"+pair.hidden+form)
+				want, _ := read(t, corpus.Outsider, "limit=5&"+pair.missing+form)
+				page := decodeV2IssueListPage(t, got)
+				if len(page.Items) != 0 || page.Total == nil || *page.Total != 0 || got.Body.String() != want.Body.String() {
+					t.Errorf("%s answers\n%s\nwant an empty page of total 0, as %s answers:\n%s", pair.hidden, got.Body, pair.missing, want.Body)
+				}
+				if lookups != 0 {
+					t.Errorf("%s asked the listener %d times, want no call, which would tell it from %s by its time", pair.hidden, lookups, pair.missing)
+				}
+			}
+			for _, of := range []struct {
+				login, ref string
+				want       []string
+			}{
+				{corpus.Outsider, bothLink, []string{seen}},
+				{corpus.Member, bothLink, slices.Sorted(slices.Values([]string{hidden, seen}))},
+				{corpus.Member, hidden, []string{hidden}},
+				{corpus.Member, hiddenLink, []string{hidden}},
+			} {
+				resp, _ := read(t, of.login, "limit=5&ref="+of.ref+form)
+				page := decodeV2IssueListPage(t, resp)
+				if got := slices.Sorted(slices.Values(pageKeys(page))); !slices.Equal(got, of.want) || page.Total == nil || *page.Total != len(of.want) {
+					t.Errorf("ref=%s as %s answers %v of total %v, want %v", of.ref, of.login, got, page.Total, of.want)
+				}
+			}
+		})
+	}
+	t.Run("changed_after", func(t *testing.T) {
+		got, _ := read(t, corpus.Outsider, "changed_after=0&ref="+hidden)
+		want, _ := read(t, corpus.Outsider, "changed_after=0&ref="+missing)
+		if got.Body.String() != want.Body.String() {
+			t.Errorf("changed_after=0 with ref=%s answers\n%s\nwant what a ref= of no issue answers:\n%s", hidden, got.Body, want.Body)
+		}
+	})
 }
