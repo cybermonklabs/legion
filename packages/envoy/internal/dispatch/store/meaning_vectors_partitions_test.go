@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,38 +99,61 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum: a partition that stood before the
-// migration and one the partition pass makes after it both have vacuum_index_cleanup on, without
-// which a vacuum may leave dead entries in the partition's graphs.
+// TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum: the partition pass gives a partition
+// that stood before it, the default one among them, and one it makes vacuum_index_cleanup = on,
+// without which a vacuum may leave dead entries in the partition's graphs. A partition another
+// session holds locked waits for the next pass.
 func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	db := openMigratedTestStore(t, meaningVectorsBitsVersion-1)
-	execFixture(t, ctx, db, "make a partition of the release before", `create table public.meaning_vectors_p_before
-		partition of public.meaning_vectors for values in ('BEFORE')`)
-	cleaned := func() string {
+	db := openLabelTestStore(t)
+	cleaned := func() []string {
 		t.Helper()
-		var names string
-		if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(c.relname, ' ' order by c.relname), '') from pg_inherits i
+		var names []string
+		if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}') from pg_inherits i
 			join pg_class c on c.oid = i.inhrelid
 			where i.inhparent = 'public.meaning_vectors'::regclass and c.reloptions @> array['vacuum_index_cleanup=on']`).Scan(&names); err != nil {
 			t.Fatalf("read the partitions' options: %v", err)
 		}
 		return names
 	}
-	if got := cleaned(); got != "" {
-		t.Fatalf("control: before the migration %q clean their graphs, want none", got)
+	const standing, held, later = "meaning_vectors_default", "meaning_vectors_p_before", "meaning_vectors_p_after"
+	for _, partition := range cleaned() {
+		execFixture(t, ctx, db, "take the option off a partition", `alter table public.`+partition+` reset (vacuum_index_cleanup)`)
 	}
-	if err := db.migrate(ctx, migrationsThrough(t, meaningVectorsBitsVersion)); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	execFixture(t, ctx, db, "make a partition of the release before", `create table public.`+held+`
+		partition of public.meaning_vectors for values in ('BEFORE')`)
 	execFixture(t, ctx, db, "make a later project", `insert into projects (key, name, default_assignee) values ('AFTER', 'After', 'alice')`)
-	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
-		t.Fatalf("run the partition pass: %v", err)
+	if got := cleaned(); len(got) != 0 {
+		t.Fatalf("control: before the pass %q clean their graphs, want none", got)
 	}
-	if got, want := cleaned(), "meaning_vectors_default meaning_vectors_p_after meaning_vectors_p_before"; got != want {
-		t.Errorf("%q clean their graphs in each vacuum, want %q", got, want)
+
+	vacuum, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer func() { _ = vacuum.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := vacuum.Exec(ctx, `lock table public.`+held+` in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(when string, want ...string) {
+		t.Helper()
+		if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatalf("run the partition pass %s: %v", when, err)
+		}
+		got := cleaned()
+		for _, partition := range []string{standing, held, later} {
+			if slices.Contains(got, partition) != slices.Contains(want, partition) {
+				t.Errorf("%s the pass left %q cleaning their graphs in each vacuum, want %q of the three", when, got, want)
+				return
+			}
+		}
+	}
+	pass("while a vacuum's lock holds one partition", standing, later)
+	if err := vacuum.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pass("once the lock is free", standing, held, later)
 }
 
 func TestMeaningVectorOrphanPartitionDoesNotStopOtherBuilds(t *testing.T) {

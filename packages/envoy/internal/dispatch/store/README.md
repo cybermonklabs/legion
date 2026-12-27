@@ -957,7 +957,7 @@ Over an `artifact_deletions` with no statistics it took a bare `not exists`, whi
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass or a rebuild of the graph removes it; deleting or replacing the table row does not.
 So a hide's delete, a soft-deleted post's windows' delete, and a re-embed's replacement of an older vector each leave the old entry dead in the graph: an owner of N copies leaves exactly N dead entries, and no element is marked deleted (counted on every graph page with pageinspect, 2026-12-18).
-Each partition sets `vacuum_index_cleanup = on` (migration `20261223070000`, and `attachMeaningVectorPartition` for a new project's), so every vacuum of it removes the dead entries of its graphs, but the HNSW freeze's, which runs with `INDEX_CLEANUP OFF`.
+Each partition sets `vacuum_index_cleanup = on` (the partition pass, `EnsureMeaningVectorPartitions`, gives it to each partition that lacks it), so every vacuum of it removes the dead entries of its graphs, but the HNSW freeze's, which runs with `INDEX_CLEANUP OFF`.
 By default a vacuum skips a table's indexes where dead rows stand on fewer than 2% of its pages, and would then leave them.
 INFRA-6722's spec (v4, R5) requires that a hidden row change no count and no rank a reader sees, and the owner answered "Hidden rows change nothing" (`dispatch://INFRA-6722/ask/49857515-4783-4c73-a179-9b1019ba3ad6`).
 A dead entry a hide leaves is the delete of a row every reader of the partition could read until then: a twin of the database that removed the same row by an ordinary delete at the same step carries the same dead entries, so it changes no reader's results by what that reader may not read.
