@@ -1839,8 +1839,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 	}
 	if held && next.CheckRunID == current.CheckRunID {
 		next.MergeWindow, next.MergeBot = current.MergeWindow, current.MergeBot
-		next.StartedAt = cmp.Or(next.StartedAt, current.StartedAt)
-		next.RunAttempt = cmp.Or(next.RunAttempt, current.RunAttempt)
+		next = next.placedBy(current)
 	} else {
 		next.MergeWindow, next.MergeBot = s.mergeWindowRun(observation), s.mergeBotRun(observation)
 	}
@@ -1867,12 +1866,9 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 			next.Concluded = run.concludedRun()
 		case observation.CheckRunID == uint64(current.CheckRunID):
 			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
-				if current.AppID != "" || observation.AppID == "" {
-					return false
-				}
-				current.AppID = observation.AppID
-				st.Checks[key] = current
-				return true
+				placed := current.placedBy(next)
+				st.Checks[key] = placed
+				return placed != current
 			}
 			next.Concluded = current.Concluded
 		case concludes(current):
@@ -1914,6 +1910,17 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 	return true
 }
 
+func (check Check) placedBy(copied Check) Check {
+	check.AppID = cmp.Or(check.AppID, copied.AppID)
+	check.SuiteID = cmp.Or(check.SuiteID, copied.SuiteID)
+	if _, begun := startOf(copied); begun {
+		check.StartedAt = cmp.Or(check.StartedAt, copied.StartedAt)
+	}
+	check.RunAttempt = cmp.Or(check.RunAttempt, copied.RunAttempt)
+	check.URL = cmp.Or(check.URL, copied.URL)
+	return check
+}
+
 func (st *State) keepRun(key string, run Check) bool {
 	run.Concluded = ConcludedRun{}
 	runs := st.Runs[key]
@@ -1922,12 +1929,10 @@ func (st *State) keepRun(key string, run Check) bool {
 	})
 	if found {
 		held := runs[i]
-		kept := held
+		kept := held.placedBy(run)
 		if observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
-			kept = run
-			kept.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
+			kept = run.placedBy(held)
 		}
-		kept.AppID = cmp.Or(kept.AppID, run.AppID, held.AppID)
 		kept.MergeWindow, kept.MergeBot = run.MergeWindow || held.MergeWindow, run.MergeBot || held.MergeBot
 		if kept == held {
 			return false

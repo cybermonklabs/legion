@@ -24,29 +24,33 @@ import (
 type orderStep string
 
 const (
-	stepNewRun         orderStep = "a new run"
-	stepNewResult      orderStep = "a newer result of run 101"
-	stepListing        orderStep = "a whole listing"
-	stepShortListing   orderStep = "a whole listing without run 101"
-	stepOlderListing   orderStep = "a whole listing read before the newest result of run 101"
-	stepEarlierBuild   orderStep = "an earlier build's write"
-	stepClaim          orderStep = "a claim"
-	stepPublish        orderStep = "a publication"
-	stepRestart        orderStep = "a restart"
-	stepExpiry         orderStep = "the record's expiry"
-	publishedDuring              = "a publication during "
-	reportedApp                  = "57789"
-	orderedRun         uint64    = 101
-	replacingRun       uint64    = 111
-	longestReportOrder           = 4
+	stepNewRun          orderStep = "a new run"
+	stepNewResult       orderStep = "a newer result of run 101"
+	stepListing         orderStep = "a whole listing"
+	stepShortListing    orderStep = "a whole listing without run 101"
+	stepOlderListing    orderStep = "a whole listing read before the newest result of run 101"
+	stepQueuedListing   orderStep = "a whole listing read while run 101 was queued"
+	stepEarlierBuild    orderStep = "an earlier build's write"
+	stepClaim           orderStep = "a claim"
+	stepPublish         orderStep = "a publication"
+	stepRestart         orderStep = "a restart"
+	stepExpiry          orderStep = "the record's expiry"
+	publishedDuring               = "a publication during "
+	reportedApp                   = "57789"
+	orderedRun          uint64    = 101
+	replacingRun        uint64    = 111
+	replacingActionsRun uint64    = 201
+	longestReportOrder            = 4
 )
 
 var orderSteps = []orderStep{stepNewRun, stepNewResult, stepListing, stepShortListing, stepEarlierBuild, stepClaim, stepPublish, stepRestart, stepExpiry,
-	stepOlderListing, publishedDuring + stepNewResult, publishedDuring + stepListing, publishedDuring + stepShortListing, publishedDuring + stepEarlierBuild}
+	stepOlderListing, stepQueuedListing, publishedDuring + stepNewResult, publishedDuring + stepListing, publishedDuring + stepShortListing, publishedDuring + stepEarlierBuild}
+
+type storedResult struct{ result, at string }
 
 type toldReport struct {
 	sum    Summary
-	stored map[uint64]string
+	stored map[uint64]storedResult
 	doubt  bool
 }
 
@@ -59,8 +63,10 @@ type reportOrder struct {
 	before  contracts.CIObservation
 	added   int
 	results int
-	stored  map[uint64]string
+	stored  map[uint64]storedResult
 	deleted map[uint64]bool
+	suited  bool
+	adrift  bool
 	doubt   bool
 	pending func(Publisher)
 	told    []toldReport
@@ -70,18 +76,59 @@ func orderedResult(status, conclusion string) string {
 	return strings.TrimSpace(status + " " + conclusion)
 }
 
-func newReportOrder(t *testing.T, r *missedRig, number int, running bool) *reportOrder {
-	h := head{recordRunsOwner, recordRunsRepo, strconv.Itoa(number), fmt.Sprintf("%040x", number)}
-	o := &reportOrder{t: t, r: r, h: h, stored: map[uint64]string{}}
-	first := actionsRun(h, "test", orderedRun, "", "2026-11-19T15:20:00Z", "2026-11-19T15:35:00Z")
-	if running {
-		first = actionsRun(h, "test", orderedRun, "", "2026-11-19T15:20:00Z", "")
+func resultOf(run contracts.CIObservation) storedResult {
+	return storedResult{orderedResult(run.Status, run.Conclusion), run.ObservedAt}
+}
+
+type orderStart struct {
+	name    string
+	longest int
+	plain   bool
+	runs    func(h head) []contracts.CIObservation
+}
+
+func orderStarts() []orderStart {
+	const ended = "2026-11-19T15:35:00Z"
+	first := func(app, suite, ended string) func(h head) contracts.CIObservation {
+		return func(h head) contracts.CIObservation {
+			run := actionsRun(h, "test", orderedRun, suite, "2026-11-19T15:20:00Z", ended)
+			run.AppID = app
+			return run
+		}
 	}
-	first.AppID = reportedApp
-	cancelled := actionsRun(h, "test", 102, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:36:00Z")
-	cancelled.Conclusion = "cancelled"
-	o.delivered(first)
-	o.delivered(cancelled)
+	second := func(id uint64, conclusion, started string) func(h head) contracts.CIObservation {
+		return func(h head) contracts.CIObservation {
+			run := actionsRun(h, "test", id, "501", started, "2026-11-19T15:36:00Z")
+			run.Conclusion = conclusion
+			return run
+		}
+	}
+	runs := func(of ...func(h head) contracts.CIObservation) func(h head) []contracts.CIObservation {
+		return func(h head) []contracts.CIObservation {
+			all := make([]contracts.CIObservation, len(of))
+			for i, run := range of {
+				all[i] = run(h)
+			}
+			return all
+		}
+	}
+	passed := first(contracts.GithubActionsAppID, "500", ended)
+	return []orderStart{
+		{"run 101 passed", longestReportOrder, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"run 101 still runs", longestReportOrder - 1, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"Actions run 101 below a skipped run", longestReportOrder - 1, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
+		{"Actions run 101 alone", longestReportOrder - 1, true, runs(passed)},
+		{"Actions run 101 beside an earlier run that began while it was queued", longestReportOrder - 1, true, runs(passed, second(99, "success", "2026-11-19T15:15:00Z"))},
+		{"Actions run 101 beside a later run that began while it was queued", longestReportOrder - 2, true, runs(passed, second(102, "success", "2026-11-19T15:15:00Z"))},
+	}
+}
+
+func newReportOrder(t *testing.T, r *missedRig, number int, start orderStart) *reportOrder {
+	h := head{recordRunsOwner, recordRunsRepo, strconv.Itoa(number), fmt.Sprintf("%040x", number)}
+	o := &reportOrder{t: t, r: r, h: h, stored: map[uint64]storedResult{}}
+	for _, run := range start.runs(h) {
+		o.delivered(run)
+	}
 	return o
 }
 
@@ -116,8 +163,11 @@ func (o *reportOrder) workflowRun(run contracts.CIObservation) contracts.SuiteEv
 
 func (o *reportOrder) delivered(run contracts.CIObservation) {
 	o.t.Helper()
-	o.stored[run.CheckRunID] = orderedResult(run.Status, run.Conclusion)
+	o.stored[run.CheckRunID] = resultOf(run)
 	delete(o.deleted, run.CheckRunID)
+	if run.CheckRunID == orderedRun {
+		o.suited, o.adrift = run.SuiteID != "", false
+	}
 	if i := slices.IndexFunc(o.github, func(known contracts.CIObservation) bool { return known.CheckRunID == run.CheckRunID }); i >= 0 {
 		o.github[i] = run
 	} else {
@@ -135,13 +185,15 @@ func (o *reportOrder) listed(answer []contracts.CIObservation) {
 	var listing HeadListing
 	var workflowRuns []contracts.SuiteEventObservation
 	var suites []string
-	brought := map[uint64]string{}
+	brought := map[uint64]storedResult{}
 	for _, run := range answer {
 		listing.Runs = append(listing.Runs, run)
-		brought[run.CheckRunID] = orderedResult(run.Status, run.Conclusion)
+		brought[run.CheckRunID] = resultOf(run)
 		if run.SuiteID != "" {
 			suites, workflowRuns = append(suites, run.SuiteID), append(workflowRuns, o.workflowRun(run))
-			listing.Suites = append(listing.Suites, completedSuite(o.h, run.SuiteID, 1, run.CompletedAt))
+			if run.Status == "completed" {
+				listing.Suites = append(listing.Suites, completedSuite(o.h, run.SuiteID, 1, run.CompletedAt))
+			}
 		}
 	}
 	at := contracts.CIHead{Owner: o.h.owner, Repo: o.h.repo, Number: o.h.number, SHA: o.h.sha}
@@ -150,11 +202,14 @@ func (o *reportOrder) listed(answer []contracts.CIObservation) {
 	o.must(err)
 	_, err = writer.RecordHeadRuns(o.t.Context(), at, listing)
 	o.must(err)
-	maps.DeleteFunc(o.stored, func(id uint64, _ string) bool { return o.deleted[id] })
+	maps.DeleteFunc(o.stored, func(id uint64, _ storedResult) bool { return o.deleted[id] })
 	for id, result := range brought {
-		if _, newer := o.stored[id]; !newer {
+		if o.stored[id].at < result.at {
 			o.stored[id] = result
 		}
+	}
+	if _, listed := brought[orderedRun]; listed {
+		o.suited, o.adrift = o.github[0].SuiteID != "", false
 	}
 	o.deleted, o.doubt = nil, false
 }
@@ -196,7 +251,7 @@ func (o *reportOrder) rewritten() bool {
 	o.must(json.Unmarshal(raw, &wire))
 	left := map[uint64]bool{}
 	runIDsIn(wire, left)
-	o.doubt, o.deleted = true, map[uint64]bool{}
+	o.doubt, o.adrift, o.deleted = true, o.suited, map[uint64]bool{}
 	for id := range o.stored {
 		if !left[id] {
 			o.deleted[id] = true
@@ -259,7 +314,7 @@ func (o *reportOrder) take(step orderStep) bool {
 	case stepNewRun:
 		more := []contracts.CIObservation{
 			actionsRun(o.h, "test", replacingRun, "", "2026-11-19T15:46:00Z", "2026-11-19T15:47:00Z"),
-			actionsRun(o.h, "test", 201, "601", "2026-11-19T15:50:00Z", "2026-11-19T15:55:00Z"),
+			actionsRun(o.h, "test", replacingActionsRun, "601", "2026-11-19T15:50:00Z", "2026-11-19T15:55:00Z"),
 		}
 		more[0].AppID = reportedApp
 		if o.added == len(more) {
@@ -284,6 +339,11 @@ func (o *reportOrder) take(step orderStep) bool {
 			return false
 		}
 		o.listed(append([]contracts.CIObservation{o.before}, o.github[1:]...))
+	case stepQueuedListing:
+		queued := o.github[0]
+		queued.Status, queued.Conclusion, queued.CompletedAt = "queued", "", ""
+		queued.StartedAt, queued.ObservedAt = "2026-11-19T15:10:00Z", "2026-11-19T15:10:00Z"
+		o.listed(append([]contracts.CIObservation{queued}, o.github[1:]...))
 	case stepEarlierBuild:
 		return o.rewritten()
 	case stepClaim:
@@ -299,14 +359,22 @@ func (o *reportOrder) take(step orderStep) bool {
 		stream, err := o.r.store.kv().Streams().Stream(testnats.Context(o.t), "KV_"+bus.CIStateBucket)
 		o.must(err)
 		o.must(stream.Purge(testnats.Context(o.t), jetstream.WithPurgeSubject("$KV."+bus.CIStateBucket+"."+o.h.key())))
-		o.stored, o.deleted, o.doubt = map[uint64]string{}, nil, false
+		o.stored, o.deleted, o.doubt, o.suited, o.adrift = map[uint64]storedResult{}, nil, false, false, false
 	}
 	return true
 }
 
+func (o *reportOrder) replaced() bool {
+	by := replacingRun
+	if o.github[0].AppID == contracts.GithubActionsAppID {
+		by = replacingActionsRun
+	}
+	return slices.ContainsFunc(o.github, func(run contracts.CIObservation) bool { return run.CheckRunID == by })
+}
+
 func saysIncomplete(sum Summary) bool { return sum.RunCounts == nil || sum.RunCounts.Unresolved > 0 }
 
-func (o *reportOrder) wantNothingLost(what string, sum Summary, stored map[uint64]string, doubt bool) {
+func (o *reportOrder) wantNothingLost(what string, sum Summary, stored map[uint64]storedResult, doubt bool) {
 	o.t.Helper()
 	if doubt {
 		if !saysIncomplete(sum) {
@@ -314,13 +382,16 @@ func (o *reportOrder) wantNothingLost(what string, sum Summary, stored map[uint6
 		}
 		return
 	}
+	if slices.Contains(sum.SupersededRunIDs, orderedRun) && !o.replaced() {
+		o.t.Errorf("%q: %s calls run 101 replaced, want it kept: no run of its App or its workflow file began after it", o.steps, what)
+	}
 	listed := map[uint64]string{}
 	for _, run := range sum.CheckRunDetails {
 		listed[run.ID] = orderedResult(run.Status, run.Conclusion)
 	}
-	for id, result := range stored {
-		if listed[id] != result && !slices.Contains(sum.SupersededRunIDs, id) {
-			o.t.Errorf("%q: %s lists run %d as %q and calls %v replaced, want its newest stored result %q or its replacement named", o.steps, what, id, listed[id], sum.SupersededRunIDs, result)
+	for id, held := range stored {
+		if listed[id] != held.result && !slices.Contains(sum.SupersededRunIDs, id) {
+			o.t.Errorf("%q: %s lists run %d as %q and calls %v replaced, want its newest stored result %q or its replacement named", o.steps, what, id, listed[id], sum.SupersededRunIDs, held.result)
 		}
 	}
 }
@@ -357,9 +428,10 @@ func (o *reportOrder) wantNothingStuck(before int) {
 	short := strings.HasSuffix(string(o.steps[len(o.steps)-1]), string(stepShortListing))
 	first, holdsFirst := o.stored[orderedRun]
 	_, replaced := o.stored[replacingRun]
-	if holdsFirst && !replaced && !strings.HasPrefix(first, "completed") {
+	runs := holdsFirst && !strings.HasPrefix(first.result, "completed") && (!replaced || o.github[0].SuiteID != "")
+	if len(o.stored) == 0 || runs || o.adrift {
 		if st.SettledEmitted || len(o.told) != before {
-			o.t.Errorf("%q: the commit settled as %+v while run 101 runs", o.steps, o.told[len(o.told)-1].sum.RunCounts)
+			o.t.Errorf("%q: the commit settled as %+v, want it held while run 101 runs, while the suite it belongs to is short of it, or while no run is known", o.steps, o.told[len(o.told)-1].sum.RunCounts)
 		}
 		return
 	}
@@ -389,14 +461,10 @@ func (p orderPublishers) Publish(env contracts.Envelope) error {
 
 func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
 	const atOnce = 32
-	for _, tc := range []struct {
-		name    string
-		running bool
-		longest int
-	}{{"run 101 passed", false, longestReportOrder}, {"run 101 still runs", true, longestReportOrder - 1}} {
+	for _, tc := range orderStarts() {
 		t.Run(tc.name, func(t *testing.T) {
 			settling, passing := newMissedRig(t), newMissedRig(t)
-			start := newReportOrder(t, passing, 1, tc.running)
+			start := newReportOrder(t, passing, 1, tc)
 			seeded, _ := start.record()
 			ended := orderPublishers{}
 			orders, number := [][]orderStep{nil}, 1
@@ -409,8 +477,9 @@ func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
 				for _, prefix := range orders {
 					for _, step := range orderSteps {
 						steps := append(slices.Clone(prefix), step)
-						if length == longestReportOrder && slices.ContainsFunc(steps, func(step orderStep) bool {
-							return step == stepOlderListing || strings.HasPrefix(string(step), publishedDuring)
+						if slices.ContainsFunc(steps, func(step orderStep) bool {
+							overlaps := strings.HasPrefix(string(step), publishedDuring)
+							return tc.plain && overlaps || length == longestReportOrder && (overlaps || step == stepOlderListing || step == stepQueuedListing)
 						}) {
 							continue
 						}
@@ -419,7 +488,7 @@ func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
 						free <- struct{}{}
 						running.Go(func() {
 							defer func() { <-free }()
-							r, listing := passing, step == stepOlderListing || strings.HasSuffix(string(step), string(stepListing)) || strings.HasSuffix(string(step), string(stepShortListing))
+							r, listing := passing, step == stepOlderListing || step == stepQueuedListing || strings.HasSuffix(string(step), string(stepListing)) || strings.HasSuffix(string(step), string(stepShortListing))
 							if listing {
 								r = settling
 							}
@@ -447,7 +516,9 @@ func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
 			before := map[string]int{}
 			for number, order := range ended {
 				before[number] = len(order.told)
-				awaitRowAtStored(t, settling.store, order.h)
+				if _, held := order.record(); held {
+					awaitRowAtStored(t, settling.store, order.h)
+				}
 			}
 			for range 4 {
 				settling.fake.Advance(heldBound)

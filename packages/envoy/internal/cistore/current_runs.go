@@ -281,8 +281,8 @@ func replaces(next, old actionsSuite) bool {
 func startsAfter(runs []projectedRun, next, old []int) bool {
 	var last time.Time
 	for _, i := range old {
-		start, read := readTime(runs[i].StartedAt)
-		if !read || runs[i].unresolved {
+		start, begun := startOf(runs[i].Check)
+		if !begun || runs[i].unresolved {
 			return false
 		}
 		if start.After(last) {
@@ -290,12 +290,19 @@ func startsAfter(runs []projectedRun, next, old []int) bool {
 		}
 	}
 	for _, i := range next {
-		start, read := readTime(runs[i].StartedAt)
-		if !read || runs[i].unresolved || classify(runs[i].Check) == catSkipped || !start.After(last) {
+		start, begun := startOf(runs[i].Check)
+		if !begun || runs[i].unresolved || classify(runs[i].Check) == catSkipped || !start.After(last) {
 			return false
 		}
 	}
 	return true
+}
+
+func startOf(run Check) (time.Time, bool) {
+	if classify(run) == catQueued {
+		return time.Time{}, false
+	}
+	return readTime(run.StartedAt)
 }
 
 func waitsOnRun(runs []projectedRun) bool {
