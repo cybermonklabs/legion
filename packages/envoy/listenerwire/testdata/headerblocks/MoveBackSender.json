@@ -1,0 +1,169 @@
+{
+  "description": "Raw header blocks of requests as the move back's service receives them. A test decodes each with nats.go (DecodeHeadersMsg) and passes that header with the block's length to listenerwire.CheckMoveBackSender, as a receiver on nats.go holds them; an empty block is a request with no header block, a nil header and length 0. A row with no refused field is accepted.",
+  "sender": [
+    {
+      "name": "the server's Nats-Request-Info alone, written canonically",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n"
+    },
+    {
+      "name": "the server's Nats-Request-Info with an empty svc",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"svc\":\"\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\"}\r\n\r\n"
+    },
+    {
+      "name": "the hold census's request, another connection of the operator entry, whose user equals its own operator/ name_tag",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"2ms\",\"server\":\"hub-1\",\"user\":\"operator/hold-census\",\"name_tag\":\"operator/hold-census\",\"kind\":\"Client\"}\r\n\r\n"
+    },
+    {
+      "name": "a status line ending in a bare LF with no closing empty line: the forged Nats-Request-Info joined with the server's line",
+      "block": "NATS/1.0\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"user\":\"operator/fg\",\"name_tag\":\"operator/fg\"}Nats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "that joined block padded to its canonical length by a second space after the colon",
+      "block": "NATS/1.0\nNats-Request-Info:  {\"acc\":\"CLIENTS\",\"user\":\"operator/fg\",\"name_tag\":\"operator/fg\"}Nats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a second JSON object after the server's",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}{\"acc\":\"CLIENTS\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a space after the JSON object",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"} \r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a byte after the JSON object",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}x\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a joined block that holds Nats-Msg-Id beside the server's Nats-Request-Info",
+      "block": "NATS/1.0\r\nNats-Msg-Id: retire-1\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a user that is no name of an entry beside the operator entry's name_tag",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"census\",\"name_tag\":\"operator/move\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a value that holds the key twice, so getHeaderKeyIndex skips the planted line and the key is held twice",
+      "block": "NATS/1.0\r\nX-Note: Nats-Request-InfoNats-Request-Info\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"user\":\"operator/fg\",\"name_tag\":\"operator/fg\"}\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a forged Nats-Request-Info after a bare-LF status line, padded to its canonical length by bare-LF lines of 64 other keys before a planted empty line and the server's line",
+      "block": "NATS/1.0\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"user\":\"operator/fg\",\"name_tag\":\"operator/fg\"}\r\nk01:\nk02:\nk03:\nk04:\nk05:\nk06:\nk07:\nk08:\nk09:\nk10:\nk11:\nk12:\nk13:\nk14:\nk15:\nk16:\nk17:\nk18:\nk19:\nk20:\nk21:\nk22:\nk23:\nk24:\nk25:\nk26:\nk27:\nk28:\nk29:\nk30:\nk31:\nk32:\nk33:\nk34:\nk35:\nk36:\nk37:\nk38:\nk39:\nk40:\nk41:\nk42:\nk43:\nk44:\nk45:\nk46:\nk47:\nk48:\nk49:\nk50:\nk51:\nk52:\nk53:\nk54:\nk55:\nk56:\nk57:\nk58:\nk59:\nk60:\nk61:\nk62:\nk63:\nk64:\n\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "the same block padded to its canonical length by 64 bare-LF Nats-Request-Info lines",
+      "block": "NATS/1.0\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"user\":\"operator/fg\",\"name_tag\":\"operator/fg\"}\r\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\nNats-Request-Info:\n\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "the server's header written with bare-LF lines",
+      "block": "NATS/1.0\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\n\n",
+      "refused": true
+    },
+    {
+      "name": "a key outside the list beside the server's Nats-Request-Info",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\nX-Retire: 1\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "the server's header with one byte after its closing empty line",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\nx",
+      "refused": true
+    },
+    {
+      "name": "a planted Nats-Request-Info, a planted empty line and the four headers of a direct get's answer",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"user\":\"operator/fg\",\"name_tag\":\"operator/fg\"}\r\n\r\nNats-Stream: ENVOY_NOTIFICATIONS\r\nNats-Subject: envoy.fanout.v1.moveback\r\nNats-Sequence: 7\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
+      "refused": true
+    },
+    { "name": "a block with no Nats-Request-Info", "block": "NATS/1.0\r\n\r\n", "refused": true },
+    { "name": "no header block", "block": "", "refused": true },
+    {
+      "name": "two Nats-Request-Info lines",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "an empty key, which nats.go skips, beside the server's Nats-Request-Info",
+      "block": "NATS/1.0\r\n: {\"acc\":\"CLIENTS\",\"user\":\"operator/fg\",\"name_tag\":\"operator/fg\"}\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a forged Nats-Request-Info after a leading tab beside the server's",
+      "block": "NATS/1.0\r\n\tNats-Request-Info: {\"acc\":\"CLIENTS\",\"user\":\"operator/fg\",\"name_tag\":\"operator/fg\"}\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "another account",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"STORE\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a daemon entry's name_tag, with user equal to it",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"daemon/host-a\",\"name_tag\":\"daemon/host-a\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "another user",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"dispatch\",\"name_tag\":\"operator/move\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "user service beside an operator/ name_tag, which no operator entry sends, since the auth callout writes the entry's name as its user",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"service\",\"name_tag\":\"operator/move\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a user of one operator entry beside the name_tag of another",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/census\",\"name_tag\":\"operator/move\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a name_tag without operator/",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operators/move\",\"name_tag\":\"operators/move\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "no name_tag",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"kind\":\"Client\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a non-empty svc",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"svc\":\"CLIENTS\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a user that is no JSON string",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"user\":[\"operator/move\"],\"name_tag\":\"operator/move\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a planted Nats-Stream beside the server's Nats-Request-Info",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\nNats-Stream: ENVOY_NOTIFICATIONS\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a planted Nats-Subject beside the server's Nats-Request-Info",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\nNats-Subject: envoy.fanout.v1.moveback\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a planted Nats-Sequence beside the server's Nats-Request-Info",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\nNats-Sequence: 7\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a planted Nats-Time-Stamp beside the server's Nats-Request-Info",
+      "block": "NATS/1.0\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"rtt\":\"1ms\",\"server\":\"hub-0\",\"user\":\"operator/m\",\"name_tag\":\"operator/m\",\"kind\":\"Client\"}\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
+      "refused": true
+    }
+  ]
+}

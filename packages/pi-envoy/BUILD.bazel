@@ -105,7 +105,10 @@ bun_test(
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
     tools = ["omp"],
 )
 
@@ -307,6 +310,15 @@ filegroup(
         "src/stop-withdrawn.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "dispatch_broker_proof",
+    srcs = [
+        "package.json",
+        "src/dispatch-session.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(

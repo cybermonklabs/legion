@@ -1,0 +1,30 @@
+{
+  "amd64": [
+    {
+      "name": "bash",
+      "version": "5.2.21-2ubuntu4",
+      "sha256": "73de311a21e094e29ac01527d2b52226cc87fde0a5b57032902251b426d92c66",
+      "urls": ["https://snapshot.ubuntu.com/ubuntu/20240501T000000Z/pool/main/b/bash/bash_5.2.21-2ubuntu4_amd64.deb"]
+    },
+    {
+      "name": "busybox-static",
+      "version": "1:1.36.1-6ubuntu3",
+      "sha256": "9936a597976a42088f977bfb204b84f02615feb42bb732ff1fdb8bef5b5c13f4",
+      "urls": ["https://snapshot.ubuntu.com/ubuntu/20240501T000000Z/pool/main/b/busybox/busybox-static_1.36.1-6ubuntu3_amd64.deb"]
+    }
+  ],
+  "arm64": [
+    {
+      "name": "bash",
+      "version": "5.2.21-2ubuntu4",
+      "sha256": "1cb8aa182b8124a5304b5d5cf24300e295c9f6ff22a2565fcecae686c0492f09",
+      "urls": ["https://snapshot.ubuntu.com/ubuntu/20240501T000000Z/pool/main/b/bash/bash_5.2.21-2ubuntu4_arm64.deb"]
+    },
+    {
+      "name": "busybox-static",
+      "version": "1:1.36.1-6ubuntu3",
+      "sha256": "1a8c03948f99dfbb90efd93d9214418b416ac0737ed4c90938ebbcd645f10682",
+      "urls": ["https://snapshot.ubuntu.com/ubuntu/20240501T000000Z/pool/main/b/busybox/busybox-static_1.36.1-6ubuntu3_arm64.deb"]
+    }
+  ]
+}
