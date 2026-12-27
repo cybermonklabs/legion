@@ -104,6 +104,7 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	t.Parallel()
 	clock := &knownClock{at: time.Now()}

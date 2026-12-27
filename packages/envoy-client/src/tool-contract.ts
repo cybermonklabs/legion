@@ -29,7 +29,7 @@ const SESSION_STATE_GUIDE =
   "It is then `unresponsive` through one hour after `last_seen`. " +
   "It is `gone` after more than an hour or if it has no registration. " +
   "The listener can return `unresponsive` past that hour if the session's plugin answers its probe. " +
-  `Use the listener's returned \`state\`, not your own age calculation from \`last_seen\`. ${UNRESPONSIVE_RULE}`;
+  `Use the session status the listener returns, not your own age calculation from \`last_seen\`. ${UNRESPONSIVE_RULE}`;
 
 const DELIVERY_CONTRACT =
   "Ignore repeated deliveries only when they share a known `id`. Use `at` for freshness, not to order deliveries across topics.";
