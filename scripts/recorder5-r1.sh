@@ -13,13 +13,21 @@ bazel() { "$RUNNER_TEMP/bazel" "$@"; }
 fixture=//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:mergewindowtest_test
 status=0
 
-for setting in false true; do
-  bazel test --config=ci --nocache_test_results --//bazel/go:record=$setting -k "$fixture" > "$RUNNER_TEMP/fixture-$setting.log" 2>&1
-  echo "PROBE mergewindowtest with the setting $setting: exit $?"
-  grep -E '^(//.*(PASSED|FAILED|TIMEOUT)|Executed|ERROR: .*(nogo|Validating))' "$RUNNER_TEMP/fixture-$setting.log" | cut -c1-200 | head -8
-  grep -E 'origin\.sh|No such file or directory|--- FAIL' "$RUNNER_TEMP/fixture-$setting.log" | cut -c1-200 | head -5
-  grep -qE '^//.* PASSED' "$RUNNER_TEMP/fixture-$setting.log" || status=1
-done
+run() { # <arm> <setting> <wanted: PASSED or FAILED>
+  bazel test --config=ci --nocache_test_results --test_output=all --//bazel/go:record=$2 "$fixture" > "$RUNNER_TEMP/$1.log" 2>&1
+  echo "PROBE arm $1: exit $?"
+  grep -E '^(//.*(PASSED|FAILED|TIMEOUT)|Executed)' "$RUNNER_TEMP/$1.log" | cut -c1-200 | head -4
+  # The first error whole: its own line and what the tool under it printed.
+  grep -m1 -A25 -E '^ERROR' "$RUNNER_TEMP/$1.log" | cut -c1-400
+  grep -E -- '--- FAIL|origin\.sh: No such' "$RUNNER_TEMP/$1.log" | cut -c1-300 | head -6
+  grep -qE "^//.* $3 in " "$RUNNER_TEMP/$1.log" || { echo "PROBE arm $1: wanted $3"; status=1; }
+}
+run off false PASSED
+run on true PASSED
+grep -q 'located(o.Out, s.path, data)' tools/reusego/rewrite/rewrite.go || { echo "PROBE UNKNOWN: the control does not apply"; exit 1; }
+sed -i 's/located(o.Out, s.path, data)/data/' tools/reusego/rewrite/rewrite.go
+run on-without-the-fix true FAILED
+git checkout -- tools/reusego/rewrite/rewrite.go
 
 for setting in false true; do
   echo "PROBE the nogo of record=$setting, read with cquery:"
