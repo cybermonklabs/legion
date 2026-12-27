@@ -1,13 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type HeldNotifications, holdNotifications, recordCommits } from "../../__tests__/commits";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -16,7 +16,7 @@ import { deliverySettingsQuery } from "../../api/queries";
 import type { DeliverySettings } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { DeliverySettingsForm } from "./DeliverySettingsForm";
 
 beforeAll(async () => {
@@ -44,14 +44,17 @@ const record: DeliverySettings = {
 function renderForm({
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   inMain = false,
+  outside = false,
 }: {
   readonly queryClient?: QueryClient;
   readonly inMain?: boolean;
+  readonly outside?: boolean;
 } = {}) {
   render(
     <QueryClientProvider client={queryClient}>
       {inMain ? (
         <main>
+          {outside ? <button type="button">Outside</button> : null}
           <DeliverySettingsForm />
         </main>
       ) : (
@@ -96,6 +99,66 @@ async function replace(user: UserEvent, label: string, value: string): Promise<v
   await user.clear(input);
   await user.click(input);
   await user.paste(value);
+}
+
+function renderHeldReread() {
+  const saved: DeliverySettings = {
+    ...record,
+    population_authors: ["alice", "bob"],
+    updated_at: "2026-10-08T12:00:00Z",
+  };
+  const answer = Promise.withResolvers<DeliverySettings>();
+  const reread = Promise.withResolvers<DeliverySettings>();
+  const getDeliverySettings = spyOn(api, "getDeliverySettings")
+    .mockResolvedValueOnce(record)
+    .mockReturnValue(reread.promise);
+  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
+  const restoreFocus = emulateChromiumFocusFixup();
+  const queryClient = renderForm({ inMain: true, outside: true });
+  return {
+    save: async (user: UserEvent, control: () => HTMLElement): Promise<HTMLElement> => {
+      await screen.findByDisplayValue("acme/widgets");
+      await replace(user, "Population authors", "alice, bob\n");
+      const pressed = control();
+      act(() => pressed.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
+      expect(getDeliverySettings).toHaveBeenCalledTimes(1);
+      await act(async () => answer.resolve(saved));
+      await waitFor(() => expect(getDeliverySettings).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(field("Population authors").value).toBe("alice\nbob"));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      return pressed;
+    },
+    failReread: async (): Promise<HTMLElement> => {
+      expect(queryClient.getQueryState(["delivery-settings"])).toMatchObject({
+        data: saved,
+        fetchStatus: "fetching",
+        status: "success",
+      });
+      await act(async () => reread.reject(new ApiError(503, { error: "the read failed" })));
+      const alert = await screen.findByRole("alert");
+      await afterFrameAndTasks();
+      expect(alert).toHaveTextContent("Couldn't load the delivery settings.");
+      expect(getDeliverySettings).toHaveBeenCalledTimes(2);
+      expect(queryClient.getQueryState(["delivery-settings"])).toMatchObject({
+        data: saved,
+        fetchStatus: "idle",
+        status: "error",
+      });
+      return within(alert).getByRole("button", { name: "Retry" });
+    },
+    release: () => {
+      answer.resolve(saved);
+      reread.resolve(saved);
+      restoreFocus();
+      cleanup();
+      queryClient.clear();
+      getDeliverySettings.mockRestore();
+      putDeliverySettings.mockRestore();
+    },
+  };
 }
 
 test("the form starts from the stored record, one list entry per line", async () => {
@@ -374,7 +437,7 @@ test("a list saved with a trailing line break follows the record, and shows a la
     await replace(user, "Population authors", "alice\nbob\n");
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
     await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(form.queryClient.isMutating()).toBe(0));
+    await waitFor(() => expect(field("Population authors").value).toBe("alice\nbob"));
     form.read(saved);
     expect(field("Population authors").value).toBe("alice\nbob");
     form.read({
@@ -430,7 +493,8 @@ test("text a reader types after their save landed stays as typed when the read t
     await screen.findByDisplayValue("acme/widgets");
     await replace(user, "Population authors", "alice, bob\n");
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
-    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await waitFor(() => expect(field("Population authors").value).toBe("alice\nbob"));
+    expect(field("Population authors")).not.toHaveAttribute("readonly");
     expect(field("Population authors").value).toBe("alice\nbob");
     await user.type(field("Population authors"), "\n");
     reread.resolve(saved);
@@ -499,11 +563,14 @@ test("a second Save before the read a landed save started answers sends the firs
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
 
   try {
-    const queryClient = renderForm();
+    renderForm();
     await screen.findByDisplayValue("acme/widgets");
     await replace(user, "Population authors", "alice, bob\n");
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
-    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await waitFor(() => expect(field("Population authors").value).toBe("alice\nbob"));
+    expect(screen.getByRole("button", { name: "Save delivery settings" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
     await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(2));
     expect(putDeliverySettings.mock.calls[1]?.[0]).toMatchObject({
@@ -588,7 +655,7 @@ test("a landed save's fields show its answer before the read its landing started
     await replace(user, "Population authors", "alice, bob\n");
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
     await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await waitFor(() => expect(field("Population authors").value).toBe("alice\nbob"));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(queryClient.getQueryState(["delivery-settings"])?.fetchStatus).toBe("fetching");
     expect(field("Population authors").value).toBe("alice\nbob");
@@ -776,6 +843,46 @@ test("Enter in the Deploy workflow box submits, and the box keeps the focus thro
     answer.resolve(record);
     form.release();
     putDeliverySettings.mockRestore();
+  }
+});
+
+for (const [press, name, control] of [
+  ["on Save", "Save", () => screen.getByRole("button", { name: "Save delivery settings" })],
+  ["in the Deploy workflow box", "Deploy workflow", () => field("Deploy workflow")],
+] as const) {
+  test(`Enter ${press} keeps the focus until the save's own refresh fails, then the error's Retry has it`, async () => {
+    const user = userEvent.setup();
+    const form = renderHeldReread();
+    try {
+      const pressed = await form.save(user, control);
+      expect(pressed).toBeEnabled();
+      expect(focusedName(pressed, name)).toBe(name);
+
+      const retry = await form.failReread();
+      expect(pressed).not.toBeInTheDocument();
+      expect(retry).toBeEnabled();
+      expect(retry).not.toHaveAttribute("aria-disabled");
+      expect(focusedName(retry, "Retry")).toBe("Retry");
+    } finally {
+      form.release();
+    }
+  });
+}
+
+test("guard: a reader who leaves the form by keyboard before the save's own refresh fails keeps the focus they moved", async () => {
+  const user = userEvent.setup();
+  const form = renderHeldReread();
+  try {
+    await form.save(user, () => field("Deploy workflow"));
+    await user.tab({ shift: true });
+    await user.tab({ shift: true });
+    const outside = screen.getByRole("button", { name: "Outside" });
+    expect(focusedName(outside, "Outside")).toBe("Outside");
+
+    await form.failReread();
+    expect(focusedName(outside, "Outside")).toBe("Outside");
+  } finally {
+    form.release();
   }
 });
 
