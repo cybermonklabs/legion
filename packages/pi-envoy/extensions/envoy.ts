@@ -3539,13 +3539,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (owner.subscription !== subscription) return;
     owner.subscription = undefined;
     if (failure !== undefined) owner.missing = natsFailureReason(failure);
-    else if (connected.isClosed()) {
-      owner.missing = RELAY_CONNECTION_CLOSED;
+    else {
+      if (connected.isClosed()) owner.missing = RELAY_CONNECTION_CLOSED;
+      const { missing } = owner;
       void connected.closed().then((closedWith) => {
-        if (!(closedWith instanceof Error) || relay !== owner) return;
-        if (owner.subscription === undefined && owner.missing === RELAY_CONNECTION_CLOSED) {
-          owner.missing = natsFailureReason(closedWith);
-        }
+        if (relay !== owner || owner.subscription !== undefined || owner.missing !== missing)
+          return;
+        owner.missing =
+          closedWith instanceof Error ? natsFailureReason(closedWith) : RELAY_CONNECTION_CLOSED;
       });
     }
     if (!shuttingDown && relay === owner) retryRelay(owner, RESUBSCRIBE_DELAY_MS);

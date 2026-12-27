@@ -65,12 +65,6 @@ const SERVER_ERRORS: Record<string, true> = {
   ProtocolError: true,
 };
 
-/** What nats.js prefixes to a `ProtocolError` of its own for an INFO it cannot read, which goes on
- *  with the parser's words about the server's text (protocol.js `failConnection`). */
-export const INVALID_INFO = "invalid server info:";
-
-/** The classes of nats.js's errors for a dial, a close or a call whose text nats.js may write
- *  itself, by the name each error carries. */
 const NATS_ERRORS: Record<string, true> = {
   ConnectionError: true,
   ClosedConnectionError: true,
@@ -80,8 +74,6 @@ const NATS_ERRORS: Record<string, true> = {
   InvalidArgumentError: true,
 };
 
-/** The refusal of a websocket server by transport-node's `connect` (connect.js), which reads no
- *  part of the server: the Node transport speaks plain NATS only. */
 const NATS_WEBSOCKET_REFUSAL =
   "'servers' node client doesn't support websockets, use the 'wsconnect' function instead";
 
@@ -92,11 +84,6 @@ export const NATS_NO_TLS_TEXT = "server does not support 'tls'";
 export const NATS_NO_ECHO_TEXT = "server does not support 'noEcho'";
 export const NATS_TLS_REQUIRED_TEXT = "client disabled tls ('tls: null'), but server requires tls";
 
-/** The texts nats.js writes into those errors in fixed words (protocol.js, nats.js, request.js,
- *  options.js and transport-node's connect.js and node_transport.js): none holds any part of a
- *  server, of what a server sent or of what the client sent. Any other text of those errors is the
- *  runtime's, a peer's or an option's (a TLS failure's, a handler's, a server list's) and is
- *  withheld. */
 const NATS_FIXED_TEXTS: Record<string, true> = {
   "connection refused": true,
   "connection closed": true,
@@ -142,15 +129,15 @@ function serverText(name: string, text: string): string {
   if (name === "PermissionViolationError") {
     return "the server refused a permission (its text is withheld)";
   }
-  if (name === "ProtocolError" && said.startsWith(INVALID_INFO)) {
-    return "the server sent an INFO this client cannot read (its text is withheld)";
-  }
   return "the server refused the connection (its text is withheld)";
 }
 
 export function natsFailureReason(error: unknown): string {
   if (error instanceof LoggableError) return scrub(error.message);
   if (error instanceof Error) {
+    if (error.name === "ProtocolError" && error.cause !== undefined) {
+      return "the server sent an INFO this client cannot read (its text is withheld)";
+    }
     if (SERVER_ERRORS[error.name] === true) return serverText(error.name, error.message);
     if (error.name === "NoResponders") return "no responders";
     if (error.name === "RequestError" && error.cause instanceof Error) {

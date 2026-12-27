@@ -338,7 +338,9 @@ interface OutageClock {
   settle<T>(what: string, promise: Promise<T>): Promise<T>;
   watch(name: string, connection: NatsConnection): void;
   dropping(): void;
-  following(connection: NatsConnection): Pick<NatsConnection, "reconnect" | "status" | "closed">;
+  following(
+    connection: NatsConnection
+  ): Pick<NatsConnection, "reconnect" | "status" | "closed" | "flush" | "stats">;
   trading(credential: BrokerNatsCredential): BrokerNatsCredential;
   stop(): void;
 }
@@ -424,6 +426,8 @@ function outageClock(): OutageClock {
         },
         status: () => connection.status(),
         closed: () => connection.closed(),
+        flush: () => connection.flush(),
+        stats: () => connection.stats(),
       };
     },
     trading: (credential) => ({

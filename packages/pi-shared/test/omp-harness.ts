@@ -182,8 +182,6 @@ function isRequestTimeout(error: unknown): boolean {
   return error instanceof Error && error.name === "TimeoutError";
 }
 
-/** Whether `error` is nats.js's answer to a request no one has subscribed for: its `RequestError`
- *  holding a `NoRespondersError` (named "NoResponders") as its cause, the server's 503 status. */
 function isNoResponders(error: unknown): boolean {
   return (
     error instanceof Error && error.cause instanceof Error && error.cause.name === "NoResponders"

@@ -77,7 +77,6 @@ export async function createSessionBucket(
 
 export async function readCurrent(nc: NatsConnection, sessionId: string): Promise<string> {
   const jsm = await jetstreamManager(nc);
-  // nats.js answers a get that found no message (the JetStream API's NoMessageFound) with none.
   const message: StoredMsg | null = await jsm.streams.getMessage(`KV_${sessionBucket}`, {
     last_by_subj: `$KV.${sessionBucket}.${sessionId}`,
   });

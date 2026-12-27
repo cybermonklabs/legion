@@ -11,11 +11,11 @@ export type FakeNatsBehaviour =
   | "hold"
   | "serve"
   | "gated-serve"
-  /** Answers the CONNECT with `-ERR` and these words, then closes. */
   | { readonly refusal: string };
 
 export interface FakeNatsServer {
   readonly url: string;
+  readonly port: number;
   connections(): number;
   opened(count: number): Promise<void>;
   answer(): void;
@@ -32,14 +32,17 @@ function infoLine(port: number, extra: Record<string, unknown> = {}): string {
   return `INFO ${JSON.stringify({ server_id: "FAKE", server_name: "fake", version: "2.10.0", proto: 1, go: "go1", host: "127.0.0.1", port, headers: true, max_payload: 1048576, ...extra })}\r\n`;
 }
 
-export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): FakeNatsServer {
+export function startFakeNats(
+  behaviour: (n: number) => FakeNatsBehaviour,
+  at: { readonly hostname?: string; readonly port?: number } = {}
+): FakeNatsServer {
   let count = 0;
   const open = new Set<Socket<ConnectionState>>();
   const gated = new Set<Socket<ConnectionState>>();
   const waiting: { readonly count: number; readonly reached: () => void }[] = [];
   const server = Bun.listen<ConnectionState>({
-    hostname: "127.0.0.1",
-    port: 0,
+    hostname: at.hostname ?? "127.0.0.1",
+    port: at.port ?? 0,
     socket: {
       open(socket) {
         const chosen = behaviour(count);
@@ -118,6 +121,7 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
   });
   return {
     url: `nats://127.0.0.1:${server.port}`,
+    port: server.port,
     connections: () => count,
     opened: (wanted) => {
       if (count >= wanted) return Promise.resolve();

@@ -65,10 +65,8 @@ function options(urls: readonly string[]) {
   };
 }
 
-/** The mark the record takes as a dial makes a transport (`connectMarked`). */
 const TRANSPORT_MADE = "transport";
 
-/** Marks the record of the row that records, when a dial makes a transport (`connectMarked`). */
 let markTransport: (() => void) | undefined;
 
 function rowOptions(urls: readonly string[]) {
@@ -175,8 +173,6 @@ function connectResolving(lookup: (host: string) => Promise<string[]>) {
   return resolvingConnect(lookup, () => markTransport?.());
 }
 
-/** nats.js's `connect` as transport-node makes it, with each transport a dial makes marked in the
- *  record (`handshakeTimers`). */
 const connectMarked = connectResolving(nodeResolveHost);
 
 describe("a NATS dial that the server closes during the handshake", () => {
@@ -203,10 +199,6 @@ describe("a NATS dial that the server closes during the handshake", () => {
     expect(CLOSED_DIAL_REASONS).toContain(closedWith(dial.error));
   });
 
-  // The servers below read the client's CONNECT and PING before they close, so the close carries
-  // no error of the client's socket (the `close` server's close usually does, as the client writes
-  // its CONNECT into it): what the dial fails with is then only what nats.js recorded of the
-  // servers' `-ERR`s.
   test("fails at once with the -ERR its server sent before the close, when the close carries no socket error", async () => {
     const exceeded = fake(() => "exceeded-after-connect");
     const dial = await dialedAtOnce("the dial the server refused", () =>

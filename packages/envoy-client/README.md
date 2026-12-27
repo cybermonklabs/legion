@@ -341,7 +341,9 @@ after each admission (`BrokerNatsCredential.admitted`). A seed or no credential 
 A `wss://` server uses TLS WebSocket with the runtime's trusted certificate authorities; its
 default port is 443. WSS and TCP addresses cannot be mixed in one server list. WSS reconnects to
 the configured addresses, not server-advertised addresses, so a private load balancer remains the
-route after a hub restart. TCP discovery and connection options are unchanged. `connectNats`
+route after a hub restart. A `wss://` address that holds a second `://` is refused: nats.js would
+dial what follows it. A TCP connection learns the server's other addresses from any `INFO` but the
+first one of a TLS connection, which arrives before the handshake, unprotected. `connectNats`
 dials options that hold every dial to WSS (`wssOnly`, which `natsConnectionOptions` sets for a
 `wss://` list) through nats-core's `wsconnect` in place of the `connect` it is handed.
 
@@ -412,7 +414,10 @@ sends no nonce runs no auth service, so nothing there checks a broker token:
 the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
 `natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
-reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
+reconnects the connection with each new token, so no CONNECT presents a lapsed token. It reconnects
+once the server has taken what the connection published, or after 5 s (`reconnectAfterFlush`,
+`src/nats-reconnect.ts`), since nats.js destroys the socket of a forced reconnect with all that
+still waits in it; a session switch does the same within a quarter of its connection's share. A renewal
 that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
 half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
 token. The auth service answers a session's user with ten minutes at most,
@@ -451,7 +456,11 @@ during the handshake fail naming the `-ERR` that dial was told, else the transpo
 never an earlier server's refusal; makes a dial whose caller aborted `abandonSignal` (the option
 `connectNats` passes, `src/nats-connection.ts`) look up no further name and dial no further
 address or server; keeps the server's authentication timeout, which says a CONNECT came late,
-out of the rule that closes a connection for good on a second authorization error; fails only the
+out of the rule that closes a connection for good on a second authorization error, and applies that
+rule only to the same refusal twice in a row; reports the failure of the last address tried as the
+failure of a name with several, which decides whether `connectNats` dials again and whether a
+refusal counts against the broker's token; dials the first server of a list without moving it to the
+end, so that the first redial waits as every later one does; fails only the
 dial at hand when a session's token file is not ready (`NatsTokenFileError`,
 `src/nats-credential.ts`), sending no CONNECT and keeping the connection for the file's next token;
 and makes the reader loop print only an error's name, on stderr, since a parse error's message can
@@ -460,7 +469,8 @@ WebSocket transport (`ws_transport.js`) it verifies a `wss://` server's certific
 `NODE_TLS_REJECT_UNAUTHORIZED` says, fails a dial at once when the socket closes before the
 server's INFO, reports a socket's own error (a TLS refusal) as the dial's or the disconnect's, and
 drops a closed socket with Bun's `terminate()`, since a peer that is gone never answers the close
-handshake.
+handshake; sends the bytes of a frame alone, not of the whole buffer behind it; and ends a reader
+that waits for a frame when its transport is discarded.
 `patches/@nats-io%2Ftransport-node@3.5.0.patch` makes the transport's close print only an
 error's name, on stderr, for the same reasons. Bun ignores a `patchedDependencies` entry for a
 version that is not installed without a word, so moving nats.js means carrying the patches to the

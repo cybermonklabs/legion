@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import dns from "node:dns";
 import { until } from "@legion/test-fixtures/wait";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
@@ -10,11 +11,6 @@ import {
   type NatsCredential,
 } from "../nats-credential";
 import { type FakeNatsBehaviour, type FakeNatsServer, startFakeNats } from "./fake-nats-server";
-
-// What a session does after each kind of NATS failure, on real nats.js and real sockets. A wrong
-// act here is silent: a session that gives up where a redial would have cured it stays offline.
-// A credential the auth service decides (`broker`) can be renewed between dials, so its refusals
-// are dialed again, on the backoff; a seed's or no credential's (`none`) refuses every dial alike.
 
 const servers: FakeNatsServer[] = [];
 const connections: NatsConnection[] = [];
@@ -31,7 +27,6 @@ function serverOf(behaviour: (n: number) => FakeNatsBehaviour): FakeNatsServer {
   return server;
 }
 
-/** A broker credential whose token stays live, and how often a refusal counted against it. */
 function liveToken(): { readonly credential: BrokerNatsCredential; counted(): number } {
   let counted = 0;
   const token = {
@@ -65,8 +60,6 @@ const PLAN_WAIT_MS = 5;
 
 type Kind = "none" | "broker";
 
-/** What `connectNats` does once its first dial failed, and whether that failure counted against
- *  the broker's token. */
 async function afterFirstDial(
   kind: Kind,
   dialed: Partial<ConnectionOptions>
@@ -108,14 +101,12 @@ async function afterFirstDial(
   return { act, counted: token.counted() };
 }
 
-/** What a dropped connection does when its next `times` dials meet `behaviour`. */
 async function afterRedials(
   kind: Kind,
-  behaviour: FakeNatsBehaviour,
-  times: number
+  failures: readonly FakeNatsBehaviour[]
 ): Promise<{ readonly act: string; readonly counted: number }> {
   const token = liveToken();
-  const server = serverOf((n) => (n > 0 && n <= times ? behaviour : "serve"));
+  const server = serverOf((n) => failures[n - 1] ?? "serve");
   const nc = await connect({
     ...natsConnectionOptions({
       servers: [server.url],
@@ -144,12 +135,8 @@ async function afterRedials(
 interface Row {
   readonly failure: string;
   readonly behaviour: FakeNatsBehaviour;
-  /** The act after a first dial that failed so, by credential. */
   readonly first: Record<Kind, string>;
-  /** The act after a drop and two redials in a row that failed so, with a credential no auth
-   *  service decides. */
   readonly redialed: "reconnects" | "closes for good";
-  /** Whether each such failure counts toward the drop of the broker's token. */
   readonly counts: boolean;
 }
 
@@ -177,6 +164,7 @@ const ROWS: readonly Row[] = [
   refusal("maximum connections exceeded", PASSING),
   refusal("Stale Connection", PASSING),
   refusal("Unknown Protocol Operation", PASSING),
+  refusal("invalid server info: Unexpected token", PASSING),
   { failure: "a close after INFO", behaviour: "close", ...PASSING },
   { failure: "a close after CONNECT", behaviour: "close-after-connect", ...PASSING },
   { failure: "no INFO within the dial's bound", behaviour: "silent", ...PASSING },
@@ -190,8 +178,11 @@ describe("a failure the server answers a dial with", () => {
       const dialed = { servers: [server.url] };
       expect(await afterFirstDial("none", dialed)).toEqual({ act: first.none, counted: 0 });
       expect(await afterFirstDial("broker", dialed)).toEqual({ act: first.broker, counted });
-      expect(await afterRedials("none", behaviour, 2)).toEqual({ act: redialed, counted: 0 });
-      expect(await afterRedials("broker", behaviour, 2)).toEqual({
+      expect(await afterRedials("none", [behaviour, behaviour])).toEqual({
+        act: redialed,
+        counted: 0,
+      });
+      expect(await afterRedials("broker", [behaviour, behaviour])).toEqual({
         act: "reconnects",
         counted: 2 * counted,
       });
@@ -230,7 +221,7 @@ describe("a failure of the dial's own", () => {
       "dials again",
     ],
     ["an INFO that is no JSON", unread("{"), "gives up"],
-    ["an INFO whose version is none", unread('{"version":"no version","proto":1}'), "gives up"],
+    ["an INFO whose version is none", unread('{"version":"no version","proto":1}'), "dials again"],
     ["TLS asked of a server without it", () => ({ ...served(), tls: {} }), "gives up"],
     ["a port out of range", () => ({ servers: ["nats://127.0.0.1:99999"] }), "gives up"],
     ["an address that is no URL", () => ({ servers: ["nats://exa mple:4222"] }), "gives up"],
@@ -247,4 +238,110 @@ describe("a failure of the dial's own", () => {
       expect(await afterFirstDial("broker", dialed())).toEqual({ act, counted: 0 });
     });
   }
+});
+
+const REFUSALS = [
+  "Authorization Violation",
+  "User Authentication Expired",
+  "Account Authentication Expired",
+] as const;
+
+describe("two different refusals, one after the other", () => {
+  for (const first of REFUSALS) {
+    for (const second of REFUSALS.filter((words) => words !== first)) {
+      test(`${first}, then ${second}: the connection reconnects`, async () => {
+        const failures = [{ refusal: first }, { refusal: second }];
+        expect(await afterRedials("none", failures)).toEqual({ act: "reconnects", counted: 0 });
+      });
+    }
+  }
+
+  test("a first dial goes on to the third server", async () => {
+    const list = [{ refusal: REFUSALS[0] }, { refusal: REFUSALS[1] }, "serve" as const];
+    const nc = await connect({
+      servers: list.map((behaviour) => serverOf(() => behaviour).url),
+      noRandomize: true,
+    });
+    connections.push(nc);
+    expect(nc.isClosed()).toBe(false);
+  });
+});
+
+describe("one name with two addresses: the last address's failure decides", () => {
+  const VIOLATION = { refusal: "Authorization Violation" };
+  const LATE = { refusal: "Authentication Timeout" };
+  const rows = [
+    {
+      name: "a violation, then a refused port",
+      at: [VIOLATION, undefined],
+      none: "dials again",
+      broker: "dials again",
+      counted: 0,
+    },
+    {
+      name: "an authentication timeout, then a violation",
+      at: [LATE, VIOLATION],
+      none: "gives up",
+      broker: "dials again on the backoff",
+      counted: 1,
+    },
+    {
+      name: "a violation, then an authentication timeout",
+      at: [VIOLATION, LATE],
+      none: "dials again",
+      broker: "dials again",
+      counted: 0,
+    },
+  ] as const;
+  for (const { name, at, none, broker, counted } of rows) {
+    test(`${name}: a first dial ${none}, or with a broker token ${broker}`, async () => {
+      const port = serverOf(() => "serve").port;
+      for (const server of servers.splice(0)) server.stop();
+      const addresses = ["127.0.0.1", "127.0.0.2"] as const;
+      for (const [index, behaviour] of at.entries()) {
+        if (behaviour === undefined) continue;
+        servers.push(startFakeNats(() => behaviour, { hostname: addresses[index], port }));
+      }
+      const lookup = spyOn(dns, "lookup").mockImplementation(((
+        _name: string,
+        _options: object,
+        answer: (error: null, found: dns.LookupAddress[]) => void
+      ) => {
+        answer(
+          null,
+          addresses.map((address) => ({ address, family: 4 }))
+        );
+      }) as typeof dns.lookup);
+      try {
+        const dialed = { servers: [`nats://two.test:${port}`], noRandomize: true };
+        expect(await afterFirstDial("none", dialed)).toEqual({ act: none, counted: 0 });
+        expect(await afterFirstDial("broker", dialed)).toEqual({ act: broker, counted });
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+  }
+});
+
+test("with two servers, the first redial waits as every later one does", async () => {
+  const pair = [serverOf(() => "serve"), serverOf(() => "serve")];
+  let waits = 0;
+  const nc = await connect({
+    servers: pair.map(({ url }) => url),
+    noRandomize: true,
+    reconnectDelayHandler: () => {
+      waits += 1;
+      return 60_000;
+    },
+  });
+  connections.push(nc);
+  const down = (async () => {
+    for await (const status of nc.status()) if (status.type === "disconnect") return;
+  })();
+  waits = 0;
+  pair[0]?.dropAll();
+  await down;
+  await until("the redial's wait to be asked for", () => waits > 0);
+  await Bun.sleep(50);
+  expect(pair[1]?.connections()).toBe(0);
 });

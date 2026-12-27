@@ -192,6 +192,7 @@ teardown() {
   trap - EXIT
   trap '' INT TERM
   set +e
+  ! declare -F signal_clients >/dev/null || signal_clients CONT
   codex_stop
   for fd in "${scenario_fds[@]}"; do
     exec {fd}>&-
@@ -275,8 +276,9 @@ if [ "$packed" = true ]; then
   omp_plugin_env=(ROLE_TAKEOVER_PLUGIN="$pi_plugin")
   build_claude_envoy
   channel_server=$claude_plugin/dist/envoy-channel.js
-  export BROKER_ACCESS_TOKEN_SECONDS=60
-  note "pi-envoy packed, claude-envoy built; each session token lives 60 s"
+  token_seconds=60
+  export BROKER_ACCESS_TOKEN_SECONDS=$token_seconds
+  note "pi-envoy packed, claude-envoy built; each session token lives $token_seconds s"
 fi
 
 if [ "$hosts" = real ]; then
@@ -724,6 +726,13 @@ connection_of() {
   curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
     jq -r --arg u "session/$1" '[.connections[]? | select(.authorized_user == $u) | .cid] | sort | join(",")'
 }
+token_ends_at() {
+  curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
+    jq -r --arg u "session/$1" --argjson life "$token_seconds" '[.connections[]? | select(.authorized_user == $u) | .start | sub("\\.[0-9]+"; "") | fromdate] | min + $life | floor'
+}
+outlived() {
+  [ "$(date +%s)" -gt "$(($2 + 2))" ] && admitted_as "$1"
+}
 renewed_since() {
   local now
   now=$(connection_of "$1") && [ -n "$now" ] && [ "$now" != "$2" ]
@@ -735,16 +744,19 @@ done
 message_each receives
 
 if [ "$packed" = true ]; then
-  declare -A connected=()
+  declare -A connected=() token_ends=()
   for label in omp claude "${codex_labels[@]}"; do
     connected[$label]=$(connection_of "$(session_of "$label")")
+    token_ends[$label]=$(token_ends_at "$(session_of "$label")")
   done
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
-    if wait_for 75 renewed_since "$session" "${connected[$label]}"; then
-      pass "token-renewed ($label): the hub's connection of session/$session went from ${connected[$label]} to $(connection_of "$session")"
-    else
+    if ! wait_for 75 renewed_since "$session" "${connected[$label]}"; then
       failed "token-renewed ($label)" "the hub still lists connection ${connected[$label]} of session/$session after 75 s"
+    elif ! wait_for 75 outlived "$session" "${token_ends[$label]}"; then
+      failed "token-renewed ($label)" "the hub lists no connection admitted as session/$session once the token of connection ${connected[$label]} had ended"
+    else
+      pass "token-renewed ($label): the hub's connection of session/$session went from ${connected[$label]} to $(connection_of "$session"), and is admitted after the first one's token ended"
     fi
   done
   message_each receives-after-renewal

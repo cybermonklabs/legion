@@ -23,8 +23,6 @@ import { natsBrokerStandIns } from "./broker-stand-ins";
 
 const { podEnvironment, stubBroker } = natsBrokerStandIns("nats-credential-keeper");
 
-/** nats-server's words for its refusal of the credential a CONNECT presented, and for its close of
- *  an admitted connection at its user's expiry. */
 const VIOLATION = "Authorization Violation";
 const EXPIRED = "User Authentication Expired";
 
@@ -78,6 +76,8 @@ function fakeConnection(onConnect: () => void) {
       isClosed: () => closed,
       closed: () => ended.promise,
       status: () => statuses,
+      flush: async () => {},
+      stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: 0 }),
     },
     close: () => {
       closed = true;

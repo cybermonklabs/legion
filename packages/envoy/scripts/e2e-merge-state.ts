@@ -377,7 +377,6 @@ async function stream(): Promise<void> {
     const messages = [];
     for (const seq of seqs) {
       const stored = await jsm.streams.getMessage("ENVOY_NOTIFICATIONS", { seq: Number(seq) });
-      // nats.js answers a sequence the stream holds no message at with none.
       if (stored === null)
         throw new Error(`ENVOY_NOTIFICATIONS holds no message at sequence ${seq}`);
       messages.push({

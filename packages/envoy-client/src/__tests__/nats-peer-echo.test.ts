@@ -6,8 +6,6 @@ import { natsConnectionOptions } from "../nats-connection";
 import type { BrokerNatsCredential } from "../nats-credential";
 import { holdNatsTimers } from "./held-nats-timers";
 
-/** Each console method, with the stream it writes to: stdout is the MCP stream in Claude Code's
- *  channel server, so what reaches it is read on its own. */
 const streams = {
   log: "stdout",
   info: "stdout",
@@ -35,7 +33,6 @@ function capture(): void {
     };
   }
 }
-/** What the console methods of `stream` printed, a line for each call. */
 function printedOn(stream: "stdout" | "stderr"): string[] {
   return printed.filter((one) => one.stream === stream).map((one) => one.text);
 }
@@ -102,9 +99,6 @@ describe("a peer that is no nats-server", () => {
     }
     expect(received.join("\n")).toContain(token);
     expect(printed.map((one) => one.text).join("\n")).not.toContain(token);
-    // Nothing at all reaches stdout, the MCP stream in Claude Code's channel server, and the
-    // reader loop's line is on stderr, naming the error's name alone: nats.js throws a parse
-    // error as a plain `Error`.
     expect(printedOn("stdout")).toEqual([]);
     expect(printedOn("stderr").filter((line) => line.startsWith("reader closed"))).toEqual([
       "reader closed Error",

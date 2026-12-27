@@ -1733,12 +1733,12 @@ export function renderInbound(
   sessionID: string,
   subject?: string,
   wholeBody?: WholeBody,
-  options: RenderInboundOptions = {}
+  { skipNothing = false }: RenderInboundOptions = {}
 ): RenderInboundResult {
-  const reading = readInboundEnvelope(raw, subject, options);
+  const reading = readInboundEnvelope(raw, subject, { skipNothing });
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
-  const context = dispatchCardContext(envelope, sessionID, subject, options);
+  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing });
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)

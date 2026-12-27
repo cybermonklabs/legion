@@ -34,11 +34,6 @@ describe("natsConnectionOptions without a credential the auth service decides (R
   });
 });
 
-// The same rule on real nats.js, against a server that refuses chosen reconnects: two
-// authorization refusals in a row close the connection, while nats-server's authentication
-// timeout, which says a CONNECT came late rather than that the credential was refused, neither
-// closes it nor counts toward the two (patches/@nats-io%2Fnats-core@3.5.0.patch, `handleAuthError`).
-// The reconnect wait is cut to 200 ms; `ignoreAuthErrorAbort` is natsConnectionOptions' own.
 describe("a connection with no credential that the server refuses on reconnect, on real nats.js", () => {
   const servers: FakeNatsServer[] = [];
   const connections: NatsConnection[] = [];
@@ -47,15 +42,12 @@ describe("a connection with no credential that the server refuses on reconnect, 
     for (const server of servers.splice(0)) server.stop();
   });
 
-  /** A connection one {@link droppedOnce} dropped, its server, and how it ended. */
   interface Dropped {
     readonly server: FakeNatsServer;
     readonly nc: NatsConnection;
     readonly ended: "reconnected" | "closed";
   }
 
-  /** Connects with no credential to a server whose n-th connection meets `behaviour(n)`, then
-   *  drops the connection, and returns once the connection reconnected or closed for good. */
   async function droppedOnce(behaviour: (n: number) => FakeNatsBehaviour): Promise<Dropped> {
     const server = startFakeNats(behaviour);
     servers.push(server);
@@ -117,6 +109,22 @@ test("a WSS session cannot fall back to a TCP or cleartext WebSocket server", ()
     expect(() =>
       natsConnectionOptions({ servers, name: "test", credential: { kind: "seed", seed } })
     ).toThrow();
+  }
+});
+
+test("a WSS address that nats.js would dial at another host is refused", () => {
+  for (const server of [
+    "wss://hub.example/relay?origin=https://other.example/",
+    "wss://hub.example/a://other.example/x",
+  ]) {
+    const dialed = () =>
+      natsConnectionOptions({
+        servers: [server],
+        name: "test",
+        credential: { kind: "seed", seed },
+      });
+    expect(dialed).toThrow("must hold no second address");
+    expect(natsDialedAddress(server)).toBeUndefined();
   }
 });
 

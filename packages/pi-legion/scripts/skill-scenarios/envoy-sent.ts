@@ -80,7 +80,6 @@ async function capture(url: string, sourceSession: string, startedMs: number): P
       const message = await streams.getMessage(STREAM, query).catch((error) => {
         throw new Error(`cannot read ${STREAM} from sequence ${seq}: ${natsFailureReason(error)}`);
       });
-      // nats.js answers a sequence the stream holds no message at or after with none.
       if (message === null)
         throw new Error(`cannot read ${STREAM} from sequence ${seq}: it holds no message there`);
       if (message.seq < seq || message.seq > last_seq)

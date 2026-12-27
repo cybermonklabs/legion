@@ -14,11 +14,6 @@ if (url === undefined || testSeed === undefined) {
 }
 const seed: string = testSeed;
 
-/**
- * The `connect_urls` of every INFO each connection's server sent, read as the parser hands the
- * INFO over: nats.js drops them from the INFO it keeps for a connection that ignores cluster
- * updates (protocol.js `parseInfo`), so `nc.info` never shows what such a session was told.
- */
 const advertisements = new WeakMap<ProtocolHandler, Set<string>>();
 const dispatch = ProtocolHandler.prototype.push;
 ProtocolHandler.prototype.push = function (this: ProtocolHandler, event: ParserEvent): void {

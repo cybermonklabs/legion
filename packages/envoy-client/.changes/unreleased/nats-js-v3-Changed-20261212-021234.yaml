@@ -5,10 +5,13 @@ body: |-
   and v3 lacks: a dial its caller abandoned at its bound looks up no further name and dials no
   further address, a dial reports only the `-ERR` its own server sent, a peer's bytes never reach
   the console, a session's token file that is not ready fails only that dial, and a server's
-  authentication timeout ends no session's reconnects.
+  authentication timeout ends no session's reconnects. Where a name has several addresses the last
+  one's failure decides, and only the same refusal twice in a row closes a connection for good. A
+  reconnect for a renewed token, or for a session switch, first waits until the server has taken
+  what the connection published, for at most 5 seconds.
   A failure of a dial or a connection leads to the same act as before, with two exceptions. A
   `ws://` server address, or an inbox prefix with a wildcard, is refused at once, where it was
-  dialed for 25 seconds first. A server that reports an authentication timeout on a live connection
+  dialed for 25 seconds first; so is a `wss://` address that holds a second address. A server that reports an authentication timeout on a live connection
   and leaves it open is dialed again, where the old client kept the connection.
   The text of a connection error changes: a refused connection reads `connection refused`, where
   it read `CONNECTION_REFUSED`. The way back is the release before this one.

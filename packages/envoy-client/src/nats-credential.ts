@@ -42,6 +42,7 @@ import {
   natsFailureReason,
   natsRefusal,
 } from "./errors";
+import { RECONNECT_FLUSH_MS, reconnectAfterFlush } from "./nats-reconnect";
 
 export const NATS_AUTH_VAR = "NATS_AUTH";
 
@@ -463,7 +464,10 @@ function renewDelay(expiry: number, landed: number, now: number): number {
 }
 
 export function keepNatsCredential(
-  connection: Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status">,
+  connection: Pick<
+    NatsConnection,
+    "reconnect" | "isClosed" | "closed" | "status" | "flush" | "stats"
+  >,
   credential: SessionNatsCredential,
   warn: (text: string) => void
 ): () => void {
@@ -523,7 +527,7 @@ export function keepNatsCredential(
       await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
       landed = Date.now();
       if (stopped) return;
-      if (credential.needsReconnect()) await connection.reconnect();
+      if (credential.needsReconnect()) await reconnectAfterFlush(connection);
     } catch (error) {
       if (stopped) return;
       if (error instanceof SessionMovedError) {
@@ -632,7 +636,7 @@ function seconds(ms: number): number {
 }
 
 export async function followNatsCredential(
-  connection: Pick<NatsConnection, "reconnect" | "status" | "closed">,
+  connection: Pick<NatsConnection, "reconnect" | "status" | "closed" | "flush" | "stats">,
   credential: SessionNatsCredential,
   boundMs: number = FOLLOW_DEADLINE_MS
 ): Promise<void> {
@@ -654,13 +658,14 @@ export async function followNatsCredential(
   }
   if (!credential.needsReconnect()) return;
   const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, bound - (Date.now() - started)));
+  const flushMs = Math.min(RECONNECT_FLUSH_MS, reconnectMs / 4);
   const deadline = AbortSignal.timeout(reconnectMs);
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
       if (status.type !== "reconnect") continue;
       if (!credential.needsReconnect()) return;
-      connection.reconnect().catch(() => {});
+      reconnectAfterFlush(connection, flushMs).catch(() => {});
     }
     throw new LoggableError(
       "the NATS connection's status ended before it came back as the new session"
@@ -679,7 +684,7 @@ export async function followNatsCredential(
   if (deadline.aborted) expire();
   else deadline.addEventListener("abort", expire, { once: true });
   try {
-    await connection.reconnect();
+    await reconnectAfterFlush(connection, flushMs);
     await Promise.race([back, closed, late.promise]);
   } finally {
     deadline.removeEventListener("abort", expire);

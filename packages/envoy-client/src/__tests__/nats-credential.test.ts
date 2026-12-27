@@ -413,8 +413,6 @@ async function closeWithin(connection: NatsConnection | undefined): Promise<void
   );
 }
 
-/** A status for a row's trace: its type, and for an error the class nats.js gave it, never the
- *  server's text. */
 function statusNote(status: Status): string {
   return status.type === "error" ? `${status.type} ${status.error.name}` : status.type;
 }

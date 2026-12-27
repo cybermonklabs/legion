@@ -33,10 +33,6 @@ import {
 import { parseFrameJSON } from "../frame-json";
 import { objectChainPastTheEncoder } from "./deep-json";
 
-// Each step `renderInbound` composes, called on its own: what it decides for representative and
-// edge inputs. The cards `renderInbound` writes from these steps are held in delivery.test.ts and
-// the files beside it; these rows hold each step's own output.
-
 const reader = "01a01111-2222-7333-4444-555555555555";
 const own = `notifications.agent.${reader}`;
 const issueTopic = "notifications.dispatch.issue.DSP-1.>";
@@ -45,7 +41,6 @@ const person = { kind: "user", id: "alice" };
 
 type Verdict = { readonly name: string; readonly payload: string };
 
-/** The payloads of the Dispatch frame corpus, each named for the case it is. */
 const verdicts = JSON.parse(
   readFileSync(
     new URL("../../../contracts/fixtures/dispatch-frame-verdicts.json", import.meta.url),
@@ -53,7 +48,6 @@ const verdicts = JSON.parse(
   )
 ) as readonly Verdict[];
 
-/** The corpus payload named `name`. */
 function verdict(name: string): string {
   const found = verdicts.find((candidate) => candidate.name === name);
   if (found === undefined) throw new Error(`the verdict fixture has no case named ${name}`);
@@ -66,7 +60,6 @@ type AskReplyCopy = {
   readonly envelope: { readonly topic: string; readonly payload: string };
 };
 
-/** A person's reply in the thread of an ask, as a real outbox published a copy to each session. */
 const askReplies = JSON.parse(
   readFileSync(
     new URL("../../../contracts/fixtures/ask-reply-recipients.json", import.meta.url),
@@ -79,14 +72,12 @@ const askReplies = JSON.parse(
   readonly copies: readonly AskReplyCopy[];
 };
 
-/** The frame `payload` reads as, which must carry an event. */
 function eventFrame(payload: string): DispatchEventFrame {
   const frame = parseDispatchFrame(payload);
   if (!("event" in frame)) throw new Error(`no event read from ${payload}`);
   return frame;
 }
 
-/** A Dispatch event as the outbox marshals it, on issue DSP-1 unless `fields` says otherwise. */
 function wireEvent(type: string, payload: object, fields: Record<string, unknown> = {}): string {
   return JSON.stringify({
     id: 1,
@@ -1403,13 +1394,11 @@ describe("inboundCardBound", () => {
 
     expect(inboundCardBound(raw, undefined)).toBe(1_200_000);
     expect(inboundCardBound("{}", "y".repeat(600_000))).toBe(2 * (2 + 600_000));
-    // TOON writes a control character as six bytes.
     expect(inboundCardBound(raw, controls)).toBe(2 * (600_000 + 6 * 100_000));
   });
 });
 
 describe("encodeInboundCard", () => {
-  // The fields every card writes, as plain JSON, so a decoded card compares against them.
   const head = { from: "sender", at: "unknown", id: "evt-1" };
 
   test("a card within its bound is the record laid out, with no reason to show the payload as text", () => {

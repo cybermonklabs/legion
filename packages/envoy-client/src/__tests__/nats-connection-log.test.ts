@@ -177,8 +177,6 @@ describe("a failed dial's line holds no part of the server", () => {
     for (const secret of secrets) expect(line.toLowerCase()).not.toContain(secret.toLowerCase());
   });
 
-  // nats.js 3's Node transport refuses a websocket server before it reads it (transport-node's
-  // `connect`, which names `wsconnect` instead), so no part of such a server reaches its error.
   const websocketRows: [label: string, server: string, secrets: readonly string[]][] = [
     [
       "a token under ws:// is refused before nats.js reads it, and logs none of it",

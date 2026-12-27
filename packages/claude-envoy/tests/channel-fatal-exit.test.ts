@@ -13,12 +13,7 @@ import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const require = createRequire(import.meta.url)
-/** nats.js's core, whose protocol source arms a dial's handshake timer. */
 const NATS_CORE = dirname(realpathSync(require.resolve("@nats-io/nats-core/package.json")))
-/** Where nats.js arms a dial's handshake timer, as a stack frame names it (`file:line:`): the line
- *  of protocol.js `dial` that sets `raceTimer`. nats.js arms a timer of the same delay for the
- *  lookup of a server's name (`_doDial`) and clears it once the lookup answers, which the hold
- *  below leaves alone, so it reads no lookup as the dial's end. */
 const NATS_HANDSHAKE_TIMER = await natsHandshakeTimer()
 const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
 

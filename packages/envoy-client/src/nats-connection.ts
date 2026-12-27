@@ -8,7 +8,6 @@ import {
 } from "@nats-io/nats-core";
 import { NatsConnectionImpl, Servers, wsUrlParseFn } from "@nats-io/nats-core/internal";
 import {
-  INVALID_INFO,
   LoggableError,
   NATS_NO_ECHO_TEXT,
   NATS_NO_TLS_TEXT,
@@ -57,14 +56,14 @@ export function clientConnectionName(name: string, build: string | undefined): s
   return build === undefined ? name : `${name} ${build}`;
 }
 
-/** A WSS server's scheme, as a server list names it. */
 const WSS_SERVER = /^wss:\/\//i;
 
-/** Refuses a WSS server that is no URL, or that carries URL credentials or a fragment. */
 function checkWssServer(server: string): void {
   let url: URL;
+  let dialed: URL;
   try {
     url = new URL(server.trim());
+    dialed = new URL(wsUrlParseFn(server.trim()));
   } catch {
     throw new LoggableError("a NATS WebSocket server address is invalid");
   }
@@ -72,6 +71,9 @@ function checkWssServer(server: string): void {
     throw new LoggableError(
       "a NATS WebSocket server must use WSS without URL credentials or a fragment"
     );
+  }
+  if (dialed.host !== url.host) {
+    throw new LoggableError("a NATS WebSocket server address must hold no second address");
   }
 }
 
@@ -266,8 +268,6 @@ const AUTHORIZATION_REFUSALS: Partial<Record<NatsRefusal, true>> = {
   "Account Authentication Expired": true,
 };
 
-/** The classes of nats.js's errors for a server that closed or refused a dial, a dial its own
- *  timer ended, and a dial a `close()` ended, by the name each error carries. */
 const REDIALED_ERRORS: Record<string, true> = {
   ConnectionError: true,
   ClosedConnectionError: true,
@@ -290,7 +290,7 @@ function redialCures(error: unknown, options: ConnectionOptions): boolean {
   if (!(error instanceof Error)) return false;
   if (REDIALED_ERRORS[error.name] === true) {
     if (NEVER_CURED_TEXTS[error.message] === true) return false;
-    if (error.name === "ProtocolError" && error.message.startsWith(INVALID_INFO)) return false;
+    if (error.cause instanceof SyntaxError) return false;
     const cause = errorCode(error.cause);
     return cause === undefined || !cause.startsWith("ERR_");
   }

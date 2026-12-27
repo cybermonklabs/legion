@@ -380,7 +380,6 @@ export async function storedEnvelope(nc: NatsConnection, subject: string) {
   const jsm = await jetstreamManager(nc);
   const stream = await jsm.streams.find(subject);
   const stored = await jsm.streams.getMessage(stream, { last_by_subj: subject });
-  // nats.js answers a subject the stream holds no message on with none.
   if (stored === null) throw new Error(`${stream} holds no message on ${subject}`);
   return { data: stored.data, header: stored.header, seq: stored.seq, stream };
 }
@@ -406,7 +405,6 @@ export async function deliveryEnvelopes(
   const info = await jsm.streams.info(mark.stream);
   const found: StoredDeliveryEnvelope[] = [];
   for (let seq = mark.seq + 1; seq <= info.state.last_seq; seq++) {
-    // nats.js answers a sequence the stream no longer holds with none.
     const stored = await jsm.streams.getMessage(mark.stream, { seq });
     if (stored === null || !stored.subject.startsWith("notifications.github.")) continue;
     const envelope = JSON.parse(new TextDecoder().decode(stored.data)) as Record<string, unknown>;

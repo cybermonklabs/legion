@@ -633,8 +633,9 @@ describe("envoy OMP extension", () => {
           await onPassClock(async (clock) => {
             natsState.heldConnect = parked.promise;
             natsState.closeError = closeError;
-            await natsState.connections[0]?.close();
             natsState.controls.get(deliverSubject(id))?.end();
+            for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+            await natsState.connections[0]?.close();
             await redialParked(clock);
             expect(
               await clock.run("the follow", session.follow("team.relay-closed-error"))
