@@ -75,6 +75,13 @@ var heldDoors = []struct {
 	{"the operator's retry", 1, func(_ *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
 		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
 	}},
+	{"the operator's retry --fresh-session", 1, func(_ *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
+		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
+	}},
+	{"the controller's fresh_session", 1, func(t *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
+		return h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
+			ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Claim: string(token)}, nil)
+	}},
 	{"the operator's deliver", 0, func(_ *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
 		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 			DeliverRequest{Task: "Carry on."})
