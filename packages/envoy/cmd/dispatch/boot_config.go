@@ -113,10 +113,10 @@ type bootConfig struct {
 	SmallIndexBuildBudget         time.Duration
 	ExtraMigrations               string
 	IndexBuildJobOff              bool
+	RetiredIndexes                []string
 	IndexBuildRetry               time.Duration
 	IndexBuildOverdue             time.Duration
 	IndexBuildOverdueEvery        time.Duration
-	NoLongerOwedIndexes           []string
 	HTTPDrain                     time.Duration
 	ShutdownProbe                 time.Duration
 	SearchFillReleaseTimeout      time.Duration
@@ -178,6 +178,7 @@ type bootConfig struct {
 	SearchFillOff             bool
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
+	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig

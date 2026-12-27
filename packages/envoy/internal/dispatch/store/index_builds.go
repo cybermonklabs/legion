@@ -52,18 +52,6 @@ const indexBuildBudgetFloor = 100 * time.Millisecond
 // the same name, so it never changes, as migrationLockKey's doc says of its key.
 const IndexBuildApplication = "dispatch-index-build"
 
-// MigrationRunLockKey is the advisory key a migration run holds in shared mode from the guard's
-// read of its pending migrations until after its last migration: "MIGRRUNK" as a 64-bit key, which
-// no hashtext key reaches, for the reason processes.registryLock gives. The run holds it on one
-// idle connection it dials outside every pool, since a caller that holds a connection of the shared
-// pool may take no second (poolguard.ErrNestedAcquire), and an idle session holds no snapshot, so
-// no concurrent build waits for it. Two runs at once each hold it and never wait for each other.
-// The background job reads it in pg_locks and starts no build and drops no index while any session
-// holds it, so a build the step cancelled does not start again inside the same run; the migration
-// key could not tell it so, since a run takes and frees that key once for each migration. The
-// other build of a roll reads the same key, so it never changes.
-const MigrationRunLockKey int64 = 0x4D49475252554E4B
-
 // WithLargeTableBytes replaces LargeTableBytes as the store's bound (Store.LargeTableBytes), so a
 // test's table of a few rows reads as large. cmd/dispatch passes it only from a test setting under
 // DISPATCH_TEST_HOOKS=1, which no deployment sets. A bound that is not positive is refused.
@@ -100,13 +88,26 @@ func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	}
 }
 
-// WithNoLongerOwedIndexes adds IndexLifecycleName entries to NoLongerOwedIndexes for this store
-// alone. cmd/dispatch passes it only from a test setting under DISPATCH_TEST_HOOKS=1, which no
-// deployment sets.
-func WithNoLongerOwedIndexes(names ...string) OpenOption {
+// WithRetiredIndexes retires the named indexes beside RetiredIndexes, each written
+// schema.table.index: the store's owed set and its declarations leave them out, and RetireIndexes
+// drops each by its name, as it drops a listed index. It is a test's own retirement of a marked
+// build of its extra migrations.
+func WithRetiredIndexes(indexes ...string) OpenOption {
 	return func(options *openOptions) {
-		options.noLongerOwed = append(options.noLongerOwed, names...)
+		options.retired = append(options.retired, indexes...)
 	}
+}
+
+func parseRetiredIndexes(entries []string) ([]retiredIndex, error) {
+	var retired []retiredIndex
+	for _, entry := range entries {
+		parts := strings.Split(entry, ".")
+		if len(parts) != 3 || slices.Contains(parts, "") {
+			return nil, fmt.Errorf("store.WithRetiredIndexes(%q): a retired index is written schema.table.index", entry)
+		}
+		retired = append(retired, retiredIndex{schema: parts[0], table: parts[1], name: parts[2]})
+	}
+	return retired, nil
 }
 
 // LargeTableBytes is the store's bound: the one WithLargeTableBytes gave Open, or LargeTableBytes,
@@ -123,9 +124,7 @@ func (s *Store) IndexBuildBudget() time.Duration {
 }
 
 func tableSize(ctx context.Context, q pgmigrate.Querier, table string) (bytes int64, kind string, err error) {
-	err = q.QueryRow(ctx, `select case when c.relkind = 'p'
-			then (select coalesce(sum(pg_total_relation_size(t.relid)), 0) from pg_partition_tree(c.oid) t)
-			else pg_total_relation_size(c.oid) end::bigint, c.relkind::text
+	err = q.QueryRow(ctx, `select case when c.relkind = 'p' then 0 else pg_total_relation_size(c.oid) end::bigint, c.relkind::text
 		from pg_class c
 		where c.oid = to_regclass($1)`, table).Scan(&bytes, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -139,10 +138,9 @@ func tableSize(ctx context.Context, q pgmigrate.Querier, table string) (bytes in
 
 // OwableIndex is a marked build of a migration set whose index that set owes wherever its version
 // is recorded and the catalog reads no index of its name on its table as built
-// (pgmigrate.BuiltIndexSQL): no later migration of the set drops the index, and the release neither
-// retires it (RetiredIndexes) nor lists it as no longer owed (NoLongerOwedIndexes). An index lives
-// in its table's schema, and Schema is public where the migration names none, as the catalog
-// spells it. IndexLifecycleName encodes its identity for lifecycle lists.
+// (pgmigrate.BuiltIndexSQL): the release does not retire it (RetiredIndexes). An index lives in
+// its table's schema, and Schema is public where the migration names none, as the catalog spells
+// it.
 type OwableIndex struct {
 	Migration            string
 	Version              int
@@ -157,14 +155,10 @@ func (o OwableIndex) qualifiedTable() string { return o.Schema + "." + o.Table }
 // OwableIndexes is each marked build of the store's set that the set owes (OwableIndex), in
 // version order: the marked builds of the set Migrate applies, the embedded set or, in a test
 // process, the embedded set joined by WithExtraMigrations' files, less those whose index
-// RetiredIndexes retires, NoLongerOwedIndexes or WithNoLongerOwedIndexes lists, or a later
-// migration of the set drops. It reads with pgmigrate.ReadStatements each marked build and only
-// later migrations whose text could drop the index, accounting for quoted and Unicode-escaped
-// names: a reading of the whole set costs a process about half a second of CPU and 66 MiB of
-// allocations, which every process would spend as it starts, at the overdue check's first read. It
-// reads once per store and answers a copy of that reading. A run of MigrateSet over a set of its
-// own declares that set's builds by the same rule (applyMarkedBuild); the store's owed set stays
-// this one.
+// RetiredIndexes or WithRetiredIndexes retires. Nothing else takes an index out of the owed set,
+// and the store reads no later migration's SQL to find a drop. It reads once per store
+// and answers a copy of that reading. A run of MigrateSet over a set of its own declares that
+// set's builds by the same rule (applyMarkedBuild); the store's owed set stays this one.
 func (s *Store) OwableIndexes() ([]OwableIndex, error) {
 	s.owable.once.Do(func() {
 		set, err := s.migrationSet()
@@ -172,139 +166,36 @@ func (s *Store) OwableIndexes() ([]OwableIndex, error) {
 			s.owable.err = err
 			return
 		}
-		s.owable.indexes = owableIn(set, s.noLongerOwedIndexes())
+		for _, migration := range set {
+			if index, owed := s.owableIndexOf(migration); owed {
+				s.owable.indexes = append(s.owable.indexes, index)
+			}
+		}
 	})
 	return slices.Clone(s.owable.indexes), s.owable.err
 }
 
-func (s *Store) noLongerOwedIndexes() []string {
-	return append(NoLongerOwedIndexes(), s.noLongerOwed...)
-}
-
-func owableIn(set []pgmigrate.Migration, noLongerOwed []string) []OwableIndex {
-	texts := &setTexts{set: set}
-	var owable []OwableIndex
-	for i := range set {
-		if index, owed := owableAt(texts, i, noLongerOwed); owed {
-			owable = append(owable, index)
-		}
-	}
-	return owable
-}
-
-func owableAt(texts *setTexts, i int, noLongerOwed []string) (OwableIndex, bool) {
-	set := texts.set
-	index, ok := indexBuildOf(set[i])
-	if !ok {
-		return OwableIndex{}, false
-	}
-	if IndexRetired(IndexLifecycleName(index.Schema, index.Index)) || indexListed(noLongerOwed, index.Schema, index.Index) {
-		return index, false
-	}
-	build := indexReadings.get(set[i].SQL, readIndexes).build
-	name := pgmigrate.RelationName{Schema: build.Table.Schema, Name: build.Index.Name}
-	for later := i + 1; later < len(set); later++ {
-		if set[later].Baseline == nil && texts.dropsIndex(later, name) {
-			return index, false
-		}
-	}
-	return index, true
-}
-
-type setTexts struct {
-	set   []pgmigrate.Migration
-	texts []setText
-}
-
-type setText struct {
-	read    bool
-	lowered string
-}
-
-func (t *setTexts) dropsIndex(i int, index pgmigrate.RelationName) bool {
-	if t.texts == nil {
-		t.texts = make([]setText, len(t.set))
-	}
-	text := &t.texts[i]
-	if !text.read {
-		text.read = true
-		if lowered := strings.ToLower(t.set[i].SQL); holdsIndexDrop(lowered) {
-			text.lowered = lowered
-		}
-	}
-	return text.lowered != "" &&
-		(strings.Contains(text.lowered, strings.ToLower(index.Name)) ||
-			strings.ContainsAny(index.Name, "'\"") || strings.ContainsAny(text.lowered, "'\"") || strings.Contains(text.lowered, "u&")) &&
-		slices.ContainsFunc(indexReadings.get(t.set[i].SQL, readIndexes).drops, index.Same)
-}
-
-func holdsIndexDrop(lowered string) bool {
-	for rest := lowered; ; {
-		at := strings.IndexByte(rest, '\'')
-		if at < 0 {
-			break
-		}
-		rest = rest[at+1:]
-		gap := strings.TrimLeft(rest, " \t\n\r\f\v")
-		if strings.HasPrefix(gap, "/*") || strings.HasPrefix(gap, "--") ||
-			strings.ContainsAny(rest[:len(rest)-len(gap)], "\n\r") && strings.HasPrefix(gap, "'") {
-			return true
-		}
-	}
-	for rest := lowered; ; {
-		at := strings.Index(rest, "drop")
-		if at < 0 {
-			return false
-		}
-		rest = strings.TrimLeft(rest[at+len("drop"):], " \t\n\r\f\v")
-		if strings.HasPrefix(rest, "index") || strings.HasPrefix(rest, "/*") || strings.HasPrefix(rest, "--") {
-			return true
-		}
-	}
+func (s *Store) owableIndexOf(migration pgmigrate.Migration) (OwableIndex, bool) {
+	index, ok := indexBuildOf(migration)
+	return index, ok && !s.retires(index.qualified())
 }
 
 func indexBuildOf(migration pgmigrate.Migration) (OwableIndex, bool) {
 	if !migration.NonTransactional {
 		return OwableIndex{}, false
 	}
-	build := indexReadings.get(migration.SQL, readIndexes).build
-	if build == nil || !build.Index.Known() || !build.Table.Known() {
+	build, ok := pgmigrate.ReadConcurrentIndexBuild(migration.SQL)
+	if !ok {
 		return OwableIndex{}, false
 	}
 	return OwableIndex{
 		Migration: migration.Name,
 		Version:   migration.Version,
-		Schema:    cmp.Or(build.Table.Schema, migrationSchema),
-		Table:     build.Table.Name,
-		Index:     build.Index.Name,
+		Schema:    cmp.Or(build.Schema, migrationSchema),
+		Table:     build.Table,
+		Index:     build.Index,
 		Unique:    build.Unique,
 	}, true
-}
-
-type indexReading struct {
-	build *pgmigrate.IndexBuildStatement
-	drops []pgmigrate.RelationName
-}
-
-var indexReadings memo[indexReading]
-
-func readIndexes(sql string) indexReading {
-	statements, err := pgmigrate.ReadStatements(sql)
-	if err != nil {
-		return indexReading{}
-	}
-	var reading indexReading
-	for _, statement := range statements {
-		if drop, ok := statement.(pgmigrate.IndexDropStatement); ok {
-			reading.drops = append(reading.drops, drop.Indexes...)
-		}
-	}
-	if len(statements) == 1 {
-		if build, ok := statements[0].(pgmigrate.IndexBuildStatement); ok {
-			reading.build = &build
-		}
-	}
-	return reading
 }
 
 const indexBuildDeclarations = `create table if not exists public.index_build_declarations (
@@ -349,7 +240,6 @@ func windowIndexException(ctx context.Context, conn *pgx.Conn, migrations []pgmi
 type indexBuildStep struct {
 	budget time.Duration
 	spent  time.Duration
-	texts  *setTexts
 }
 
 type indexBuildStepKey struct{}
@@ -363,87 +253,14 @@ func indexBuildStepOf(ctx context.Context) *indexBuildStep {
 	return step
 }
 
-func (s *Store) takeRunKey(ctx context.Context) (*pgx.Conn, error) {
-	poolConfig := s.Pool.Config()
-	config := poolConfig.ConnConfig
-	if poolConfig.BeforeConnect != nil {
-		if err := poolConfig.BeforeConnect(ctx, config); err != nil {
-			return nil, fmt.Errorf("sign in the connection of the migration run key: %w", err)
-		}
-	}
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		return nil, fmt.Errorf("connect for the migration run key: %w", err)
-	}
-	var taken bool
-	if err := conn.QueryRow(ctx, "select pg_try_advisory_lock_shared($1)", pgx.QueryExecModeExec, MigrationRunLockKey).Scan(&taken); err != nil {
-		s.closeRunKey(ctx, conn)
-		return nil, fmt.Errorf("take the migration run key: %w", err)
-	}
-	if taken {
-		return conn, nil
-	}
-	holders, err := runKeyHolders(ctx, conn)
-	s.closeRunKey(ctx, conn)
-	if err != nil {
-		return nil, fmt.Errorf("migrations refused, none applied: a session holds the migration run key (store.MigrationRunLockKey) exclusively, and reading which failed: %w", err)
-	}
-	return nil, fmt.Errorf("migrations refused, none applied: the migration run key (store.MigrationRunLockKey) is held exclusively, which no runner does, by %s; end that session, and the next start migrates", holders)
-}
-
-func runKeyHolders(ctx context.Context, conn *pgx.Conn) (string, error) {
-	rows, err := conn.Query(ctx, `select l.pid, coalesce(a.application_name, '')
-		from pg_locks l left join pg_stat_activity a on a.pid = l.pid
-		where l.locktype = 'advisory' and l.granted and l.mode = 'ExclusiveLock'
-			and l.database = (select oid from pg_database where datname = current_database())
-			and l.classid = ($1::bigint >> 32)::oid and l.objid = ($1::bigint & 4294967295)::oid and l.objsubid = 1
-		order by l.pid`, pgx.QueryExecModeExec, MigrationRunLockKey)
-	if err != nil {
-		return "", err
-	}
-	var holders []string
-	var pid int32
-	var application string
-	if _, err := pgx.ForEachRow(rows, []any{&pid, &application}, func() error {
-		holders = append(holders, fmt.Sprintf("pid %d (application_name %q)", pid, application))
-		return nil
-	}); err != nil {
-		return "", err
-	}
-	if len(holders) == 0 {
-		return "a session that has freed it since", nil
-	}
-	return strings.Join(holders, ", "), nil
-}
-
-func (s *Store) freeRunKey(ctx context.Context, conn *pgx.Conn) error {
-	defer s.closeRunKey(ctx, conn)
-	freeing, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.lockTimeout())
-	defer cancel()
-	var freed bool
-	if err := conn.QueryRow(freeing, "select pg_advisory_unlock_shared($1)", pgx.QueryExecModeExec, MigrationRunLockKey).Scan(&freed); err != nil {
-		return fmt.Errorf("the migration run key was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", err)
-	}
-	if !freed {
-		return errors.New("the migration run key was not freed: pg_advisory_unlock_shared answered false, so whatever the closed session holds is held until Postgres ends that session")
-	}
-	return nil
-}
-
-func (s *Store) closeRunKey(ctx context.Context, conn *pgx.Conn) {
-	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.lockTimeout())
-	defer cancel()
-	_ = conn.Close(closing)
-}
-
-func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, index OwableIndex, waits bool) error {
-	declare := s.declares(ctx, migrations, migration)
+func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, index OwableIndex) error {
+	_, declare := s.owableIndexOf(migration)
 	exception, err := windowIndexException(ctx, conn, migrations, migration)
 	if err != nil {
 		return err
 	}
 	if exception {
-		return s.buildInStep(ctx, locking, conn, migration, index, declare, waits)
+		return s.buildInStep(ctx, locking, conn, migration, index, declare)
 	}
 	table := pgx.Identifier{index.Schema, index.Table}.Sanitize()
 	bytes, kind, err := tableSize(ctx, conn, table)
@@ -451,7 +268,7 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 		return stepReadError(locking, migration, err)
 	}
 	if kind == "p" {
-		return partitionedBuildRefusal(migration, index, s.LargeTableBytes())
+		return partitionedBuildRefusal(migration, index)
 	}
 	if s.markedBuildBytes != nil {
 		if bytes, err = s.markedBuildBytes(ctx, conn, table); err != nil {
@@ -469,29 +286,28 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 	if step := indexBuildStepOf(ctx); step != nil && step.budget > 0 {
 		return s.buildUnderBudget(ctx, locking, step, conn, migration, index, declare)
 	}
-	return s.buildInStep(ctx, locking, conn, migration, index, declare, waits)
+	return s.buildInStep(ctx, locking, conn, migration, index, declare)
 }
 
-func partitionedBuildRefusal(migration pgmigrate.Migration, index OwableIndex, bound int64) *LargeTableRefusal {
+// PartitionedIndexBuildError is the step's refusal of a marked build whose table it reads right
+// before the statement as partitioned: PostgreSQL builds no index of a partitioned table
+// concurrently (SQLSTATE 0A000), so neither the step nor the background job can build it, at any
+// size. The migration is not recorded.
+type PartitionedIndexBuildError struct {
+	Migration, Statement, Table, Index string
+}
+
+func (e *PartitionedIndexBuildError) Error() string {
+	return fmt.Sprintf("migration %s: %s %s on %s refused: the table is partitioned, and PostgreSQL builds no index of a partitioned table concurrently, so neither the step nor the background job can build it; fix: a background task of the store that builds the index on each partition, as api.RunMeaningVectorIndexBuild builds each partition's HNSW index (no task builds any other index of a partitioned table today, so such a task is new work)",
+		e.Migration, e.Statement, e.Index, e.Table)
+}
+
+func partitionedBuildRefusal(migration pgmigrate.Migration, index OwableIndex) *PartitionedIndexBuildError {
 	form := "create index concurrently"
 	if index.Unique {
 		form = "create unique index concurrently"
 	}
-	return &LargeTableRefusal{Migration: migration.Name, Statement: form, Table: index.qualifiedTable(), Index: index.qualified(), Limit: bound, Fix: fixPartitioned, atAnySize: true,
-		why: "the step read the table right before the statement, partitioned, and PostgreSQL builds no index of a partitioned table concurrently (SQLSTATE 0A000), so neither the step nor the background job can build it, at any size"}
-}
-
-func (s *Store) declares(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) bool {
-	i := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == migration.Version })
-	if i < 0 {
-		return false
-	}
-	texts := &setTexts{set: migrations}
-	if step := indexBuildStepOf(ctx); step != nil && step.texts != nil && len(step.texts.set) == len(migrations) && &step.texts.set[0] == &migrations[0] {
-		texts = step.texts
-	}
-	_, owed := owableAt(texts, i, s.noLongerOwedIndexes())
-	return owed
+	return &PartitionedIndexBuildError{Migration: migration.Name, Statement: form, Table: index.qualifiedTable(), Index: index.qualified()}
 }
 
 func stepReadError(locking pgmigrate.Locking, migration pgmigrate.Migration, err error) error {
@@ -501,13 +317,9 @@ func stepReadError(locking pgmigrate.Locking, migration pgmigrate.Migration, err
 	return err
 }
 
-func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare, waits bool) error {
-	exec := locking.ExecNonTransactional
-	if waits {
-		exec = locking.ExecNonTransactionalWaiting
-	}
+func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
 	started := s.clk().Now()
-	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
+	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
 	}
 	took := s.clk().Now().Sub(started)
@@ -581,9 +393,6 @@ func (s *Store) recordOwedByTheBudget(ctx context.Context, conn *pgx.Conn, step 
 }
 
 func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
-	if err := refuseAnotherSchema(ctx, conn); err != nil {
-		return fmt.Errorf("record migration %s refused: %w", migration.Name, err)
-	}
 	if !declare {
 		return pgmigrate.Record(ctx, conn, versionTable, migration)
 	}

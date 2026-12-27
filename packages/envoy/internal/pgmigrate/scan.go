@@ -121,29 +121,10 @@ func (k sqlTokenKind) opaque() bool {
 }
 
 type sqlToken struct {
-	kind        sqlTokenKind
-	start, end  int
-	sourceStart int
-	id          uint64
-	identifier  string
-	origin      *templateOrigin
-}
-
-type templateOrigin struct {
-	kind       byte
+	kind       sqlTokenKind
 	start, end int
-	integer    bool
-	admission  originAdmission
+	identifier string
 }
-
-type originAdmission uint8
-
-const (
-	originUnclaimed originAdmission = iota
-	originName
-	originValue
-	originRefused
-)
 
 func scanSQL(text string, visit func(sqlToken) error) error {
 	var failure error

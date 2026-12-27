@@ -560,6 +560,80 @@ insert into ib_dupes_y select generate_series(1, 10);
 	checkAlertFilters(t, line, "failed")
 }
 
+// c-index-builds part (4), the builds a later migration broke. At bound 1, the marked builds of
+// ib_col_k on ib_col_t (k), ib_drop_k on ib_drop_t (k) and ib_move_k on ib_move_t (k), tables of
+// rows, are recorded owed, and later migrations drop ib_col_t's column k, drop ib_drop_t and rename
+// ib_move_t: the owed set keeps all three, whatever stands. A job process writes the failed line of
+// ib_col_k once with SQLSTATE 42703, and of ib_drop_k and ib_move_k once each with 42P01. Each later
+// round takes them alone and builds nothing: the test counts five rounds by the round's line for
+// ib_hold_k, a later owed build that a build of its table by a session of the test's own
+// (holdABuildOf) defers at each round, and the process still holds one failed line of each. The
+// control is an owed set that filters on whether a table stands, which writes no line of ib_drop_k
+// or ib_move_k.
+func TestIndexBuildABuildWhoseTableOrColumnALaterMigrationTookWritesTheFailedLine(t *testing.T) {
+	t.Parallel()
+	rig := newIndexBuildRig(t)
+	env := rig.env(indexBuildMigrations(t,
+		`create table ib_col_t (k integer, n integer);
+insert into ib_col_t select g, g from generate_series(1, 10) g;
+create table ib_drop_t (k integer);
+insert into ib_drop_t select generate_series(1, 10);
+create table ib_move_t (k integer);
+insert into ib_move_t select generate_series(1, 10);
+create table ib_hold_t (k integer);
+insert into ib_hold_t select generate_series(1, 10);
+`,
+		markedIndexBuild("ib_col_k", "ib_col_t (k)"),
+		markedIndexBuild("ib_drop_k", "ib_drop_t (k)"),
+		markedIndexBuild("ib_move_k", "ib_move_t (k)"),
+		"alter table ib_col_t drop column k;\ndrop table ib_drop_t;\nalter table ib_move_t rename to ib_moved_t;\n",
+		markedIndexBuild("ib_hold_k", "ib_hold_t (k)")), 1)
+	env["DISPATCH_TEST_INDEX_BUILD_RETRY"] = "200ms"
+	rig.mustMigrate(t, env)
+	requireVersionsRecorded(t, rig.database, indexBuildVersion(2), indexBuildVersion(3), indexBuildVersion(4), indexBuildVersion(5), indexBuildVersion(6))
+	holdABuildOf(t, rig.database, "ib_hold_t")
+	process := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
+	process.waitHealthy(t)
+	failures := []struct{ index, table, sqlstate string }{
+		{"public.ib_col_k", "public.ib_col_t", "42703"},
+		{"public.ib_drop_k", "public.ib_drop_t", "42P01"},
+		{"public.ib_move_k", "public.ib_move_t", "42P01"},
+	}
+	failedLine := func(index, table, sqlstate string) []string {
+		return []string{`msg="` + indexBuildFailedLine + `"`, " index=" + index + " ", " table=" + table + " ", " sqlstate=" + sqlstate + " "}
+	}
+	var last string
+	for _, failure := range failures {
+		process.awaitLog(t, failedLine(failure.index, failure.table, failure.sqlstate)...)
+		line := process.logLines(failedLine(failure.index, failure.table, failure.sqlstate)...)[0]
+		t.Log(line)
+		if !strings.Contains(line, "level=ERROR") {
+			t.Errorf("the failed line of %s is %q; want it at ERROR", failure.index, line)
+		}
+		if at := strings.Index(process.Output.String(), line); at > strings.Index(process.Output.String(), last) {
+			last = line
+		}
+	}
+	rounds := []string{`msg="` + owedIndexBuildWaitsLine + `"`, "public.ib_hold_k: an index build of public.ib_hold_t is in progress"}
+	testwait.Until(t, "five rounds of the job after the last failed line", func() (withOutput[int], bool) {
+		output := process.Output.String()
+		after := 0
+		if at := strings.Index(output, last); at >= 0 {
+			for later := range strings.Lines(output[at+len(last):]) {
+				if holdsAll(later, rounds...) {
+					after++
+				}
+			}
+		}
+		return readWith(after, process.Output), after >= 5
+	})
+	for _, failure := range failures {
+		if lines := process.logLines(failedLine(failure.index, failure.table, failure.sqlstate)...); len(lines) != 1 {
+			t.Errorf("after five more rounds the process holds %d failed lines of %s; want one: %q", len(lines), failure.index, lines)
+		}
+	}
+}
+
 // c-index-builds part (5). With ib_owed_k owed at bound 1 for longer than
 // DISPATCH_TEST_INDEX_BUILD_OVERDUE's second, a process that runs no build job writes the overdue
 // line of ib_owed_k, not building, exactly once at each of two successive reads of its overdue
@@ -688,33 +762,6 @@ func TestIndexBuildAStalledSmallBuildSpendsTheDefaultBudget(t *testing.T) {
 	requireMigrateRan(t, code, output, took, 30*time.Second, 40*time.Second)
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(1), indexBuildVersion(2))
 	requireNotValid(t, rig.database, "ib_dflt_k", "once migrate has exited")
-}
-
-// c-index-builds part (7). On ib_things, a table of rows its migration made at the store's own
-// bound, a transactional migration that runs create index without concurrently is refused at bound
-// 1 before it changes anything: migrate exits non-zero naming the table, the index, the marker of a
-// marked build and the superseded list, no index of the name stands, and its version is not
-// recorded.
-func TestIndexBuildAPlainBuildOnALargeTableIsRefused(t *testing.T) {
-	t.Parallel()
-	rig := newIndexBuildRig(t)
-	rig.mustMigrate(t, rig.env(indexBuildMigrations(t, thingsTable), 0))
-	code, output, took := rig.migrate(t, rig.env(indexBuildMigrations(t, thingsTable, "create index ib_plain on ib_things (kind);"), 1))
-	t.Logf("migrate exited %d after %s:\n%s", code, took.Round(time.Millisecond), output)
-	if code == 0 {
-		t.Fatal("migrate exited 0; want the plain build refused")
-	}
-	for _, part := range []string{"ib_things", "ib_plain", "-- pgmigrate:non-transactional", "store.SupersededMigrations"} {
-		if !strings.Contains(output, part) {
-			t.Errorf("migrate's refusal does not name %q", part)
-		}
-	}
-	if _, _, found := indexState(t, rig.database, "ib_plain"); found {
-		t.Error("ib_plain stands; want the plain build refused before it ran")
-	}
-	if recorded := migrateRead[bool](t, rig.database, `select exists (select from schema_migrations where version = $1)`, indexBuildVersion(2)); recorded {
-		t.Errorf("schema_migrations records the refused migration %d", indexBuildVersion(2))
-	}
 }
 
 // c-index-boot. A server whose migrate step is off starts at bound 1 on a database migrated up to
@@ -880,12 +927,13 @@ func TestIndexBuildTheJobsDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 // writes the overdue line of ib_decl_k exactly once at each of two successive reads and starts no
 // build of it, its job building its own set alone. Once H ends, a job process of the later build
 // builds the index; E's next read writes no line of it, the declaration stays, and the test stops
-// that process, so no job of the later build builds the index again. (2) The test drops the index:
-// E's next read writes the overdue line again. (3) The test builds the index again with the marked
-// migration's own statement; a process of a still later build, which lists the index as no longer
-// owed and runs no job, serves and its read deletes the declaration; the test drops the index, and
-// E writes no line of it over its next two reads. The read marker (declareReadMarker) tells E's
-// reads apart.
+// that process, so no job of the later build builds the index again. (2) With no process of the
+// later build running, the test drops the index: E's next read writes the overdue line again. (3)
+// The test builds the index again with the marked migration's own statement; a process of a still
+// later build, which retires the index (DISPATCH_TEST_RETIRED_INDEXES) and runs no job, serves,
+// drops it as it drops a retired index, and its read deletes the declaration; E writes no line of
+// it over its next two reads. The read marker (declareReadMarker) tells E's reads apart. The
+// control of part (3) is a runner that keeps a retired index's row, after which E writes the line.
 func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testing.T) {
 	// Not parallel: bounded by wall time, the overdue check's reads a second apart.
 	rig := newIndexBuildRig(t)
@@ -939,13 +987,16 @@ func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testin
 		t.Fatal("ib_decl_k built by hand is not valid")
 	}
 	still := maps.Clone(later)
-	still["DISPATCH_TEST_NO_LONGER_OWED_INDEXES"] = "public.ib_decl_k"
+	still["DISPATCH_TEST_RETIRED_INDEXES"] = "public.ib_decl_t.ib_decl_k"
 	s := startDispatchProcessWith(t, rig.url, noJobProcessEnv(still))
 	s.waitHealthy(t)
+	s.awaitLog(t, `msg="dispatch: dropped a retired index"`, " index=public.ib_decl_k ")
 	overdueReads(t, s, 1)
 	if declared() {
-		t.Error("index_build_declarations still holds ib_decl_k after a read of the still later build's process, which lists it as no longer owed; want the row deleted")
+		t.Error("index_build_declarations still holds ib_decl_k after a read of the still later build's process, which retires it; want the row deleted")
 	}
-	migrateSQL(t, rig.database, `drop index ib_decl_k`)
-	requireNoOverdue(t, overdueReads(t, e, 2), "ib_decl_k", "once the still later build's process deleted its declaration")
+	if _, _, found := indexState(t, rig.database, "ib_decl_k"); found {
+		t.Error("ib_decl_k stands once the still later build's process retired it; want it dropped")
+	}
+	requireNoOverdue(t, overdueReads(t, e, 2), "ib_decl_k", "once the still later build's process retired the index and deleted its declaration")
 }

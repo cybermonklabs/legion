@@ -884,17 +884,16 @@ const HealthRetirementConnections = healthRetirementAllowance
 // not server backends and are outside this count. A test process given DISPATCH_TEST_POOL_BUDGET
 // opens at most that budget instead (ScaledPoolSizes). The server's start check multiplies the
 // production ceiling by DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
-// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Three kinds of connection are
-// not in it. A process that migrates a pending version dials two outside every pool: the migration
-// run key's (takeRunKey), on which each such process holds MigrationRunLockKey for its whole run,
-// and the migration runner's lock watch (pgmigrate's Locking.watchExec), which dials a connection
-// of its own beside the migration's, to read what the migration's backend waits for, and closes it
-// when the migration's statement returns. And a concurrent index build that a stopping process
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Two kinds of connection are
+// not in it. While a migration runs, the migration runner's lock watch (pgmigrate's
+// Locking.watchExec) dials a connection of its own beside the migration's, to read what the
+// migration's backend waits for, and closes it when the migration's statement returns. And a
+// concurrent index build that a stopping process
 // leaves running keeps its backend past the process (buildOutlivingContext): one for each of the
 // search, meaning-vector and owed index builds, each kept to one at a time by the key the backend
 // holds. So the infra component's connection budget counts each kind as a process kind of its
-// own, beside the server's processes: the lock watch once, since one migration runs at a time, the
-// run key once for each process that can migrate at one time, and the outlived builds three times.
+// own, beside the server's processes: the lock watch once, since one migration runs at a time, and
+// the outlived builds three times.
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared

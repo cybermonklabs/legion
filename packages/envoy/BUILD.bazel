@@ -10,6 +10,7 @@ load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
@@ -17,6 +18,21 @@ load(":image_targets.bzl", "envoy_images")  # keep
 # gazelle:exclude intake_inventory_test.go
 
 all_files()
+
+harness_test(
+    name = "github_probe_authorization_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github_probe_authorization_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github_probe_authorization_test.py",
+        "testdata/merge-verdict/github_probe_live.py",
+    ],
+    tags = ["block-network"],
+)
 
 workspace_sources(name = "tree")
 
@@ -395,10 +411,8 @@ sh_binary(
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/store/cmd/release-order",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
-        "//packages/envoy/scripts:edited-migrations-step.sh",
     ],
 )
 
@@ -407,18 +421,14 @@ with_tools_test(
     name = "edited_migrations",
     size = "small",
     args = [
-        "packages/envoy/scripts/edited-migrations-step.sh",
         "$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
+        "--base-state",
         "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
-        "$(rootpath //packages/envoy/internal/dispatch/store/cmd/release-order)",
-        "$${TEST_SRCDIR}/$(rlocationpath @previous_release_lists//:base)",
     ],
     data = [
         "//:bazel_pins",
-        "//packages/envoy/internal/dispatch/store/cmd/release-order",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
         "@envoy_migrations_base//:base",
-        "@previous_release_lists//:base",
     ],
     tags = ["x86_64"],
     test = ":edited_migrations_command",

@@ -351,10 +351,10 @@ with Docker, Bun, and Go installed:
    It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
    PostgreSQL 18 is the version Dispatch's tests and dev databases run.
    It starts or reuses that container when it is already there.
-   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
-   A migration creates each of the three extensions.
-   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
+   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
    The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
    So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch` or reports `max_prepared_transactions` below 10, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
@@ -506,10 +506,11 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
-  this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
-  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
-  build's receipt is missing), `pass parent-status-repair` (with a project in
+  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill` and
+  `pass version-counts-fill` (these two while this build's receipt is missing),
+  `pass issue-sessions-fill` (while its progress row remains or its table is missing, with or
+  without a dashboard build), `pass decisions-phase-1` (while this build's receipt is missing),
+  `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
@@ -529,11 +530,9 @@ privilege) and the rest of class `53`, such as `53200` (out of memory). Any othe
 error ends a step-on start too. A server with the step off exits on a connection error during
 registration and does not try again.
 
-A server with the step off serves before it builds six optional indexes
-([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
-release prerequisites on the server's shared pool, within one second, and answers `503` naming
-what is missing as the list above does (`migration <version>_<name>` for each optional index not
-yet built), or naming only `database` when that read fails.
+Until one read finds nothing missing, a server with the step off answers `/readyz` from a read of
+the release prerequisites on its shared pool, within one second: `503` naming what is missing as
+the list above does, or naming only `database` when that read fails.
 After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
 `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
 connection within one second, and `503` with `"missing":["database"]` otherwise. It does not
@@ -807,8 +806,9 @@ reading lists the App's installations, reads first the ones in a counter's last 
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
 suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
-text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
-one REST core call, and one more when the server lists the installation's repositories again: at
+text, so a log store such as Cloud Logging keeps its fields. A reading sends each live installation
+one REST core request; an unchanged answer returned as `304` costs no rate-limit point.
+It sends one more request when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
 
 - `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
@@ -1070,15 +1070,11 @@ A server that closed an idle connection first could close it at the instant the 
 
 ## Running more than one copy
 
-Dispatch runs as more than one server against one database, so a new version rolls out without
-taking Dispatch away from everyone. Run the new image's `migrate` step while the old version
-serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`. With the step off, the
-new version does the release work at boot, and its `/readyz` also waits for the optional indexes
-it builds after it starts serving. An optional index's migration that `/readyz` still names after
-the server logged `dispatch: apply deferred index migrations` as an error means its build failed;
-`envoy-dispatch migrate` or a restart builds it. Wait for `/readyz` to return `200` on the new
-processes before sending them traffic or stopping the old version. Three things have to be true
-first; Dispatch checks the first for you.
+Dispatch runs as more than one server against one database, so a new version rolls out without taking Dispatch away from everyone.
+Run the new image's `migrate` step while the old version serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`.
+With the step off, the new version does the release work at boot.
+Wait for `/readyz` to return `200` on the new processes before sending them traffic or stopping the old version.
+Three things have to be true first; Dispatch checks the first for you.
 
 - **Give every server the same `DISPATCH_SIGNING_KEY`.** A sign-in made on one server is checked by
   whichever server answers next, so each server must accept the key the others sign with. Left
@@ -1133,8 +1129,8 @@ Each Dispatch server process has a ceiling of `ConnectionsPerProcess` connection
 The HNSW freeze uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
-Three kinds of connection are outside `ConnectionsPerProcess`.
-While a process migrates a pending version, it holds two of them: the migration run's key connection and its lock watch's.
+Two kinds of connection are outside `ConnectionsPerProcess`.
+While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection.
 A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search, meaning-vector and owed index builds.
 A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
 
@@ -1389,7 +1385,8 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
+   `issue_last_event` fill, the `artifact_version_counts` fill, the `issue_sessions` fill, the
+   decisions step's first phase, the
    parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -1421,19 +1418,17 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
-`envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
-A step-off server's `/readyz` names each one's migration until it is built.
-While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
-A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
-Do not start a release that defers these indexes while an earlier release is still building them during startup.
-Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
-
 What the release passes leave, and how each one fails:
 
 - The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
   run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
   outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
+- The `issue_last_event` fill writes the row of each issue whose events were stored before the
+  table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
+  log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
+  rows. A later run finds no such issue and stops, but telling that looks at every issue, so the
+  pass records a receipt in `release_pass_receipts` for this build, as the
+  `artifact_version_counts` fill does.
 - The `artifact_version_counts` fill stores the version count of each document that has none, in
   batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
   the fill changes no answer. No table can say when the fill is done, because a document made
@@ -1504,13 +1499,16 @@ lints each migration a change adds with Squawk, a maintained PostgreSQL migratio
 Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off,
 under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
-with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
-migration that declares one for a build is refused; a concurrent index drop runs under its declared
-bound (`-- pgmigrate:statement-timeout`) or ten minutes. A migration that exceeds its timeout fails
-that run.
+with `SET LOCAL statement_timeout`.
+A migration that declares a statement timeout for a concurrent index build is refused; a concurrent
+index drop runs under its declared bound (`-- pgmigrate:statement-timeout`) or ten minutes.
+A migration that exceeds its timeout fails that run.
 A migrate run or a start builds no index on a table larger than 64 MiB: it records the build as
-owed and goes on, and a background job of the running servers builds the index, without holding a
-release (`packages/envoy/internal/dispatch/store/README.md`, "Background index builds").
+owed and goes on, and a background job of the running servers builds the index, with no statement
+timeout and without holding a release (`packages/envoy/internal/dispatch/store/README.md`,
+"Background index builds").
+It builds an index on a smaller table within one 30-second budget that the run's builds share, and
+records a build that the budget ends, and each later one, as owed too.
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.
 

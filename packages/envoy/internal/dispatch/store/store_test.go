@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"math"
 	"net/url"
 	"os"
@@ -313,7 +312,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the read of the unapplied migrations: %v", err)
 	}
-	unapplied, err := UnappliedRequiredMigrations(ctx, read)
+	unapplied, err := UnappliedMigrations(ctx, read)
 	_ = read.Rollback(ctx)
 	if err != nil {
 		t.Fatalf("read the unapplied migrations: %v", err)
@@ -889,10 +888,7 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 // the runner's next check does not read it. Exec pins the transaction again after
 // the migration's statements (pgmigrate.Pin), so the version lands in public.schema_migrations and
 // other_1792.schema_migrations stays empty. The value that sp_local's row holds is the control:
-// the default ran, and set_config gave the search_path the value it returned. The guard refuses
-// such a migration at any size (pgmigrate.AnySizeRefusal), so the test applies the set below it
-// (applyBelowGuard): the pin is what still holds where stored code the guard never read, such as a
-// function replaced by hand, moves the search_path.
+// the default ran, and set_config gave the search_path the value it returned.
 func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -903,7 +899,9 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 			create table sp_local (id int, sp text default set_config('search_path', 'other_1792, public', true));`)},
 		"migrations/0002_sp_local.up.sql": {Data: []byte("insert into sp_local (id) values (1)")},
 	}
-	applyBelowGuard(t, store, set)
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	var searchPath string
 	if err := store.Pool.QueryRow(ctx, "select sp from public.sp_local").Scan(&searchPath); err != nil || searchPath != "other_1792, public" {
 		t.Fatalf("sp_local holds %q, %v; want \"other_1792, public\": the default that moves the search_path did not run, so the row proves nothing", searchPath, err)
@@ -1008,9 +1006,7 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
-// row proves the reset did the clearing. The guard refuses a schema outside public and a change of
-// search_path at any size (pgmigrate.AnySizeRefusal), so the test applies the set below it
-// (applyBelowGuard).
+// row proves the reset did the clearing.
 //
 // Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
 // the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
@@ -1025,7 +1021,9 @@ func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *test
 		"migrations/0001_schema.up.sql": {Data: []byte("create schema " + schema)},
 		"migrations/0002_leak.up.sql":   {Data: []byte("set statement_timeout = '77s'; set search_path = " + schema + ", public")},
 	}
-	applyBelowGuard(t, store, set)
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 
 	// The values a fresh connection reads are the reset values every pooled connection must show.
 	fresh := connectForTest(t, ctx, store)
@@ -1358,15 +1356,6 @@ func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration
 	}
 }
 
-func applyBelowGuard(t *testing.T, store *Store, fsys fs.FS) {
-	t.Helper()
-	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
-	if err != nil {
-		t.Fatalf("load the set: %v", err)
-	}
-	applyAbove(t, store, migrations, 0, math.MaxInt)
-}
-
 // shipped is the shipped set as pgmigrate.Load reads it, read once by this test binary: the
 // embedded files do not change while it runs.
 var shipped struct {
@@ -1603,9 +1592,6 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	l.made = append(l.made, rung.name)
 	l.mu.Unlock()
 	adminExec(t, admin, testdb.WithoutJIT(rung.name))
-	if base != nil {
-		copySeededTemplateRoleSettings(t, admin, base.name, rung.name)
-	}
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
@@ -1671,17 +1657,7 @@ func (l *templateLadder) dropAll(admin url.URL, deadline time.Time) error {
 // dispatch_test_<random> (copyOfTemplate).
 func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
-	return openTemplateCopyBy(t, testdb.DatabaseOn, admin, template)
-}
-
-func openWALLoggedTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
-	t.Helper()
-	return openTemplateCopyBy(t, testdb.WALLoggedDatabaseOn, admin, template)
-}
-
-func openTemplateCopyBy(t *testing.T, create func(testing.TB, string, string, string, ...string) string, admin url.URL, template string) *Store {
-	t.Helper()
-	store, err := Open(context.Background(), copyOfTemplateBy(t, create, admin, template))
+	store, err := Open(context.Background(), copyOfTemplate(t, admin, template))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1691,20 +1667,11 @@ func openTemplateCopyBy(t *testing.T, create func(testing.TB, string, string, st
 	return withTestDeadline(t, store)
 }
 
-func copyOfTemplate(t *testing.T, admin url.URL, template string, startup ...string) string {
+// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
+// and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
+func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
 	t.Helper()
-	return copyOfTemplateBy(t, testdb.DatabaseOn, admin, template, startup...)
-}
-
-func copyOfTemplateBy(t *testing.T, create func(testing.TB, string, string, string, ...string) string, admin url.URL, template string, startup ...string) string {
-	t.Helper()
-	databaseURL := create(t, admin.String(), template, "dispatch_test", startup...)
-	destination, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatal("parse the cloned database URL")
-	}
-	copySeededTemplateRoleSettings(t, admin, template, strings.TrimPrefix(destination.Path, "/"))
-	return databaseURL
+	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
 }
 
 // databaseOn is the server admin names with its path set to database.
@@ -1768,12 +1735,7 @@ const storeTestParallelism = 8
 // TestMain sets the package's default -parallel, takes its slots of the server's test connection
 // budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
 // built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
-// Under DISPATCH_SEEDED_TEMPLATE_KEYS it runs no test: it is the writer of a seeded template's
-// Bazel action (writeSeededTemplate).
 func TestMain(m *testing.M) {
-	if keys := os.Getenv(seededTemplateKeys); keys != "" {
-		os.Exit(writeSeededTemplate(keys))
-	}
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

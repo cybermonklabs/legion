@@ -265,7 +265,7 @@ func TestTheOwedIndexBuildWritesAnEmptySQLStateForAFailureThatCarriesNone(t *tes
 		calls++
 		leftAlone <- alone("public.ib_x")
 		if calls == 1 {
-			return nil, &store.IndexBuildFailure{Index: "public.ib_x", LifecycleName: "public.ib_x", Table: "public.t", Err: refusal}
+			return nil, &store.IndexBuildFailure{Index: "public.ib_x", Table: "public.t", Err: refusal}
 		}
 		return nil, nil
 	}

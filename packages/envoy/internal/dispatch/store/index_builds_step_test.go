@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -103,23 +102,6 @@ func startStatement(t *testing.T, conn *pgx.Conn, store *Store, sql string) <-ch
 		testwait.Receive(t, fmt.Sprintf("the cancelled statement of pid %d to return", pid), returned)
 	})
 	return done
-}
-
-type runKeyLock struct {
-	PID     int32
-	Mode    string
-	Granted bool
-	State   string
-}
-
-func runKeyLocks(ctx context.Context, q interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}) ([]runKeyLock, error) {
-	rows, err := q.Query(ctx, "select pid, mode, granted, coalesce((select a.state from pg_stat_activity a where a.pid = pg_locks.pid), '') "+migrationKeyRows+" order by pid", MigrationRunLockKey)
-	if err != nil {
-		return nil, fmt.Errorf("read the migration run key's locks: %w", err)
-	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[runKeyLock])
 }
 
 type declaration struct {
@@ -252,10 +234,9 @@ func TestTheStepBuildsAMarkedBuildOnASmallTable(t *testing.T) {
 }
 
 // A run whose budget ends on its last migration, a small marked build that H holds in its wait
-// for older snapshots, records that build as owed and returns nil, and frees MigrationRunLockKey
-// before it returns. The control is the runner before the budget, which waits for H until the
-// test's bound ends the run.
-func TestTheBudgetEndingOnTheLastMigrationFreesTheRunKey(t *testing.T) {
+// for older snapshots, records that build as owed and returns nil. The control is the runner
+// before the budget, which waits for H until the test's bound ends the run.
+func TestTheBudgetEndingOnTheLastMigrationRecordsItsBuildOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store, _ := openStepTestStore(t)
@@ -281,13 +262,6 @@ func TestTheBudgetEndingOnTheLastMigrationFreesTheRunKey(t *testing.T) {
 	}
 	if got := declarations(t, store); len(got) != 1 || got[0].Index != "things_kind" {
 		t.Errorf("index_build_declarations holds %+v, want things_kind's row", got)
-	}
-	held, err := runKeyLocks(ctx, store.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(held) > 0 {
-		t.Errorf("once migrate returned, MigrationRunLockKey is still held: %+v", held)
 	}
 }
 
@@ -934,101 +908,6 @@ func checkGaveWay(t *testing.T, row giveWayRow, what string, err error, took tim
 	}
 }
 
-// The run holds MigrationRunLockKey in shared mode, from before its guard reads to its last
-// migration, on a connection outside every pool that idles while the migrations run: read on the
-// last migration's own connection once its marked build has run, the key is held, granted, in
-// ShareLock mode, by one session in state idle whose pid is neither that connection's nor any
-// other of the store's pool; once Migrate returns, nobody holds it. Two runs on two stores of one
-// database, each with migrations pending, each hold the key at once (each waits for the other to
-// take it before it goes on), and both finish. The controls: a run that takes no key fails the
-// first read; one that takes it on a connection of its pool fails the pid's; one that takes it
-// exclusively fails the second store's run.
-func TestTheRunHoldsTheRunKeyFromTheGuardToItsLastMigration(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, databaseURL := openStepTestStore(t)
-	set := fstest.MapFS{
-		"migrations/0001_things.up.sql":      thingsBase["migrations/0001_things.up.sql"],
-		"migrations/0002_things_kind.up.sql": {Data: markedBuildText("things_kind", "things (kind)")},
-	}
-	var during []runKeyLock
-	var poolPIDs []uint32
-	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
-		locks, err := runKeyLocks(ctx, conn)
-		if err != nil {
-			return err
-		}
-		during = locks
-		poolPIDs = append(poolPIDs, conn.PgConn().PID())
-		for _, idle := range store.Pool.pool.AcquireAllIdle(ctx) {
-			poolPIDs = append(poolPIDs, idle.Conn().PgConn().PID())
-			idle.Release()
-		}
-		return nil
-	}
-	if err := store.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	if len(during) != 1 || !during[0].Granted || during[0].Mode != "ShareLock" || during[0].State != "idle" {
-		t.Fatalf("during the run's last migration MigrationRunLockKey's locks were %+v; want one granted ShareLock of an idle session", during)
-	}
-	if slices.Contains(poolPIDs, uint32(during[0].PID)) {
-		t.Errorf("the session holding MigrationRunLockKey, pid %d, is a connection of the store's pool %v; want one outside every pool", during[0].PID, poolPIDs)
-	}
-	after, err := runKeyLocks(ctx, store.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(after) > 0 {
-		t.Errorf("once migrate returned, MigrationRunLockKey is still held: %+v", after)
-	}
-
-	other, err := Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open a second store on the database: %v", err)
-	}
-	withTestDeadline(t, other)
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the second store's pool to come back, so the pool closes", other.Pool.Close)
-	})
-	store.afterNonTransactionalStatement = nil
-	both := fstest.MapFS{
-		"migrations/0001_things.up.sql":      set["migrations/0001_things.up.sql"],
-		"migrations/0002_things_kind.up.sql": set["migrations/0002_things_kind.up.sql"],
-		"migrations/0003_things_id.up.sql":   {Data: markedBuildText("things_id", "things (id)")},
-	}
-	stores := []*Store{store, other}
-	arrived := []chan struct{}{make(chan struct{}), make(chan struct{})}
-	finished := []chan struct{}{make(chan struct{}), make(chan struct{})}
-	for i, s := range stores {
-		s.afterRunKey = func(context.Context) error {
-			close(arrived[i])
-			select {
-			case <-arrived[1-i]:
-				return nil
-			case <-finished[1-i]:
-				return errors.New("the other run ended before it held the run key")
-			}
-		}
-	}
-	results := make(chan error, len(stores))
-	for i, s := range stores {
-		go func() {
-			err := s.migrate(ctx, both)
-			close(finished[i])
-			results <- err
-		}()
-	}
-	for range stores {
-		if err := testwait.Receive(t, "both runs to finish", results); err != nil {
-			t.Errorf("a run beside another = %v, want nil", err)
-		}
-	}
-	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3}) {
-		t.Errorf("schema_migrations records %v, want [1 2 3]", got)
-	}
-}
-
 func versionBefore(t *testing.T, version int) int {
 	t.Helper()
 	embedded, err := embeddedMigrations()
@@ -1094,7 +973,14 @@ func TestTheEmbeddingsWindowIndexesBuildInTheStepWhileTheirDropsArePending(t *te
 	}
 }
 
-func TestTheOwableIndexesLeaveOutTheRetiredAndTheDroppedLater(t *testing.T) {
+// The owable indexes leave out what retirement names and nothing else: the embedded set's hold
+// graph_tuples_current_in, with its table, version and migration, and none of RetiredIndexes; a
+// store that retires graph_tuples_current_in (WithRetiredIndexes) and adds a marked build of the
+// retired embeddings_cosine owes neither. A set whose later migration drops a marked build's index
+// through if exists, without retiring it, still owes it, since the store reads no later
+// migration's SQL. The control is a rule that also leaves out a build a later migration drops,
+// which fails that last case.
+func TestTheOwableIndexesLeaveOutTheRetiredAlone(t *testing.T) {
 	t.Parallel()
 	names := func(t *testing.T, store *Store) []string {
 		t.Helper()
@@ -1112,9 +998,9 @@ func TestTheOwableIndexesLeaveOutTheRetiredAndTheDroppedLater(t *testing.T) {
 	if !slices.Contains(embedded, "public.graph_tuples_current_in") {
 		t.Errorf("the embedded set's owable indexes %v do not hold public.graph_tuples_current_in", embedded)
 	}
-	for _, dropped := range []string{"issues_in_flight", "delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded"} {
-		if slices.Contains(embedded, "public."+dropped) {
-			t.Errorf("the embedded set's owable indexes hold public.%s, whose index a later migration drops", dropped)
+	for _, retired := range RetiredIndexes() {
+		if slices.Contains(embedded, retired) {
+			t.Errorf("the embedded set's owable indexes hold %s, which RetiredIndexes retires", retired)
 		}
 	}
 	var graph OwableIndex
@@ -1133,77 +1019,36 @@ func TestTheOwableIndexesLeaveOutTheRetiredAndTheDroppedLater(t *testing.T) {
 
 	listed, _ := openStepTestStore(t,
 		WithExtraMigrations(fstest.MapFS{"29991231000003_retired_cosine.up.sql": {Data: markedBuildText("embeddings_cosine", "embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null")}}),
-		WithNoLongerOwedIndexes("public.graph_tuples_current_in"))
+		WithRetiredIndexes("public.graph_tuples.graph_tuples_current_in"))
 	held := names(t, listed)
 	for _, left := range []string{"public.graph_tuples_current_in", "public.embeddings_cosine"} {
 		if slices.Contains(held, left) {
-			t.Errorf("the owable indexes of a store whose set retires embeddings_cosine and lists graph_tuples_current_in as no longer owed hold %s", left)
+			t.Errorf("the owable indexes of a store that retires embeddings_cosine and graph_tuples_current_in hold %s", left)
 		}
 	}
 	if len(held) != len(embedded)-1 {
 		t.Errorf("that store owes %d indexes, want the embedded set's %d less graph_tuples_current_in", len(held), len(embedded))
 	}
-	for _, row := range []struct{ index, drop string }{
-		{index: "ib_spelled", drop: "DROP INDEX IF EXISTS IB_SPELLED"},
-		{index: "ib_spelled", drop: `drop index if exists "ib_spelled"`},
-		{index: "ib_spelled", drop: `drop index if exists U&"ib\005Fspelled"`},
-		{index: "ib_spelled", drop: "drop /* the build of an earlier release */ index if exists ib_spelled"},
-		{index: `ib"quoted`, drop: `drop index if exists "ib""quoted"`},
-		{index: `Ib"Quoted`, drop: `drop index if exists "Ib""Quoted"`},
-		{index: `ib"quoted`, drop: `drop index if exists "public"."ib""quoted"`},
-		{index: `ib"quoted`, drop: `drop index if exists ib_other, "ib""quoted"`},
-		{index: "ib_spelled", drop: "do $$ begin execute format('dr'\n'op index ib_spelled'); end $$"},
-		{index: "ib_spelled", drop: "do $$ begin execute format('drop index ib_'\n'spelled'); end $$"},
-		{index: "ib_spelled", drop: "do 'begin drop index ib_spelled; end'"},
-		{index: "ib_spelled", drop: "do 'begin dr'\n'op index ib_spelled; end'"},
-		{index: "ib_spelled", drop: `do 'begin drop index U&"ib\005Fspelled"; end'`},
-		{index: "ib_spelled", drop: "do $$ begin execute format('dr'\n-- 'a continued literal'\n'op index ib_'\n'spelled'); end $$"},
-	} {
-		set, err := extendedMigrations(fstest.MapFS{
-			"29991231000004_spelled.up.sql": {Data: markedBuildText(pgx.Identifier{row.index}.Sanitize(), "issues (title)")},
-			"29991231000005_owed.up.sql":    {Data: markedBuildText(`"ib""quoted_other"`, "issues (title)")},
-			"29991231000006_drop.up.sql":    {Data: []byte(row.drop)},
-			"29991231000007_other.up.sql":   {Data: []byte("drop index if exists ib_spelled_other")},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		store := &Store{migrations: set}
-		held := names(t, store)
-		if slices.Contains(held, "public."+row.index) {
-			t.Errorf("the owable indexes of a set that drops %q later as %q hold that index", row.index, row.drop)
-		}
-		if !slices.Contains(held, `public.ib"quoted_other`) {
-			t.Errorf("the owable indexes of a set that drops %q later as %q do not hold public.ib\"quoted_other", row.index, row.drop)
-		}
-		for _, migration := range set {
-			if migration.Version != 29991231000004 && migration.Version != 29991231000005 {
-				continue
-			}
-			want := migration.Version == 29991231000005
-			if got := store.declares(context.Background(), set, migration); got != want {
-				t.Errorf("a set that drops %q later as %q declares %s: %v, want %v", row.index, row.drop, migration.Name, got, want)
-			}
-		}
-	}
 	set, err := extendedMigrations(fstest.MapFS{
 		"29991231000004_spelled.up.sql": {Data: markedBuildText("ib_spelled", "issues (title)")},
-		"29991231000005_other.up.sql":   {Data: []byte("drop index if exists ib_spelled_other")},
+		"29991231000005_drop.up.sql":    {Data: []byte("drop index if exists ib_spelled")},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if held := names(t, &Store{migrations: set}); !slices.Contains(held, "public.ib_spelled") {
-		t.Errorf("the owable indexes of a set that drops only ib_spelled_other later do not hold public.ib_spelled")
+		t.Errorf("the owable indexes of a set that drops ib_spelled later without retiring it do not hold public.ib_spelled")
 	}
 }
 
-// A database migrated from empty through the embedded set, with no transaction held open, so every
-// marked build is built in the step, declares each marked build its set owes and none it drops:
-// index_build_declarations holds graph_tuples_current_in's row and none for the four indexes later
-// migrations drop. The control is a step that inserts a row for each marked build, which leaves
-// those four rows here.
-func TestAMigrationFromEmptyDeclaresNoIndexItsSetDrops(t *testing.T) {
+// c-index-declarations part (4), in the store. A database migrated from empty through the embedded
+// set, with no transaction held open and the size bound at its default, so every marked build is
+// built in the step, declares each marked build its set owes and none it retires:
+// index_build_declarations holds graph_tuples_current_in's row and none for issues_in_flight, the
+// one retired index that runs as a marked build from empty, nor for the other three that
+// RetiredIndexes lists with the migration that drops each. The control is a step that inserts a row
+// for each marked build, which leaves issues_in_flight's row here.
+func TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	held := map[string]declaration{}
@@ -1215,45 +1060,7 @@ func TestAMigrationFromEmptyDeclaresNoIndexItsSetDrops(t *testing.T) {
 	}
 	for _, dropped := range []string{"embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight", "delivery_run_jobs_failed"} {
 		if row, ok := held[dropped]; ok {
-			t.Errorf("index_build_declarations holds %+v, whose index a later migration of the set drops", row)
+			t.Errorf("index_build_declarations holds %+v, whose index RetiredIndexes retires", row)
 		}
-	}
-}
-
-// A run fails, naming the holder, where a session holds MigrationRunLockKey exclusively, which no
-// runner takes: its try in shared mode answers false, and the error names the holder's pid and
-// application_name, and nothing applies. On a database with nothing pending the same Migrate takes
-// no run key and returns nil. The control is a runner that takes no run key, which applies 0002.
-func TestARunFailsNamingAnExclusiveHolderOfTheRunKey(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, _ := openStepTestStore(t)
-	applied := fstest.MapFS{"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"]}
-	if err := store.migrate(ctx, applied); err != nil {
-		t.Fatalf("migrate through 0001: %v", err)
-	}
-	const application = "ib-run-key-holder"
-	holder := connectAs(t, store, application)
-	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", MigrationRunLockKey); err != nil {
-		t.Fatalf("hold MigrationRunLockKey exclusively: %v", err)
-	}
-	if err := store.migrate(ctx, applied); err != nil {
-		t.Errorf("migrate with nothing pending beside an exclusive holder of the run key = %v, want nil", err)
-	}
-	pending := fstest.MapFS{
-		"migrations/0001_things.up.sql":  applied["migrations/0001_things.up.sql"],
-		"migrations/0002_refused.up.sql": {Data: []byte("create table refused (id integer)")},
-	}
-	err := store.migrate(ctx, pending)
-	pid := fmt.Sprint(holder.PgConn().PID())
-	if err == nil || !strings.Contains(err.Error(), pid) || !strings.Contains(err.Error(), application) {
-		t.Fatalf("migrate beside an exclusive holder of the run key = %v, want an error naming its pid %s and %s", err, pid, application)
-	}
-	t.Logf("the refusal: %v", err)
-	if left := existingTables(t, store, "refused"); len(left) > 0 {
-		t.Errorf("the refused run created %v", left)
-	}
-	if got := recordedVersions(t, store); !slices.Equal(got, []int{1}) {
-		t.Errorf("schema_migrations records %v, want [1]", got)
 	}
 }

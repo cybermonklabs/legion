@@ -157,6 +157,12 @@ func (l Locking) timeoutRefusal() error {
 	return fmt.Errorf("%w; its %s is %v: Postgres takes lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, maxLockTimeout.Milliseconds())
 }
 
+// statementTimeoutRefusal is why Postgres cannot take m's StatementTimeout as statement_timeout,
+// nil where it is zero (no declaration) or a whole number of milliseconds from 1 to 2147483647
+// (maxLockTimeout). Exec and ExecNonTransactional return it before pinning the transaction or the
+// session, so a Migration built in Go with a bound Postgres cannot take is refused as Load refuses
+// one in a file (statementTimeoutDeclaration), and never runs under 0ms (no bound) or a rounded
+// bound.
 func (m Migration) statementTimeoutRefusal() error {
 	if pinnable(m.StatementTimeout) {
 		return nil
@@ -197,14 +203,10 @@ func millisecondsSetting(d time.Duration) string {
 type setting struct{ name, value string }
 
 var textSettings = []setting{
-	{"standard_conforming_strings", StandardConformingStrings},
+	{"standard_conforming_strings", "on"},
 	{"backslash_quote", "safe_encoding"},
 	{"client_encoding", "UTF8"},
 }
-
-// StandardConformingStrings is the value of standard_conforming_strings under which the runners
-// apply a text (textSettings), which a check of a caller's that the setting did not move compares.
-const StandardConformingStrings = "on"
 
 func withTextSettings(settings ...setting) []setting {
 	return append(settings, textSettings...)
@@ -550,20 +552,6 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // non-transactional file, before it sends a statement: a runner that plans baselines runs one with
 // ExecBaseline, and one that plans none, the broker's, applies none.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.ExecEach(ctx, tx, migration, []string{migration.SQL}, nil, nil, signIn)
-}
-
-// ExecEach is Exec of migration that runs texts, in order, in place of migration's own text: the
-// same statements, cut where the caller cuts them, with others among them that read pg_catalog and
-// the size of a table a statement of the migration changes, such as a measure of that table right
-// before the statement. before and after, where set, are called on tx's session right before and
-// right after each text, given its place in texts; an error of either ends the migration with it.
-// It pins and takes the first locks from migration's own text (takeFirstLocks) once, before any
-// text runs, so a setting one text's statement sets stays for the texts after it, as in one text,
-// and the ACCESS SHARE lock a measure's read takes on its table comes after the stronger lock the
-// migration holds on it already; a first-lock read of texts would cost each migration a scan of
-// every added statement.
-func (l Locking) ExecEach(ctx context.Context, tx pgx.Tx, migration Migration, texts []string, before, after func(ctx context.Context, piece int) error, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
 	}
@@ -585,22 +573,8 @@ func (l Locking) ExecEach(ctx context.Context, tx pgx.Tx, migration Migration, t
 			return fmt.Errorf("migration %s: set its declared statement_timeout: %w", migration.Name, err)
 		}
 	}
-	for piece, text := range texts {
-		if before != nil {
-			if err := before(ctx, piece); err != nil {
-				return err
-			}
-		}
-		run := migration
-		run.SQL = text
-		if err := l.execWatched(ctx, tx.Conn(), run, signIn, nil); err != nil {
-			return err
-		}
-		if after != nil {
-			if err := after(ctx, piece); err != nil {
-				return err
-			}
-		}
+	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
+		return err
 	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)
@@ -1069,31 +1043,13 @@ type watch struct {
 	signalled atomic.Bool
 	heldBack  bool
 
-	cuttingBound     func() time.Duration
-	stopDecided      func()
-	waitingMigration string
-	giveWay          *giveWay
-	rewrite          func(query string) string
+	cuttingBound func() time.Duration
+	stopDecided  func()
+	giveWay      *giveWay
+	rewrite      func(query string) string
 }
 
 type watchOption func(*watch)
-
-func waitingIndexBuild(migration string) watchOption {
-	return func(w *watch) { w.waitingMigration = migration }
-}
-
-func reportIndexBuildWait(ctx context.Context, conn *pgx.Conn, migration string, wait LockWait) {
-	ctx, cancel := context.WithTimeout(ctx, LockTimeout)
-	defer cancel()
-	for _, holder := range wait.Holders {
-		var query *string
-		if err := conn.QueryRow(ctx, `select query from pg_stat_activity where pid = $1`, holder.PID).Scan(&query); err != nil {
-			query = nil
-		}
-		slog.Warn("pgmigrate: index build is still waiting", "migration", migration,
-			"lock", wait.LockType, "holder", holder.String(), "query", visibleQuery(query))
-	}
-}
 
 func withRewrittenReadings(rewrite func(query string) string) watchOption {
 	return func(w *watch) { w.rewrite = rewrite }
@@ -1204,7 +1160,6 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		}
 	}
 	defer closeConn()
-	var nextWaitReport time.Time
 	connect := func(dialCtx context.Context) bool {
 		if conn != nil {
 			return true
@@ -1254,10 +1209,6 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		case err == nil:
 			pin = &answeredAt
 			w.observe(&wait)
-			if w.waitingMigration != "" && len(wait.Holders) != 0 && !c.Now().Before(nextWaitReport) {
-				reportIndexBuildWait(queryCtx, conn, w.waitingMigration, wait)
-				nextWaitReport = c.Now().Add(time.Minute)
-			}
 			w.cancelled = w.cancelled || signals
 			if signals {
 				w.signalled.Store(true)

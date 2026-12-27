@@ -5,10 +5,6 @@ Without it, PostgreSQL 15 and later copy the source database through the write-a
 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log.
 A file copy writes a few hundred bytes.
 `storetest`'s own test fails when a clone writes more than a hundredth of its template's size.
-The one exception is `TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike` in `packages/envoy/internal/dispatch/store`, which takes its copies of the tiny `guardBase` template (`things` alone, 100 rows) through `testdb.WALLoggedDatabaseOn` (`strategy wal_log`).
-It runs 82 serial row-and-bound leaves plus one TOAST-name lookup, each on a fresh database, under the 60-second case cap; `file_copy` forces a checkpoint before and after each creation, whereas `wal_log` trades write-ahead log volume for avoiding those checkpoints while keeping per-leaf database isolation.
-On an isolated PostgreSQL 18.7 fixture server (`wal_level = replica`, `wal_compression = off`, `full_page_writes = off`, zero other client backends), that template measured 8,173,247 bytes (7.8 MiB) and one `WALLoggedDatabaseOn` call wrote 4,587,640 bytes (4.4 MiB) of WAL (an estimated 363.1 MiB across 83 copies, not a measured aggregate, with background server activity not excluded).
-Every other `testdb.DatabaseOn` and `testdb.AdminPool.DatabaseOn` caller keeps `strategy file_copy`.
 
 The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set
 jit = off`; `internal/testpg/testdb` in each module), so every session on it starts with JIT off, as production's database does:
@@ -18,9 +14,8 @@ in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-56
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
 `TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
 
-In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
-`testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
-`testpg.URL`, which may start a container, keeps that cost for the tests that need it.
+In Envoy, `internal/testpg`'s `URL` makes a test's database on the server that `DISPATCH_TEST_DATABASE_URL` names, and fails the test where the variable is unset.
+A test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`.
 
 A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:
 `packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends, and the package's `TestMain` is `testpg.Main("<prefix>", m.Run)`, which drops the template when the run ends and composes with the `TestMain` a package already has (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).
@@ -65,7 +60,7 @@ A clone copies the template's files between two checkpoints, which took about 80
 So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Main`'s prefix ahead of the test that asks for one, on the admin connections no drop holds, and `Main` drops the spares they hold when the run ends; a clone of another prefix is made when it is asked for.
 
 A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
-A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves, except six optional index migrations, which `Store.MigrateForServing` leaves and `Store.MigrateDeferredIndexes` builds once it serves.
+A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
 A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
 A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`), since that binary migrates the schema of another build.
@@ -95,12 +90,12 @@ When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the te
 Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).
-The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause, the held time a search items fill batch answers, the `issue_sessions` fill's retry pause and the step's index build budget alone.
-On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key, the time a search items fill batch answers it held the shared lock (`fillSearchItemsBatch`), the `issue_sessions` fill's retry pause after a batch's nowait lock failed (`fillIssueSessionsBatch`), and the time each small marked build of a run spends of the step's index build budget and the remainder it reads right before the build's statement (`buildUnderBudget`); the `statement_timeout` that remainder sets runs on the server's clock.
+The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause, the held time a search items fill batch answers, the `issue_sessions` fill's retry pause and the step's index builds alone.
+On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key, the time a search items fill batch answers it held the shared lock (`fillSearchItemsBatch`), the `issue_sessions` fill's retry pause after a batch's nowait lock failed (`fillIssueSessionsBatch`), and the time each small marked build of a run spends of the step's index build budget, with the remainder it reads right before the build's statement (`buildUnderBudget`); the `statement_timeout` that remainder sets runs on the server's clock.
 No test waits out the key's pauses on the real clock.
 Where several runners wait for the key at once, the test moves the fake past their pauses only while no session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`): the holder's bound on the restore of a failed concurrent build's settings runs on the same clock, and a move past it ends the restore and fails the boot; a migration that succeeded restores with no bound.
 The store's runner runs under one lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's clock, its lock timeout and its index build lock timeout), whose zero value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a wait lasted the timeout before it gave up, keeps production's 5 s.
-No verdict puts an upper bound on the wall-clock span around a cut of the run's budget: the package bounds each step from that cut on its own, and `deadlineCleanup`, which sums those bounds, counts one cutting reading, the one that cancels the wait; the attempt's rollback comes on top, as its doc says, and so does each cutting reading that fails before the one that cancels, its dial included, and, under `pgmigrate.Locking.GiveWayTo`, a reading before the cut that the cut finds in flight, which runs to its row within `deadlineCancelTimeout` so that it logs each session it cancelled, so the span a test measures around them is the machine's.
+No verdict puts an upper bound on the wall-clock span around a cut of the run's budget: the package bounds each step from that cut on its own, and `deadlineCleanup`, which sums those bounds, counts one cutting reading, the one that cancels the wait; the attempt's rollback comes on top, as its doc says, and so does each cutting reading that fails before the one that cancels, its dial included, and, under `pgmigrate.Locking.GiveWayTo`, which every store's run sets, a reading the stop finds in flight, which runs to its row within `deadlineCancelTimeout` so that it logs each session it cancelled, so the span a test measures around them is the machine's.
 What ended a wait is read from the error instead (`pgmigrate.LockTimeoutError.RunDeadline`, which `Exec` sets only for SQLSTATE 57014 after the watch sent its cancel), and the only span a verdict reads around the cut is a lower bound, which load only makes longer.
 A time the database judges, such as an expiry or a stamp of `now()`, is read off the database's clock (`select clock_timestamp()`), never off the test process's.
 A window the database judges in a statement, such as a DPoP proof's record or a claim's retry window, is checked at an instant the test reads once off that clock and names to the store (`judgeAt` of `DPoPProofs` and `MachineLoginRevocations`, nil in every deployment), 1 s inside and 1 s past its cutoff; and beside those rows, with `judgeAt` nil, against that clock as it read around the call (`judgedAroundTheCall`): each try stages the cutoff a span past the clock, reads the clock just before and just after the call, and asserts the inside verdict where that bracket ends before the cutoff, the outside verdict where it begins at or past it, and nothing where it straddles it, until both are asserted.
@@ -120,9 +115,9 @@ So the first test of a package that opens a database pays for one clone only.
 When each test binary made a template of its own, that first test paid 3.8 to 8.5 s for it in CI's envoy-go job.
 Each binary writes one line to stderr for the template: `storetest: Open's template <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on <host:port> could not be made after <d>: <error>`.
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
-A run of one test by name looks for the template even if the test opens no database, unless the test runner requests lazy templates.
+A run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
+The listener's `TestMain` requests lazy templates so parts that open no database build no template.
 The build comparisons set `DISPATCH_TEST_LAZY_TEMPLATES=1` because none of their selected tests uses Open's template or either filled template.
-`dispatch_multiprocess_test` sets `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so each shard makes Open's template in `TestMain`, before any case, since every shard clones it, and makes its two filled templates only when a test first asks for one.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
 A process that finds the template uses it at once.
@@ -181,14 +176,17 @@ A `Built` copies its `From`'s template, or Open's where `From` is nil, or `templ
 Two `Built` templates that share one `From` copy one template of it, made once.
 A package whose `TestMain` is `storetest.MainEagerBuilt(m, built...)` (or `storetest.RunEagerBuilt` around another harness's Main) makes each `Built` it names in `TestMain`, each `From` first, and writes the same line for each as `MainEager` does.
 
+Each database `storetest` hands out, and each store a test opens with `store.Open` and no option, builds each marked build of a table at or below `store.LargeTableBytes` in the step with no budget.
+Only the server's open, `envoy-dispatch migrate`'s and an operator's command's give the step its budget (`store.WithIndexBuildBudget`), so a test under CI's load never finds a small index owed, and an open that a test adds needs no option.
+The size split applies to every open: a test's tables stay at or below the bound, unless the test gives a lower one (`store.WithLargeTableBytes`, or `DISPATCH_TEST_LARGE_TABLE_BYTES` for a Dispatch process it starts), and then its marked builds of larger tables are recorded as owed.
+
 `DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1` gives a test a database as a deployment's is while the background job still owes the indexes of the marked builds (`store.Store.OwableIndexes`), so the server's reads of their tables, and the migrations after them, run without those indexes.
-Under it each template `storetest` builds drops each of those indexes once it is built (`dropOwableIndexes`): Open's after its search indexes and retirements, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`, `processestest`'s among them, which read no variable themselves.
-Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexes from <name>`; for Open's template the name is its build's, which the rename that follows gives the template's name.
-Each such template's name ends in `_no_owable`, so it never stands in for one that holds the indexes: a server keeps an Open template of each kind, and neither kind's sweep drops the other.
-Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it.
-The store package's own templates (`migratedTemplates`) drop them too, with the same line under `store test:`, and the copies `openMigratedTestStore` and `openTestStoreWithPool` hand out are read the same way.
-A database a test makes itself with `store.Open` and `Migrate` is never read, so a run under the variable names only tests whose databases come from those openers, and leaves out by name each subtest that makes its own and each test that asserts an index's plan.
-`cmd/dispatch` starts each Dispatch process that keeps `DISPATCH_TEST_HOOKS=1` with `DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1` under the variable, so no process builds the dropped indexes again.
+Under it each template `storetest` builds drops each of those indexes once it is built: Open's after its search indexes and retirements, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`.
+Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexes from <name>`.
+The name of each such Open template ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
+Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it; `storetest.DropOwableIndexes` drops them again after a test applies more migrations.
+The store package's own templates drop them too, with the same line under `store test:`, and the copies `openMigratedTestStore` and `openTestStoreWithPool` hand out are read the same way.
+`cmd/dispatch`'s tests start each Dispatch process that keeps `DISPATCH_TEST_HOOKS=1` with `DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1` under the variable, so no process builds the dropped indexes again.
 
 Each store that `storetest` makes gives four bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).
 These bounds are the one second of the lock watch's cutting reading, the reading that cancels a wait at the run's budget cut (pgmigrate's `deadlineCancelTimeout`, read on the wall clock whatever the runner's clock), the one second in which a concurrent build or drop that failed, or a search index build, gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).
@@ -224,8 +222,7 @@ an Outage of `testDSN(t)` (`store/bound_outage_test.go`) or of `testdb.Database`
 `testpool.ParseConfig` and `testpool.NewPool` apply the rule to a DSN, and `testpool.Size` to a configuration another factory parsed:
 `owedwrite_test.go`'s pool, on an Outage of a literal unsized URL, takes the daemon store's `PoolConfig` for its dial hook, then `testpool.Size`.
 A test that needs another size names it in the DSN or sets MaxConns itself.
-`testpool` is a public package of the Envoy module, which the daemon imports through its replace, and imports only pgx and the standard library:
-Envoy's `internal/testpg` imports testcontainers.
+`testpool` is a public package of the Envoy module, which the daemon imports through its replace, and imports only pgx and the standard library.
 
 A test that needs an Envoy binary takes it from `packages/daemon/internal/testbuild`'s `EnvoyBinary`.
 Configured Bazel tests use declared binary runfiles.

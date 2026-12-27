@@ -183,6 +183,7 @@ use_repo(
     "com_github_blang_semver",
     "com_github_coder_acp_go_sdk",
     "com_github_coreos_go_oidc_v3",
+    "com_github_distribution_reference",
     "com_github_docker_docker",
     "com_github_docker_go_connections",
     "com_github_go_jose_go_jose_v4",
@@ -333,6 +334,10 @@ use_repo(
     "pgbouncer_x86_64",
     "postgresql16_aarch64",
     "postgresql16_x86_64",
+    "postgresql17_aarch64",
+    "postgresql17_textsearch_aarch64",
+    "postgresql17_textsearch_x86_64",
+    "postgresql17_x86_64",
     "postgresql_aarch64",
     "postgresql_x86_64",
 )
@@ -433,8 +438,6 @@ change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 change_base(
     name = "daemon_migrations_base",
     archive = True,
-    commit_variable = "LEGION_MIGRATION_BASE_SHA",
-    fallback_commit_variable = "LEGION_BASE_SHA",
     paths = ["packages/daemon/internal/store/migrations/"],
 )
 
@@ -448,18 +451,11 @@ change_base(
 
 change_base(
     name = "dispatch_migrations_base",
-    commit_variable = "LEGION_MIGRATION_BASE_SHA",
-    fallback_commit_variable = "LEGION_BASE_SHA",
-    paths = [
-        "packages/envoy/internal/dispatch/store/migrations/",
-        "packages/envoy/internal/dispatch/store/no_longer_owed_indexes.txt",
-    ],
+    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
 change_base(
     name = "envoy_migrations_base",
-    commit_variable = "LEGION_MIGRATION_BASE_SHA",
-    fallback_commit_variable = "LEGION_BASE_SHA",
     names = ["*.up.sql"],
     paths = [
         "packages/envoy/internal/broker/store/migrations/",
@@ -467,12 +463,6 @@ change_base(
         "packages/envoy/internal/dispatch/store/migrations/",
         "packages/envoy/internal/dispatch/telemetry/schema/",
     ],
-)
-
-change_base(
-    name = "previous_release_lists",
-    commit_variable = "LEGION_PREVIOUS_RELEASE_SHA",
-    paths = ["packages/envoy/internal/dispatch/store/no_longer_owed_indexes.txt"],
 )
 
 change_base(

@@ -9,7 +9,7 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off, but for the optional index migrations (`deferredIndexVersion`), which it builds once it serves; a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
+`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off; a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
@@ -34,8 +34,22 @@ Its key holds the two sets of migrations and no commit, so a new base with the s
 CI never sets them, and the Bazel target inherits neither.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
+For a graph predicate whose history contains only schema attribute values with no source event, the comparison uses each value's position in that history in place of its global `seq`.
+It preserves the sequence numbers on other graph facts, including findings that use the sequence to order their presentation within a lens.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied, or, for a file that a baseline among the migrations both orders share covers, the applied text that baseline pins, since the seeded database started from that baseline.
-A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
+A failure reports the whole migration set's schema difference or the first differing row of each differing table.
+For a schema comparison, a replay whose prefixes leave different schemas applies the remaining migrations in the same order to both databases.
+The test names the pair if the resulting schema dumps match the corresponding whole-set dumps.
+This attributes the schema difference alone.
+When the schemas differ, the test does not compare row contents.
+A difference that depends on a third migration can remain unattributed.
+For example, a later `CREATE TABLE u (LIKE t)` can copy a different column type if the added migration changes `t` before the copy.
+For a row comparison, the shorter replay must match both digests of every differing table.
+Later changes to the contents of a differing table in both orders can leave a row difference unattributed.
+The replay tries pairs with newer merged versions first, logs each result, and stops starting new pairs after two minutes or when the test must give up to leave time for cleanup.
+Cleanup failures are reported separately from replay results.
+The replay uses the run-varying columns learned from the whole set, so a table dropped by a later migration can still show a clock difference during a replay.
+For example, `20261217064910_drop_search_items_bm25_counts.up.sql` drops `search_items_bm25_fill` before `runVaryingOf` can classify its `completed_at` column.
 The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
 Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
 Every table that a table of tier 0 or 1 needs is in tier 0 or 1 too, so every table of those tiers comes before every table of tier 2.
@@ -77,13 +91,12 @@ A run that outlasts the deadline fails the Job, so the apply fails without rolli
 The next run applies only the versions not yet recorded, because each migration is recorded as it completes.
 So each migration's schema change must fit in what is left of the deadline.
 Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a leased background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
+An index build on a table larger than 64 MiB runs outside the run too: the run records the marked build as owed, and a background job of the serving processes builds it ([Background index builds](#background-index-builds)).
 
 **Migrations require the public schema.**
-After resetting `session_authorization`, `role` and `search_path` to their connection defaults, the runner requires `current_schema()` to be `public`, and `search_path` to resolve to `pg_catalog` and then `public` alone, the session's temporary schema aside (`refuseAnotherSchema` in `store.go`).
-It refuses another schema, SQL null or another resolved path before creating or changing `schema_migrations`, again right after pinning each migration, and once more after a migration's statements and before the runner records its version, so a migration that makes another schema usable is refused and, where it is transactional, rolled back with no version recorded.
-The large-table guard judges each unqualified name of a migration as PostgreSQL resolves it in `pg_catalog` and `public`, so another schema on the path could hold the relation or the type a name resolves to, which the guard does not read.
+After resetting `session_authorization`, `role` and `search_path` to their connection defaults, the runner requires `current_schema()` to be `public` (`refuseAnotherSchema` in `store.go`).
+It refuses another schema or SQL null before creating or changing `schema_migrations` or applying a migration.
 Server startup, operator commands that migrate, and `dispatch-seed` without `--no-migrate` use this guard.
-Deferred index-build sessions, the owed job's and the search index build's, pin their settings and check the same resolved schemas before each replay of a marked statement, not only when they acquire their session, and the owed/declaration reads bind their metadata to `public`.
 Some migrations name `public` explicitly; creating the unqualified objects elsewhere could leave a partial migration before one of those statements fails.
 
 Set or replace the `search_path` query parameter in `DATABASE_URL` with `public`, or use `search_path=public` in a keyword/value connection string.
@@ -98,18 +111,21 @@ begin read only;
 set local session_authorization to default;
 set local role to default;
 set local search_path to default;
-select current_user as effective_user, current_setting('search_path') as search_path, current_schema() as migration_schema,
-  current_schemas(true) as resolved_schemas;
+select current_user as effective_user, current_setting('search_path') as search_path, current_schema() as migration_schema;
 rollback;
 ```
 
-`migration_schema` must be `public`, and `resolved_schemas` must be `{pg_catalog,public}`.
+`migration_schema` must be `public`.
 Correcting the connection does not move or remove objects left by an earlier partial migration.
 `envoy-dispatch versions` (`store.CheckVersions`) judges recorded identities, not this public-schema requirement.
 It refuses a null `current_schema()` but can pass on an existing non-public schema, so check the effective schema separately.
 
 After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersions` logs `dispatch: pg_textsearch` with the default version (`offered`) and the installed version (`installed`), or `none` for an absent version.
-Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
+The store creates the extension `pg_textsearch`, not a migration: each boot creates it where the server loads the library, and leaves an existing installation at its current version (`decideSearchRanking` in `search_ranking.go`).
+The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and the baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
+It also runs `20261220063613_vector_0_8_7` so that a login that may not update the extension `vector` leaves it at the version the database holds (`withVectorUpdateWhereAllowed`).
+A database that holds the extension on a server that does not load the library is refused before any migration (`TextsearchNotLoadedError`).
+The table `search_builtin_ranking` holds a row once a boot has ranked with PostgreSQL's built-in text search, and only that row makes a later boot with BM25 answer from the built-in read until every search index is built ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md#moving-a-database-to-bm25)).
 A failed catalog read logs a warning and does not stop startup.
 
 ## Migration guardrails
@@ -120,50 +136,11 @@ The selector, [`squawk-migrations.sh`](../../../scripts/squawk-migrations.sh), u
 A finding fails CI.
 The root [`.squawk.toml`](../../../../../.squawk.toml) owns the rules and disabled-rule reasons.
 A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
-Each Dispatch migration a change adds is held to the rule of the store's `TestAddedMigrations` tests, which `store_test` skips: the added-migrations parts (`added_migrations*_test`), small Postgres-backed targets of `//packages/envoy/internal/dispatch/store` with a short timeout, run them, and each pull request's own CI run reaches those targets, not only the merge group.
-`//packages/envoy/internal/dispatch/store:added_migrations_test` is a test suite of every part, so `bazel test` on it runs every row of the rule, while CI selects each part by itself.
-`added_migrations_change_base_test` copies the change base's seeded template, and `added_migrations_embedded_test` checks the embedded set's owed builds.
-`added_migrations_restore_test` compares the selected embedded template with an independently migrated and seeded reference at the same transfer stage; `added_migrations_template_reuse_test` measures its first construction and later reuse in a process of its own.
-`added_migrations_later_test` runs the later-migrations rule's rows on fresh databases.
-The other parts that `ADDED_MIGRATIONS_PARTS` in `BUILD.bazel` names split crafted-base checks by runtime; `added_migrations_other_test` runs every remaining test of the prefix.
-Each seeded template is built once for each set of its inputs, the store's test binary and, for the change base's, the base's state and set, by a Bazel action (`dispatch_seeded_template` in `bazel/dispatch_seeded_template.bzl`) that migrates and seeds it on a PostgreSQL server of its own (`bazel/postgres/pg_start.sh`), then dumps it with the made keys by name, database/login defaults and original index attributes.
-A set restores that dump only when its statements' structured kinds and options are supported by the dump and restore's transfer contract.
-The sidecar records each index's schema, name, relation kind, indexed table, partition-parent topology and ordered attributes, including each original attribute name and type.
-After restoring the dump, the consumer checks that the complete index inventory and structure match before renaming any index attribute with PostgreSQL-supported `ALTER TABLE <schema>.<index> RENAME COLUMN`.
-Temporary names avoid swaps and collisions; descendants first match their parent's current names so a recursive partitioned-index rename is valid, then each child's own names are restored.
-Missing or mismatched metadata fails the consumer; only a validated topology that cannot support faithful renames uses the ordinary database-local migrated-and-seeded template cache.
-Column renames alone remain dump-eligible, and restored made keys come from the original writer's sidecar, not a replay.
-The fixture assertions derive restore versus private replay from the base and executable migration text and the supplied sidecar, independently of the consumer's reported route.
-Only a selected restore consumes the writer's made keys; either route must reproduce the independently migrated schema, catalog, rows and keys at the same transfer stage.
-Role selection, base ownership changes, shared-state work, an unsupported kind or option, or a dump sidecar's isolation flag require a private PostgreSQL cluster owned by the consumer.
-Unknown callable placeholders and calls in `pgmigrate.QueryFunctions()`, including calls in dormant bodies or nested SQL, select private isolation before the base or additions run on a shared cluster.
-The fixture alone admits one statement shape: a standalone top-level `SELECT` whose sole target is an unqualified or `pg_catalog`-qualified `gin_clean_pending_list` call with one nonempty string-literal index name, optionally cast to unqualified or `pg_catalog.regclass`.
-It admits no named, extra or variadic argument, cast to another type, result alias, expression wrapper, function modifier or other query clause.
-The discarded result counts physical pending pages, which logical dump and restore do not preserve; a count consumed by an insert, branch, expression or stored function still requires private replay.
-GIN cleanup invokes operator-class comparator callbacks, so custom operator-class and operator-family definitions anywhere in the complete migration text still isolate, even when later dropped.
-Extension transfer remains closed to the supported forms of `vector`, `btree_gin` and `pg_textsearch`.
-Concurrent consumers keep their own roles, policies, ownership and memberships without importing credentials or changing a shared login's authority.
-The routing reads the whole executable base and additions, including covered historical files and declared function and procedure bodies; it changes neither which baseline the migration runner executes nor the no-dump migrated-and-seeded cache path.
-The statement reader supplies role changes, ownership changes and comment targets as structured fields.
-The restore list drops only entries whose fixed TOC fields identify an extension comment, never an entry whose object name merely contains those words.
-Under `go test`, which has no dump, and for a change base that `DISPATCH_MIGRATION_BASE` names, which the action did not read, the test migrates and seeds the template itself.
-Every template copy reads database/login defaults from the source database's catalog and applies them before opening its sessions, including the counting copy's independently pinned scan settings.
-The rule migrates a fresh database through the change base's set (`@dispatch_migrations_base`, which CI fills from `LEGION_MIGRATION_BASE_SHA`, falling back to its declared `LEGION_BASE_SHA` input), writes a row into every table, records each relation's oid, and applies the change's migrations through the runner and the guard at the store's real bound, one top-level statement at a time, reading the catalog after each, so PostgreSQL resolves each name and each fact the rule judges; cipherd's migrations are not judged.
-Each statement's kind comes from the statement reader, and only its effect from the catalog.
-A relation of the base is one whose oid the base's database held before the change, whatever name or schema the change gives it, and an index counts with its table.
-A table the change creates counts as the base's when it is a partition or a child of a relation of the base, when the change attaches a table of the base to it or makes one its child, when it or a member of its tree holds a row at the statement, and once a statement whose written target resolves to it or its tree, at top level, in a `do` body or a called function's body, or through an updatable view, reads a relation of the base or a table that counts as the base's, as the difference of `seq_scan` and `idx_scan` in `pg_stat_xact_user_tables` across the statement shows, following each call with the definitions the catalog holds at the statement; where such a statement holds a write or a call the target cannot resolve, such as an `execute` template's `%I`, every table the change created counts as the base's; the change's statements run with partition pruning and constraint exclusion off, no parallel worker and `track_counts` on, and after each statement the target reads each of those settings on the statement's transaction and refuses a statement after which one differs from its pin.
-On a relation of the base it refuses, with no waiver, a build of an index that is not unique without `concurrently`, other than `create index … on only` a partitioned table, and a `reindex` without `concurrently`, each of which has a marked build as its route, so a `-- squawk-ignore require-concurrent-index-creation` admits none.
-It also refuses, with no waiver, each form the guard refuses at any size (`pgmigrate.AnySizeRefusal`, "The runner refuses a pending migration …" below), a statement of a `do` body, of a function's body or of an `execute` other than a data statement among them, except what an entry of `store.AdmittedAnySize` lifts where it names the migration's version and the checksum of its text's tokens at the head (`pgmigrate.TokenChecksum`).
-A landed text's entry admits it as written; a new entry lifts only the refusal of its `do` bodies' DDL in the shape `pgmigrate.BodyDDL` reads ("The runner refuses …" below: a body in a dollar quote, outside any block with an `exception` clause, each statement written out or an `execute` with no `using` of a plain-shape template whose names are literal and whose arguments are variables or plain constants), which CI then judges as top-level statements under a waiver, the entry's reason standing as it; a function's body is never lifted.
-A new entry is for DDL that depends on data or on the server, such as a bound computed from rows or an `alter extension … update` that runs only where the server has an update path, which needs a body: plain SQL has no variables, and `add constraint`, `attach partition` and `alter extension … update` have no `if` form.
-The pull request that adds such a migration adds its entry beside it, with its version, the checksum of its text and a reason the review reads, as a waiver's: why the text needs a body, what each of its DDL statements changes, and that it builds no index on a table above the bound; an edit of a statement of a listed text fails until its entry moves with it, and an edit of a comment or of spacing moves no entry.
-A unique index build without `concurrently`, a unique constraint and an inline `unique`, whose other route is a marked unique build, and a primary-key or exclusion constraint on a relation of the base merge only with `-- pgmigrate:large-table-reviewed <reason>` between the end of the statement before it and its first token.
-So, on any table, one the change creates included, do each rewrite form the reader classifies (a column type change, an added column that is stored generated, an identity or serial, and one whose own or domain's default is volatile or whose domain carries a constraint, as the catalog reads it), each statement after which a table that held a row still holds one and has a new file (a table a `truncate` emptied excepted), `cluster`, each `attach partition`, `create table … partition of` and `reindex`, which build indexes from the definitions the catalog holds, and each statement after which the catalog holds an index's expression or predicate, an exclusion element, a constraint, a default, a generated column or a partition key that `pg_depend` ties to a function outside `pg_catalog`, through an operator, a cast, a domain or a parameter default included, or whose stored text (`pg_attrdef.adbin` for a default) calls one of `pgmigrate.QueryFunctions()`, which `pg_depend` never records for a function of `pg_catalog`, other than `nextval`, `currval` and `setval` (a policy's `using` and `with check` are not counted).
-A column type change needs the waiver where the guard's own condition, read from the catalog right before the statement, counts it a rewrite form, or where the statement leaves its table with a new file.
-Its reason says that the table stays below the guard's bound in production, through the statement for a rewrite, a `cluster`, a statement that names such a function or a build from stored definitions, or, for a table above the bound before the statement, that the release accepts the guard's refusal; CI does not read the reason, so it is the reviewer's to judge.
-The guard judges each at the step either way, by the table's size right before the statement, while a rewrite or `cluster` can widen the rows and then rebuild every index of the table over the wider heap, so a table the change fills through a view or a function can pass the bound after the guard measured it.
-Three fills and one setting stay uncaught before the merge and are left to the guard's measure at the step: a trigger's filtered write, a read whose scan PostgreSQL never starts, a read only through `tablesample` or a TID scan, and a pinned setting a statement moves and moves back within itself.
-A key that a waived unique key of any form adds is one a later migration's foreign key, constraint `using index` or `on conflict` may rely on only where no marked build declares the same key: the target applies the set with every marked build owed and reads that reliance from the catalog.
+
+A waiver of Squawk's `require-concurrent-index-creation`, `-- squawk-ignore require-concurrent-index-creation` beside a build without `concurrently`, gives in its reason the table's size in production, summed over its partitions for a partitioned table, and a reviewer accepts it for at most 64 MiB (`store.LargeTableBytes`).
+No program refuses a plain build after the merge.
+One that gets past Squawk and its review, through a wrong waiver or in a function or `do` body, holds the writes to its table for each statement and each try, up to the runner's statement bound of 5 minutes (`pgmigrate.MigrationStatementTimeout`) or the longer bound its migration sets.
+A build on a table larger than 64 MiB is a marked build in a migration of its own ("An index on a large table can be built concurrently", below).
 
 What the pre-merge check refuses in a landed Dispatch migration, a change of a statement or a directive line whatever its replaces lines, is in [`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge": a change of behaviour is a new migration.
 
@@ -177,10 +154,11 @@ Without `--single-transaction`, `psql` commits each statement on its own, so a s
 With it, a failure rolls the whole file back.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
-Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.
+Such a file keeps its version row, so no run builds the index again in the step.
+Where the file drops the index of a marked build that the release does not retire, the index is owed again, and the background job of each serving process builds it ([Background index builds](#background-index-builds)): such a down file does not take the index back, and the way back from it is its retirement ([Retired indexes](#retired-indexes)).
+Run no statement of an owed index by hand, which would race that build.
 The other exception is a file that holds its own `begin` and `commit`, as the rollback scripts of `20261222175300`, `20261222175301`, `20261222175302`, `20261222175306`, `20261222175307` and `20261222175308` do: it is one transaction already, so run it with `psql -v ON_ERROR_STOP=1 -f <file>`; psql's documentation says `--single-transaction` does not have the desired effect on a file that holds its own `BEGIN` and `COMMIT`.
 With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open transaction ends with the session, so nothing of it stays.
-A down file that drops an index the release owes (`Store.OwableIndexes`, the index of a marked build) does not take it back: the background job builds it again, so the way back from such an index is its retirement ([Retired indexes](#retired-indexes)), after a release that lists it as no longer owed.
 
 **A cold migration of the whole set stays under 20 s.**
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` times `Store.Migrate` of an empty database through the whole set in the race-built test binary of `cmd/coldmigration`, on a PostgreSQL 18 of its own, and fails above 20 s; the delivery target is at most 12 s.
@@ -190,18 +168,16 @@ Its `test.log` prints the binary's embedded build information, the text `go vers
 
 **An empty database starts from the baseline.**
 `20261222175100_baseline.up.sql` is the set's baseline: its first line is `-- pgmigrate:baseline`, its next two name the commit of `main` whose files it was cut from and the release its proof migrates first, and each `-- pgmigrate:covers` line after them names one file of the set, 467 files through `20261202192055`, with the identity and applied text a runner records of it (`pgmigrate.Baseline`).
-The release its header pins is one production runs, and the baseline covers only files that release holds: `baseline prove` refuses the newest baseline where it covers a file the pinned release's set lacks, since a later migration may rely on what a covered file made, such as a key, only where every deployed database has run that file.
 It names only files that every deployed database records with an identity the file accepts, read from each one's `schema_migrations` before the merge.
 A database whose `schema_migrations` records no version runs the baseline's statements and records each file it names, and itself, in one transaction under the migration key, after reading the table empty again under that key.
 Once that transaction commits, the runner vacuums each table the transaction updated or deleted rows of, under the migration key, with `INDEX_CLEANUP ON` and no `ANALYZE`: for this baseline, `embeddings_rate_limit`, `graph_nodes`, `graph_tuples` and `search_items_fill`, whose varying cells its `UPDATE` statements compute again.
 A row an `UPDATE` sets anew by an update that is not HOT, one that changes an indexed column or finds no room on the row's page, leaves a dead version, which pruning makes a dead item that only a vacuum that also vacuums the table's indexes frees; once the table grows, a plain `VACUUM` skips index vacuuming while such items sit on fewer than 2% of its pages, and a page that holds one is not set all-visible.
 A vacuum the run does not complete after the baseline's commit, because it or one before it failed, the process stopped or the run was cancelled, or the commit's answer was lost, is not done again: the next run finds versions recorded and runs no baseline, so the dead items stay until a vacuum of the table with index cleanup frees them; a failed vacuum fails the run.
-After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version; a run through `Store.MigrateForServing` leaves the optional index migrations (`deferredIndexVersion`) to the background runner below.
+After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version.
 Every other database never runs the baseline's statements: it applies each file it lacks, as before, and records the baseline once it records every file the baseline names.
 A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/dispatch-migrate`) starts from the baseline only where the list holds the baseline, every file it names and each older baseline, since the baseline records all of them; a copy of a database that records no baseline row applies the files one by one.
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove`, which `baseline_prove_test` runs in every merge group, compares a database built from each baseline with one its source commit's whole set built.
-The cut and the proofs set `index_build_declarations` aside with `schema_migrations`, as the runner's own tables: the dump leaves both out, and the proofs compare the declarations' rows apart, without `owed_since`, which each fresh database writes anew.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 The cut puts the baseline's `UPDATE` statements after the indexes and the constraints that build one, and before the triggers and foreign keys, so no trigger fires on them and no index is built over a row they updated; in this baseline they also come before the `NOT VALID` check constraints.
 An index whose build meets a row a HOT update left dead, in the build's own transaction or while a running transaction may still see it, gets `indcheckxmin`, and the planner then leaves it out of a statement's plans while a transaction that holds a transaction ID older than the index's `pg_index` row runs, in any database of the server; the proof fails on an index that has `indcheckxmin` in a database a baseline built and not in one the files migrated.
@@ -220,20 +196,12 @@ The runner takes the exclusive lock for `20261223223505_document_block_position`
 If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
-The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
-Until each is valid, the reads it serves use a narrower index or scan their table.
-The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
-It logs the session, redacted query and transaction age of a lock holder while waiting.
-It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
-Each is a marked build, so above the store's bound its version is recorded as owed and the background job builds it ([Background index builds](#background-index-builds)); at or below it, the migration version is recorded only after the index build succeeds.
-A failed build is reported, but the runner still tries the other deferred indexes.
-
-`Store.applyMigrationOnce` assigns the migration transaction's xid by a read of `pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.ExecEach` takes any first-table lock or runs a migration statement; the same read takes `search_path` as `Locking.Pin` gave it and the schemas it resolves to, which the large-table guard's settings checks compare with.
+`Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
 An already-applied migration takes no xid at that recheck.
 Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
 The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the event horizon (`events.Horizon`) cannot use its fast path while that attempt runs.
 Older observers remain correct: the migration takes its xid before an event default can draw an id.
-A baseline does not run that read: recorded on a table that records versions, it returns before it and runs none of its statements, and run where the version table records nothing (`executeBaselineWith`), it inserts no event.
+A baseline does not run `select pg_current_xact_id()`: recorded on a table that records versions, it returns before it and runs none of its statements, and run where the version table records nothing (`executeBaselineWith`), it inserts no event.
 
 A release repairs existing rows with an idempotent pass at boot and again on a later path that reaches them, so an earlier build still serving during a roll cannot undo the repair.
 [`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair: a one-shot job under its own lease runs it once the registry of live servers admits the process (a step-on process: once its readiness gate opens) (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`), and each document's settlement, a write, runs it again on that document's asks (`restoreDocumentDecidedWordings`).
@@ -257,23 +225,24 @@ order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
 The concurrent mode avoids holding off the table's ordinary writes during a build.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
 The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, the default, in a marked migration.
-At a marked build's turn the runner reads the size of its table on the migration's own connection, `pg_total_relation_size`, summed over `pg_partition_tree` for a partitioned table.
-At or below `store.LargeTableBytes`, 64 MiB, it builds the index in the step and logs `dispatch: built an index in the step`.
-Above it, it records the version without building and logs `dispatch: recorded an index build on a large table as owed; the background job builds it`, with the table's size and the bound, and the background job builds the index once the process serves ([Background index builds](#background-index-builds)).
-A store opened with `store.WithIndexBuildBudget(store.SmallIndexBuildBudget)`, as the server's start, `envoy-dispatch migrate` and the operator's commands open theirs, gives the small builds of one run one budget, `store.SmallIndexBuildBudget` (30 s), which each build's whole statement spends, its waits and its work alike.
-Right before a small build's statement, once the runner has set the session up, the step reads what is left of the budget and sets the session's `statement_timeout` to it, so PostgreSQL ends the build at the budget's end, in a lock wait or in any phase, before the build lists itself in `pg_stat_progress_create_index` too; `pgmigrate` gives the session's earlier `statement_timeout` back on return.
-Where that read finds less than 100 ms left (`indexBuildBudgetFloor`), cut to whole milliseconds, the step sends no build: the three statements that give the session's settings back run under the same `statement_timeout`, the floor keeps them far from being cancelled, and a remainder of 0 ms, which `statement_timeout` reads as no bound, is never set.
-A small build that the budget ends, one that the floor refuses, and each later small build of the run are recorded as owed, each with `dispatch: the step's index build budget is spent; recorded the index build as owed`; the run does not fail, and the background job drops the INVALID index a cancelled build leaves before it builds.
-Under the budget, the concurrent executor's own catalog read leaves an INVALID index of the build's own name on its target table untouched and returns `pgmigrate.ErrIndexBuildLeftover`; the step records the build as owed at once, spending nothing of the budget, with `dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it`.
-No earlier probe authorizes a cleanup drop: each of that drop's lock waits could otherwise last the whole remainder before the step sets the build's `statement_timeout`.
-Every other open, and a `Store` literal, builds each small build in the step with no budget.
-The marked builds of `20261118011208` and `20261118011258` are built in the step, whatever the size of `embeddings` and with no budget, while `20261124011837` or `20261124011838` is pending, since those drop the two indexes with no `if exists`.
-The step writes the build's row of `index_build_declarations` (its version, schema, table and index, whether the build is unique, owed since the version's `applied_at`) in the transaction that records each marked build, built or owed, unless the set it runs retires the index, lists it as no longer owed or drops it in a later migration.
-A run that has a migration pending holds `store.MigrationRunLockKey` in shared mode, on one idle connection it dials outside every pool, from before its first migration until after its last, so the background job starts no build while a run goes on; a session that holds that key exclusively, which no runner does, fails the run, naming that session.
 `graph_tuples` and `graph_nodes` are unpartitioned; an index on either can use this mode without a table-size exemption.
 The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql), [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql), [`20261217112820`](migrations/20261217112820_issues_rank_order.up.sql) and [`20261217112821`](migrations/20261217112821_issues_project_rank_order.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
+At a marked build's turn the runner reads the size of its table on the migration's own connection, `pg_total_relation_size` (`tableSize` in [`index_builds.go`](index_builds.go)).
+It refuses a marked build on a partitioned table before it reads a size, since PostgreSQL builds no index concurrently on a partitioned table (SQLSTATE 0A000): the migration is not recorded, and the error (`store.PartitionedIndexBuildError`) names the fix, a background task of the store that builds the index on each partition, as `api.RunMeaningVectorIndexBuild` builds each partition's HNSW index, which for any other index is new work.
+At or below `store.LargeTableBytes`, 64 MiB, it builds the index in the step and logs `dispatch: built an index in the step` (`migration`, `index`, `table`, `took`).
+Above it, it records the version without building and logs `dispatch: recorded an index build on a large table as owed; the background job builds it`, with the table's size (`table_bytes`) and the bound (`limit_bytes`), and the background job builds the index once the process serves ([Background index builds](#background-index-builds)).
+A store opened with `store.WithIndexBuildBudget` gives the small builds of one run one budget, which each build's whole statement spends, its waits and its work alike.
+The server's start and `envoy-dispatch migrate` open theirs with it (`storeOpenOptions` in `cmd/dispatch/startup_database.go`), and so do the operator's commands that migrate (`openMigratedWithoutBlockSchema` in `cmd/dispatch/subcommands.go`), each with `store.SmallIndexBuildBudget`, 30 s.
+Right before a small build's statement, once the runner has set the session up, the step reads what is left of the budget, bounds each of the build's lock waits by it, and sets the session's `statement_timeout` to it, so PostgreSQL ends the build at the budget's end, in a lock wait or in any phase; `pgmigrate` gives the session's earlier `statement_timeout` back on return.
+Where less than 100 ms is left (`indexBuildBudgetFloor`), the step sends no build: the statements that give the session's settings back run under the same `statement_timeout`, and a remainder of 0 ms, which `statement_timeout` reads as no bound, is never set.
+A small build that the budget ends, one whose lock wait times out or that deadlocks with the background job's session, one the floor refuses, and each later small build of the run are recorded as owed, each with `dispatch: the step's index build budget is spent; recorded the index build as owed` (`budget`).
+The runner does not try such a build again, the run does not fail, and the background job drops the INVALID index a cancelled build leaves before it builds.
+Under the budget, the concurrent executor's own catalog read leaves an INVALID index of the build's own name on its target table untouched (`pgmigrate.ErrIndexBuildLeftover`): the step records the build as owed at once, spending nothing of the budget, with `dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it`.
+Every other open, a test's or a tool's, and a `Store` literal build each small build in the step with no budget.
+The marked builds of `20261118011208` and `20261118011258` are built in the step, whatever the size of `embeddings` and with no budget, in a run where `20261124011837` or `20261124011838` is pending, since those drop the two indexes with no `if exists`.
+In the transaction that records each marked build, built in the step or owed, the step writes the build's row of `index_build_declarations` ([Background index builds](#background-index-builds)), unless the set it runs retires the index.
 
 [`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) and [`user_threads_dismissed_covering`](migrations/20261221120305_user_threads_dismissed_covering.up.sql) include the project, issue, and document columns so unread counts and dismissed pages can filter by access and owner without fetching table rows.
 Keep `user_threads_unread` and `user_threads_dismissed` during this release's roll for the previous build.
@@ -282,203 +251,82 @@ Use [the narrow Inbox index retirement procedure](#retire-the-narrow-inbox-index
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
 Beyond what any build can fail on, a unique build checks the rows against its key: where two rows share a key, Postgres fails the build with a unique violation (SQLSTATE 23505, `could not create unique index` where the rows were there before the build), and the failed build leaves an INVALID index of the migration's name, which no read uses.
-At or below `store.LargeTableBytes` the step builds it: the runner's error adds the key from Postgres's detail, the migration's version is not recorded, the migrate run, or a step-off boot, fails, and the next attempt drops that index before it builds again, so each later run fails the same way until the rows no longer share the key.
+Where the step builds it, the runner's error adds the key from Postgres's detail, the migration's version is not recorded, and the migrate run, or a step-off boot, fails.
+At the next attempt a run with no budget drops that index and builds it again, so each such run fails the same way until the rows no longer share the key; a run with the budget finds that index standing and records the build as owed (above), so the background job builds it.
 Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
-Above the bound, or where the step's budget left it owed, the background job builds it ([Background index builds](#background-index-builds)): a unique violation there is a failure no retry fixes, so the job writes `dispatch: an index build failed` with `sqlstate` 23505, drops the INVALID index at once where no other build of the table runs, and builds the index no more until another process of the job starts, which builds it once the rows no longer share the key.
+Where the background job builds it, a unique violation is a failure no retry fixes: the job writes `dispatch: an index build failed` with `sqlstate` 23505, drops the INVALID index at once where no other build of the table runs, and builds the index no more until another process of the job starts ([Background index builds](#background-index-builds)).
 Whatever its table's size, a marked unique build can be recorded as owed, by its size or by the budget, so two rules hold for every one.
 The release before the one that declares it writes no duplicate of its key: that release serves during the roll, and the build refuses a duplicate write from its second scan on (the same documentation).
-Code that relies on the index, such as an `on conflict` whose target is its key, keeps its earlier path until the catalog reads the index valid, and ships after the release that declares it, since an INVALID unique index is neither a conflict arbiter nor a foreign key's target.
-A later migration adds no foreign key whose referenced key a marked unique build's index has, adds no constraint `using index` of that index, and runs no `insert … on conflict` that the index would arbitrate, on its table or through a view of it: PostgreSQL takes no INVALID index as a foreign key's target or a conflict's arbiter (SQLSTATE 42P10), and infers an updatable view's arbiter on the view's table, so the migration would fail while the build is owed, and a store task runs such a statement once the index is valid.
-The store's later-migrations rule (the `TestAddedMigrations` tests, which run in the added-migrations parts) applies each added migration to a database with every marked build owed that the change base's `no_longer_owed_indexes.txt` does not list, as a deployed database stands where the table is large, and reads that reliance from the catalog, not from the text: right before each statement it builds each marked unique build's key in a trial it rolls back, and refuses a foreign key whose referenced key is that key, a constraint that takes that index, and an `on conflict` that PostgreSQL's plan (`explain`) arbitrates by it, in the statement, a `do` body, or the body of a function the statement calls or a `create trigger` names, and of each function those call.
-The named bodies come from that trial's applied catalog after the statement succeeds, or after its inner savepoint rolls back on failure; a later statement reads the catalog afresh.
-A call within an uncertain executing piece can reach an entry definition before a possible replacement, so that piece also retains its reached entry definitions and its complete possible-definition set.
-Entry-reachable conflict sites are judged while their entry catalog bindings still stand, and post-piece sites use the actual post-piece catalog.
-A possible intermediate rebind that cannot be established is refused rather than inferred safe from equal entry and exit targets.
-The target-binding proof is separate from the survival of a known independent key: a drop proved CHECK-only by the entry catalog contributes to neither proof, even when another owed build has no independent key.
-A `NO INHERIT` CHECK drop cannot reach a descendant's same-named key.
-Other possible changes in the piece still invalidate that entry-catalog proof.
-Possible key destruction or rebinding still refuses when a rollback restores the original constraint OID, since matching endpoints alone do not prove that the key held throughout the statement.
-The offline `ReleaseOrderRefusals` check remains a text-only lifecycle check, separate from this database-backed reliance rule.
-Only a primary key or a unique constraint that is not deferrable and that no guard can refuse holds the key for sure, so such a statement passes where one has that key: one that the baseline made, or one that a `create table` statement made when it created its table, in a landed migration or in the change, either while the same constraint, by oid, still stands at the statement that relies on it.
-A key that an `alter table` adds, in the change or in a migration after the baseline, holds it for nobody, since the guard can refuse it on a table above the bound.
-A marked build's key stays that build's whatever other unique key of the set also holds it, before or after the build, a waived plain unique build, unique constraint or primary key included, since the guard can refuse that key and a superseded entry then leaves only the marked one.
-
-**The runner refuses a pending migration that would build or rebuild an index of a large table in the release path.**
-Before a run applies any migration, its guard (`guardRun`, [`index_builds_guard.go`](index_builds_guard.go)) reads every pending migration, one top-level statement at a time (`pgmigrate.ReadPieces`): each statement, with whether a `do` body, a function's or a procedure's body, or an `execute`'s `format` template holds it, and the body of each function or procedure of `public` a statement calls, read from the catalog (`pg_get_functiondef`) where the migration that defines it is recorded and from the run's text where it is pending (`pgmigrate.FollowCalls`).
-A run the guard refuses before it applies any migration applies nothing, so the database stays wholly on the earlier schema; the error, a `*store.LargeTableRefusal`, names the migration, the statement, its table and index, the table's size and the bound, and the fix.
-A baseline runs only on a database whose `schema_migrations` records no version, whose tables hold no row, before the guard reads, and on any other database it is a step that records it and runs no statement, so the guard judges no baseline.
-At any size it refuses each statement `pgmigrate.AnySizeRefusal` names: a statement other than a data statement in a `do` body, a function's or a procedure's body, or an `execute`; an `execute` of anything but a `format` template in the plain shape below that holds a data statement; a template's placeholder for a whole constraint (`add constraint k %s`) or for an `on conflict` table; a temporary relation, a relation, a function, a type, a domain or a schema outside `public`; a change of `search_path`, `standard_conforming_strings`, or of one of the settings CI pins to read a statement's scans (`enable_partition_pruning`, `constraint_exclusion`, `max_parallel_workers_per_gather`, `debug_parallel_query` and `track_counts`), by `set`, `set local`, `reset`, `set_config`, `alter role`, `alter user` or `alter database … set` or `reset`, and a function's or a procedure's own `set` option or `alter function`, `alter procedure` or `alter routine … set` or `reset` of any of them but `search_path`, each name matched without regard to case; a change of a setting whose name is not one plain unquoted identifier, a `set_config` whose name is not one plain single-quoted constant (no `E'…'`, `U&'…'`, dollar quote or joined constants), and a `reset all` in each form, since the guard cannot tell which setting they change; a function, a procedure, a type or a domain under a `pg_catalog` name; a rename or schema move of a function or a procedure, and a rename of a schema; a composite type's attribute change; a body of a language the reader does not read; a `create domain` or `alter domain` whose check or default applies, by a call, an operator or a cast, a function outside `pg_catalog` or one of `pgmigrate.QueryFunctions()`, which run a query or read a relation given to them as a value, other than `nextval`, `currval` and `setval`, since PostgreSQL runs a domain's check wherever it converts a value to the domain; `create operator`, `alter operator`, `create operator class`, `create operator family`, `alter operator family`, `create cast`, `create aggregate` and a `create type` that names a function (a base type, or a range type with `canonical` or `subtype_diff`), through each of which a later statement runs a function it does not name; and a statement the reader does not classify (`Unclassified`), `create materialized view` and `refresh materialized view` among them, whose query PostgreSQL runs before it builds the view's indexes.
-A data statement is a row write, a read, `truncate`, `lock table` or PL/pgSQL's own control and messages, and also `create role`, an `alter role` that sets none of those settings, and `grant` or `revoke` of a role, which name no relation.
-The guard refuses at any size too a call of a function whose body, or the body of a function it calls, runs a statement other than a data statement, on a small table too, since the body may have been replaced outside the runner and a branch, a loop or an exception decides what it runs; an attach or a `create table … partition of` that makes a partition tree deeper than one level, whichever order the run builds the tree in, read from the catalog where that statement runs; a judged statement whose table or index an `execute` template's placeholder stands for, or for whose written relation the reader gives no name of `public`; and a marked build on a partitioned table, which the step also refuses where it reads the table's size, before it would record the build as owed, since PostgreSQL builds no index concurrently on a partitioned table (SQLSTATE 0A000).
-A text on `store.AdmittedAnySize` ([`anysize_admitted.go`](anysize_admitted.go)) meets one of those rules and has its entry: its version, the checksum of its tokens (`pgmigrate.TokenChecksum`, comments and spacing set aside, so a changed comment keeps the entry and a changed statement loses it) and its reason (why the text needs a body, what each of its DDL statements changes, and that it builds no index on a table above the bound); the forward migration of the partitioning's revert (the three `text_trees` down files in the order below, as one text) is listed by checksum alone, under any version.
-A landed text (`Landed`), which predates these rules, is admitted as written: the guard does not judge it, and each name its statements write counts as named for the rest of the run, so a later statement that reads it is judged where it runs.
-DDL that depends on the data or on the server, such as a bound counted from rows, a bound read from the catalog or an `alter extension … update` that runs only where the server has an update path, needs a `do` body, since plain SQL has no variables and `add constraint`, `attach partition` and `alter extension … update` have no `if` form: the pull request that adds it adds its entry, and `TestEachAdmittedTextIsTheEmbeddedSetsOrTheRevertsText` holds each entry to its file and to a reason.
-A new entry lifts only the refusal of a `do` body's DDL (`pgmigrate.BodyDDL`): a statement written out, or an `execute` with no `using` of a `format` template in the plain shape whose relation and object names are literal and whose arguments are each a declared variable or a string or number constant with no type name, `::`, `cast` or `collate`, in a body written in a dollar quote, outside any block with an `exception` clause, and outside any function's or procedure's body, which a trigger or a default can run at any later time; every other rule applies to the whole text, its top-level statements and their waivers included.
-A template that holds a `%I` is never lifted, wherever the `%I` stands, since the name it gives can be the relation a foreign key references or the index a constraint takes, which no rule could then read: a `%L` or a `%s` stands only for a value.
-The guard judges each lifted statement as it judges a top-level statement, and for one it judges by size the runner measures each table it names inside the body, right before the PL/pgSQL statement that runs it and at its nesting, with a block of its own that runs the verdict's query through `execute` into the block's own variable and raises unless that reads exactly the pass, so a null verdict refuses and no variable of the body stands for a name of the measure, and that leaves `FOUND` and every variable of the body as they were, so a loop or a branch runs the measure each time it runs the statement, and whatever the body ran before, a write, a `truncate`, a trigger, a call in a condition, a declaration or a domain's check, the measure reads the table as the statement finds it.
-No handler of the body catches the measure's refusal, so it rolls back the whole migration.
-Each name a lifted statement writes counts as named for the whole body and the rest of the run, since a loop or a branch decides whether and when it ran.
-The reader refuses every other schema and every temporary relation, so the guard resolves a relation's name to `public`'s relation, and a type's, a domain's or a function's name to `public`'s or `pg_catalog`'s, a function by every overload of its name.
-A qualifier supplied by a template placeholder cannot prove that a relation belongs to `public`, even when one caller supplies the literal `public`; unqualified object placeholders and literal `public.%I` retain their supported data-statement forms.
-Foreign-key reference targets retain the same schema confinement as written mutation targets, and outer complete-query parentheses do not hide a `SELECT INTO` creation.
-A deterministic top-level definition of a function's name and argument types replaces an earlier one, as `create or replace` does, except where a rename, create or drop of a type, domain, table, view or materialized view one of those argument types names, or its array type, came between the two: PostgreSQL binds an argument to the type its name denoted when the definition ran, so the guard and the later-migrations rule keep both definitions and follow a call to each (`pgmigrate.Overloads`).
-Executable bodies instead keep entry definitions alongside all possible definitions they declare, while dormant declarations register nothing until called.
-One moved-aware definition owner in `pgmigrate` decides both deterministic replacement and possible-definition union, so reusing an argument type's old spelling after a move does not erase a still-callable body.
-An argument type whose own name starts with an underscore counts as named by a move of any type, since PostgreSQL gives an array type a free name (`_t_1` where `_t` is taken), and an `alter domain` moves the domain's name unless it changes only the domain's constraints, default, not null or owner.
-Write an array argument as `t[]`: the guard reads the catalog's definition as PostgreSQL writes it, `t[]`, so a definition that spells an array type by its internal name (`_t_1`) keys apart from it and can be refused at the step.
-The guard is an allow-list (`sizeCheck`): on a table above the store's bound (`store.LargeTableBytes`, 64 MiB), a statement passes only where the reader consumed it whole (`pgmigrate.ReadInPart` reads nothing left over in a column definition, a default or a constraint) and the allow-list admits its kind, and every other statement is refused, so a form that rebuilds or rewrites and that no list here names is refused by construction.
-It admits there a data statement and `call`, `truncate`, a trigger, a policy, `comment`, `grant`, `revoke`, `lock`, `analyze`, `alter index … set (…)` and `reset (…)`, a rename of a column, a constraint, a type or a relation, `drop constraint`, `drop index`, an `alter table` subcommand of the reader's closed list of those that build nothing (`pgmigrate.NoBuildAlterSubcommands`), a statement that names no table's storage, `create type` of an enum, composite or range type, and the creation or change of a table, a function or a domain.
-It admits a marked build (`create index concurrently`, in a migration whose first line is `-- pgmigrate:non-transactional`), which the runner owes by its table's size, and `create index … on only` a partitioned table, which builds nothing.
-It admits three kinds only under conditions PostgreSQL reads from the catalog.
-An added column passes where it is not unique, a primary key, stored generated, an identity or serial, where its type, read in the schema written before it, or in `public` and `pg_catalog` where none is, is one `pg_type` holds there, and no domain of that name there has a chain holding a constraint or a default that calls a volatile function, and where its default, its own or its domain's, calls no function outside `pg_catalog`, none of `pgmigrate.QueryFunctions()` and none of which `pg_catalog` holds a volatile overload, each call read by its schema and its name as written, quoted or not, whatever the catalog marks a function, since a `stable` or `immutable` mark does not stop a nested volatile call.
-A type change passes where it has no `using`, its target is another type written with no modifier whose every `pg_type` row is `pg_catalog`'s, the column's type casts to it binary-coercibly, its collation is the column's, and no index of the table, of a partition or of an inheritance child names the column (`indkey` or `pg_depend`).
-An `attach partition` of a partition above the bound passes where, for each index of the parent, the partition holds a valid index of the same definition (PostgreSQL's `pg_get_indexdef` with the name and the table left out) that is not attached already and backs a constraint of the kind the parent's index backs, so PostgreSQL attaches each and builds none; it is refused where two of the parent's indexes have one definition, since the guard cannot tell which one a partition's index attaches to.
-PostgreSQL resolves each name and holds each fact the guard judges by size: right before each such statement, the runner reads the relation behind the name the statement writes, its size and its entry's condition from the catalog (`guardPlan`, below), so whatever an earlier statement of the run did, the measure reads it as PostgreSQL then holds it, and two pending migrations that each add a nullable column to a large table both pass.
-The guard's read before the run reads the same, as the catalog stands at the step, only for a statement whose relation and facts no earlier statement of the run named, and refuses there what it refuses, so such a refusal applies nothing; a statement it admits there above the bound, or at any size, carries no measure.
-The guard compares possible earlier effects with the facts each measurement reads: an ordinary table's own storage, a partitioned table's partition total, or a recursive statement's inheritance tree.
-Each effect keeps its own reach (the relation alone, its partition tree, its inheritance tree or every relation) and keeps storage effects separate from changes of relation identity, kind or topology, so touching an ordinary parent's storage never makes a later index build touch its descendants.
-An index build on an ordinary inheritance parent changes that parent's storage, not its descendants; a partitioned parent's build reaches its partitions unless it uses `ON ONLY`.
-Renaming an index known from the unchanged catalog to belong to an ordinary table invalidates both index identities and that table, not its inheritance descendants; unknown, stale or partitioned kinds retain conservative recursive reach.
-An overlapping shared descendant invalidates a recursive measurement, not an ordinary parent's unchanged own-size measurement, while disjoint siblings keep their preflight reads.
-Executing `do` bodies, followed calls and templates contribute effects, retaining explicit schema qualifiers on partial template names; executable body definitions union with entry definitions when following calls.
-A function or procedure declaration names its function but does not execute its body or its body's calls.
-A trigger registration retains its trigger function roots across the pending run and refreshes their call closure whenever a reachable later definition replaces a function in that closure, without treating registration as execution or matching later data statements to individual triggers.
-`TRUNCATE ONLY` reaches the table alone; `TRUNCATE CASCADE` makes every relation's facts unknown until the statement's measurement.
-The guard's reads before the run run on the run key's session under the runner's bound, `pgmigrate.MigrationStatementTimeout`, which the guard sets on that session before them and gives back after them, whatever they answer, so the role's default `statement_timeout` (`store.RoleStatementTimeout`) does not end them.
-For a table or materialized view with no inheritance children whose actual size is at or below the bound, a batched catalog read proves that the pre-read cannot refuse it; its measure stays in the plan and reads its size again at the statement.
-Only parsed function names are cached by immutable migration text; the guard still reads the catalog's current function bodies on every run.
-The guard predicts no row the run writes.
-Where a statement it judges by size runs a function, the guard does not read what the function does: it measures right before the statement, and CI asks for the waiver on each statement that stores an expression naming such a function.
-A table the run creates is measured where the statement runs, as the run left it; the forms refused at any size are refused on it all the same.
-The measure reads a partitioned table's size over its partition tree, and a swap of names or an `if not exists` create resolves as PostgreSQL resolves it, so a large table cannot pass as a small one.
-It reads the size of an index as that of the table that owns it, and judges an `alter table` subcommand, which recurses into each inheritance child, by the size of the table's inheritance tree, the table's own and each child's at any depth.
-The reader reads an `execute`'s `format` template only where it holds no quote of either kind, no backslash, no comment and no dollar quote, and each placeholder is a plain `%I`, a plain `%L`, or a plain `%s` of a variable or routine parameter whose complete type is one of the unquoted keyword types `smallint`, `integer`, `int` or `bigint`.
-A placeholder stands between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end: a `%s` of any other value inserts raw SQL, and a placeholder with a position, a flag or a width, beside a quote or an identifier's character, or a negative integer after a `-`, can join or end a token.
-Each placeholder also needs a proved identifier or value slot that preserves mandatory facts for every permitted rendering; an integer's NULL-empty rendering or an identifier that can be a keyword cannot hide a call, setting or conflict target.
-A partial or failed read claims no placeholder; a statement judged by size accepts integer data outside its object-name and bound slots only where the complete value expression proves its role.
-The binding is the innermost one: an exception handler's `SQLSTATE` and `SQLERRM` are text, while a copied, quoted, qualified, modified or array type establishes no integer-template permission.
-A keyword type always names `pg_catalog`'s type, while a name such as `int4` can name a type, a domain or a relation's row type of any schema, whose text `%s` writes as raw SQL.
-The rule reads only an `execute`'s template: a `format` call elsewhere, such as a `raise`'s, runs nothing.
-A `do` body, a function body or an `execute` string in which a plain string holds a backslash right before a `'` is SQL the reader cannot read too, since PostgreSQL reads it when it runs, with the `standard_conforming_strings` of that moment, and the backslash then ends the string elsewhere.
-Each refused form names its fix:
-
-- A plain build: a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`.
-
-- A unique constraint, or an added column's inline `unique`: a migration that drops the constraint if it exists, then a marked unique build whose index holds the key, with no constraint.
-
-- `reindex`, or an `alter index` other than `set`, `reset` or `rename`: a marked build of the same definition under a new name, and the retirement of the old index ([Retired indexes](#retired-indexes)).
-
-- `attach partition`: a marked build of each of the parent's indexes on the partition, in an earlier release; where the parent's index backs a constraint, that release also adds the constraint to the partition `using index` the marked build's index.
-
-- A primary-key or exclusion constraint: no route builds it off the release path; the superseded entry names it as a difference, and [Rolling releases](#rolling-releases) says how a person plans it.
-
-- A column's type or expression: a new column, a backfill, writes to both columns, and a later drop of the old one, after a release that lists as no longer owed each index of a marked build that names that column.
-
-- An added column that would rewrite the table: a nullable column with no volatile default, filled by a trigger and a batched backfill, as the landed search-column migrations do.
-
-- `cluster`, `set logged`, `set unlogged` and `set access method`: no migration runs it on a table above the bound, and [Rolling releases](#rolling-releases) says how a person plans it.
-
-- A build on a partitioned table: a background task of the store that builds the index on each partition, as `api.RunMeaningVectorIndexBuild` builds each partition's HNSW index, which for any other index is new work.
-
-- A subcommand or a statement the reader does not classify: the reader's classification gains it first, with its test.
-
-- A statement the reader read only in part, on a table above the bound: a form the reader consumes whole, or the reader's reading of the form first, with its test.
-
-- A rename or schema move of a function: the function defined under its new name with a new `create function`, and the old one dropped in a later migration.
-
-- A rename of a schema: no migration route exists; a person plans the change outside the migrations.
-
-- A statement other than a data statement in a `do` body, a function's or a procedure's body or an `execute`: the statement moved to the top level of a migration, outside any body, where the guard judges it in the run's order and its own fix applies; for DDL of a `do` body that depends on the data or on the server, a new entry of `store.AdmittedAnySize` as above.
-
-- A call of a function whose body runs a statement other than a data statement: the function defined again, before the call, with a body of data statements alone, and the other statement at the top level of a migration.
-
-- Dynamic SQL: a `format` template in the plain shape above that holds a data statement, every other statement at the top level of a migration, and a string that holds a backslash before a `'` written as an `E'…'` literal with the backslash doubled, which reads alike whatever `standard_conforming_strings` says.
-
-- A template's placeholder for a whole constraint: the constraint written out in the template's text, its kind and its columns.
-
-- A judged statement whose table or index an `execute` template's placeholder stands for: the table or the index named in the text.
-
-- A temporary relation, an object of another schema, a change of `search_path` or `standard_conforming_strings`, or a definition under a `pg_catalog` name: an object of `public`, reached by names that need no path, and another name.
-
-- A partition of a partition: a partition of the tree's root, so every partition tree is one level deep.
-
-- A composite type's attribute change: a new type, and a column of it by the new-column route ([Rolling releases](#rolling-releases)).
-
-- An operator, an operator class or family, a cast, an aggregate or a type that names a function: the function called by its name in the statement that needs it, with `pg_catalog`'s operators, operator classes and families, casts, aggregates and types.
-
-A form refused at any size, and an `alter table` subcommand the reader does not classify, never merges, since the guard refuses it on CI's test databases too, so its refusal names its fix before the merge and no superseded entry.
-A migration refused for a table's size has merged already, since every test database is small, except where the run itself fills a test database's table past the bound and the measurement refuses it there; so a release carries the recovery: an entry of `store.SupersededMigrations` ([`superseded.go`](superseded.go)) for its version, which the runner records without running it (`dispatch: recorded a superseded migration without running it`) and the guard never judges, beside the later migration that carries its effect where one does, such as a marked build of the same index.
-The entry names each object that may differ between a database that ran the superseded text and one that skipped it, a table, a column with its default, an index, a constraint or a sequence, such as the one a serial or identity column makes, and names no later migration where none carries the effect, as for a primary key or a rewrite.
-`TestEachSupersededMigrationDiffersOnlyInItsNamedObjects` (`superseded_test.go`) migrates one seeded database with the entry ignored and one with it in force and requires the two to differ, schema and rows, in those objects alone, so an entry whose later migration does not carry the superseded effect, such as an index of another definition or another name, fails before the merge.
-A migration's header that adds an index of a table above the bound states how the reads the index serves run without it, since the background job may build it long after the release that declares it.
-
-**The runner reads each statement the guard judges by size right before it.**
-The guard's plan (`guardPlan`) lists each pending migration with a measure of each statement the guard judges by size, but one its read at the step admitted above the bound or at any size; the runner applies each such migration as its statements' texts, in their order and in its one transaction, with a `do` block before each measured statement that has PostgreSQL resolve the name the statement writes (`to_regclass`, an index's to its table through `pg_index`), read its relkind and its size (`pg_total_relation_size`, summed over `pg_partition_tree` for a partitioned table and over the inheritance tree at any depth for a statement that recurses) and the statement's condition from the catalog, names every object schema-qualified, so no `search_path` changes what it reads, and raises SQLSTATE `DG001` where it refuses the statement there.
-Before each top-level statement after the first, and inside a body right before each statement the guard lifts, whatever it measures of it, a block also refuses the statement at any size, with the same SQLSTATE, where `search_path` differs from the reset value `pgmigrate.Locking.Pin` gives it, or resolves to other schemas than at the migration's start, the session's temporary schema aside (as after a `set local role` whose role has a schema of its name, which leaves the setting's text as it was), or `standard_conforming_strings` differs from `pgmigrate.StandardConformingStrings`, or a temporary relation or type bears the name of one of a schema the path reaches, whatever route an earlier statement took, such as an update of a view over `pg_settings` or a `set_config` inside a query string, which the reader does not read.
-The runner returns that as the statement's `*store.LargeTableRefusal`: the migration applies nothing, and the run's earlier migrations stay applied, so a table the run fills past the bound, through a join, a loop, a trigger or a view, is refused at the statement that would build or rewrite it there.
-At top level a relation the catalog does not hold at that point is not judged, and PostgreSQL fails the statement itself; inside a body the measure refuses it, since its verdict reads null.
-Each top-level block first reads whether it can pass from plain expressions and one row of `pg_class`, and runs its full read as a dynamic statement only where it cannot.
-A missing relation, or a table or materialized view with no inheritance children whose own size (`pg_total_relation_size`, never the estimates in `pg_class`) is at or below the bound, passes a measure's block.
-A settings block passes where the path text, strings setting, resolved schema names and their OIDs match the migration's pinned values and no temporary schema exists.
-`TestEachBlocksFastPassAgreesWithItsFullRead` checks these shortcuts, including the pre-read's batch, against the full catalog verdict in both production and locally enabled diagnostic modes; a false pass in diagnostic mode raises `DG002`.
-A migration of one statement runs its own text unchanged; a non-transactional migration keeps its own path.
-For a body's DDL the measure is that block, which the runner writes into the body right before the PL/pgSQL statement that runs it, raising the same SQLSTATE.
-A rewrite or `cluster` is measured right before it too, though it can widen the rows and then rebuild every index of the table over the wider heap, so CI asks for its waiver on every table and the reviewer judges its reason ([Migration guardrails](#migration-guardrails)).
+Code that relies on the index, such as an `on conflict` whose target is its key, keeps its earlier path until the catalog reads the index valid, and ships after the release that declares it.
+A migration does not rely on it either, since a migration of any later release can run before the build ends, and PostgreSQL 18 takes no INVALID unique index as a foreign key's target or a conflict's arbiter.
+So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
+`TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](#background-index-builds), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
 
 ## Background index builds
 
 **An index of a marked build that the release path did not build is owed, and a background job of the serving process builds it.**
-The owed set (`Store.OwedIndexes`) is each marked build of the store's set (`Store.OwableIndexes`, which leaves out the indexes `store.RetiredIndexes` retires, those `no_longer_owed_indexes.txt` lists (`store.NoLongerOwedIndexes`) and those a later migration of the set drops, which only four landed migrations do) whose version `schema_migrations` records, whose table stands, and of whose name the catalog reads no index on that table (`pg_index.indrelid`) as built: valid, ready, live and, for a unique build, unique (`pgmigrate.BuiltIndexSQL`, the test by which the runner's build skips an index).
-So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build.
+The store's owable set (`Store.OwableIndexes`) is each marked build of its migration set, the embedded set or, in a test process, that set joined by the files of `store.WithExtraMigrations`, less those whose index `store.RetiredIndexes` retires, or `store.WithRetiredIndexes` in a test.
+Only retirement takes an index out of that set ([Retired indexes](#retired-indexes)): the store reads no later migration's SQL to find a drop, and the owed set has no filter on whether an index's table stands.
+The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_migrations` records and of whose name the catalog reads no index on its table (`pg_index.indrelid`) as built: valid, ready, live and, for a unique build, unique (`pgmigrate.BuiltIndexSQL`, the test by which the runner's build skips an index).
+So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).
 Each is owed since its version's `applied_at`, and its age is read on the database's clock, so a host whose clock is off neither hides nor invents one.
-An index an operator built by hand is not owed where it is valid and, for a unique build, unique, and one dropped by hand is owed again.
-A valid index of a unique build's name that is not unique stays owed: the job's build refuses it (`*pgmigrate.IndexNameTakenError`) and writes `dispatch: an index build failed`, and after 6 hours the check writes the overdue line.
+An index an operator built by hand is not owed where the catalog reads it as built, and one dropped by hand or by its down file is owed again.
 A marked build whose version is not recorded is not owed.
 
-**The declarations outlive a roll back.**
-The step writes a row of `index_build_declarations` (the version, the index's schema, table and name, `unique_build`, whether the build is unique, and `owed_since`, the version's `applied_at`) in the transaction that records each marked build, built in the step or owed, unless the set it runs retires the index, lists it as no longer owed or drops it in a later migration.
-A row records what a build declared and no state of the build: the catalog decides at each read whether the index is built, so a hand build, a restore or a clone cannot leave the table wrong.
-Each read of the declarations (`Store.DeclaredIndexes`) first deletes, in one statement, each row whose table is gone or whose index the reading build lists as no longer owed, and then answers each row of whose index the catalog reads no index on the row's own table as built, unique where the row's `unique_build` is true, less the names the reading build's set retires or drops in a migration after the row's version.
-So the overdue check of an earlier build reports an index that only a later build declared, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
-`owed_since` is kept apart from `applied_at` because a down file or a hand delete can remove the version's row while the earlier build must still read the declaration's age.
-The table's shape is a contract between the two builds of a roll, as `schema_migrations`' is: every statement names its columns, and a column added later is nullable or has a default.
-
 **The job holds a key of its own and builds one index at a time, on one session.**
-`api.RunOwedIndexBuild` starts once the process serves, and each round calls `Store.BuildOwedIndexes`, which answers at once, taking no key, where nothing is owed.
+`api.RunOwedIndexBuild` starts once the process serves, never before, so it holds neither the boot nor readiness, and runs a round each minute (`api.OwedIndexBuildRetry`) until the process stops.
+Each round calls `Store.BuildOwedIndexes`, which answers at once, taking no key, where nothing is owed.
 Otherwise it tries `store.OwedIndexLockKey` once, session-level, on one connection of the shared pool, and builds nothing where another session holds it (`store.ErrOwedIndexBuildHeld`); it never waits for the key.
 On that session alone it sets `application_name` to `store.IndexBuildApplication` (`dispatch-index-build`) and `statement_timeout` to 0, whatever the role's default, and it runs every build and every drop of the round there.
-The connection never goes back to the pool: the round frees the key, closes the connection and drops it from the pool, so no pooled session carries the name.
-Each build is the migration's own statement, through the runner's concurrent build (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancelDeferringLeftover`), with each lock wait bounded at 2147483647 ms, the largest `lock_timeout` Postgres takes, so a build that waits behind a long transaction keeps its place and its scans; each drop waits at most `pgmigrate.IndexBuildLockTimeout`, five minutes, for each lock, as the retirement's drops do.
-It builds in version order, and an index whose build failed in a way a retry may fix goes after the others at the next round, so one failing index holds no later one behind it.
+The connection never goes back to the pool: the round frees the key and closes the connection, so no pooled session carries the name.
+Each build is the migration's own statement, through the runner's concurrent build and its build settings (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancelDeferringLeftover`), with each lock wait bounded at 2147483647 ms, the largest `lock_timeout` Postgres takes, so a build that waits behind a long transaction keeps its place and its scans.
+It builds in version order, and an index whose build failed in a way a retry may fix goes after the others at each later round until a round builds it, so one failing index holds no later one behind it.
 It logs `dispatch: building an owed index` (`index`, `table`, `owed_since`) and `dispatch: built an owed index` (`index`, `table`, `took`).
+A round that another session held off or that deferred an index logs `dispatch: the owed index build waits; trying again later` at INFO, with why.
 
 **A build outlives its process.**
 Once a build's statement is sent, an end of the job's context, as a process's stop ends it, leaves the build running in its backend (`buildOutlivingContext`), which holds the key until the build ends, so the next process finds the key held and leaves the build alone.
 The build is still lost where the server stops, restarts or fails over, where an operator cancels its backend, and where a migration run cancels it (below).
 
-**The job waits for a migration run and gives way to it.**
-Before each drop of a leftover and before each build, it reads on its session, in the current database alone: whether a session holds `store.MigrationRunLockKey`, which every migration run holds shared from its guard's read to its last migration, so a build the step cancelled does not start again inside the run; whether a session holds `store.SearchIndexLockKey`, since a search index build, `envoy-dispatch migrate`'s among them, would otherwise wait on the job's partial scan; whether another session builds a partial or expression index (a progress row it cannot read counts as one), whose table scan a concurrent build's last wait would wait for; and whether another session builds an index of its table.
+**The job defers to other builds and gives way to a migration run.**
+Before each drop of a leftover and before each build, it reads on its session, in the current database alone: whether a session holds `store.SearchIndexLockKey`, since a search index build, `envoy-dispatch migrate`'s among them, would otherwise wait on the job's partial scan; whether another session builds a partial or expression index (a progress row it cannot read counts as one), whose table scan a concurrent build's last wait would wait for; and whether another session builds an index of its table.
 Any of them defers the index to a later round (`store.ErrIndexBuildDeferred`).
-The search and meaning-vector index builds defer the same way while another session builds a partial or expression index, read on their own build session before each index they build.
-A run's lock watch cancels the job's session where a migration of the run waits for a relation lock that session holds, by its build or by its drop (`pgmigrate.Locking.GiveWayTo`).
-The cancel, `pg_cancel_backend`, needs the runner's login to be the job's role or a member of `pg_signal_backend`: today the migrate step and the app share one login, and a deployment that gives the migrate step a login of its own grants it `pg_signal_backend`, else each cancel is refused and the run ends at its retry budget.
+The search and meaning-vector index builds defer the same way while another session builds a partial or expression index.
+A migration run takes no key the job reads, so the job may start a build between two migrations of one run.
+The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop (`pgmigrate.Locking.GiveWayTo`), from the watch's first reading, and logs `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it` at WARN (`migration`, `index`, `table`, `pid`, `mode`).
+It cancels nothing at any other wait, so a small build of the run on another table that waits for the job's build to end its scan spends the run's budget and is recorded as owed (above), and the job's build goes on.
+A migration's `NOWAIT` lock, and the vacuum after a baseline, give way the same way where they find their table taken (`pgmigrate.Locking.LockTableGivingWay`, `pgmigrate.Locking.GiveWayOn`).
+A marked drop of the run, or a marked build the step builds with no budget, that deadlocks with the job's session is tried again within the run's retry budget (`*pgmigrate.GiveWayDeadlockError`); a small build under the budget is recorded as owed instead (above).
+The cancel, `pg_cancel_backend`, needs the runner's login to be the job's role or a member of `pg_signal_backend`; where the runner may not cancel the session, Postgres refuses the watch's reading and the wait keeps its own bound.
 
 **The job drops a leftover itself, on its own session, before it builds.**
-An INVALID index of an owed name on its table, left by a build that failed, was cancelled or was cut short by the step's budget, is dropped first with `DROP INDEX CONCURRENTLY` (`pgmigrate.Locking.ExecIndexDrop`).
-The build executor's own read never drops a newly observed leftover: it defers the build to the job's bounded cleanup.
-The drop's last check, on its session just before sending the statement, repeats the run-key and build-progress checks; a permanently failed build's cleanup ignores the run key but still sends no drop while another session builds an index of the table, since a queued drop can deadlock that build.
-A refused or timed-out drop defers the index, which that round does not build.
+An INVALID index of an owed name on its table, left by a build that failed, was cancelled or was cut short by the step's budget, is dropped first with `DROP INDEX CONCURRENTLY` (`pgmigrate.Locking.ExecIndexDrop`), logging `dispatch: dropping the INVALID index of an owed build` and `dispatch: dropped the INVALID index of an owed build`.
+Each of the drop's lock waits is bounded at `pgmigrate.IndexBuildLockTimeout`, five minutes, and its statement at `pgmigrate.IndexBuildStatementTimeout`, ten minutes, as the retirement's drops are.
+The drop's last check, on its session just before it sends the statement, repeats the read above, and a refused or timed-out drop defers the index, which that round does not build.
+A leftover that arrives after the job's read is not dropped by the build's own read: the build defers it to a later round's drop.
 
 **A failure that no retry fixes is told and its index dropped.**
-SQLSTATE classes 22, 23, 42 and 54, `0A000`, and the runner's refusal of a relation of the index's name that is not the index it would build (`*pgmigrate.IndexNameTakenError`) come back as a `*store.IndexBuildFailure`, at which the job writes `dispatch: an index build failed` (`index`, `table`, `sqlstate`, empty for the typed refusal, and `error`) and builds that index no more until another process of the job starts.
-A failure whose table a later release dropped during the round is no failure, and the index leaves the owed set.
-The job drops the INVALID index such a failure left on the owed index's table at once, on its session and whatever the run key, where no other build of the table is in progress, and otherwise at the first round in which none is; until then a failed unique index refuses each write that repeats its key.
-The fix of the typed refusal is a release that declares the same index under a new name in a marked migration of its own and lists the old name in `no_longer_owed_indexes.txt`, renaming and dropping no other relation.
+SQLSTATE classes 22, 23, 42 and 54, `0A000`, and the runner's refusal of a relation of the index's name that is not the index it would build (`*pgmigrate.IndexNameTakenError`) come back as a `*store.IndexBuildFailure`, at which the job writes `dispatch: an index build failed` at ERROR (`index`, `table`, `sqlstate`, empty for the typed refusal, and `error`) and builds that index no more until another process of the job starts.
+A build whose table a later migration dropped or renamed fails so with SQLSTATE 42P01, and one whose column a later migration dropped with 42703.
+The job drops the INVALID index such a failure left, on its session, at once where no other build of the table is in progress, and otherwise at the first round in which none is; until then a failed unique index refuses each write that repeats its key.
+The fix of the typed refusal is a release that declares the same index under a new name in a marked migration of its own and retires the old name ([Retired indexes](#retired-indexes)); no migration renames or drops the other relation.
 Any other failure, a lock timeout, a cancel and a broken connection among them, comes back as a `*store.OwedIndexRetry`, at which the job logs `dispatch: an owed index build did not finish; trying again later` at WARN and tries the index again after the others.
 
 **Every process reports an index owed too long.**
-`api.RunIndexBuildOverdueCheck` reads `Store.OwedIndexes` and `Store.DeclaredIndexes` once an hour (`api.IndexBuildOverdueEvery`) in every process, whether or not it runs the job, and writes `dispatch: an index build is overdue` (`index`, `table`, `owed_since`, `building`) once at each read for each index owed for more than six hours (`api.IndexBuildOverdueAfter`).
-The failed and overdue lines are the contract with the deployment's alert policies `dispatch-index-build-failed` and `dispatch-index-build-overdue`, so their words, fields and rate change only with those policies.
+`api.RunIndexBuildOverdueCheck` reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`api.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
+At each read it writes `dispatch: an index build is overdue` at ERROR (`index`, `table`, `owed_since`, `building`) once for each index owed for more than six hours (`api.IndexBuildOverdueAfter`), one line where both reads hold the index.
+A read that fails logs `dispatch: reading the owed index builds failed` at ERROR.
+The failed and overdue lines are the contract with the deployment's two alert policies, which select a line by its level and its message alone, so their words, fields and rate change only with those policies.
+
+**The declarations outlive a roll back.**
+The runner creates `index_build_declarations` as it prepares `schema_migrations`, beside that table, so every run can write it; `pgmigrate`'s version tables, and so cipherd's, stay as they are.
+The step writes a marked build's row, built in the step or owed, in the transaction that records its version: the version, the index's schema, table and name, `unique_build`, whether the build is unique, and `owed_since`, the version's `applied_at`.
+It writes none for an index that the set it runs retires.
+A row records what a build declared and no state of the build: the catalog decides at each read whether the index is built, so a hand build, a restore or a clone cannot leave the table wrong.
+Each read of the declarations (`Store.DeclaredIndexes`) first deletes each row whose index the reading build retires, and then answers each row of whose index the catalog reads no index on the row's own table as built, by the row's `unique_build`.
+A row goes only when a release retires its index; no row goes because its index is built, so a hand drop makes it read again.
+So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
+A database migrated from empty starts from the set's baseline, which covers three of the four landed marked builds whose indexes later migrations drop: from empty only `20261206010103` (`issues_in_flight`) runs as a marked build, and the step writes no row for it, since the set retires its index (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
 
 **An operator reads a build's progress, and stops it, by its backend.**
 This read-only query shows each build or drop of the job in the database:
@@ -490,21 +338,20 @@ from pg_stat_activity a left join pg_stat_progress_create_index p on p.pid = a.p
 where a.application_name = 'dispatch-index-build' and a.datname = current_database();
 ```
 
-To stop a build, cancel its backend (`select pg_cancel_backend(<pid>)`): the job builds the index again at its next round, its WARN line and, past six hours, the overdue line show it, and only a release that lists the index in `no_longer_owed_indexes.txt` ends it for good.
+To stop a build, cancel its backend (`select pg_cancel_backend(<pid>)`): the job builds the index again at its next round, its WARN line and, past six hours, the overdue line show it, and only a release that retires the index ends it for good.
 
-**A later migration leaves a marked build's index alone while it is owed.**
-During a roll the earlier build's job builds its own owed set, so `TestALaterMigrationKeepsOffAMarkedBuildsIndex` refuses, while a marked build's index is owed, each later drop, rename, `alter index`, `reindex`, `cluster … using` or `using index` whose written target is that index, and each text, dynamic SQL or call whose target it cannot read, but in four landed migrations, and the index goes in two releases ([Retired indexes](#retired-indexes)).
-
-**What a roll back costs.**
-After a roll back onto an earlier build that has the job, that build's check reports an index that only a later build declared, from `index_build_declarations`, while only a build whose set declares the index builds it.
-`no_longer_owed_indexes.txt` only grows, since each later release's check reads each landed rename or column drop against it.
-Each ordinary lifecycle entry is `schema.index`; a schema or index name with punctuation, whitespace or control characters is a JSON `[schema,index]` pair on one line.
-The loader preserves both catalog names, including embedded dots and trailing whitespace, while the failed and overdue lines keep their raw `schema.index` display fields.
-After a roll back to a build from before the job, which has no job and no overdue check, every index a later build recorded as owed stays unbuilt with no line, so the operator runs each owed marked migration's statement by hand, as [Migration guardrails](#migration-guardrails) says of an index a down file dropped.
+**A later migration leaves a marked build's index alone.**
+A later migration names an index of a marked build only through `if exists`, and takes it away only by its retirement ([Retired indexes](#retired-indexes)); no program reads a later migration's SQL.
+`TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` (`owed_set_migrations_test.go`) migrates an empty database, which starts from the set's baseline, and holds back every marked build that the baseline does not cover.
+A later migration that relies on a held build fails to apply there, as it would in production (`TestALaterMigrationThatReliesOnAHeldBuildFails`): a foreign key, `using index` or `on conflict` on a held unique build's key, or an `alter index` of a held index.
+The test then builds the whole owed set, and every index of that set has to be valid, so a later migration that renames or drops a table or a column that a build names fails there.
+On a second database the step builds everything, and the owed set has to be empty, so a drop of a marked build's index without its retirement fails there.
+The test cannot see a function body, or a branch of a `do` body, that no migration runs on an empty database, so the rule of [Migration guardrails](#migration-guardrails), "A unique index on a large table is built concurrently too", covers only those.
+In a deployment, a build whose table or column a later migration took away writes the failed line (above).
 
 **Tests set the bound and the job's times.**
-Under `DISPATCH_TEST_HOOKS=1`, `cmd/dispatch`'s settings table takes `DISPATCH_TEST_LARGE_TABLE_BYTES` (`store.WithLargeTableBytes`), `DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET` (the budget `store.WithIndexBuildBudget` gives the server's start and `envoy-dispatch migrate` in place of `store.SmallIndexBuildBudget`), `DISPATCH_TEST_MIGRATIONS` (`store.WithExtraMigrations`) and `DISPATCH_TEST_NO_LONGER_OWED_INDEXES` (`store.WithNoLongerOwedIndexes`), which reach the store as options, since the store reads no environment, and `DISPATCH_TEST_INDEX_BUILD_RETRY`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY` and `DISPATCH_TEST_INDEX_BUILD_JOB_OFF`, which reach the job's loop and the overdue check or switch the job off.
-`DISPATCH_TEST_NO_LONGER_OWED_INDEXES` accepts comma-separated ordinary entries or a JSON array of `[schema,index]` pairs.
+Under `DISPATCH_TEST_HOOKS=1`, `cmd/dispatch`'s settings table takes `DISPATCH_TEST_LARGE_TABLE_BYTES` (`store.WithLargeTableBytes`), `DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET` (the budget `store.WithIndexBuildBudget` gives the server's start and `envoy-dispatch migrate` in place of `store.SmallIndexBuildBudget`; the operator's commands keep it) and `DISPATCH_TEST_MIGRATIONS` (`store.WithExtraMigrations`), which reach the store as options, since the store reads no environment.
+It also takes `DISPATCH_TEST_INDEX_BUILD_RETRY`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE` and `DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY`, which shorten the job's minute and the overdue check's age and interval, and `DISPATCH_TEST_INDEX_BUILD_JOB_OFF`, which starts no job in the process.
 A store test shortens the job's lock bounds through the store's unexported fields.
 
 ## Rolling releases
@@ -534,19 +381,9 @@ Ship the contraction no earlier than the following release, once no running buil
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
 
-**A marked build's index changes only after a release that lists it as no longer owed.**
-The release that stops reading such an index lists it in `no_longer_owed_indexes.txt` and ships first, and a later release retires the index, renames or moves its table, renames or drops a column it names, or drops its table and creates one of that name again, only once every serving process runs a release that lists it; the changelog fragment of each such release repeats that precondition of its deploy.
-A deploy that skips the listing release lets the release before build the index again during the roll and report it overdue, and a column drop in the same release makes that build fail with SQLSTATE 42703 and write the failed line ([Retired indexes](#retired-indexes), [Background index builds](#background-index-builds)).
-
-**A person plans a change that no migration runs on a table above the bound.**
-The guard refuses a primary-key or exclusion constraint, a `cluster`, and a change of persistence (`set logged`, `set unlogged`) or of access method (`set access method`) on a table above the bound ([Migration guardrails](#migration-guardrails)): each builds the table's indexes or rewrites it under a lock that holds off its reads and writes for the whole build, and no marked build carries it.
-A person plans such a change for each deployed database whose table is above the bound, outside every release: in a maintenance window that stops the table's writers, or on a new table that a backfill fills and that a later release reads in place of the old one, as a renamed column is replaced above.
-Where a migration holding such a statement has merged, a release lists it in `store.SupersededMigrations`, naming the constraint or the table as what may differ, so the runner records it without running it.
-Code does not rely on an object a superseded entry names, since that object differs between a database that ran the superseded migration and one that skipped it.
-
 The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.
-The wait for a concurrent build or its leftover drop instead uses `pgmigrate.IndexBuildLockTimeout`, which allows for long-running serving queries such as those bounded by `api.SearchStatementBound`.
+The wait for a concurrent build or its leftover drop instead uses `pgmigrate.IndexBuildLockTimeout`, which allows for long-running serving queries such as those bounded by `api.SearchStatementBound`; a small build under the step's budget waits at most what is left of that budget ([Migration guardrails](#migration-guardrails), "An index on a large table can be built concurrently").
 With the step off, a series of waits and retries can still outlast the app's startup probe in [`infra/gcp/dispatch_kube.go`](../../../infra/gcp/dispatch_kube.go), so the kubelet can restart the pod before migration finishes; with the step on, the migrate Job's deadline bounds them instead.
 The Deployment's progress deadline reports a failed rollout but does not itself cancel a build or drop.
 
@@ -578,6 +415,95 @@ So PostgreSQL records their dependence on each table and column they read, and r
 A `DROP … CASCADE` of such a table or column drops each function that reads it.
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
+
+**`issue_last_event` holds the id of each issue's newest event.**
+Migration `20261203094524_issue_last_event` creates the table: one row for each issue that has an event, and no row for an issue with none.
+A row holds the issue's `key`, its primary key, which references `issues (key)` `on delete cascade`, so the row goes with its issue; the issue's `project_key`, which never changes; and `last_event_id`, the largest `events.id` of the issue's events.
+The `/api/v2` issue list's `changed_after=` reads the issues changed after a cursor in the order of that id, and each `/api/v2` issue-list item carries it as `last_event_id`, so neither reads the event log.
+The migration also creates the table's two indexes, `issue_last_event_last_event_id` on `(last_event_id, key)` and `issue_last_event_project_last_event_id` on `(project_key, last_event_id, key)`: the issues that have an event, in the order `changed_after=` reads them, across every project and within one.
+The table is new and holds no row, so each index is a plain `create index` in the migration's transaction, which reads no row.
+The foreign key takes `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so a write of an issue waits for it, under `pgmigrate.LockTimeout`'s five seconds a try.
+
+`issues` carries no `last_event_id`, so every write of `issues` stays as it was before the table.
+The event append's update of `issues` (`events.Broker.QueueAppendWithLogins`) writes only `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, which no index of `issues` covers, so Postgres can make it a heap-only (HOT) update, which adds no entry to any index of `issues`.
+An indexed `last_event_id` on `issues` made every append write into every index of `issues`, the search index among them.
+In four load runs with one seed, one request mix and a 10-minute window, that column took the heap-only share of the updates of `issues` from 72.74% and 73.08% to 38.63% and 38.66%, and the WAL records from about 7.1 million to about 10.2 million.
+`issue_last_event` takes the index writes of each append onto its own three small indexes: its primary key and its two indexes on `last_event_id`.
+The append's upsert changes `last_event_id`, which those two indexes cover, so it is never heap-only: it writes an entry into each of the three, as a first insert does.
+
+Migration `20261203094525_events_issue_last_event` creates three functions and three statement triggers on `events`, which keep `issue_last_event` for an insert, a delete and a truncate of `events`.
+No trigger covers an update of `events.issue_key`, which would move an event to another issue, and the delete trigger takes no lock of the issue, so a delete that races an append of the same issue can leave the row below the issue's newest event.
+No production statement updates `events.issue_key` or deletes an event.
+The `after insert` trigger (`referencing new table as appended`) writes, for each issue the statement inserted events of, the largest id it inserted for that issue, only where the issue has no row or a lower id.
+Where the issue has no row yet, it reads the events above the inserted id too, so an insert of a lower explicit id never leaves the row below an existing event.
+An issue can have hundreds of thousands of events, and an append holds the issue's row while the trigger runs, so the trigger never reads them by the issue: it walks the primary key of `events` from the newest event down to the lowest id it needs, once for the whole statement.
+The planner does not know that lowest id and would read the whole table where its rows lie far from the order of their ids, so the function runs with `enable_seqscan` off.
+The `after delete` trigger (`referencing old table as removed`) reads again the largest remaining event id of each issue the statement deleted events of, writes it where it moved, and deletes the issue's row where no event remains, so a delete of an issue's newest event moves the row to the event before it, or removes the row.
+The `after truncate` trigger deletes every row, so a reset of the event log (`truncate events restart identity cascade`) leaves no id above the new events.
+Each project key a trigger writes is the issue's own, which it reads from `issues` by the issue's key.
+The `after delete` trigger reads an issue's largest event id grouped by `issue_key`, which turns off the planner's min/max rewrite, whose backward scan of the primary key of `events` would pass every newer event of other issues.
+They are triggers, rather than a write in the event append alone, because a process of an earlier release over this schema, a `COPY` with explicit ids and a test that seeds events with a bare insert all write events without that code.
+The event append writes the table too, in the statement that inserts the event: it upserts the issue's row under the key and project key that its `update issues` returns, so the insert trigger finds the row current after the insert and writes nothing.
+The migration's only statements are its functions and its triggers on `events`, and none of them reads a row of `events`.
+`create trigger` takes `SHARE ROW EXCLUSIVE` on `events`, which waits for every transaction that has inserted an event and holds new inserts back while it waits, under `pgmigrate.LockTimeout`'s five seconds a try.
+
+The fill of `issue_last_event` for the events stored before `20261203094525`'s triggers is `store.FillIssueLastEventIDs`, which the release pass `issue-last-event-fill` runs after the migrations, in `envoy-dispatch migrate` or before a server with the migrate step off listens (`../../../cmd/dispatch/release_passes.go`), not a migration, as the `session_titles` fill is (`20261117100016` in `../../../cmd/dispatch/README.md`, "Database migrations").
+Every new build runs the pass, so the fill first asks whether any issue with an event has no row, with one index probe of `events` for each issue without one, and ends there when none has.
+Otherwise it reads `events` once, from the newest id down, at most `store.IssueLastEventIDFillEvents` (20,000) events to a statement, so the first id it meets for an issue is the issue's largest, and it leaves out each issue that has a row.
+It locks no issue while it reads: the release before serves meanwhile, and a write of an issue waits for whoever holds the issue's row.
+It counts events rather than issues, since one issue can have tens of thousands of events, and rather than ids, which can have gaps of any width: so no statement comes near the role's 30-second `statement_timeout` on a cold disk.
+Each write is one statement and one transaction that locks up to `store.IssueLastEventIDFillBatch` (100) issues, `for no key update skip locked`, reads their project keys under that lock and upserts their rows under the triggers' guard, so a newer id that an append wrote since the read stays.
+The fill keeps the id it met for an issue that another transaction held, since an older range offers a lower one, and offers it again with each later write; an issue deleted since the read is let go.
+Once every event is read, it waits for the issues still held, from 100 ms doubling to 2 s, and it fails once none of them was let go for 5 minutes.
+A fill that stops halfway keeps the rows it wrote, and the next one starts again from the newest event.
+The fill logs its progress every 30 seconds, its wait for held issues included, and the total, and the pass records its end for this build in `release_pass_receipts`, which readiness reads.
+A failure fails the pass, and with it `migrate` (exit 1) or the step-off start (`slog.Error`, then exit 1): a process that served `changed_after=` over an unfilled table would leave out every earlier issue that has no row.
+
+Production runs two replicas under `strategy: RollingUpdate`, so the release before serves while this release's migrations and fill run, beside this release for the length of the rollout, and alone after a rollback (`../../../cmd/dispatch/README.md`, "Two builds at once").
+That release neither reads nor writes `issue_last_event`, which changes no column of `issues`, and `20261203094525`'s insert trigger keeps the table for every event either build inserts, so the table stays right while the two builds write beside each other, and `changed_after=` reads the earlier release's changes too.
+
+**Two indexes hold the `/api/v2` issue list's order.**
+Migration `20261204123440_issues_list_order` builds `issues_list_order` on `issues`, keyed by the `case` that `issueStatusOrderSQL()` writes from `model.IssueStatuses`, then `rank`, `created_at` and `key`, with `include (project_key, status, parent_key)`, so the page across every project (`GET /api/v2/issues`) reads its keys in `issueListOrder` through it and answers the reader's access, a `status` filter and the Board's `roots=true` from the index alone: `roots=true` takes a parent's project from its key, which no write changes (the `issuecolumns` rule).
+Migration `20261204123441_issues_project_list_order` builds `issues_project_list_order` on `issues`, keyed by `project_key`, then the same `case`, `rank`, `created_at` and `key`, with `include (status, parent_key)`, for the page of one project (`GET /api/v2/projects/{key}/issues`).
+`TestTheListOrderIndexesHoldTheListOrder` in `internal/dispatch/api` fails where an index's expression and the listing's `order by` differ, so a status added to `model.IssueStatuses` comes with a migration that builds both again.
+Each is built `concurrently` (`-- pgmigrate:non-transactional`), which takes `SHARE UPDATE EXCLUSIVE` on `issues`, and covers no column the event append writes, so the append's update of `issues` can stay heap-only: an earlier index covers each of their columns but `created_at`, which no update of an issue changes.
+Neither holds `title` or `claimed_by`: a btree index row holds at most 2,704 bytes, a title may hold 1,000 characters of 4 bytes each, and `claimed_by` holds the claiming session's origin as its request sent it, so either in an index could make a valid create, rename or claim fail.
+
+**The Board's `q=`, `claim=` and `unread=true` keep main's answers at less cost.**
+`q=` keeps main's text, a substring of the key or the title after `lower(… collate "und-x-icu")`, and reads it from `issue_folds`, which migration `20261224090108_issue_folds` creates and fills in one transaction with its triggers.
+The table holds one row for each issue: its `key`, its `project_key`, and its key and title folded by `issue_fold`, which folds a value whose bytes are all ASCII with `lower(… collate "C")`, the same string for ASCII, and the rest with ICU's fold.
+Row triggers on `issues`, `enable always`, keep it for an insert, a delete and an update whose key, title or project changed, and a statement trigger empties it after a truncate, so the append, which writes `last_seq` alone, and an update that leaves those columns as they were write no row of it (`TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite`).
+A `q=` read scans that narrow table under the projects it names and its reader's project clause, and the page walks the list-order index and probes the keys it matched, where it read every issue's key and title from the heap.
+The stored fold is ICU's at the time of the write, and an upgrade of the ICU library the database server links can move it, as it can move the order of an ICU-collated index.
+So where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, the maintenance that rebuilds the ICU-collated indexes also folds the rows again, in one transaction that first takes `lock table issues in share mode`: `begin; lock table issues in share mode; update issue_folds f set key_folded = issue_fold(i.key), title_folded = issue_fold(i.title) from issues i where i.key = f.key and (f.key_folded, f.title_folded) is distinct from (issue_fold(i.key), issue_fold(i.title)); commit;`.
+Without the lock, a rename that commits while the update waits on the row its trigger locked leaves the update rechecking the new `issue_folds` row against the `issues` row it read first, so it writes the old title's fold back.
+The lock holds every write of `issues`, the event append's among them, for the update's time, which a fill of 164,710 issues took about a second.
+Migration `20261224025203_issues_claimed` builds `issues_claimed` on `issues (key) where claimed_by is not null`, concurrently: `claim=unclaimed` and `claim=takeable` walk the list-order index and leave out the claimed issues the filter refuses, read through it, where they read every issue's claim from the heap.
+Its predicate reads `claimed_by`, so a claim, a release and a takeover are no longer heap-only; the append writes no column it reads.
+`unread=true` walks the list-order index and leaves out the issues its reader's marks in `user_issue_state` say are read, reading each marked issue's `last_seq` by its key, and the issues at `last_seq` 0, which main's text answers unread to no reader, marked or not.
+It reads those from `issues_never_appended`, which migration `20261224163837_issues_never_appended` creates and fills in one transaction with its triggers: one row for each issue whose `last_seq` is 0, kept by `ENABLE ALWAYS` row triggers on `issues` after an insert at 0, an update whose key changed or whose `last_seq` left or reached 0, and a delete at 0, and emptied after a truncate (`TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite`).
+The API create inserts an issue at 0 and appends its `issue.created` in the same transaction, so each create writes one row and deletes it before the commit, and a later append, whose `last_seq` goes from one value above 0 to another, runs no trigger function; seeds, fixtures and the card measurement's corpus insert issues with no event, which stay at 0.
+No index of `issues` covers `last_seq`, in a key, an include or a predicate, since every event append writes it.
+
+**One partial index finds the issues under a hidden parent.**
+Migration `20261224142603_issues_cross_parents` builds `issues_cross_parents` on `issues (parent_key) include (key, project_key) where split_part(parent_key, '-', 1) <> project_key`, concurrently: every issue whose parent is in another project, the parent's project taken from its key, which no write changes.
+The `/api/v2` list's cut of inherited `advances` starts at a reader's cut roots (`v2_cut_roots`), the issues it may read under a parent it may not, and such a parent is in a project the reader may not see, so it is in another project than the child: the cut reads this index alone, by an index-only scan, and tests each row's project and its parent's against the reader's project clause, where it probed the children of every issue of the projects the reader may not see.
+
+**The database guards the key prefix that these reads use.**
+Migration `20261225135946_issues_key_has_project_prefix` holds that rule; its header describes the trigger, the stored-row check and their locks.
+
+**`issues` carries its own autovacuum settings.**
+Migration `20261221144802_issues_autovacuum` sets `autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100` on `issues`, so autovacuum vacuums the table once 100 of its rows are dead, whatever its size.
+The list-order indexes serve a page by an index-only scan, which reads an entry's heap page wherever the visibility map does not mark that page all-visible.
+The append's heap-only updates clear each page's all-visible bit, which a vacuum sets again, while page pruning keeps the dead rows far below autovacuum's default trigger, 50 plus a fifth of the rows, so with the defaults autovacuum never runs on `issues`.
+Once 25% to 30% of the pages are not all-visible, the planner leaves both indexes for a sequential scan and a sort: the page of every project took 723 ms at 175,020 issues with 49.8% of the pages not all-visible, against 160 ms at 0%.
+The `alter table … set` takes `SHARE UPDATE EXCLUSIVE` on `issues`, which no read or write of an issue waits on, and writes the table's `pg_class` row alone.
+
+**`priority_members_recompute` reads the `advances` facts of the issues its climb reaches, and of no other.**
+Migration `20261214010117_priority_members_recompute_ancestors` replaces the function's body so that `seeds` reads the facts of each ancestor by its key, in a lateral subquery over `priority_tuples_current` with `from_id` in the index condition, and what a call reads does not grow with the facts the deployment holds.
+The bodies before it, `20261203101732`'s, `20261206010100`'s and `20261206095642`'s, named the ancestors as `t.from_id in (select ancestor_key from ancestors)`, which the planner answered, on tables without statistics, with a hash semi-join over every `advances` fact of the database, so each write whose trigger called the function paid at its commit for every fact the deployment holds.
+The rest of the body is `20261206095642`'s, byte for byte, so it writes the same rows and the same fields as the body it replaces, and a rollback to the release before leaves it in place.
+It is a `set` and a `create or replace function` of the same signature, which lock no existing table (`TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables`).
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
@@ -617,7 +543,7 @@ Its header names the read that it serves, and the size of the index where it was
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
 `asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
 `asof.TestTheShadowsUseTheirIndexes` checks that representative reads at a cut use these indexes in their plans.
-A build that fails leaves an invalid index, which the planner does not use, and the background job drops it and builds it again.
+A build that fails leaves an invalid index, which the planner does not use, until a later build drops it and builds it again: the background job's, where the index is owed ([Background index builds](#background-index-builds)), or the next run's, where the step built it.
 Reads at a cut stay correct until then, and slower.
 `20261120140005_events_repo_project` serves no read: it stays with the table `repo_projects`, and the release that drops that table can also drop the index.
 
@@ -806,6 +732,7 @@ Rolled back past the release that added them, the triggers stay and write marks 
 
 **The search indexes are built after the migrations, not by one.**
 The indexes a search of the present reads on `search_items` are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+A database that ranks with PostgreSQL's built-in text search needs the GIN and btree indexes alone, and builds only those.
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
@@ -814,16 +741,18 @@ A pod that stops or is killed in mid-build sends neither, and its backend finish
 
 After the migrations, a step-off boot that finds every index valid builds nothing.
 Otherwise it reads `pg_total_relation_size('search_items')`.
-At most 64 MiB (`store.LargeTableBytes`, [`index_builds.go`](index_builds.go)), it builds them before it serves, logging `dispatch: built the search indexes before serving`:
+At most the store's bound (`Store.LargeTableBytes`, 64 MiB by default, `store.LargeTableBytes` in [`index_builds.go`](index_builds.go)), it builds them before it serves, logging `dispatch: built the search indexes before serving`:
 the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
 Past it, it logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
-Where another session builds a partial or expression index (`store.ErrIndexBuildDeferred`), whose table scan each build's last wait would wait for, it logs `dispatch: another session builds a partial or expression index, which the search index builds would wait behind; building them in the background while this process serves` at INFO, serves at once, and leaves them to that task.
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
+Where another session builds a partial or expression index (`store.ErrIndexBuildDeferred`), whose table scan each build's last wait would wait for, it logs `dispatch: another session builds a partial or expression index, which the search index builds would wait behind; building them in the background while this process serves` at INFO, serves at once, and leaves them to that task.
 Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is ready: `envoy-dispatch migrate` makes the same reads and the same build after its release passes, logging `dispatch: built the search indexes in the migrate step` or, past the limit, `dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready`, and never fails for them, and a step-on process that finds any index missing or not valid once its readiness opens logs `dispatch: the search indexes are missing; this process builds them in the background now that it is ready` and starts that task, whatever the table's size.
+Where another session builds a partial or expression index, `envoy-dispatch migrate` logs `dispatch: another session builds a partial or expression index, which the search index builds would wait behind; the serving processes build them in the background once they are ready` and leaves the indexes it has not built to the serving processes.
 
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
 Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`).
+Before each build it reads whether another session of the database builds a partial or expression index, whose table scan the build's last wait would wait for, and where one does it builds nothing more and answers `store.ErrIndexBuildDeferred`.
 The list's order is the order a search of the present gets the indexes back in: the cheapest first, and last the `bm25` index over every kind's text.
 No two builds run at once: each takes `SHARE UPDATE EXCLUSIVE`, which conflicts with itself.
 Each build has the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
@@ -837,6 +766,7 @@ So the build's session sets `client_connection_check_interval` to 0 whatever a d
 A build is still lost, its index left `INVALID` for the next try to drop and build again, where the server stops, restarts or fails over before the build ends, an operator cancels or terminates its backend, one of its lock waits outlasts the 5 minutes, or the build fails with an error of its own.
 The lock is held on the builds' own connection, so it outlives the process: the backend finishes the index, then ends and frees the lock, and every other process's try finds it held until then.
 The background task logs `dispatch: another session holds the search index build's advisory lock` at INFO for such a try, or the error of a try that failed at ERROR, waits a minute (`api.SearchIndexBuildRetry`), reads whether another process built every index meanwhile, and tries again.
+For a try that finds such a partial or expression build, the task logs `dispatch: the background build of the search indexes waits for another session's build of a partial or expression index; trying again later` at INFO, and tries again a minute later.
 Once the backend has ended, the next try finds that index built.
 The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
@@ -880,13 +810,14 @@ Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vecto
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and each of its processes drops the index once it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
-Where a marked build declares the index, CI's `//packages/envoy:edited_migrations` runs the release-order check ([`cmd/release-order`](cmd/release-order/main.go), `store.ReleaseOrderRefusals`), which refuses the retirement, a later drop, rename, `alter index` (or `alter table` of the index), `reindex`, `cluster … using` or `using index` of the index, and a later migration that renames the index's table or moves it to another schema, renames or drops a column the index names, or makes its dropped table again, unless the previous release lists the index in `no_longer_owed_indexes.txt` (`store.NoLongerOwedIndexes`): its refusal says that the listing ships in a release of its own first.
-Release order reads a drop or rename of a column only on a marked build's own table, and the store test of a change's added migrations judges an index owed by the change base's list, so a drop or rename of the index's key column through an inheritance parent or a partitioned table passes both where the base already lists the index but no release has shipped that list: during the roll the earlier release's job then fails that build and writes its failed line until every serving process runs a release that lists the index.
 
-**A marked build's index goes in two releases, in this order.**
-The release that stops reading the index lists it in `no_longer_owed_indexes.txt` and ships first.
-Only a later release retires it, renames its table, moves its table to another schema, renames a column it names, drops such a column, or drops its table and creates one of that name again, and it deploys only once every serving process runs a release that lists the index: that is its deploy's precondition, which the changelog fragment of each such release repeats.
-A deploy that skips the listing release lets the release before build the index again during the roll, since its job owes the index, and report it overdue; a column drop in the same release makes that build fail with SQLSTATE 42703 and write `dispatch: an index build failed`.
+Only retirement takes a marked build's index out of the owed set ([Background index builds](#background-index-builds)).
+`store.RetiredIndexes` lists, beside `embeddings_cosine`, the four indexes of marked builds that landed migrations drop, each with the migration that drops it (`droppedBy`): `issues_in_flight` (built by `20261206010103`, dropped by `20261207080201`), `delivery_run_jobs_failed` (`20261126203311`, dropped by `20261211125128`), `embeddings_window_embedded` (`20261118011208`, dropped by `20261124011837`) and `embeddings_window_unembedded` (`20261118011258`, dropped by `20261124011838`).
+So the background job builds none of them again.
+During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
+Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
+An index built again in that way stands until a later process start retires it, since each process retires the listed indexes once, after it starts to serve.
+A test retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list.
 
 The drop runs in the background once the registry has admitted the process and it serves, so it never holds the boot or readiness.
 It is `DROP INDEX CONCURRENTLY IF EXISTS`, run through the migration runner's concurrent-index path (`pgmigrate.Locking.ExecIndexDrop`) on one connection of the shared pool, under the advisory key `store.IndexRetirementLockKey`, so two processes of a roll never drop one index at once.
@@ -976,8 +907,10 @@ Single-word scores stay right, and so do the scores a search computes from text.
 An update that changes only columns no index holds (`project_key`, `issue_key`, `author`, `node_kind`, `node_id`) makes such a chain: harmless to an index that exists, it harms only the next build.
 A spill or a merge on its own never brings the defect back, and a `REINDEX` reads the same heap and does.
 
-So after `store.BuildSearchIndexes` builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
+Version 1.7.0 fixes the defect.
+So after `store.BuildSearchIndexes`, with a pg_textsearch below 1.7.0, builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
 The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+On a server that offers no `pg_repack`, rewrite the table with `VACUUM FULL` ([below](#a-server-without-pg_repack)).
 
 Before it:
 
@@ -1007,6 +940,19 @@ It takes about as long as building every search index (above) plus the copy.
 Stopped mid-way, it leaves the table's rows and indexes as they were, but its trigger stays on `search_items` and copies every write into its log table until it is cleared; a later run that finds it says so (`the table "search_items" already has a trigger called repack_trigger`).
 `drop extension pg_repack cascade` then `create extension pg_repack` clears it; dropping the trigger takes `ACCESS EXCLUSIVE` on `search_items`, so run it under `set lock_timeout = '1s'` and try again until it goes through, rather than queue every search behind it.
 After it, the scores of multi-word queries on the bm25 indexes equal the scores from text, and the indexes stay so until the next build over a heap with such chains.
+
+### A server without pg_repack
+
+`VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
+It holds `ACCESS EXCLUSIVE` on `search_items` from its start to its end, so every search and every write of an item waits: run it in a maintenance window, with Dispatch stopped.
+It needs free disk for a second copy of the table and its indexes, and no index on `search_items` may be `INVALID`.
+
+```
+PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \
+psql "$DATABASE_URL" -c 'vacuum full public.search_items'
+```
+
+Dispatch's own login may run it, since it owns the table.
 
 ## Meaning vectors
 
@@ -1116,6 +1062,7 @@ The stored prefix takes 2,052 bytes a row beside the full vector's 3,076.
 A hash-only source update leaves the vector row and its graph entry untouched.
 A re-embed replaces the stored vector.
 Builds run concurrently, retry failed or invalid indexes, and keep checking for new project partitions.
+Before each build the task reads whether another session of the database builds a partial or expression index, and where one does it starts no build and logs `dispatch: the meaning vector index build waits for another session's build of a partial or expression index; trying again at the next pass` at INFO.
 Each minute's pass first reads, on a pooled connection, whether the fill is done and unpaused and whether a partition awaits its graph, and takes its build session only then.
 The log `dispatch: meaning vector partitions awaiting indexes` names unready partitions before a build.
 Each build goes through the migration runner's concurrent build with the statement written from its parts (`pgmigrate.IndexBuild`), not read with libpg_query: the parser's first call compiles its WebAssembly module, about 60 MiB of heap the serving process would then hold for good.

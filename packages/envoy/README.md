@@ -95,29 +95,6 @@ go run ./cmd/dispatch-modules lint
 bash scripts/code-rules-vet.sh
 ```
 
-Direct `go test` runs that include `internal/pgmigrate` require `PG_MIGRATE_PL_RESERVED_KEYWORDS`
-to name `parser/src_pl_plpgsql_src_pl_reserved_kwlist_d.h` from the `pg_query_go/v6` version
-pinned in `go.mod`.
-After the module is in the local Go module cache, set it without a network lookup:
-
-```bash
-export PG_MIGRATE_PL_RESERVED_KEYWORDS="$(GOPROXY=off GOSUMDB=off go list -m -f '{{.Dir}}' github.com/pganalyze/pg_query_go/v6)/parser/src_pl_plpgsql_src_pl_reserved_kwlist_d.h"
-```
-
-The Bazel `pgmigrate_test` target supplies that pinned header through its declared runfiles.
-
-Direct `go test` runs of `internal/dispatch/store`'s main-cache workflow fixture need `python3`
-with PyYAML, `git`, `jq`, `flock`, `timeout` and GNU `tar` on `PATH`.
-Its Bazel target, `//packages/envoy/internal/dispatch/store:store_main_cache_boundaries_test`,
-declares its Git, jq, PyYAML and tar tools and workflow inputs.
-
-Added-migrations tests that need role isolation require `PGBIN` for the full PostgreSQL 18
-server and client tree and `LOCPATH` for its locale data in a direct `go test` run.
-Set `DISPATCH_TEMPLATE_PG_START` to the absolute path of `bazel/postgres/pg_start.sh`,
-`DISPATCH_TEMPLATE_POSTGRES` to that tree's `bin/postgres`, and
-`DISPATCH_TEMPLATE_LOCALE_CTYPE` to the absolute path of its `C.utf8/LC_CTYPE` locale file.
-Their Bazel parts declare the server, startup helper and locale data only where those tests run.
-
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
 `go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
 It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
@@ -157,6 +134,7 @@ Build tags select suites that `go test ./...` does not build, including `natsliv
 The `natsgrant` live suite uses an in-process broker.
 The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
 For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
+A direct run of a test that starts a container through testcontainers-go, such as `go test -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 The release workflow still runs its Docker smoke tests against the image it builds for publication.
 GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
 
@@ -489,7 +467,10 @@ A token sees no private project unless it names it, whatever its project scope.
   New comment reply events name the projects required to read the embedded quote.
   A listener that cannot verify access to an older reply's source still delivers the reply body, but omits the embedded preview and quote.
   A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
-  A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
+  A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build, stored on `notifications.dispatch.server.started` with that same envelope topic.
+  Its payload requires the strings `commit` and `started_at` and permits only two other keys, `emits` and `emits_fields`; each list may be absent, null or an array.
+  Each `emits` entry is a nonempty string, and each `emits_fields` entry matches the existing ECMAScript regex `/^[^:\s]+:[^:\s]+$/` in `DispatchServerStartedPayloadSchema`.
+  Any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
 

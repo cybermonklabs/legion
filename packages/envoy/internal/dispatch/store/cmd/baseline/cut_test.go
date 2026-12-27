@@ -9,13 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const cutVersion = 20261210000000
-
-const landedTemporaryTable = "0043_comment_reply_ask_id.up.sql"
 
 // cutSet is the crafted set the cut's bytes are read over: a table whose row a later file updates,
 // so its heap holds its rows out of key order, with a NOT VALID check, a trigger and a table whose
@@ -25,11 +22,6 @@ const landedTemporaryTable = "0043_comment_reply_ask_id.up.sql"
 // objects the refusals pass; a temporary table, whose pg_temp schemas they pass too; and a row of
 // each kind of replay-varying value.
 func cutSet(t *testing.T) crafted {
-	t.Helper()
-	embedded, err := store.EmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
 	return editedFixtureFile().with(crafted{
 		"0001_tables.up.sql": "create extension if not exists btree_gin;\n" +
 			"create table plain_t (id integer primary key, label text not null);\n" +
@@ -43,26 +35,11 @@ func cutSet(t *testing.T) crafted {
 			"create table part_t_a partition of part_t for values in ('a');\n" +
 			"create table part_t_rest partition of part_t default;\n" +
 			"insert into part_t (id, kind) values (2, 'z'), (1, 'z');\n" +
-			"create table asks (id text primary key, state text not null);\n" +
-			"create table comments (id text primary key, ask_id text, reply_to text, turn text, author jsonb not null);\n",
+			"create temporary table scratch_rows (id integer) on commit drop;\n",
 		"0002_seeds.up.sql": "create table seeded (id integer primary key, made_at timestamptz not null default now(), xid xid8 not null default pg_current_xact_id());\n" +
 			"insert into seeded (id) values (2), (1);\n" +
 			"update plain_t set label = 'c' where id = 1;\n",
-		landedTemporaryTable: migration(t, embedded, landedTemporaryTable).SQL,
 	})
-}
-
-func landedTexts(t *testing.T, set crafted) pgmigrate.AdmittedTexts {
-	t.Helper()
-	var texts pgmigrate.AdmittedTexts
-	for _, m := range set.load(t) {
-		checksum, err := pgmigrate.TokenChecksum(m.SQL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		texts = append(texts, pgmigrate.AdmittedText{Version: m.Version, Checksum: checksum, Reason: "a crafted text the test's cut replays as landed", Landed: true})
-	}
-	return texts
 }
 
 // afterTheIndexes puts the statements after the run of index entries, whatever stands before
@@ -126,7 +103,7 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	from := repo.commit(set)
 	repo.setMain(from)
 	side := repo.sideCommit(from, set)
-	const cut = 43
+	const cut = 10
 	dir := t.TempDir()
 	first, second := filepath.Join(dir, "first.sql"), filepath.Join(dir, "second.sql")
 	for _, out := range []string{first, second} {
@@ -162,11 +139,7 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		t.Errorf("the baseline covers %v; want %v", got, want)
 	}
 	earlier := migration(t, source, "0010_edited.up.sql")
-	at := slices.IndexFunc(baseline.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Version == earlier.Version })
-	if at < 0 {
-		t.Fatalf("the baseline covers no version %d", earlier.Version)
-	}
-	if pinned := baseline.Baseline.Covers[at]; pinned.Applied != earlier.Replaces[0].Checksum || pinned.Identity != earlier.Replaces[0] {
+	if pinned := baseline.Baseline.Covers[len(baseline.Baseline.Covers)-1]; pinned.Applied != earlier.Replaces[0].Checksum || pinned.Identity != earlier.Replaces[0] {
 		t.Errorf("the baseline pins %s of the file the earlier-texts rule names; want its replaced identity and text, %s", pinned.Line(), earlier.Replaces[0])
 	}
 	if baseline.Baseline.From != from || baseline.Baseline.Release != release {
@@ -275,18 +248,21 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			set := refusalSet(t).with(crafted{"0002_extra.up.sql": row.statement})
 			repo := newScratchRepo(t)
-			commit := repo.commit(set)
+			commit := repo.commit(refusalSet(t).with(crafted{"0002_extra.up.sql": row.statement}))
 			repo.setMain(commit)
-			text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 2, version: cutVersion, guards: guards, admitted: landedTexts(t, set)})
-			if err == nil {
-				t.Fatalf("the cut wrote a baseline:\n%s", text)
+			out := filepath.Join(t.TempDir(), "refused.sql")
+			code, _, stderr := runCommand(t, cutArgs(server, repo.dir, commit, commit, 2, cutVersion, out)...)
+			if code != exitNoAnswer {
+				t.Errorf("cut exited %d; want %d", code, exitNoAnswer)
 			}
 			for _, word := range row.want {
-				if !strings.Contains(err.Error(), word) {
-					t.Errorf("the refusal names no %q: %v", word, err)
+				if !strings.Contains(stderr, word) {
+					t.Errorf("the refusal names no %q", word)
 				}
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Errorf("the cut wrote %s (%v)", out, err)
 			}
 		})
 	}

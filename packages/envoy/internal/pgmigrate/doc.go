@@ -50,9 +50,8 @@
 // not cover each file an older one covers with the same pinned record. All are directive lines, so
 // the statement rule (below) holds them byte for byte once the baseline lands.
 //
-// [PlanRun] decides a run over the versions it selects: those through a target, exactly the
-// versions a caller lists, or every version but those a serving start defers (dispatch's
-// Store.MigrateForServing). Where the version table records no version, the newest baseline the run
+// [PlanRun] decides a run over the versions it selects: those through a target, or exactly the
+// versions a caller lists. Where the version table records no version, the newest baseline the run
 // selects with every version it records runs: its statements, the record of each file it covers,
 // each older baseline and its own, in one transaction ([Locking.ExecBaseline], [RecordBaseline]),
 // then each selected file it does not cover in version order. Every other table never runs a
@@ -185,33 +184,6 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
-// The migrations a change adds to Dispatch's store are judged by the store, not here: its
-// added_migrations*_test parts of //packages/envoy/internal/dispatch/store apply them through the
-// runner and the guard to a database migrated from the change's base, with a row in every table,
-// and read the catalog after each statement (internal/dispatch/store/README.md, "Migration
-// guardrails"). This package gives that rule the guard's reader and list: [ReadPieces] for each
-// statement's kind, its written target and its place, [AnySizeRefusal] for the forms refused at any
-// size, [BodyDDL] for what a new entry of a list of [AdmittedTexts] lifts, and [TokenChecksum] for
-// the entry's text. A format template that holds a %I is never lifted: a name a placeholder gives
-// can be the relation a foreign key references or the index a constraint takes, which no rule
-// could then read, so a %L or a %s stands only for a value. Among the forms refused at any size are
-// a change of search_path, standard_conforming_strings or a setting the store's CI pins to read a
-// statement's scans (enable_partition_pruning, constraint_exclusion,
-// max_parallel_workers_per_gather, debug_parallel_query and track_counts), a change of a setting
-// whose name is not one plain name, a reset all, and create or refresh materialized view, which the
-// reader leaves unclassified since PostgreSQL runs the view's query before it builds its indexes.
-//
-// //packages/envoy:edited_migrations then runs Dispatch's store's release-order command
-// (./internal/dispatch/store/cmd/release-order) with --previous-release-state, the state file of
-// the change-base repository previous_release_lists, which reads the newest legion-envoy-v*
-// release in the base's history (LEGION_PREVIOUS_RELEASE_SHA), whatever edited-migrations returned
-// (packages/envoy/scripts/edited-migrations-step.sh), and fails where either command fails. It
-// refuses a retirement of a marked build's index, a drop, rename, alter index or reindex of it, a
-// rename or schema move of its table, a rename or drop of a column the index names and a table made
-// again under its dropped table's name, unless
-// that release lists the index as no longer owed (internal/dispatch/store/README.md, "Retired
-// indexes"). It is the store's command, so this package imports nothing of Dispatch.
-//
 // Bazel reads the comparison commit from LEGION_BASE_SHA. The Actions job uses the pull
 // request's merge base or the previous main tip on a push.
 //
@@ -260,53 +232,6 @@
 // on every marked migration of Dispatch's set and on unique builds, and
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
-// [ReadStatements], the statement reader, runs on the same scanner and calls no libpg_query; the
-// broker's runner calls none of it. TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds its
-// reading to libpg_query's on every migration of Dispatch's set, bodies included.
-// The target reader consumes each mandatory write, TRUNCATE, LOCK TABLE or ANALYZE target or
-// classifies the statement as Unclassified; it never admits a statement after losing a target.
-// ONLY parentheses, inheritance stars and qualified keyword names remain distinct from command
-// option tails. A partial template name keeps a literal schema qualifier or an unknown schema
-// placeholder, which cannot prove public confinement. Unqualified and literal-public object
-// placeholders remain supported. Complete-query parentheses retain SELECT INTO creation identity;
-// subqueries and PL/pgSQL variable INTO do not become creations. PL lookup and INTO ownership
-// use raw lexical categories before Unicode identifier decoding. Classification, calls and
-// setting arguments then consume the same surviving SQL. Original token identities keep
-// declaration and object marks valid across preparation; duplicate or malformed targets are
-// Unclassified. Calls exclude placeholders only in proved object-name slots.
-// Referenced tables remain structured targets of CREATE TABLE and ALTER TABLE column or
-// constraint additions.
-// Clause recognition distinguishes qualified identifiers, aliases and nested expressions from
-// syntax keywords. Routine headers establish the body boundary before delimiter matching, so
-// argument signatures and option values cannot open a SQL body. A Unicode literal's optional
-// UESCAPE is part of its extent even where the reader does not decode it; undecoded language and
-// body values yield a refusal, not a definition with missing decoded facts. SELECT and RETURNING
-// output items prove a continuation's grammatical role before consuming it: a legal
-// keyword-shaped label stays a label, a started mandatory production must complete, and completed
-// forms share bounded postfix syntax, preserving conflict and creation targets. An INSERT's source
-// ends before its separate conflict tail; joins and qualified names keep their roles there.
-// A template origin proves no mandatory fact until its identifier or value production accounts
-// for every permitted rendering, including nullable integer gaps and keyword-shaped identifiers.
-// A partial or failed production withdraws its template claims. Judged statements admit integer
-// data outside their object-name and bound slots only through a complete value production.
-// Expression and SQL BEGIN ATOMIC scopes share one bounded reader: a complete scope ends after
-// its matching closer within the caller's interval; an unfinished scope never becomes a successful overrun.
-// Partial expression classification preserves mandatory relation, schema and partition facts;
-// an unread mandatory fact makes the statement Unclassified at every table size. The generated
-// oracle compares mandatory facts even where size classification remains partial. A named type
-// remains distinct from a compound built-in unless its full syntax matches.
-// [Overloads.Read] keeps deterministic top-level replacement semantics. [FunctionDefinitions] owns
-// possible executable-body candidates and type-name moves as an unordered set for each executing
-// piece. A later deterministic definition replaces a candidate only while its argument-type
-// bindings are unchanged; dormant declarations contribute none until called.
-// [FunctionBodies] keys each cached body reading by the complete routine scope it consumes,
-// not overload identity: parameter names, modes and types, trigger records and the qualifier.
-// Integer eligibility requires a complete built-in type and the innermost binding; handler
-// SQLSTATE and SQLERRM are text, and cursor-loop variables retain record-field targets.
-// [FunctionBodies.FollowedRetainedCalls] exposes roots a trigger registration retains, allowing
-// the guard to refresh their future effects after later definitions in the run.
-// [Touches] keeps storage effects separate from changes of relation identity, kind or topology, so
-// touching an ordinary parent's storage does not make its next index build touch descendants.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
 // statement and separate version insert, then closes it. Both admitted statements are idempotent,
@@ -356,11 +281,6 @@
 // transactions or attempts. The concurrent operations do not block plain reads or writes on
 // the table, but can make vacuum, ANALYZE, other builds and DDL wait.
 //
-// [Locking.ExecNonTransactionalWaiting] keeps this bound for leftover drops, but runs the
-// optional CREATE without lock_timeout and reports its holders while it waits.
-// It is for a build that does not gate serving: keeping it alive avoids starting over with
-// a different set of older snapshots.
-//
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
 // eligible existing table that the migration may lock against autovacuum. It locks the tables
 // in sorted name order and normally includes their descendants. A table touched only by
@@ -381,18 +301,20 @@
 // times out if a non-cancellable holder outlasts it. A migration's own SET LOCAL lock_timeout
 // changes the bound for its statements, not the first lock.
 //
-// [RetryLockTimeouts] tries again only on a lock timeout, with one exception, the opt-in
-// [Locking.GiveWayTo]: under it, a marked build's or drop's deadlock (SQLSTATE 40P01) with a
-// session of that application, or with one that has ended, is a [GiveWayDeadlockError], which it
-// tries again as a lock timeout. [Locking.ForRun] shares one
-// [LockTimeoutRetryBudget] across the run's steps. Each timed-out attempt, including its
-// diagnosis, and each pause spends its elapsed time; a successful attempt spends none.
-// Dispatch rolls back or closes the attempt's connection and releases the advisory key
-// before diagnosis and the pause, so queued work can run. The pause doubles from
-// [LockTimeoutRetryPause] up to [LockTimeoutRetryPauseMax]. The next attempt runs only
-// while the spent budget plus the pause fits; a pause that wakes past the budget ends
-// the step with its last error. Each timed-out attempt is logged at WARN with its number,
-// spent time and budget.
+// [RetryLockTimeouts] tries again only on a lock timeout, but under the give-way opt-in
+// ([Locking.GiveWayTo]), where it also tries again a marked build's or drop's deadlock with a
+// session of that application_name, or with one that has ended ([GiveWayDeadlockError]).
+// [Locking.ForRun] shares one [LockTimeoutRetryBudget] across the run's steps.
+// Dispatch's creation of the extension
+// pg_textsearch, before those steps, has a budget of its own: a boot goes on without the
+// extension, so a creation that waits spends none of the retries that a migration needs. Each
+// timed-out attempt, including its diagnosis, and each pause spends its elapsed time; a
+// successful attempt spends none. Dispatch rolls back or closes the attempt's connection and
+// releases the advisory key before diagnosis and the pause, so queued work can run. The pause
+// doubles from [LockTimeoutRetryPause] up to [LockTimeoutRetryPauseMax]. The next attempt runs
+// only while the spent budget plus the pause fits; a pause that wakes past the budget ends the
+// step with its last error. Each timed-out attempt is logged at WARN with its number, spent time
+// and budget.
 //
 // Each attempt's cut is its start plus the run's remaining budget. From that cut on,
 // while the lock watch can read, it cancels only the runner's backend waiting for
@@ -400,9 +322,11 @@
 // on a committed relation ([cancelWaitQuery]). A relation created by the attempt is
 // not visible to the watch and does not count. Other waits retain their own bounds,
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
-// Without [Locking.GiveWayTo], the watch never cancels another session.
-// It cancels only a wait that began before the later of the start of the last reading the
-// watch answered with a row and its connection's
+// The watch never cancels another session, but under the give-way opt-in: with
+// [Locking.GiveWayTo] set, each reading, from the first, cancels each session of that
+// application_name that pg_blocking_pids names as blocking the runner's wait for a relation
+// lock, and logs it at WARN. The cut cancels only a wait that began before the
+// later of the start of the last reading the watch answered with a row and its connection's
 // backend start: the watch sends one reading at a time, each after both, and the runner
 // sends its next statement only after the watch has stopped, so a reading the stop ended
 // never chooses a later statement's wait, however late Postgres runs it. A wait that began
@@ -427,18 +351,11 @@
 // finish only where its row can still change the error: after a 55P03, whose error reports
 // and diagnoses the wait the watch read last, which may be a later lock of the same
 // statement; or after a 57014 that may be the cut's, before any row has said the backend
-// was signalled. After any other end it ends that reading at once, unless GiveWayTo is set:
-// that reading finishes so the WARN records each background session it cancelled.
+// was signalled. After any other end it ends that reading at once.
 // A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
 // time and ends the retries. A statement timeout without a watch cancellation is not
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,
 // and waits that hold no readers can outlast the attempt's cut.
-//
-// Under [Locking.GiveWayTo], each reading of the watch, before the cut and from it, cancels each
-// session of that application that blocks the runner's wait for a relation lock, its first lock
-// among them, whether that session builds or drops an index, and logs each at WARN. At a wait of
-// any other locktype it cancels nobody, so a long build on another table, which a concurrent
-// build's wait for older snapshots waits for, goes on.
 //
 // The broker applies each contiguous transactional batch once: retrying a batch would roll back
 // its earlier migrations too. It diagnoses a batch's lock timeout after BeginFunc rolls it back.
@@ -460,9 +377,7 @@
 // and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
 // [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
 // earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
-// such setting. [Locking.ExecNonTransactionalBefore] calls its caller's function on the session
-// after these settings, right before the statement, so a statement_timeout that function sets
-// bounds the build, and the same restore gives the earlier value back.
+// such setting.
 // Registered operating limits are at
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].

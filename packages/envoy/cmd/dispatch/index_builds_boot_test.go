@@ -41,8 +41,8 @@ const indexBuildJobOffSetting = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
 // deleted, on which an INVALID index of that name stands in place of the built one, as a build
 // cancelled in mid-build leaves one, and no transaction is open, envoy-dispatch backfill-block-ids,
 // which opens through openMigrated and writes nothing there, exits 0 with that build's version
-// recorded and no required version still to apply (store.CheckRequiredVersions: the optional
-// indexes stay to a serving process), the leftover still standing and not valid, and the leftover's
+// recorded and no version still to apply (store.CheckVersions), the leftover still standing and not
+// valid, and the leftover's
 // own line in its output. The clone comes from the template every test of the binary shares, since
 // a template migrated through an earlier version is built for this test alone, and its migrations
 // alone took most of the binary's deadline on a loaded node. The command runs as a child process of
@@ -79,9 +79,9 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("backfill-block-ids exited %d, want 0", code)
 	}
-	check, err := store.CheckRequiredVersions(ctx, databaseURL)
+	check, err := store.CheckVersions(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("read the required versions the database has still to apply after the command: %v", err)
+		t.Fatalf("read the versions the database has still to apply after the command: %v", err)
 	}
 	if len(check.Pending) != 0 {
 		t.Errorf("after backfill-block-ids the database has %v still to apply, want %d recorded and none", check.Pending, graphTuplesCurrentInVersion)
@@ -153,74 +153,21 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 	})
 }
 
-// c-index-later-migrations part (2): a process neither builds nor reports an index its build lists
-// as no longer owed (DISPATCH_TEST_NO_LONGER_OWED_INDEXES). At bound 1 the boot's runner records two
-// extra marked builds, each on a table with rows: ib_gone_x on ib_gone_t at the lower version, and
-// ib_kept_x on ib_kept_t. ib_gone_x was never built, so it stands nowhere, and the setting lists it,
-// while index_build_declarations holds its row, owed for an hour, as an earlier release that owed it
-// declared it. H holds ib_kept_t as a writer does, so the job's build of ib_kept_x, once started,
-// stays in progress. Over two reads of the overdue check, a second apart, the process reports
-// ib_kept_x building at each, and logs neither a build nor an overdue line of ib_gone_x, which still
-// stands nowhere, and its declaration is gone. The job builds in version order, so a job that
-// ignored the list would build ib_gone_x before H held it at ib_kept_x; the control is a job and a
-// check that read the owed set or the declarations without the list.
-func TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed(t *testing.T) {
-	// Not parallel: bounded by wall time, the overdue check's reads a second apart.
-	ctx := testwait.Context(t)
-	database := storetest.Open(t)
-	tableWithRows(t, database, "ib_gone_t")
-	tableWithRows(t, database, "ib_kept_t")
-	if _, err := database.Pool.Exec(ctx, `insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
-		values (29991231000001, 'public', 'ib_gone_t', 'ib_gone_x', false, now() - interval '1 hour')`); err != nil {
-		t.Fatalf("declare ib_gone_x as an earlier release did: %v", err)
-	}
-	holdWriterLock(t, database, "ib_kept_t")
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
-		"DISPATCH_TEST_LARGE_TABLE_BYTES": "1",
-		"DISPATCH_TEST_MIGRATIONS": extraMigrations(t, map[string]string{
-			"29991231000001_ib_gone_x.up.sql": markedIndexBuild("ib_gone_x", "ib_gone_t (k)"),
-			"29991231000002_ib_kept_x.up.sql": markedIndexBuild("ib_kept_x", "ib_kept_t (k)"),
-		}),
-		"DISPATCH_TEST_NO_LONGER_OWED_INDEXES":    "public.ib_gone_x",
-		"DISPATCH_TEST_INDEX_BUILD_RETRY":         "200ms",
-		"DISPATCH_TEST_INDEX_BUILD_OVERDUE":       "1s",
-		"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": "1s",
-	}, Without: []string{indexBuildJobOffSetting}})
-	process.waitHealthy(t)
-	requireVersionsRecorded(t, database, 29991231000001, 29991231000002)
-	for _, line := range awaitOverdueReads(t, process, "public.ib_kept_x", 2, " building=true") {
-		t.Log(line)
-	}
-	for _, line := range []string{owedIndexBuildingLine, indexBuildOverdueLine} {
-		if lines := process.logLines(`msg="`+line+`"`, " index=public.ib_gone_x "); len(lines) != 0 {
-			t.Errorf("the process logged %q; want no %q of public.ib_gone_x, which its build owes no longer", lines, line)
-		}
-	}
-	if _, _, found := indexState(t, database, "ib_gone_x"); found {
-		t.Error("ib_gone_x stands; want it absent, its build owed no longer and never run")
-	}
-	var declared bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from index_build_declarations where schema = 'public' and index_name = 'ib_gone_x')`).Scan(&declared); err != nil {
-		t.Fatalf("read ib_gone_x's declaration: %v", err)
-	}
-	if declared {
-		t.Error("index_build_declarations still holds ib_gone_x; want the check's read to delete the row of an index its build lists as no longer owed")
-	}
-}
-
 // c-index-declarations part (4): a process on a database migrated from empty by an open without the
-// index build budget, so the step built every marked build whatever the machine's load, with no
-// transaction held open, reports no index of that set overdue, and index_build_declarations holds
-// no row for the four indexes later migrations of the set drop
-// (store's TestAMigrationFromEmptyDeclaresNoIndexItsSetDrops). The process's boot, at bound 1,
+// index build budget and with the size bound at its default, so the step built every marked build
+// whatever the machine's load, with no transaction held open, reports no index of that set overdue,
+// and index_build_declarations holds no row for issues_in_flight, which a later migration drops and
+// store.RetiredIndexes retires, nor for the other three indexes RetiredIndexes lists with the
+// migration that drops each (store's TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires). The
+// process's boot, at bound 1,
 // records the extra marked build ib_empty_k, on ib_empty_t, a table with rows, as owed, and with the
 // job off (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second,
 // each read of the overdue check, a second apart, reports it. The check writes each read's lines
 // whole before its next read begins, so the third line of ib_empty_k follows every line of two
 // whole reads, and over those the process writes no overdue line of another index; a process whose
-// check never reads fails on ib_empty_k's lines. Each read leaves out a row whose index its own set
-// drops, so a step that declared those four fails this test on the rows, which is its control.
-func TestAProcessMigratedFromEmptyReportsNoIndexItsSetDrops(t *testing.T) {
+// check never reads fails on ib_empty_k's lines. A step that declares a row whatever its own set
+// retires leaves issues_in_flight's row and fails this test, which is its control.
+func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	databaseURL := storetest.Empty(t)
@@ -260,7 +207,7 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetDrops(t *testing.T) {
 		t.Fatalf("read index_build_declarations: %v", err)
 	}
 	if len(declared) != 0 {
-		t.Errorf("index_build_declarations holds %q, whose indexes later migrations of the set drop; want none of them", declared)
+		t.Errorf("index_build_declarations holds %q, whose indexes store.RetiredIndexes retires; want none of them", declared)
 	}
 }
 

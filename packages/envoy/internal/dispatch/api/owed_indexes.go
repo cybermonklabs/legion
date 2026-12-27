@@ -13,9 +13,9 @@ import (
 
 // OwedIndexBuildRetry is how long the owed index build waits after a round before its next one,
 // but after a round whose build failed in a way no retry fixes. A minute, as the search index
-// build's: what holds a round off is a migration run, another process's job or another session's
-// index build, each of minutes to hours, a round that finds nothing owed costs one statement, and
-// an index a hand drop made owed again is built within the minute.
+// build's: what holds a round off is a search index build, another process's job or another
+// session's index build, each of minutes to hours, a round that finds nothing owed costs one
+// statement, and an index a hand drop made owed again is built within the minute.
 const OwedIndexBuildRetry = time.Minute
 
 // RunOwedIndexBuild builds the store's owed indexes in the background (store.BuildOwedIndexes) once
@@ -63,14 +63,14 @@ func runOwedIndexBuildOn(ctx context.Context, c clock.Clock, build func(ctx cont
 				sqlstate = pgErr.Code
 			}
 			slog.Error(indexBuildFailedLine, "index", failure.Index, "table", failure.Table, "sqlstate", sqlstate, "error", failure.Err)
-			failed[failure.LifecycleName] = true
+			failed[failure.Index] = true
 			continue
 		case errors.Is(err, store.ErrOwedIndexBuildHeld), errors.Is(err, store.ErrIndexBuildDeferred):
 			slog.Info(owedIndexBuildWaitsLine, "why", err)
 		default:
 			slog.Warn(owedIndexBuildRetryLine, "error", err)
 			if errors.As(err, &retried) {
-				retryLast = append(slices.DeleteFunc(retryLast, func(index string) bool { return index == retried.LifecycleName }), retried.LifecycleName)
+				retryLast = append(slices.DeleteFunc(retryLast, func(index string) bool { return index == retried.Index }), retried.Index)
 			}
 		}
 		if c.Sleep(ctx, retry) != nil {

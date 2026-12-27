@@ -1,7 +1,0 @@
-CREATE OR REPLACE FUNCTION public.ib_a()
- RETURNS integer
- LANGUAGE sql
-BEGIN ATOMIC
- SELECT 1;
- SELECT ib_g() AS ib_g;
-END

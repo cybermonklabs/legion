@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	_ "embed"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +18,7 @@ type retiredIndex struct {
 	schema, table, name string
 	definition          string
 	build               string
+	droppedBy           string
 }
 
 var retiredIndexes = []retiredIndex{{
@@ -27,6 +27,34 @@ var retiredIndexes = []retiredIndex{{
 	name:       "embeddings_cosine",
 	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
 	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
+}, {
+	schema:     "public",
+	table:      "embeddings",
+	name:       "embeddings_window_embedded",
+	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
+	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
+	droppedBy:  "20261124011837_drop_embeddings_window_embedded",
+}, {
+	schema:     "public",
+	table:      "embeddings",
+	name:       "embeddings_window_unembedded",
+	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)))",
+	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash)",
+	droppedBy:  "20261124011838_drop_embeddings_window_unembedded",
+}, {
+	schema:     "public",
+	table:      "delivery_run_jobs",
+	name:       "delivery_run_jobs_failed",
+	definition: "CREATE INDEX %I ON public.delivery_run_jobs USING btree (repo, run_id) WHERE (conclusion = 'failure'::text)",
+	build:      "(repo, run_id) where conclusion = 'failure'",
+	droppedBy:  "20261211125128_drop_delivery_run_jobs_failed",
+}, {
+	schema:     "public",
+	table:      "issues",
+	name:       "issues_in_flight",
+	definition: "CREATE INDEX %I ON public.issues USING btree (key) WHERE ((closed_at IS NULL) AND (status = ANY (ARRAY['in_progress'::text, 'testing'::text, 'needs_review'::text, 'retro'::text])))",
+	build:      "(key) where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')",
+	droppedBy:  "20261207080201_drop_issues_in_flight",
 }}
 
 func (r retiredIndex) qualified(name string) string {
@@ -40,39 +68,31 @@ func (r retiredIndex) qualifiedTable() string {
 func RetiredIndexes() []string {
 	names := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {
-		names[i] = index.lifecycleName(index.name)
+		names[i] = index.qualified(index.name)
 	}
 	return names
 }
 
 func IndexRetired(qualifiedName string) bool {
 	return slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
-		return indexListed([]string{qualifiedName}, index.schema, index.name)
+		return index.qualified(index.name) == qualifiedName
 	})
 }
 
-//go:embed no_longer_owed_indexes.txt
-var noLongerOwedIndexesText string
-
-const NoLongerOwedIndexesFile = "packages/envoy/internal/dispatch/store/no_longer_owed_indexes.txt"
-
-func NoLongerOwedIndexes() []string {
-	return NoLongerOwedIndexesIn(noLongerOwedIndexesText)
+func (s *Store) retiredIndexes() []retiredIndex {
+	return slices.Concat(retiredIndexes, s.retired)
 }
 
-func NoLongerOwedIndexesIn(text string) []string {
-	var names []string
-	for line := range strings.Lines(text) {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if schema, index, ok := ParseIndexLifecycleName(line); ok {
-			line = IndexLifecycleName(schema, index)
-		}
-		names = append(names, line)
+func (s *Store) retiredNames() []string {
+	names := RetiredIndexes()
+	for _, index := range s.retired {
+		names = append(names, index.qualified(index.name))
 	}
 	return names
+}
+
+func (s *Store) retires(qualifiedName string) bool {
+	return slices.Contains(s.retiredNames(), qualifiedName)
 }
 
 const IndexRetirementLockKey int64 = 0x5245544952454958
@@ -98,7 +118,7 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	conn := pooled.Conn()
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
-	for _, index := range retiredIndexes {
+	for _, index := range s.retiredIndexes() {
 		gone, err := retireIndex(ctx, conn, locking, index, s.retirementHooks)
 		dropped = append(dropped, gone...)
 		if err != nil {
@@ -115,7 +135,7 @@ const indexRetirementOwedSQL = `select exists (
 	    or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($3, c.relname))))`
 
 func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
-	for _, index := range retiredIndexes {
+	for _, index := range s.retiredIndexes() {
 		var owed bool
 		if err := s.Pool.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
 			return false, fmt.Errorf("read whether the retired index %s stands: %w", index.qualified(index.name), err)
@@ -154,9 +174,9 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 		if skipped {
 			continue
 		}
-		dropped = append(dropped, index.lifecycleName(next.name))
+		dropped = append(dropped, index.qualified(next.name))
 		if hooks.afterDrop != nil {
-			hooks.afterDrop(ctx, index.lifecycleName(next.name))
+			hooks.afterDrop(ctx, index.qualified(next.name))
 		}
 	}
 }
