@@ -3,6 +3,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
 
+exports_files(
+    [
+        "testdata/host-permissions.json",
+        "testdata/listener-permissions.json",
+    ],
+    visibility = ["//packages/envoy/natsgrant:__pkg__"],
+)
+
 go_library(
     name = "testnats",
     srcs = [

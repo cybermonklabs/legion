@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -14,10 +16,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -65,6 +67,13 @@ func (r *controlResponder) refusals() []string {
 	return slices.Clone(r.refused)
 }
 
+func requireInboxReply(t *testing.T, sessionID, reply string) {
+	t.Helper()
+	if !regexp.MustCompile(`^_INBOX\.[^.]+\.` + regexp.QuoteMeta(sessionID) + `\.[A-Z2-7]{26}$`).MatchString(reply) {
+		t.Fatalf("the relay asked session %s on reply subject %q, want _INBOX.<id>.<session id>.<token>", sessionID, reply)
+	}
+}
+
 func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	const sessionID = "ses_replay"
 	history := []byte(`{"v":1,"type":"replay","frames":[]}`)
@@ -73,21 +82,24 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	replay, err := agentstream.NewNATS(dispatch).Replay(ctx, sessionID)
+	replay, err := agentstream.NewNATS(dispatch.SessionReplies).Replay(ctx, sessionID)
 	if err != nil || string(replay) != string(history) {
 		t.Fatalf("Replay answered %q, %v; want the session's history %q", replay, err, history)
 	}
 	responder.mu.Lock()
 	reply := responder.reply
 	responder.mu.Unlock()
-	if !bus.SubjectContains(bus.SessionReplies(sessionID), reply) {
-		t.Fatalf("the replay asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(sessionID))
-	}
+	requireInboxReply(t, sessionID, reply)
 
+	raw, err := natsgo.Connect(agentstreamtest.AsDispatch(t, uri))
+	if err != nil {
+		t.Fatalf("connect as Dispatch's user: %v", err)
+	}
+	t.Cleanup(raw.Close)
 	before := responder.replies.Load()
 	oldCtx, oldCancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer oldCancel()
-	if answer, err := dispatch.RequestWithContext(oldCtx, contracts.AgentStreamControlSubject(sessionID), []byte(`{"v":1,"type":"replay"}`)); !errors.Is(err, context.DeadlineExceeded) {
+	if answer, err := raw.RequestWithContext(oldCtx, contracts.AgentStreamControlSubject(sessionID), []byte(`{"v":1,"type":"replay"}`)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the request on nats.go's own inbox answered %v, %v; want its deadline, the session's answer refused", answer, err)
 	}
 	refusals := testwait.Until(t, "the server to refuse the session's one answer on nats.go's request inbox (the refusals last read)", func() ([]string, bool) {
@@ -119,7 +131,7 @@ func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
 		t.Fatalf("flush the silent session: %v", err)
 	}
 	startControlResponder(t, uri, seeds["ses_empty"], "ses_empty", nil)
-	source := agentstream.NewNATS(dispatch)
+	source := agentstream.NewNATS(dispatch.SessionReplies)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -135,6 +147,93 @@ func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
 
 	if replay, err := source.Replay(ctx, "ses_empty"); err != nil || len(replay) != 0 {
 		t.Fatalf("an explicitly empty replay answered %q, %v; want empty history and no error", replay, err)
+	}
+}
+
+func TestARelayWithoutTheInboxFamilyAsksOnceAndGetsNoAnswer(t *testing.T) {
+	const sessionID = "ses_ungranted"
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{"agentstream.*.control"}},
+		Subscribe: testnats.GrantRules{Allow: []string{agentstreamtest.InboxPrefix + ".>", "agentstream.*.frames"}},
+	}})
+	session := testnats.Connect(t, hub.AdminURL)
+	asked := make(chan *natsgo.Msg, 16)
+	if _, err := session.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(request *natsgo.Msg) {
+		asked <- request
+		if request.Reply != "" {
+			_ = request.Respond([]byte(`{"v":1}`))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	logged := new(logtest.Buffer)
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	source := agentstream.NewNATS(agentstreamtest.Connect(t, hub.URL(), seed).SessionReplies)
+
+	frames := make(chan agentstream.Frame, 1)
+	stop, err := source.Subscribe(sessionID, func(frame agentstream.Frame) { frames <- frame })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if err := source.Watch(sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if watch := testwait.Receive(t, "the session to hear the watch", asked); string(watch.Data) != `{"v":1,"type":"watch"}` {
+		t.Fatalf("the session heard %q, want the watch", watch.Data)
+	}
+
+	fake := clocktest.New(time.Now())
+	for _, row := range []struct {
+		kind string
+		ask  func(context.Context) (agentstream.Frame, error)
+		want error
+	}{
+		{"replay", func(ctx context.Context) (agentstream.Frame, error) { return source.Replay(ctx, sessionID) }, context.DeadlineExceeded},
+		{"history", func(ctx context.Context) (agentstream.Frame, error) { return source.History(ctx, sessionID, "") }, context.DeadlineExceeded},
+		{"interrupt", func(ctx context.Context) (agentstream.Frame, error) {
+			return source.Interrupt(ctx, ctx, sessionID, "turn")
+		}, agentstream.ErrNoAnswer},
+	} {
+		ctx, cancel := fake.WithTimeout(t.Context(), time.Second)
+		type result struct {
+			frame agentstream.Frame
+			err   error
+		}
+		returned := make(chan result, 1)
+		go func() {
+			frame, err := row.ask(ctx)
+			returned <- result{frame, err}
+		}()
+		requireInboxReply(t, sessionID, testwait.Receive(t, "the session to hear the "+row.kind, asked).Reply)
+		if err := session.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Publish(contracts.AgentStreamFramesSubject(sessionID), []byte("after the "+row.kind)); err != nil {
+			t.Fatal(err)
+		}
+		if frame := testwait.Receive(t, "the session's frame at the relay", frames); string(frame) != "after the "+row.kind {
+			t.Fatalf("the relay delivered %q after the %s, want the session's frame", frame, row.kind)
+		}
+		fake.Set(fake.Now().Add(time.Second))
+		got := testwait.Receive(t, "the "+row.kind+" to end at its deadline", returned)
+		cancel()
+		if got.frame != nil || !errors.Is(got.err, row.want) || errors.Is(got.err, agentstream.ErrNoResponder) {
+			t.Fatalf("%s = %q, %v; want no answer and %v", row.kind, got.frame, got.err, row.want)
+		}
+		if line := logged.Lines("request=" + row.kind); strings.Count(line, "reply_family=inbox") != 1 {
+			t.Fatalf("the relay logged %q for the %s, want one line naming the inbox family", line, row.kind)
+		}
+	}
+	if err := source.Watch(sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if watch := testwait.Receive(t, "the session to hear the last watch", asked); string(watch.Data) != `{"v":1,"type":"watch"}` {
+		t.Fatalf("the session heard %q after the three requests, want the watch and no retry", watch.Data)
 	}
 }
 
@@ -171,9 +270,7 @@ func checkInterruptRoundTrip(t *testing.T, source *agentstream.NATS, sub *natsgo
 	if err != nil {
 		t.Fatalf("read the interrupt request: %v", err)
 	}
-	if !bus.SubjectContains(bus.SessionReplies(sessionID), request.Reply) {
-		t.Fatalf("reply subject %q is outside the session's grant", request.Reply)
-	}
+	requireInboxReply(t, sessionID, request.Reply)
 	var gotJSON, wantJSON any
 	if json.Unmarshal(request.Data, &gotJSON) != nil || json.Unmarshal(want, &wantJSON) != nil || !reflect.DeepEqual(gotJSON, wantJSON) {
 		t.Fatalf("interrupt = %s, want %s", request.Data, want)
@@ -193,13 +290,9 @@ func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	uri, _, seeds := agentstreamtest.Hub(t, sessionID)
 	silent := interruptSubscription(t, uri, seeds[sessionID], sessionID)
 	hold := testnats.StartHandshakeHold(t, uri)
-	dispatch, err := natsgo.Connect(hold.URL(), natsgo.UserInfo("dispatch", "dispatch"))
-	if err != nil {
-		t.Fatalf("connect Dispatch through the handshake hold: %v", err)
-	}
-	t.Cleanup(dispatch.Close)
+	dispatch := agentstreamtest.Connect(t, agentstreamtest.AsDispatch(t, hold.URL()), "")
 	t.Cleanup(hold.Release)
-	source := agentstream.NewNATS(dispatch)
+	source := agentstream.NewNATS(dispatch.SessionReplies)
 	ctx := testwait.Context(t)
 	if reply, err := source.Interrupt(ctx, ctx, "ses_nobody", "turn-1"); reply != nil || !errors.Is(err, agentstream.ErrNoResponder) {
 		t.Fatalf("Interrupt without a subscriber = %q, %v, want no responder", reply, err)
@@ -215,12 +308,12 @@ func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	if _, err := silent.NextMsgWithContext(ctx); err != nil {
 		t.Fatalf("the silent session never received the request: %v", err)
 	}
-	hold.HoldReconnectUntilEnded(t, dispatch)
+	dispatch.HoldReconnectUntilEnded(t, hold)
 	fake.Set(fake.Now().Add(time.Second))
 	if err := testwait.Receive(t, "the stop deadline", result); !errors.Is(err, agentstream.ErrNoAnswer) {
 		t.Fatalf("Interrupt with a silent subscriber = %v, want no answer", err)
 	}
-	testnats.RequireLockHeld(t, dispatch)
+	dispatch.RequireLockHeld(t)
 }
 
 func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
@@ -228,7 +321,7 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	const sessionID = "ses_contract"
 	uri, dispatch, seeds := agentstreamtest.Hub(t, sessionID)
 	sub := interruptSubscription(t, uri, seeds[sessionID], sessionID)
-	source := agentstream.NewNATS(dispatch)
+	source := agentstream.NewNATS(dispatch.SessionReplies)
 	for _, row := range interrupts {
 		if !row.Valid {
 			continue
@@ -263,12 +356,9 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
-	conn, err := natsgo.Connect(proxy.URL(), natsgo.ReconnectWait(time.Hour))
-	if err != nil {
-		t.Fatalf("connect through the proxy: %v", err)
-	}
-	t.Cleanup(conn.Close)
-	source := agentstream.NewNATS(conn)
+	relay := agentstreamtest.Connect(t, proxy.URL(), "")
+	source := agentstream.NewNATS(relay.SessionReplies)
+	losses := relay.FollowLosses(t)
 	lost := source.Disconnected()
 	select {
 	case <-lost:
@@ -278,6 +368,7 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 
 	proxy.Cut()
 	testwait.Receive(t, "the loss signal to close once the connection was cut", lost)
+	testwait.Receive(t, "the connection to report the loss the signal closed on", losses)
 	fresh := source.Disconnected()
 	select {
 	case <-fresh:
@@ -285,12 +376,12 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	default:
 	}
 
-	direct := testnats.Connect(t, url)
-	closing := agentstream.NewNATS(direct).Disconnected()
+	direct := agentstreamtest.Connect(t, url, "")
+	closing := agentstream.NewNATS(direct.SessionReplies).Disconnected()
 	direct.Close()
 	testwait.Receive(t, "the loss signal to close once the connection closed while it was up", closing)
 	select {
-	case <-agentstream.NewNATS(direct).Disconnected():
+	case <-agentstream.NewNATS(direct.SessionReplies).Disconnected():
 	default:
 		t.Fatal("the loss signal of a source over a closed connection is open, want it closed: the connection has no life left")
 	}

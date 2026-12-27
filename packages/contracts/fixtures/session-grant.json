@@ -2,7 +2,8 @@
   "session_id": "ses_fixture_placeholder",
   "publish": [
     "_INBOX.*.ses_fixture_placeholder.>",
-    "agentstream.ses_fixture_placeholder.frames"
+    "agentstream.ses_fixture_placeholder.frames",
+    "_INBOX_envoy.dispatch.*.session.ses_fixture_placeholder.>"
   ],
   "subscribe": [
     "notifications.envoy.deliver.ses_fixture_placeholder",

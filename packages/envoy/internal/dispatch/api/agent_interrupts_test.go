@@ -358,12 +358,8 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 		firstControl <- controlResult{msg, err}
 	}()
 	hold := testnats.StartHandshakeHold(t, uri)
-	conn, err := natsgo.Connect(hold.URL(), natsgo.UserInfo("dispatch", "dispatch"), natsgo.ReconnectBufSize(-1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, conn.Close)
-	relay := agentstream.NewNATS(conn)
+	conn := agentstreamtest.Connect(t, agentstreamtest.AsDispatch(t, hold.URL()), "")
+	relay := agentstream.NewNATS(conn.SessionReplies)
 	type lockResult struct {
 		release func()
 		err     error
@@ -375,7 +371,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 		view := &observedControlCheck{Context: send, checkedAt: 3, checked: func(err error) {
 			result := lockResult{err: err}
 			if err == nil {
-				result.release, result.err = hold.TakeWriteLock(conn)
+				result.release, result.err = conn.TakeWriteLock(hold)
 			}
 			select {
 			case stopLocked <- result:
@@ -428,18 +424,18 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	if got := testwait.Receive(t, "Replay to return without the NATS lock", replayReturned); got.frame != nil || !errors.Is(got.err, context.DeadlineExceeded) {
 		t.Fatalf("Replay = %q, %v, want no history and the replay deadline error", got.frame, got.err)
 	}
-	testnats.RequireLockHeld(t, conn)
+	conn.RequireLockHeld(t)
 
 	fake.Set(stopDeadline)
 	testwait.Receive(t, "the Stop HTTP refusal while NATS is locked", stopReturned)
 	expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
-	testnats.RequireLockHeld(t, conn)
+	conn.RequireLockHeld(t)
 	held.release()
 	testwait.Receive(t, "Stop's NATS transport to return after release", stopTransportReturned)
 	awaitStopWork(t, served)
 
 	const fence = "after the expired Stop worker"
-	if err := conn.Publish(contracts.AgentStreamControlSubject(interruptTestSession), []byte(fence)); err != nil {
+	if err := conn.TellSession(interruptTestSession, []byte(fence)); err != nil {
 		t.Fatal(err)
 	}
 	got := testwait.Receive(t, "the first control message on the ordered subscription", firstControl)
@@ -532,7 +528,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			const turn = "late-turn"
 			uri, conn, seeds := agentstreamtest.Hub(t, interruptTestSession)
 			control := stopControlSubscription(t, uri, seeds[interruptTestSession])
-			relay := agentstream.NewNATS(conn)
+			relay := agentstream.NewNATS(conn.SessionReplies)
 			gotAnswer := make(chan context.Context, 1)
 			finishAnswer := make(chan struct{})
 			release := sync.OnceFunc(func() { close(finishAnswer) })
@@ -756,7 +752,7 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	const currentTurn = "running"
 	uri, dispatch, seeds := agentstreamtest.Hub(t, interruptTestSession)
 	agentstreamtest.StandIn(t, uri, seeds[interruptTestSession], interruptTestSession, currentTurn)
-	source := agentstream.NewNATS(dispatch)
+	source := agentstream.NewNATS(dispatch.SessionReplies)
 	handler, _, _ := newTestServer(t, testServerOptions{agentStream: source})
 
 	expectTurn := func(phase string, frame []byte, seq int, turnID string) {
@@ -927,7 +923,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			control := stopControlSubscription(t, uri, seeds[interruptTestSession])
 			fake := clocktest.New(time.Now())
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t), relay: true,
+				agentStream: agentstream.NewNATS(conn.SessionReplies), clock: fake, envoyURL: withdrawalListenerURL(t), relay: true,
 			})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 			if first := message.Deliveries[0]; first.Attempt != 1 || first.AcceptedAt != nil || first.WithdrawnAt != nil {

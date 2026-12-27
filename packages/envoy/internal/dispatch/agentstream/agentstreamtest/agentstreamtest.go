@@ -3,6 +3,7 @@ package agentstreamtest
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -10,12 +11,48 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func Hub(t *testing.T, sessions ...string) (string, *nats.Conn, map[string]string) {
+// InboxPrefix is the reply inbox prefix that Connect configures.
+const InboxPrefix = "_INBOX_envoy.dispatch.host%2Eexample"
+
+// Relay is Dispatch's own agent-stream connection, with what a test does to its transport.
+type Relay struct {
+	*envoybus.SessionReplies
+	*testnats.Transport
+}
+
+// Connect opens the relay's connection to the server at uri under InboxPrefix, as the nkey user of
+// seed or, where seed is empty, as the user uri names, and returns once it is up.
+func Connect(t testing.TB, uri, seed string) Relay {
+	t.Helper()
+	replies, err := envoybus.ConnectSessionReplies("dispatch-agent-stream", []string{uri}, testnats.SeedOnly(seed), InboxPrefix)
+	if err != nil {
+		t.Fatalf("open Dispatch's agent-stream connection: %v", err)
+	}
+	testcleanup.Add(t, replies.Close)
+	relay := Relay{SessionReplies: replies, Transport: testnats.TransportOf(t, replies)}
+	relay.AwaitConnected(t)
+	return relay
+}
+
+// AsDispatch is uri with the credentials of the hub's unrestricted user.
+func AsDispatch(t testing.TB, uri string) string {
+	t.Helper()
+	server, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("parse the NATS URL %q: %v", uri, err)
+	}
+	server.User = url.UserPassword("dispatch", "dispatch")
+	return server.String()
+}
+
+func Hub(t *testing.T, sessions ...string) (string, Relay, map[string]string) {
 	t.Helper()
 	quote := func(subjects []string) string {
 		quoted := make([]string, len(subjects))
@@ -50,12 +87,7 @@ func Hub(t *testing.T, sessions ...string) (string, *nats.Conn, map[string]strin
 }
 `, strings.Join(entries, "\n    "))
 	_, uri := testnats.StartConfig(t, config, nil, false)
-	dispatch, err := nats.Connect(uri, nats.UserInfo("dispatch", "dispatch"))
-	if err != nil {
-		t.Fatalf("connect as Dispatch's user: %v", err)
-	}
-	t.Cleanup(dispatch.Close)
-	return uri, dispatch, seeds
+	return uri, Connect(t, AsDispatch(t, uri), ""), seeds
 }
 
 func StandIn(t *testing.T, uri, seed, sessionID, running string) {

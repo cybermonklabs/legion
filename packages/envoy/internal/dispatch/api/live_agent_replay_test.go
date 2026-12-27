@@ -10,10 +10,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -116,7 +115,7 @@ type replayRig struct {
 	fake    *clocktest.Fake
 	served  *server
 	proxy   *testnats.Proxy
-	conn    *natsgo.Conn
+	conn    agentstreamtest.Relay
 	source  *countedSource
 	session *replaySession
 }
@@ -126,22 +125,15 @@ func newReplayRig(t *testing.T) *replayRig {
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
 	conn := dialReplayAgentStream(t, proxy.URL())
-	source := &countedSource{Source: agentstream.NewNATS(conn)}
+	source := &countedSource{Source: agentstream.NewNATS(conn.SessionReplies)}
 	fake := clocktest.New(time.Now())
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake})
 	return &replayRig{fake: fake, served: served, proxy: proxy, conn: conn, source: source, session: startReplaySession(t, url)}
 }
 
-func dialReplayAgentStream(t *testing.T, url string) *natsgo.Conn {
+func dialReplayAgentStream(t *testing.T, url string) agentstreamtest.Relay {
 	t.Helper()
-	emptyEnv := func(string) (string, bool) { return "", false }
-	conn, err := bus.Dial("dispatch-agent-stream", []string{url}, emptyEnv, bus.WithConnectInBackground())
-	if err != nil {
-		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
-	}
-	testcleanup.Add(t, conn.Close)
-	testwait.Eventually(t, "Dispatch's agent-stream connection to connect", conn.IsConnected)
-	return conn
+	return agentstreamtest.Connect(t, url, "")
 }
 
 func (r *replayRig) start(t *testing.T) *gatedStream {
@@ -178,7 +170,7 @@ func (r *replayRig) endByDrop(t *testing.T) {
 		t.Fatalf("the view open when Dispatch's NATS connection dropped ended %q, want behind", reason)
 	}
 	r.proxy.Restore()
-	testwait.Eventually(t, "Dispatch's agent-stream connection to connect again", r.conn.IsConnected)
+	r.conn.AwaitConnected(t)
 }
 
 func (r *replayRig) endByOverflow(t *testing.T) {

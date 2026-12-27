@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `envoy-dispatch nats-request` sends the bytes on standard input to the role
+  service's `send` or `read` endpoint for Dispatch and prints the answer as one
+  line of JSON, with the reply subject it used. It refuses every other subject
+  before it connects. `envoybus` gains `RoleService` for the same requests and
+  `SessionReplies`, through which Dispatch's agent stream relay now asks sessions;
+  the relay still asks on `_INBOX.` replies and logs the reply family of each
+  request.
+
+  A session's NATS grant (`natsgrant.Session`) also publishes its own replies under
+  a Dispatch's reply prefix, `_INBOX_envoy.dispatch.*.session.<session id>.>`, and
+  the shared session and host grants publish every session's. Nothing asks there
+  yet. A `gcp:NatsHub` with a `sessionUser` or a `machineId` user replaces its VM
+  once on this release, and a clustered hub reloads its users.
+time: 2026-12-27T04:15:00Z
+custom:
+    Issue: INFRA-7347

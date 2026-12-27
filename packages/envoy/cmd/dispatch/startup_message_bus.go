@@ -5,8 +5,6 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrateevents"
@@ -107,8 +105,8 @@ func (boot bootConfig) serverClient(extra ...bus.ConnectOption) []bus.ConnectOpt
 	return extra
 }
 
-func (state *startupState) connectRelay() (*nats.Conn, error) {
-	return bus.Dial("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.serverBus()...)
+func (state *startupState) connectRelay() (*envoybus.SessionReplies, error) {
+	return envoybus.ConnectSessionReplies("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix)
 }
 
 func (state *startupState) connectIntake(name string) (*bus.Client, error) {

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package agentstream
 
 import (
@@ -7,11 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"unicode/utf8"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -102,33 +100,34 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	return answer, true
 }
 
+const relayReplyFamily = envoybus.SessionReplyInbox
+
 type NATS struct {
-	conn *nats.Conn
+	sessions *envoybus.SessionReplies
 }
 
-func NewNATS(conn *nats.Conn) *NATS {
-	bus.CurrentLife(conn)
-	return &NATS{conn: conn}
+func NewNATS(sessions *envoybus.SessionReplies) *NATS {
+	return &NATS{sessions: sessions}
 }
 
 func (n *NATS) Disconnected() <-chan struct{} {
-	return bus.CurrentLife(n.conn)
+	return n.sessions.Disconnected()
 }
 
 func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) {
-	subscription, err := n.conn.Subscribe(contracts.AgentStreamFramesSubject(sessionID), func(message *nats.Msg) {
-		frame := make(Frame, len(message.Data))
-		copy(frame, message.Data)
+	stop, err := n.sessions.SubscribeFrames(sessionID, func(data []byte) {
+		frame := make(Frame, len(data))
+		copy(frame, data)
 		deliver(frame)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("subscribe to agent stream: %w", err)
 	}
-	return func() { _ = subscription.Unsubscribe() }, nil
+	return stop, nil
 }
 
 func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
-	frame, err := n.controlReply(ctx, sessionID, []byte(controlReplay), false)
+	frame, err := n.controlReply(ctx, "replay", sessionID, []byte(controlReplay), false)
 	if err != nil {
 		return nil, fmt.Errorf("request agent stream replay: %w", err)
 	}
@@ -144,21 +143,21 @@ func (n *NATS) History(ctx context.Context, sessionID, before string) (Frame, er
 	if err != nil {
 		return nil, fmt.Errorf("encode agent stream history: %w", err)
 	}
-	frame, err := n.controlReply(ctx, sessionID, body, true)
+	frame, err := n.controlReply(ctx, "history", sessionID, body, true)
 	if err != nil {
 		return nil, fmt.Errorf("request agent stream history: %w", err)
 	}
 	return frame, nil
 }
 
-func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
+func (n *NATS) controlReply(ctx context.Context, kind, sessionID string, body []byte, requireConnected bool) (Frame, error) {
 	type result struct {
 		frame Frame
 		err   error
 	}
 	answers := make(chan result, 1)
 	go func() {
-		frame, err := n.requestControl(ctx, ctx, sessionID, body, requireConnected)
+		frame, err := n.requestControl(ctx, ctx, kind, sessionID, body, requireConnected)
 		answers <- result{frame, err}
 	}()
 	select {
@@ -178,7 +177,7 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) 
 	if err != nil {
 		return nil, fmt.Errorf("encode agent stream interrupt: %w", err)
 	}
-	frame, err := n.requestControl(send, reply, sessionID, body, true)
+	frame, err := n.requestControl(send, reply, "interrupt", sessionID, body, true)
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, ErrNoAnswer
 	}
@@ -188,52 +187,19 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) 
 	return frame, nil
 }
 
-func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
-	if err := send.Err(); err != nil {
-		return nil, err
+func (n *NATS) requestControl(send, receive context.Context, kind, sessionID string, body []byte, requireConnected bool) (Frame, error) {
+	slog.Info("dispatch: agent stream request", "request", kind, "session_id", sessionID, "reply_family", relayReplyFamily)
+	answer, err := n.sessions.RequestSessionReply(send, receive, envoybus.SessionRequest{
+		SessionID: sessionID, Family: relayReplyFamily, Body: body, RequireConnected: requireConnected,
+	})
+	if errors.Is(err, envoybus.ErrNobodyListens) {
+		return nil, ErrNoResponder
 	}
-	if requireConnected {
-		connected := n.conn.IsConnected()
-		if err := send.Err(); err != nil {
-			return nil, err
-		}
-		if !connected {
-			return nil, nats.ErrDisconnected
-		}
-	}
-	subject := contracts.AgentStreamControlSubject(sessionID)
-	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
-	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	if err := send.Err(); err != nil {
-		return nil, err
-	}
-	subscription, err := n.conn.ChanSubscribe(reply, replies)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { go func() { _ = subscription.Unsubscribe() }() }()
-	if err := send.Err(); err != nil {
-		return nil, err
-	}
-	if err := n.conn.PublishRequest(subject, reply, body); err != nil {
-		return nil, err
-	}
-	select {
-	case answer := <-replies:
-		if err := receive.Err(); err != nil {
-			return nil, err
-		}
-		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-			return nil, ErrNoResponder
-		}
-		return answer.Data, nil
-	case <-receive.Done():
-		return nil, receive.Err()
-	}
+	return answer, err
 }
 
 func (n *NATS) Watch(sessionID string) error {
-	if err := n.conn.Publish(contracts.AgentStreamControlSubject(sessionID), []byte(controlWatch)); err != nil {
+	if err := n.sessions.TellSession(sessionID, []byte(controlWatch)); err != nil {
 		return fmt.Errorf("publish agent stream watch: %w", err)
 	}
 	return nil

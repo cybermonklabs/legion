@@ -372,14 +372,19 @@ create, so an edge listener writes claims only in a bucket a full listener made.
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
 to `_INBOX.>`, for the replies to a session consumer's
-relay frames, and `agentstream.*.frames`, and subscribes to its own relay subject
+relay frames, `agentstream.*.frames` and `_INBOX_envoy.dispatch.*.session.*.>`, for the replies to
+a Dispatch that asks under its own reply prefix, and subscribes to its own relay subject
 `notifications.envoy.deliver.*` and its agent stream's control subject `agentstream.*.control`,
 and to nothing else — no other `notifications.` subject,
 so a session can read no topic the listener does not relay to it. While sessions share one user,
 each holds the same set, so the relay subject carries `*` and one session can read another's
 relay frames. A session the NATS auth service admits holds `natsgrant.Session` instead, which
-names its own id alone and publishes its replies under `_INBOX.*.<session id>.>` alone
-(`bus.SessionReplies`).
+names its own id alone and publishes its replies under `_INBOX.*.<session id>.>`
+(`bus.SessionReplies`) and `_INBOX_envoy.dispatch.*.session.<session id>.>`
+(`bus.PrefixedSessionReplies`) alone, so the server refuses its publish under another session's id.
+In the second, `*` is the identity of a Dispatch. The token after it is the literal `session` in
+every set here, so no session publishes on another of Dispatch's reply subjects, those under
+`outbox` among them, or under another client's part of the reply root.
 It does not
 subscribe to `_INBOX.>`, so a client holding this set alone may answer a request but not make one:
 sessions that share one user holding it, as a `gcp:NatsHub`'s `sessionUser` does, would otherwise

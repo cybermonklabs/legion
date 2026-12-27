@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The tested NATS configuration for a standalone hub, `test/fixtures/standalone-nkey.conf`, also
+  lets each session publish its own replies under a Dispatch's reply prefix.
+time: 2026-12-27T04:15:00Z
+custom:
+    Issue: INFRA-7347

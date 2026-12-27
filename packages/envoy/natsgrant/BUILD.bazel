@@ -58,6 +58,8 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
+        "//packages/envoy/internal/testnats:testdata/host-permissions.json",  # keep
+        "//packages/envoy/internal/testnats:testdata/listener-permissions.json",  # keep
     ],
     embed = [":natsgrant"],
     deps = [

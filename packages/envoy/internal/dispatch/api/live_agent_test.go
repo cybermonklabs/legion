@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -502,7 +500,7 @@ func TestEveryOpenAgentViewEndsAsBehindWhenDispatchsNATSConnectionDrops(t *testi
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
 	conn := dialShutdownAgentStream(t, proxy.URL())
-	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn), clock: clocktest.New(time.Now())}, nil)
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn.SessionReplies), clock: clocktest.New(time.Now())}, nil)
 	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
 	arrivals := make([]<-chan socketArrival, len(clients))
 	for index, client := range clients {
@@ -511,8 +509,7 @@ func TestEveryOpenAgentViewEndsAsBehindWhenDispatchsNATSConnectionDrops(t *testi
 		arrivals[index] = client.arrival()
 	}
 
-	reports := conn.StatusChanged(natsgo.RECONNECTING, natsgo.DISCONNECTED)
-	testcleanup.Add(t, func() { conn.RemoveStatusListener(reports) })
+	reports := conn.FollowLosses(t)
 	deadline := time.Now().Add(agentViewLossBound)
 	proxy.Cut()
 	for index, arrived := range arrivals {

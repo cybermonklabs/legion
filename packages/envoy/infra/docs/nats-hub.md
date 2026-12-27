@@ -399,7 +399,8 @@ subscribe.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
-publish to every `_INBOX.` subject and subscribe to every session's relay subject
+publish to every `_INBOX.` subject and every session's replies under a Dispatch's prefix, and
+subscribe to every session's relay subject
 (`core.SessionPermissions`). nats-server gives a client that presents no user name, password,
 token or nkey the `no_auth_user`'s key, and skips the callout for a key in `auth_users`
 (nats-server v2.15.1 `server/auth.go:919-922` and `:756`); the same test measures it. So turning
@@ -1032,6 +1033,12 @@ while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothi
 rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
 and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that adds the sessions' replies under a Dispatch's reply prefix,
+`_INBOX_envoy.dispatch.*.session.*.>`, adds that publish to `SessionPermissions` and
+`HostPermissions`, and no other set gains anything of it.
+It changes the rendered users of every hub with a `sessionUser` or a `machineId` user and replaces
+such a hub's VM once, and a hub with neither keeps its VM.
+A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
