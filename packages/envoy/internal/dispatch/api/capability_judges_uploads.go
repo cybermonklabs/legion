@@ -1,7 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -10,7 +14,6 @@ import (
 var (
 	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/artifacts", (*server).judgeIssueUpload)
 	_ = declareCapabilityJudge("POST /api/v2/projects/{key}/artifacts", (*server).judgeProjectUpload)
-	_ = declareCapabilityJudge("POST /api/v2/agents/{session_id}/artifacts", (*server).judgeAgentUpload)
 )
 
 func (s *server) judgeIssueUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
@@ -22,15 +25,10 @@ func (s *server) judgeProjectUpload(ctx context.Context, q queryer, caller ruleC
 	return s.judgeUpload(ctx, q, caller, step, artifactTarget{Project: step.path.PathValue("key")})
 }
 
-func (s *server) judgeAgentUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	session, err := requestSessionID(step.path)
-	if err != nil {
-		return nil, err
-	}
-	return s.judgeUpload(ctx, q, caller, step, artifactTarget{Session: session})
-}
-
 func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, target artifactTarget) (*ruleAtCall, error) {
+	if step.file {
+		return s.judgeFileUpload(ctx, q, caller, step, target)
+	}
 	input, err := jsonUploadInput(uploadBodyOf(step.decoded.body))
 	if err != nil {
 		return nil, err
@@ -42,17 +40,7 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 	if err != nil {
 		return nil, err
 	}
-	if kind != "doc" && s.deps.Files != nil {
-		if err := s.refuseUploadBeforeItsObject(ctx, q, target, input, kind); err != nil {
-			return nil, err
-		}
-	}
-	if target.Session == "" && target.IssueKey != nil {
-		if err := openOwnerRefusal(ctx, q, issueOwner(*target.IssueKey), refusedWhenClosed); err != nil {
-			return nil, err
-		}
-	}
-	destination, err := s.uploadDestinationOf(ctx, q, target, input.name, kind)
+	destination, err := s.judgeUploadDestination(ctx, q, target, input.name, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -65,16 +53,8 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 			return nil, refusal
 		}
 	}
-	if target.Session == "" && target.IssueKey == nil && !destination.created {
-		if err := openOwnerRefusal(ctx, q, ownerForArtifact(destination.artifact), refusedWhenClosed); err != nil {
-			return nil, err
-		}
-	}
-	if err := firstUploadTokenRefusal(destination, input.name, input.precondition); err != nil {
+	if err := judgeUploadReplacing(ctx, q, target, destination, input); err != nil {
 		return nil, err
-	}
-	if kind != "doc" {
-		return nil, fileBaseRefusal(kind, input.name, input.precondition, destination.standing())
 	}
 	switch {
 	case !sent:
@@ -92,6 +72,86 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 	}
 	return ruleAtCallOf(apicode.InvalidMarkdown,
 		"the document service replaces the live document's text, which only the call itself writes"), nil
+}
+
+func (s *server) judgeUploadDestination(ctx context.Context, q queryer, target artifactTarget, name, kind string) (uploadDestination, error) {
+	if target.IssueKey != nil {
+		if err := openOwnerRefusal(ctx, q, issueOwner(*target.IssueKey), refusedWhenClosed); err != nil {
+			return uploadDestination{}, err
+		}
+	}
+	return s.uploadDestinationOf(ctx, q, target, name, kind)
+}
+
+func judgeUploadReplacing(ctx context.Context, q queryer, target artifactTarget, destination uploadDestination, input artifactUploadInput) error {
+	if target.IssueKey == nil && !destination.created {
+		if err := openOwnerRefusal(ctx, q, ownerForArtifact(destination.artifact), refusedWhenClosed); err != nil {
+			return err
+		}
+	}
+	return firstUploadTokenRefusal(destination, input.name, input.precondition)
+}
+
+// oneFileOfEachKind holds a file of each kind an upload stores (artifactKind).
+var oneFileOfEachKind = []uploadFile{
+	{ContentType: "text/markdown"},
+	{ContentType: "image/png", Content: []byte("\x89PNG\r\n\x1a\n")},
+	{ContentType: "application/octet-stream"},
+}
+
+// judgeFileUpload judges an upload of a file that the check does not see, once for each kind the
+// file can have. It is refused only where each kind meets one refusal: any other answer rests on
+// the file.
+func (s *server) judgeFileUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, target artifactTarget) (*ruleAtCall, error) {
+	body := uploadBodyOf(step.decoded.body)
+	if _, err := issueWriterOf(caller, body.Actor); err != nil {
+		return nil, err
+	}
+	var refused error
+	var answers []handlerRefusal
+	for index := range oneFileOfEachKind {
+		input, err := formUploadInput(body, &oneFileOfEachKind[index])
+		if err == nil {
+			err = s.fileUploadRefusal(ctx, q, target, input)
+		}
+		if err == nil {
+			continue
+		}
+		answer := s.handlerRefusalOf(nil, err)
+		if answer.status >= http.StatusInternalServerError {
+			return nil, err
+		}
+		answers, refused = append(answers, answer), cmp.Or(refused, err)
+	}
+	if len(answers) == len(oneFileOfEachKind) && len(slices.Compact(answers)) == 1 {
+		return nil, refused
+	}
+	code := apicode.CapExceededTooLarge
+	var refusal *apiError
+	if errors.As(refused, &refusal) {
+		code = refusal.code
+	}
+	return ruleAtCallOf(code, "the upload's kind, size and text are those of its file, which the check does not see"), nil
+}
+
+func (s *server) fileUploadRefusal(ctx context.Context, q queryer, target artifactTarget, input artifactUploadInput) error {
+	kind, _, err := uploadKind(input, target)
+	if err != nil {
+		return err
+	}
+	if kind != "doc" && s.deps.Files != nil {
+		if err := s.refuseUploadBeforeItsObject(ctx, q, target, input, kind); err != nil {
+			return err
+		}
+	}
+	destination, err := s.judgeUploadDestination(ctx, q, target, input.name, kind)
+	if err != nil {
+		return err
+	}
+	if err := judgeUploadReplacing(ctx, q, target, destination, input); err != nil || kind == "doc" {
+		return err
+	}
+	return fileBaseRefusal(kind, input.name, input.precondition, destination.standing())
 }
 
 func blankUploadAtCall(destination uploadDestination) *ruleAtCall {

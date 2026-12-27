@@ -2,8 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -294,6 +297,9 @@ func (*server) judgeBrowserSignIn(_ context.Context, _ queryer, caller ruleCalle
 }
 
 func (s *server) judgeIDPrefixes(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
+	if err := s.findNamedTargets(ctx, q, caller.viewer, step); err != nil {
+		return layerJudgement{}, err
+	}
 	readable, err := s.resolveStepPrefixes(ctx, q, caller, step)
 	if err != nil {
 		return layerJudgement{refusal: err}, nil
@@ -390,12 +396,35 @@ func (*server) judgeV2Upload(_ context.Context, _ queryer, _ ruleCaller, step *r
 	if step.route.Body.Kind != bodyUpload {
 		return layerJudgement{}, nil
 	}
+	if step.file {
+		decoded, err := decodeFileUpload(step.route, body)
+		step.decoded = decoded
+		return layerJudgement{inputRefusal: err}, nil
+	}
 	decoded, err := decodeV2Body(step.route, step.path, body)
 	if err != nil {
 		return layerJudgement{inputRefusal: err}, nil
 	}
 	step.decoded = decoded
 	return layerJudgement{}, nil
+}
+
+// decodeFileUpload reads the members of a step whose call sends them as the fields of a multipart
+// form, beside its file.
+func decodeFileUpload(route *apiRoute, data []byte) (*v2Request, error) {
+	decoded := &v2Request{bodyRead: true}
+	if err := json.Unmarshal(data, &decoded.members); err != nil {
+		return nil, fmt.Errorf("read the members of an upload: %w", err)
+	}
+	fields := make(map[string][]string, len(decoded.members))
+	for name, value := range decoded.members {
+		text := string(value)
+		_ = json.Unmarshal(value, &text)
+		fields[name] = []string{text}
+	}
+	var err error
+	decoded.body, err = decodeUploadForm(reflect.TypeOf(route.Body.Type), fields)
+	return decoded, err
 }
 
 func (s *server) judgeStepTargets(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {

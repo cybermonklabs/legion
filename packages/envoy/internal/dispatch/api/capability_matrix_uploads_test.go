@@ -108,13 +108,6 @@ var matrixUploadsPrivateReaders = map[string]matrixWant{
 
 var matrixProjectScoped = map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")}
 
-func matrixAgentUploadWant(class credentialClass) matrixWant {
-	if class.session == "" {
-		return wantGap("ROUTE_NOT_CHOSEN")
-	}
-	return matrixIssuesWant(wantDenied("ARTIFACT_INPUT"), nil)(class)
-}
-
 var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 	{tool: "dispatch_artifact", state: "new-empty-document",
 		targets: map[string]string{"issue": matrixUpload(matrixUploadEmpty)}, policy: map[string]any{"name": "matrix-notes.md", "content": ""},
@@ -180,8 +173,4 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 	{tool: "dispatch_artifact", state: "private-project",
 		targets: map[string]string{"project": matrixUploadsPrivate}, policy: map[string]any{"name": "matrix-project-notes.md", "content": ""},
 		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders), unseen: &matrixUnseenTarget},
-	{tool: "dispatch_artifact", state: "agent-conversation",
-		policy:     map[string]any{"name": "matrix-agent-notes.md", "content": ""},
-		want:       matrixAgentUploadWant,
-		restricted: new(wantDenied("ARTIFACT_INPUT"))},
 }

@@ -63,7 +63,7 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 			t.Errorf("%s: a request meets the rows %v (%d is the route's handler), want %v", name, met, routesOwn, want)
 		}
 		verdict, err := served.judgeStep(context.Background(), nil, nil, ruleCaller{}, plannedStep{route: &route, path: route.Pattern, values: stepPath{}}, judge)
-		if err != nil || verdict != allowedStep() || !slices.Equal(judged, want) {
+		if err != nil || verdict != (capabilityStepAnswer{Verdict: verdictAllowed, Path: route.Pattern}) || !slices.Equal(judged, want) {
 			t.Errorf("%s: judgeStep answers %+v and %v after the judges of the rows %v (%d is the route's judge), want allowed after %v",
 				name, verdict, err, judged, routesOwn, want)
 		}

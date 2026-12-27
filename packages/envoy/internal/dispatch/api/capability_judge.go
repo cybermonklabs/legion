@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,7 @@ type plannedStep struct {
 	path   string
 	values stepPath
 	body   []byte
+	call   commandCall
 }
 
 type stepReason string
@@ -27,6 +29,7 @@ type stepReason string
 const (
 	reasonTargetNotReadable stepReason = "TARGET_NOT_READABLE"
 	reasonInputRefused      stepReason = "INPUT_REFUSED"
+	reasonInputNotResolved  stepReason = "INPUT_NOT_RESOLVED"
 	reasonRuleAtCall        stepReason = "RULE_AT_CALL"
 )
 
@@ -59,6 +62,10 @@ func unreadableTargetStep() capabilityStepAnswer {
 
 func inputRefusedStep(refusal handlerRefusal, input string) capabilityStepAnswer {
 	return capabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonInputRefused, Code: refusal.code, Input: input, Message: refusal.message}
+}
+
+func inputNotResolvedStep(input, why string) capabilityStepAnswer {
+	return capabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonInputNotResolved, Input: input, Message: why}
 }
 
 func atCallStep(atCall *ruleAtCall) capabilityStepAnswer {
@@ -129,24 +136,95 @@ func (unreadTargetQueryer) Query(context.Context, string, ...any) (pgx.Rows, err
 }
 
 func (unreadTargetQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
-	return unreadTargetBatch{}
+	return refusedBatch{err: errStepTargetUnreadable}
 }
 
-type unreadTargetBatch struct{}
+type refusedBatch struct{ err error }
 
-func (unreadTargetBatch) Exec() (pgconn.CommandTag, error) {
-	return pgconn.CommandTag{}, errStepTargetUnreadable
+func (r refusedBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, r.err }
+func (r refusedBatch) Query() (pgx.Rows, error)         { return nil, r.err }
+func (r refusedBatch) QueryRow() pgx.Row                { return refusedRow(r) }
+func (r refusedBatch) Close() error                     { return r.err }
+func (refusedBatch) Tx() pgx.Tx                         { return nil }
+
+var errStepReadsStandIn = errors.New("a rule of the step reads an argument that the check has no value for")
+
+// standInQueryer refuses a read that names one of standIns, and makes every other.
+type standInQueryer struct {
+	queryer
+	standIns []standIn
 }
-func (unreadTargetBatch) Query() (pgx.Rows, error) { return nil, errStepTargetUnreadable }
-func (unreadTargetBatch) QueryRow() pgx.Row        { return refusedRow{err: errStepTargetUnreadable} }
-func (unreadTargetBatch) Close() error             { return errStepTargetUnreadable }
-func (unreadTargetBatch) Tx() pgx.Tx               { return nil }
 
+func (q standInQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if q.names(args) {
+		return refusedRow{err: errStepReadsStandIn}
+	}
+	return q.queryer.QueryRow(ctx, sql, args...)
+}
+
+func (q standInQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if q.names(args) {
+		return nil, errStepReadsStandIn
+	}
+	return q.queryer.Query(ctx, sql, args...)
+}
+
+func (q standInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		if q.names(queued.Arguments) {
+			return refusedBatch{err: errStepReadsStandIn}
+		}
+	}
+	return q.queryer.SendBatch(ctx, batch)
+}
+
+func (q standInQueryer) names(args []any) bool {
+	return slices.ContainsFunc(args, func(arg any) bool {
+		if pointed, held := arg.(*string); held && pointed != nil {
+			arg = *pointed
+		}
+		sent := fmt.Sprint(arg)
+		return slices.ContainsFunc(q.standIns, func(held standIn) bool { return strings.Contains(sent, held.id) })
+	})
+}
+
+// judgeStep judges one step of a call. A step that still sends a stand-in at its end is judged only
+// by the rules that do not read it: their refusal stands, and otherwise the answer is the
+// stand-in's.
 func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (capabilityStepAnswer, error) {
-	route := planned.route
-	step := ruleStep{route: route, path: planned.values}
+	step := ruleStep{route: planned.route, path: planned.values, sentPath: planned.path, body: planned.body, file: planned.call.file, standIns: planned.call.standIns}
+	if len(step.standIns) > 0 {
+		q = standInQueryer{queryer: q, standIns: step.standIns}
+	}
+	answer, err := s.judgeRules(ctx, q, r, caller, &step, judge)
+	pending := step.pending()
+	if pending == nil {
+		pending = planned.call.closing
+	}
+	refused := answer.Verdict == verdictDenied || answer.Reason == reasonTargetNotReadable || answer.Reason == reasonInputRefused
+	switch {
+	case errors.Is(err, errStepReadsStandIn) && pending != nil:
+		answer = *pending
+	case err != nil:
+		return capabilityStepAnswer{}, err
+	case !refused && pending != nil:
+		answer = *pending
+	case planned.call.ownerless && answer.Verdict == verdictDenied && answer.Code == apicode.ArtifactLinked.Name():
+		answer = ownerNotNamedStep()
+	}
+	if path := step.knownPath(); answer.Reason != reasonTargetNotReadable {
+		answer.Path = path
+	}
+	return answer, nil
+}
+
+func (s *server) judgeRules(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, step *ruleStep, judge capabilityJudge) (capabilityStepAnswer, error) {
+	route := step.route
 	unread := false
 	refused := func(err error) (capabilityStepAnswer, error) {
+		if errors.Is(err, errStepReadsStandIn) {
+			return capabilityStepAnswer{}, err
+		}
 		refusal := s.handlerRefusalOf(r, err)
 		if refusal.status >= http.StatusInternalServerError {
 			return capabilityStepAnswer{}, err
@@ -175,7 +253,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		if !layer.applies(route) {
 			continue
 		}
-		judged, err := layer.judge(s, ctx, q, caller, &step, planned.body)
+		judged, err := layer.judge(s, ctx, q, caller, step, step.body)
 		switch {
 		case errors.Is(err, errStepTargetUnreadable):
 			return unreadableTargetStep(), nil
@@ -195,7 +273,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 			ctx = judged.marked
 		}
 	}
-	atCall, err := judge(s, ctx, q, caller, step)
+	atCall, err := judge(s, ctx, q, caller, *step)
 	switch {
 	case atCall != nil && err != nil:
 		return capabilityStepAnswer{}, fmt.Errorf("the judge of %s %s answered a rule at call and an error: %w", route.Method, route.Pattern, err)

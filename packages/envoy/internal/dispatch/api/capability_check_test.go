@@ -1118,7 +1118,6 @@ func TestAMappingTheStepsDecoderRefusesIsNeverAllowed(t *testing.T) {
 		input         string
 	}{
 		{"an issue update with a reason", "dispatch_issue_update", map[string]string{"issue": capabilityTitled}, map[string]any{"title": "Renamed with a reason", "reason": "the old title was wrong"}, "reason"},
-		{"a comment with mention strings", "dispatch_comment", map[string]string{"issue": capabilityTitled}, map[string]any{"mentions": []any{brokerTestSession}}, "mentions"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := rig.ask(t, writer, row.command, row.targets, row.policy).answer

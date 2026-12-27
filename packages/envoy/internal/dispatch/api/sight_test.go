@@ -687,7 +687,7 @@ func (*sightRowReads) Query(context.Context, string, ...any) (pgx.Rows, error) {
 }
 
 func (*sightRowReads) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
-	return unreadTargetBatch{}
+	return refusedBatch{err: errors.New("a sight row is read by one row")}
 }
 
 type seenSightRow struct{}

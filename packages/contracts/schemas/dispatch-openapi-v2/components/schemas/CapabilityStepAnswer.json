@@ -20,6 +20,7 @@
       "enum": [
         "TARGET_NOT_READABLE",
         "INPUT_REFUSED",
+        "INPUT_NOT_RESOLVED",
         "RULE_AT_CALL"
       ],
       "type": "string"

@@ -282,7 +282,5 @@ func leftOutDrives(t *testing.T, rig capabilityRig) []leftOutDrive {
 			body: map[string]any{"on": matrixLensSpec, "kind": "trade-off"}, defers: []string{"on", "kind"}},
 		{route: "POST /api/v2/issues/{key}/artifacts", values: issue, body: upload, defers: []string{"name"}},
 		{route: "POST /api/v2/projects/{key}/artifacts", values: stepPath{"key": brokerTestProject}, body: upload, defers: []string{"name"}},
-		{route: "POST /api/v2/agents/{session_id}/artifacts", values: stepPath{"session_id": brokerTestSession}, body: upload,
-			defers: []string{"name"}, refused: "ARTIFACT_INPUT"},
 	}
 }

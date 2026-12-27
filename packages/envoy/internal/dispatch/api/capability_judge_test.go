@@ -101,6 +101,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	}
 	expect := func(what string, got, want capabilityStepAnswer) {
 		t.Helper()
+		got.Path = ""
 		if got != want {
 			t.Errorf("%s: the step is %+v, want %+v", what, got, want)
 		}

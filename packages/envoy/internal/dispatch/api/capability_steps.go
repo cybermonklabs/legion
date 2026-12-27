@@ -128,6 +128,11 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 	if reason := checkGoingOneOf(entry.Action, called); reason != "" {
 		return nil, nil, errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
 	}
+	call := commandCallOf(entry.Action, called)
+	called = call.arguments
+	for _, name := range call.ignored {
+		gaps = append(gaps, inputNotDeclaredGap(name))
+	}
 	route, path, chosen := chooseGoingRoute(entry, called, session)
 	if !chosen {
 		return nil, append(gaps, routeNotChosenGap(goingNoRouteReason(entry))), nil
@@ -168,7 +173,7 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 			}
 		}
 	}
-	return []plannedStep{{route: mounted, path: path, values: values, body: encoded}}, gaps, nil
+	return []plannedStep{{route: mounted, path: path, values: values, body: encoded, call: call}}, gaps, nil
 }
 
 func routeMountedAt(routes []apiRoute, method, pattern string) *apiRoute {

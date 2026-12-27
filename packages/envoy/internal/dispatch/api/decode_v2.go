@@ -955,17 +955,10 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
 		}
 	}()
-	if refusal := unstorableForm(form.Value); refusal != nil {
-		return refusal
-	}
 	typ := reflect.TypeOf(d.route.Body.Type)
-	fields, err := uploadFields(typ, form.Value)
+	body, err := decodeUploadForm(typ, form.Value)
 	if err != nil {
 		return err
-	}
-	value := reflect.New(typ)
-	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
 	}
 	declared := membersDeclaredBy(typ)
 	var ignored []string
@@ -983,7 +976,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 		slices.Sort(ignored)
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
-	decoded.body = value.Elem().Interface()
+	decoded.body = body
 	files := form.File[uploadFilePart]
 	switch len(files) {
 	case 0:
@@ -1003,6 +996,21 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 	}
 	decoded.file = &uploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
 	return nil
+}
+
+func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error) {
+	if refusal := unstorableForm(values); refusal != nil {
+		return nil, refusal
+	}
+	fields, err := uploadFields(typ, values)
+	if err != nil {
+		return nil, err
+	}
+	value := reflect.New(typ)
+	if err := json.Unmarshal(fields, value.Interface()); err != nil {
+		return nil, errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
+	}
+	return value.Elem().Interface(), nil
 }
 
 func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) {

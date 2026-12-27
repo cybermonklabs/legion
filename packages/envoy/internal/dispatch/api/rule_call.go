@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -69,9 +70,50 @@ func (caller ruleCaller) readsProjects(context.Context) (model.Viewer, error) {
 }
 
 type ruleStep struct {
-	route   *apiRoute
-	path    pathValues
-	decoded *v2Request
+	route    *apiRoute
+	path     pathValues
+	sentPath string
+	body     []byte
+	decoded  *v2Request
+	// file says the call sends a file of the caller's, which the check never sees.
+	file     bool
+	standIns []standIn
+}
+
+func (step *ruleStep) send(standIn, value string) {
+	filled := stepPath{}
+	for _, name := range wildcardNames(step.route.Pattern) {
+		filled[name] = strings.ReplaceAll(step.path.PathValue(name), standIn, value)
+	}
+	step.path, step.sentPath = filled, strings.ReplaceAll(step.sentPath, standIn, value)
+	step.body = bytes.ReplaceAll(step.body, []byte(standIn), []byte(value))
+}
+
+// pending is the answer of the first stand-in that the step still sends, nil where it sends none.
+func (step *ruleStep) pending() *capabilityStepAnswer {
+	for index := range step.standIns {
+		if id := step.standIns[index].id; strings.Contains(step.sentPath, id) || bytes.Contains(step.body, []byte(id)) {
+			return &step.standIns[index].pending
+		}
+	}
+	return nil
+}
+
+// knownPath is the path of the step's call, "" while it holds a stand-in for anything but an id
+// that the request itself gives.
+func (step *ruleStep) knownPath() string {
+	path := step.sentPath
+	for _, held := range step.standIns {
+		if held.names != nil {
+			if id, whole := wholeID(held.names.document); whole {
+				path = strings.ReplaceAll(path, held.id, id)
+			}
+		}
+		if strings.Contains(path, held.id) {
+			return ""
+		}
+	}
+	return path
 }
 
 func (step ruleStep) memberSent(member string) bool {

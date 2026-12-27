@@ -24,7 +24,7 @@ type capabilityStepAnswer struct {
 	Path    string     `json:"path,omitempty"`
 	Verdict string     `json:"verdict" enum:"allowed,denied,at-call"`
 	Code    string     `json:"code,omitempty"`
-	Reason  stepReason `json:"reason,omitempty" enum:"TARGET_NOT_READABLE,INPUT_REFUSED,RULE_AT_CALL"`
+	Reason  stepReason `json:"reason,omitempty" enum:"TARGET_NOT_READABLE,INPUT_REFUSED,INPUT_NOT_RESOLVED,RULE_AT_CALL"`
 	Input   string     `json:"input,omitempty"`
 	Message string     `json:"message,omitempty"`
 }
@@ -94,9 +94,6 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 
 func stepAnswerOf(step plannedStep, verdict capabilityStepAnswer) capabilityStepAnswer {
 	verdict.Method, verdict.Route = step.route.Method, step.route.Pattern
-	if verdict.Reason != reasonTargetNotReadable {
-		verdict.Path = step.path
-	}
 	return verdict
 }
 

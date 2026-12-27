@@ -219,6 +219,12 @@ func wantTargetNotReadable() matrixWant {
 	return matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE"}
 }
 
+// wantOwnerAtCall is the answer of a call that names no owner, where the call the matrix makes is
+// refused with code for want of one.
+func wantOwnerAtCall(code string) matrixWant {
+	return matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "issue", callCode: code}
+}
+
 func wantTargetHidden() matrixWant {
 	want := wantTargetNotReadable()
 	want.status = http.StatusNotFound
@@ -391,6 +397,7 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		t.Errorf("%s: the check answered %d %s, want 200", what, response.Code, response.Body)
 		return
 	}
+	requireNoStandIn(t, response)
 	answer := decodeBody[capabilityAnswerForTest](t, response)
 	if answer.Command != each.tool {
 		t.Errorf("%s: the check names command %q, want %q", what, answer.Command, each.tool)

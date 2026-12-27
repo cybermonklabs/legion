@@ -250,7 +250,11 @@ func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
 				if err := json.Unmarshal(steps[0].body, &body); err != nil {
 					t.Fatal(err)
 				}
-				if want := map[string]any{"check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason, input.name: input.value}; !reflect.DeepEqual(body, want) {
+				want := map[string]any{"check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason, input.name: input.value}
+				if input.name == "role" {
+					delete(want, "role")
+				}
+				if !reflect.DeepEqual(body, want) {
 					t.Fatalf("a carry naming %s planned %v, want %v", input.name, body, want)
 				}
 			}
@@ -523,7 +527,7 @@ func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 			arguments: map[string]any{"artifact": "01234567-0000-4000-8000-000000000001", "issue": "DSP-1", "project": "DSP",
 				"ref": "dispatch://DSP-1/artifact/plan", "ops": []any{map[string]any{"op": "replace", "find": "A sentence.", "with": "A clearer sentence."}}},
 			sent: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "A sentence.", "with": "A clearer sentence."}}},
-			gaps: []string{"issue", "project", "ref"},
+			gaps: []string{"project", "ref"},
 		},
 	} {
 		t.Run(call.name, func(t *testing.T) {
@@ -555,7 +559,7 @@ func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 				t.Fatalf("the check planned %d steps and %v, want one step", len(steps), err)
 			}
 			var planned map[string]any
-			if err := json.Unmarshal(steps[0].body, &planned); err != nil {
+			if err := json.Unmarshal(withKnownIDs(steps[0]).body, &planned); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(planned, sent) {

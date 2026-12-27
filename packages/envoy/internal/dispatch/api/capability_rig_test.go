@@ -329,6 +329,7 @@ func (rig capabilityRig) ask(t *testing.T, class credentialClass, command string
 	if answered.response.Code != http.StatusOK {
 		t.Fatalf("%s's check of %s answered %d %s, want 200", class.name, command, answered.response.Code, answered.response.Body)
 	}
+	requireNoStandIn(t, answered.response)
 	return answered
 }
 

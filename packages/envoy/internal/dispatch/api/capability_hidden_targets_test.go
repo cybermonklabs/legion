@@ -111,7 +111,6 @@ type judgedRouteTargetDrive struct {
 	refused         map[string]any
 	noRefusedReason string
 	pathRefusedOnly bool
-	directSession   bool
 	bodyTargets     []judgedBodyTarget
 	noTargetReason  string
 }
@@ -198,11 +197,11 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 							t.Fatalf("%s has path target kind %d with no hidden/missing fixture", routeName, pathKinds[0])
 						}
 						if !drive.pathRefusedOnly {
-							checkHiddenMissingPathPair(t, rig, class, route, goingRoute, drive.tool, pathArg, pair, drive.pathArgs, drive.directSession, "valid")
+							checkHiddenMissingPathPair(t, rig, class, route, goingRoute, drive.tool, pathArg, pair, drive.pathArgs, "valid")
 						}
 						if drive.refused != nil {
 							merged := mergeMap(drive.pathArgs, drive.refused)
-							checkHiddenMissingPathPair(t, rig, class, route, goingRoute, drive.tool, pathArg, pair, merged, drive.directSession, "refused")
+							checkHiddenMissingPathPair(t, rig, class, route, goingRoute, drive.tool, pathArg, pair, merged, "refused")
 						}
 					}
 					for _, bodyTarget := range drive.bodyTargets {
@@ -221,6 +220,7 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 					t.Errorf("hidden-vs-missing driver names %s, which is not in judgedRoutes", routeName)
 				}
 			}
+			t.Run("documents by name", func(t *testing.T) { requireHiddenOwnersAnsweredAsMissing(t, rig, class) })
 		})
 	}
 }
@@ -246,6 +246,7 @@ func newHiddenPairRig(t *testing.T, fixture storetest.Filled, className string) 
 			`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			 values ($1, $2, $3, $4, 'image', $5::jsonb) on conflict do nothing`,
 			capabilityPrivateIssue, privateTestProject, capabilityPairPrivateShot, capabilityPairPrivateShot+".png", idPrefixAuthor)
+		seedHiddenDocuments(t, twin)
 	}
 	cut := asof.CutAt(databaseClock(t, check.database).Add(-time.Hour))
 	rig := capabilityRig{check: check, call: call, classes: credentialClasses(t, issuer, cut, check, call)}
@@ -799,12 +800,6 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			pathArgs: map[string]any{"name": "matrix-hidden.md", "content": ""},
 			refused:  map[string]any{"name": longArtifactName, "content": ""},
 		},
-		"POST /api/v2/agents/{session_id}/artifacts": {
-			tool:          "dispatch_artifact",
-			pathArgs:      map[string]any{"name": "matrix-agent-hidden.md", "content": ""},
-			refused:       map[string]any{"name": longArtifactName, "content": ""},
-			directSession: true,
-		},
 	}
 }
 
@@ -817,25 +812,11 @@ func checkHiddenMissingPathPair(
 	tool, pathArg string,
 	pair hiddenTargetPair,
 	args map[string]any,
-	directSession bool,
 	variant string,
 ) {
 	t.Helper()
 	t.Run("path/"+variant, func(t *testing.T) {
 		name := class.name + ": " + route.Method + " " + route.Pattern + " path/" + variant
-		if directSession {
-			if class.session == "" {
-				checkSessionlessHTTPAdvicePair(t, rig, class, tool, route, args)
-			}
-			hiddenStep := planPairStep(t, rig.check.served, class, tool, route, args, pair.hidden)
-			missingStep := planPairStep(t, rig.check.served, class, tool, route, args, pair.missing)
-			hiddenAdvice := directStepAdvice(t, rig.check, class, hiddenStep)
-			missingAdvice := directStepAdvice(t, rig.check, class, missingStep)
-			hiddenCall := serveRawPairCall(t, rig.call, class, hiddenStep)
-			missingCall := serveRawPairCall(t, rig.call, class, missingStep)
-			assertHiddenMissingPair(t, name, pair, hiddenAdvice, missingAdvice, hiddenCall, missingCall)
-			return
-		}
 		hiddenArgs := mergeMap(args, map[string]any{pathArg: pair.hidden})
 		missingArgs := mergeMap(args, map[string]any{pathArg: pair.missing})
 		callSession := class.session
@@ -896,23 +877,6 @@ func checkHiddenMissingBodyPair(
 	})
 }
 
-func checkSessionlessHTTPAdvicePair(
-	t *testing.T,
-	rig capabilityRig,
-	class credentialClass,
-	tool string,
-	route *apiRoute,
-	args map[string]any,
-) {
-	t.Helper()
-	first := httpPairAdvice(t, rig, class, tool, route, nil, args, true)
-	second := httpPairAdvice(t, rig, class, tool, route, nil, args, true)
-	if first.raw != second.raw || !first.gap {
-		t.Errorf("sessionless HTTP advice for %s %s as %s: %s vs %s, want identical at-call ROUTE_NOT_CHOSEN",
-			route.Method, route.Pattern, class.name, first.raw, second.raw)
-	}
-}
-
 func usesCallerSession(route GoingRoute) bool {
 	for _, arg := range route.path {
 		if arg == goingtools.CallerSession {
@@ -968,7 +932,7 @@ func planPairStep(t *testing.T, served *server, class credentialClass, tool stri
 		t.Fatalf("plan %s targeted %s %s, want %s %s",
 			tool, step.route.Method, step.route.Pattern, route.Method, route.Pattern)
 	}
-	return withPairActor(t, step, actor)
+	return withPairActor(t, withKnownIDs(step), actor)
 }
 
 func withPairActor(t *testing.T, step plannedStep, actor any) plannedStep {
