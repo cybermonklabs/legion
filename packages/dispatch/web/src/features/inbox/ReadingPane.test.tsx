@@ -2888,10 +2888,11 @@ test("a thread's subject line reads as deleted for a deleted root and marks an e
   }
 });
 
-test("an issue message conversation reads its focused message", async () => {
+test("an issue message conversation reads only its own conversation", async () => {
   const getMessage = spyOn(api, "getMessage").mockRejectedValue(
     new ApiError(404, { error: "no message seeded" })
   );
+  const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
   const { view } = renderThread(
     threadRow({
       issue: { key: "CORE-1", title: "Fix the thing" },
@@ -2910,9 +2911,11 @@ test("an issue message conversation reads its focused message", async () => {
         expect.any(AbortSignal)
       )
     );
+    expect(listIssueMessages).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     getMessage.mockRestore();
+    listIssueMessages.mockRestore();
   }
 });
 

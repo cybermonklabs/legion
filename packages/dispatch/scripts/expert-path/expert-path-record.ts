@@ -237,10 +237,21 @@ const CURRENT: RecordFormat = {
   deliverySplit: true,
 };
 
-const previousInboxOpen = inboxOpenWithout([ROUTES.comment, ...INBOX_R1_ROUTES]);
+const previousInboxOpen = inboxOpenWithout([
+  ROUTES.comment,
+  ROUTES.issueMessage,
+  ...INBOX_R1_ROUTES,
+]);
 const BEFORE_FOCUSED_COMMENT: RecordFormat = {
   ...CURRENT,
   steps: { ...CURRENT.steps, "inbox-open": previousInboxOpen },
+};
+const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
+  ...CURRENT,
+  steps: {
+    ...CURRENT.steps,
+    "inbox-open": inboxOpenWithout([ROUTES.issueMessage, ...INBOX_R1_ROUTES]),
+  },
 };
 
 const INBOX_R1: RecordFormat = {
@@ -295,18 +306,19 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ],
   ["4", BEFORE_FOCUSED_COMMENT],
   ["5", BEFORE_FOCUSED_COMMENT],
-  ["6", CURRENT],
-  ["7", INBOX_R1],
+  ["6", BEFORE_FOCUSED_MESSAGE],
+  ["7", CURRENT],
+  ["8", INBOX_R1],
 ]);
 
 function formatForRows(rows: readonly CheckedRow[]): RecordFormat {
-  const format6Parts = CURRENT.steps["inbox-open"]?.serverParts ?? [];
+  const currentParts = CURRENT.steps["inbox-open"]?.serverParts ?? [];
   return rows.some(
     (row) =>
       row.inboxR1 ||
       (row.step === "inbox-open" &&
         row.part.startsWith("Server GET ") &&
-        !format6Parts.includes(row.part))
+        !currentParts.includes(row.part))
   )
     ? INBOX_R1
     : CURRENT;
@@ -574,8 +586,8 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 6.`;
-const INBOX_R1_FORMAT = `${FORMAT_PREFIX} 7.`;
+const FORMAT = `${FORMAT_PREFIX} 7.`;
+const INBOX_R1_FORMAT = `${FORMAT_PREFIX} 8.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
@@ -711,9 +723,9 @@ export function checkRecord(markdown: string): void {
   if (markers.length > 1 || (markers.length === 1 && version === undefined) || !format) {
     throw new TimingError("Unsupported timing report format.");
   }
-  if (inbox !== undefined && version !== "7") {
+  if (inbox !== undefined && format !== INBOX_R1) {
     const named = version === undefined ? "a record with no format line" : `format ${version}`;
-    throw new TimingError(`Inbox open R1 evidence belongs to format 7, not ${named}.`);
+    throw new TimingError(`Inbox open R1 evidence belongs to format 8, not ${named}.`);
   }
   const listed = prelude.flatMap((line) => {
     const deployment = DEPLOYMENT_LINE.exec(line.trim());

@@ -1328,9 +1328,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   );
   const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
-  // A thread's card reads only that thread, its root and the replies beneath it, never every
-  // comment or message of its issue: the seed's comment thread and its two message
-  // conversations, each by its own id.
   const threadReads = new Set([
     commentThreadRead,
     `${issue}/messages/${data.threads.message}`,

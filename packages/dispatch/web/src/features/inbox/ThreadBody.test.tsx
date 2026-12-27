@@ -4312,6 +4312,31 @@ test("an Inbox comment item reads its own thread, not the issue's comments", asy
   expect(thread.mock.calls[0]?.[0]).toBe(root.id);
 });
 
+test("an Inbox message item reads its own conversation, not the issue's messages", async () => {
+  const onIssue = { issue_key: "CORE-1", target: null };
+  const root = message("message-1", "Only this conversation.", onIssue);
+  const reply = message("message-2", "A reply in this conversation.", {
+    ...onIssue,
+    created_at: "2026-10-12T01:00:00Z",
+    in_reply_to: root.id,
+  });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const wide = spyOn(api, "listIssueMessages").mockResolvedValue([
+    { message: root, replies: [reply] },
+  ]);
+  const conversation = spyOn(api, "getMessage").mockResolvedValue({
+    message: root,
+    replies: [reply],
+  });
+  restores.push(wide, conversation);
+  renderCard(
+    commentRow({ kind: "message", ref: "/issues/CORE-1?message=message-1", thread_id: root.id })
+  );
+  expect(await screen.findByText(reply.body)).toBeTruthy();
+  expect(wide).not.toHaveBeenCalled();
+  expect(conversation).toHaveBeenCalledWith("CORE-1", root.id, undefined, expect.any(AbortSignal));
+});
+
 test("opening earlier Inbox replies updates the button before drawing the replies", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -4570,18 +4595,6 @@ test("a focused comment answer keeps each reader's excerpts separate from reused
         client.getQueryData<CommentRead>(["comment", root.id])?.replies?.[0]?.reply_block?.text
     )
   ).toEqual(["alice's acting-reader excerpt", "bob's acting-reader excerpt"]);
-});
-
-test("an issue message thread reads only its focused message", async () => {
-  const root = message("message-1", "Focused message", { issue_key: "CORE-1", target: null });
-  const focused = spyOn(api, "getMessage").mockResolvedValue({ message: root, replies: [] });
-  const list = spyOn(api, "listIssueMessages").mockResolvedValue([]);
-  restores.push(focused, list);
-  spy("getIssue", { closed_at: null });
-  renderCard(commentRow({ kind: "message", thread_id: root.id }));
-  expect(focused).toHaveBeenCalledWith("CORE-1", "message-1", undefined, expect.any(AbortSignal));
-  await screen.findByText("Focused message");
-  expect(list).not.toHaveBeenCalled();
 });
 
 function fetchesBegun(client: QueryClient): {

@@ -58,7 +58,7 @@ export const PRESS_SERVER_PARTS = {
   "live-send": { [ROUTES.live]: `Server POST ${ROUTES.live}` },
 } as const satisfies Partial<Record<Step, Readonly<Record<string, string>>>>;
 
-export const INBOX_R1_ROUTES: readonly string[] = [ROUTES.issueMessage, ROUTES.readiness];
+export const INBOX_R1_ROUTES: readonly string[] = [ROUTES.readiness];
 export type PressStep = keyof typeof PRESS_SERVER_PARTS;
 export const PRESS_STEPS = Object.keys(PRESS_SERVER_PARTS) as PressStep[];
 export const PRESS_TIMING_FIELDS = {

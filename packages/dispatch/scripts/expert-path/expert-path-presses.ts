@@ -403,13 +403,13 @@ export function ensurePressServerParts(input: Inputs, collect: Collect, hasPart:
     inboxParts.some(
       ([route, part]) => INBOX_R1_ROUTES.includes(route) && hasPart("inbox-open", part)
     );
-  const format6Parts = inboxParts
+  const currentParts = inboxParts
     .filter(([route]) => !INBOX_R1_ROUTES.includes(route))
     .map(([, part]) => part);
   for (const step of PRESS_STEPS) {
     const parts =
       step === "inbox-open" && !scopedInbox
-        ? format6Parts
+        ? currentParts
         : Object.values(PRESS_SERVER_PARTS[step]);
     for (const part of parts) {
       if (hasPart(step, part)) continue;

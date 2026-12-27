@@ -20,7 +20,7 @@ import {
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentConversationQuery, agentMessagesQuery } from "../../api/queries";
 import type { Comment, Message } from "../../api/types";
 import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
@@ -163,7 +163,7 @@ test("a landed session reply refreshes its focused conversation after the compos
   const observer = new QueryObserver(client, {
     initialData: ["Root"],
     queryFn: async () => ["Root", "My reply"],
-    queryKey: [...agentMessagesQuery("planner-session").queryKey, "root", "root-1"],
+    queryKey: agentConversationQuery("planner-session", "root-1").queryKey,
     staleTime: Number.POSITIVE_INFINITY,
   });
   const stop = observer.subscribe(() => {});

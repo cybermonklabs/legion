@@ -839,11 +839,12 @@ The mark's request fields depend on how the run ends:
    request and any server part are those of the attempt that answered.
 3. An Inbox open whose result still waits at the bound for its thread's own read, while that read
    is out, sends its mark at the bound with `request_pending: true` and that read's
-   `request_route`. Its own read is the ask, the comment list, the message list or the session's
-   messages the open reads. That read can be one that was already out before the press, or the
-   refetch of a list the cache held without the thread's root. Only a read the result still needs
-   can be pending: a refetch made after the result had its data is not that read, even while it is
-   still out at the bound. A document read the result also waits on is never named.
+   `request_route`. Its own read is the ask, the comment thread, the issue-message conversation
+   or the session's messages the open reads. That read can be one that was already out before the
+   press, or the refetch of a list the cache held without the thread's root. Only a read the
+   result still needs can be pending: a refetch made after the result had its data is not that
+   read, even while it is still out at the bound. A document read the result also waits on is
+   never named.
 4. A measured Inbox open served by the cache or an untimed read names no request field. Untimed
    reads include one already out before the press and a refetch of a cached list. A read of the
    thread that a document's view sent in the page's read of several records
@@ -979,10 +980,10 @@ The report counts missing and malformed accept timings, inconsistent order, and 
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
 Current reports require all five delivery parts and every named press's server parts for
 both cohorts, even when the count is zero.
-Current reports use `Timing report format: 6.` and include `Server GET /api/v1/comments/{id}`
-for Inbox opens. The checker still accepts formats 3–5 without that row. The Inbox open's R1
-production record uses `Timing report format: 7.`, which also times
-`Server GET /api/v1/issues/{key}/messages/{id}` and
+Current reports use `Timing report format: 7.` and include `Server GET /api/v1/comments/{id}`
+and `Server GET /api/v1/issues/{key}/messages/{id}` for Inbox opens.
+The checker still accepts formats 3–5 without either row and format 6 without the issue-message row.
+The Inbox open's R1 production record uses `Timing report format: 8.`, which also times
 `Server GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness`.
 
 Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
@@ -1107,7 +1108,7 @@ An open that carries `reader_scroll`, `reader_resize` or `ambiguous_scroll` stay
 Each cohort's `lower bounds and view changes` line gives the number of missing observations counted by their lower bound and the shares of the cohort's eligible opens that carry `reader_scroll`, `reader_resize` and `ambiguous_scroll` without `before_paint`, an act made before the out-of-view paint being no cause; the verdict line's `bound` counts only runs over the 15 s bound.
 `--check-record` refuses an event whose `support` contradicts its observation: an `unsupported` observation needs `unsupported` support, and a missing observation cannot have it.
 It also refuses a `missed_paint` that is not whole or stands on another observation than a missing one, and a `moved_into_view` that is not whole or stands on another than a native end.
-It reads a format 7 record without the `lower bounds and view changes` lines, without the `credited ends` lines where none of its ends is credited, and without the `opens left before the target` lines where none of its opens is left out.
+It reads a format 8 record without the `lower bounds and view changes` lines, without the `credited ends` lines where none of its ends is credited, and without the `opens left before the target` lines where none of its opens is left out.
 An element-sourced mark supplies no draw-estimate width.
 
 A valid repaired whole-press timing survives a missing, ambiguous or mismatched server join.
@@ -1140,7 +1141,7 @@ The reader prints these exact standalone prefixes:
 The speed line is exactly `Inbox open speed condition: pass.`, `Inbox open speed condition: miss.`, `Inbox open speed condition: unknown.` or `Inbox open speed condition: pending.`.
 The reader exits 0 after generating a valid report even for a miss or an unknown result; invalid input or a failed read exits 2.
 An acceptance wrapper must distinguish report generation from a speed pass: pass maps to 0, miss to 1, unknown or pending to 3, and reader failure to 2.
-Format 6 retains event-level verdict evidence so `--check-record` recomputes joint uncertainty and refuses a contradictory verdict, lower-bound count, or reader-scroll, reader-resize or ambiguous-scroll share, a dropped judged press or an invented server split.
+Format 8 retains event-level verdict evidence so `--check-record` recomputes joint uncertainty and refuses a contradictory verdict, lower-bound count, or reader-scroll, reader-resize or ambiguous-scroll share, a dropped judged press or an invented server split.
 Formats 3, 4 and 5 retain their original five Inbox server parts, so published records keep their own contracts.
 
 ### Page weight
@@ -1242,13 +1243,13 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
 ```
 
-`--check-record` validates timing report format 6 for current reports, format 7 for the Inbox open's R1 production record, and each older format a published record holds, from the first record, which has no format line.
-In a format 7 record's Inbox open evidence it reads the shapes this build's reader writes, and refuses any other.
+`--check-record` validates timing report format 7 for current reports, format 8 for the Inbox open's R1 production record, and each older format a published record holds, from the first record, which has no format line.
+In a format 8 record's Inbox open evidence it reads the shapes this build's reader writes, and refuses any other.
 Format 4 records hold no per-build rows.
 Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
 A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
 Each record must hold every row its own format requires.
-In formats 5 to 7, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
+In formats 5 to 8, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
 The checker matches these shares by step, part and cohort, not by physical row order.
 The per-build rows need no reviewed cause: a cause is owed only where their whole row's p90 is over its target.
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,
