@@ -57,6 +57,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The relay releases the session lock and waits from the end of that request before it rewinds.
   A takeover and the session's reply compete for the probe's reply token after the role-claim read, so only one settles the delivery.
   Each rewind out of a probe logs one INFO line, `session relay ends its pause probe and restarts at the ack floor`, whose `cause` names why: `reply`, `definite_mismatch`, `filter_changed`, `wake_filter_changed`, `edge_withheld`, `role_taken_over` or `send_failed`; `edge_withheld` is a probe whose message the edge withholds from the session now, and on a listener that is not an edge one whose message the private-project rule withholds or gives back (`sessionRelays.privateWithholds`).
+  A restart keeps the consumer and has the server put back every message that awaits an acknowledgement, whichever process it was delivered to: it sets the consumer's `AckWait` to `requeueAckWait`, waits `requeueWait`, and sets `AckWait` back (`bus.SessionConsumers.RestartAtFloor`), and nats-server then delivers those messages in stream order before any new one.
+  A listener that stops between the two updates leaves the short `AckWait` on the consumer, and the next restart or registration sets it right, since each compares the setting.
+  A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where a message awaits an acknowledgement and either a pull request waits or the filter changed, or where a pull request still waits after the relay's own pull ended.
+  A create at an old sequence makes nats-server count the pending messages from there, which can read each later block of the stream while every write to the stream waits.
+  The relay counts the deliveries of a message put back from the first one it receives, so `Envoy-Delivered`, the delays of a refused message and a take receipt's attempts start again at 1, as with a consumer created again.
   The consumer is deleted when the session deregisters (`DELETE /v1/sessions/<id>`), when the session reaper deletes its record (`session.SessionReaper.DeleteConsumer`), when a shared listener's sweep finds the session gone (`sessionConsumerSweep.pass`), or by name at the next sweep interval on each shared listener that has held the session consumers' grant and whose session cache saw another listener delete its record (`sessionDelivery.keepObserved`).
   A sweep pass runs only on the task holding its machine's durable binding, at `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` (`defaultSessionConsumerSweepInterval` by default), and tries at most `sessionConsumerSweepCap` deletes.
   It lists the stream's consumers only for an armed cause: a session record that lapsed with no observed delete (`session.SessionRegistry.OnLapse`), or a pass that could not finish.
@@ -789,7 +794,7 @@ A session that registers again after its relay ended starts a new relay, with a 
 
 A receipt is the session's first `received` reply to a frame, or its `done` where no `received` came before it, since `done` also proves the frame arrived.
 The relay keeps in memory, for its whole life, a record of the stored messages it framed to the session and their receipts, keyed by session, stream identity and stored sequence, never by the server's delivery count.
-So a copy it sends again after its own pause or consumer restart, which the server numbers as delivery 1, counts no second receipt.
+So a copy it sends again after its own pause or consumer restart, whose `Envoy-Delivered` can be 1, counts no second receipt.
 A `received` or `done` that arrives after a pause or a restart forgot the frame's reply token still counts once through the record, and acknowledges nothing.
 The record keeps only a message's newest four forgotten reply tokens, its copies' and the notices' sent in their place (`relayForgottenTokensKept`), since each rewind or restart at the ack floor sends the session its unacknowledged messages again under new tokens: a reply to an older token counts nothing, as a reply to any token the relay does not hold counts nothing.
 No identity is dropped for that bound: a session that wakes answers every copy it read, the newest among them, and that answer counts the receipt or, for a notice, settles the message.
@@ -797,7 +802,7 @@ The in-memory receipt identity bookkeeping writes no NATS state, and no listener
 A live frame's `done` reply still acknowledges its message with `Ack()`; a reply through a forgotten token never ACKs or NAKs the message: one to a copy counts its receipt or completion, and one to a notice counts as an answer to the notice does.
 The answer the socket bridge writes itself for a frame the edge withholds carries `Envoy-Relay-Answer: withheld`, and the relay counts it as a refusal, never as the session's receipt, completion or nak.
 
-Neither the delivery count nor a consumer's delivered position tells a message an earlier relay framed: `RestartAtFloor` recreates a consumer that still has messages waiting for an acknowledgement, and a recreated consumer reports only the position it starts from.
+Neither the delivery count nor a consumer's delivered position tells a message an earlier relay framed: the count starts again at a restart that finds messages waiting for an acknowledgement, and a recreated consumer reports only the position it starts from.
 So each relay keeps a boundary H for each stream identity: the stream's last sequence, read by the consumer start itself (`bus.SessionConsumerStart.LastSeq`).
 H is the reading of the relay's first start on that stream.
 Each later start of any of the relay's runs that recreated the consumer raises that stream's H to its own reading where that is higher, and a start that kept the consumer leaves H.
@@ -1026,8 +1031,7 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 A session leaves the gauge once its next registration's consumer call, a repair or a later start of its relay gives it a consumer, or once its relay leaves this listener.
 `envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:
 
-- `redeliver`: `RestartAtFloor` or `RestartAtFloorDroppingRequests` deleted and created the consumer of a relay that restarted with frames awaiting an acknowledgement, as a paused relay's rewind out of its probe does.
-  It is the routine work of every session that stalls, so no alert reads it.
+- `redeliver`: `RestartAtFloor` or `RestartAtFloorDroppingRequests` deleted and created a consumer with messages awaiting an acknowledgement, because a pull request waited on it, its filter changed or it had delivered past the stream's end.
 
 - `lost`: a session whose relay found no consumer, and whose next registration made it again.
 
@@ -1035,7 +1039,7 @@ A session leaves the gauge once its next registration's consumer call, a repair 
 
 - `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, created again a consumer whose next sequence was past the stream's end, or created again, after the relay's pull itself ended, was lost with its connection or failed, a consumer with nothing awaiting an acknowledgement for which the server still held a waiting pull request (`RestartAtFloorDroppingRequests`).
 
-A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
+A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing, whether or not it put messages back.
 
 ### Maximum gauges
 
@@ -1204,7 +1208,7 @@ A read that gives no answer or names a different delivery subject enables nothin
 
 Two listeners bound to the durable's same delivery subject cannot be distinguished by this read, so recovery can enable both sets of session relays until one stops.
 Both subscriptions can also handle the same durable message.
-If a message of a session awaits acknowledgement, a relay start recreates that session's consumer at its acknowledgement floor and ends the other relay's pull.
+If a message of a session awaits acknowledgement while the other relay's pull request waits, a relay start recreates that session's consumer at its acknowledgement floor and ends the other relay's pull.
 The relays can take that consumer from each other, redelivering waiting messages and changing their arrival order.
 The session's bounded delivery ledger drops repeats by message identity.
 

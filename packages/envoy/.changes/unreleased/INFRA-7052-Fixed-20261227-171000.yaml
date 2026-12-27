@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  One session that leaves messages unconfirmed no longer slows the hub for every other session. Each
+  restart of its relay deleted its consumer and created it again at the oldest unconfirmed message,
+  and nats-server then counted what was pending from there while it held the stream's lock. A restart
+  now keeps the consumer. It shortens the consumer's `AckWait` for a quarter of a second, so that the
+  server delivers every unconfirmed message again, in stream order and before any new one. A restart
+  still deletes and creates the consumer where it has delivered past the stream's end, where a pull
+  request waits on it while messages are unconfirmed or after the relay's own pull ended, and where
+  messages are unconfirmed and its filter changed. `envoy_session_consumer_restarts_total` counts
+  only those, so its reason `redeliver` falls. A message that was confirmed out of order is no longer
+  delivered again by a restart.
+time: 2026-12-27T17:10:00Z
+custom:
+  Issue: INFRA-7052

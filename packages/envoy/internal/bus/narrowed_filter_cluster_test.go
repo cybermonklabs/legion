@@ -2,6 +2,7 @@ package bus
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -130,4 +131,45 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 			strings.Join(got, ", "), gotSequences, strings.Join(want, ", "), wantSequences)
 	}
 	requireMarkerNext(t, owner, pull, agent)
+}
+
+func TestARestartOnAThreeCopyStreamPutsUnackedMessagesBackInStreamOrder(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	ctx := testwait.Context(t)
+	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
+	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	const session = "ses_three_copies"
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	created, err := consumers.Ensure(ctx, session, filters, 0)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	var stored []uint64
+	for i := range 40 {
+		stored = append(stored, publishStored(t, owner, filters[0], strconv.Itoa(i)))
+	}
+	pull := pullSession(t, consumers, session)
+	for _, want := range stored {
+		requireNext(t, pull, want, "the messages stored for the session")
+	}
+	pull.Stop()
+	waitForAckPending(t, consumers, session, len(stored))
+
+	start, err := consumers.RestartAtFloor(ctx, session, filters)
+	if err != nil {
+		t.Fatalf("restart at floor: %v", err)
+	}
+	if start.Created || !start.Requeued || !start.CreatedAt.Equal(created.CreatedAt) {
+		t.Fatalf("RestartAtFloor = %+v, want the consumer created at %s kept with its messages put back", start, created.CreatedAt)
+	}
+	stored = append(stored, publishStored(t, owner, filters[0], "later"))
+	again := pullSession(t, consumers, session)
+	for _, want := range stored {
+		requireNext(t, again, want, "each unacknowledged message in stream order, then the new one")
+	}
 }
