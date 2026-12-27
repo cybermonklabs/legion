@@ -4,14 +4,18 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -233,5 +237,113 @@ func TestUpgradeRefusesActiveHarnessLogin(t *testing.T) {
 	_, err = l.Migrate(ctx)
 	if err == nil || strings.Contains(err.Error(), login) || !strings.Contains(err.Error(), "unfinished close") || !strings.Contains(err.Error(), "open call") {
 		t.Fatalf("after the gateway disconnected the old close and tool must still refuse the migration: %v", err)
+	}
+}
+
+func TestMigratedCompletionNeverSettles(t *testing.T) {
+	l, dsn := restoreLegacyFixture(t, "pre-stop-ready.sql")
+	ctx := testwait.Context(t)
+	if _, err := l.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	var sid uuid.UUID
+	if err := admin.QueryRow(ctx, `select id from sessions where create_key='e-unfinished-close'`).Scan(&sid); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsed.Query()
+	q.Set("options", q.Get("options")+" -c role=agentsession_reader")
+	parsed.RawQuery = q.Encode()
+	reader, err := Open(ctx, parsed.String(), Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	settlement, err := reader.StopSettlement(ctx, sid, "e-close")
+	if err != nil || !settlement.Complete || !settlement.Migrated || settlement.Settled ||
+		!slices.Contains(settlement.Held, "legacy-split") {
+		t.Fatalf("the launch was eligible or its migrated hold was missing: %+v, %v", settlement, err)
+	}
+	pending, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		_, err := reader.WaitStopSettled(pending, sid, "e-close")
+		done <- err
+	}()
+	listener := func() int {
+		var pid int
+		_ = admin.QueryRow(ctx, `select pid from pg_stat_activity where datname=current_database()
+			and application_name like 'legion-harness listen stop-settled-%'`, pgx.QueryExecModeSimpleProtocol).Scan(&pid)
+		return pid
+	}
+	var oldPID int
+	testwait.Eventually(t, "reader to listen for Stop settlement", func() bool {
+		oldPID = listener()
+		return oldPID != 0
+	})
+	if _, err := admin.Exec(ctx, `select pg_notify('agentsession', json_build_object('session',$1::uuid,'seq',1)::text)`, sid); err != nil {
+		t.Fatal(err)
+	}
+	var cut bool
+	if err := admin.QueryRow(ctx, `select pg_terminate_backend($1, 5000)`, oldPID).Scan(&cut); err != nil || !cut {
+		t.Fatalf("could not drop the fixture reader's listener: %v, %v", cut, err)
+	}
+	testwait.Eventually(t, "reader to redial", func() bool {
+		id := listener()
+		return id != 0 && id != oldPID
+	})
+	select {
+	case err := <-done:
+		t.Fatalf("the launch was eligible after the migrated completion: %v", err)
+	case <-time.After(3 * time.Second):
+	}
+	stop()
+	if err := testwait.Receive(t, "the waiter to leave after cancellation", done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel waiter: %v", err)
+	}
+}
+
+func TestLegacyHoldStaysPending(t *testing.T) {
+	l, dsn := restoreLegacyFixture(t, "pre-stop-ready.sql")
+	ctx := testwait.Context(t)
+	if _, err := l.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	var ids, dirs []string
+	if err := admin.QueryRow(ctx, `select h.executor_ids,h.directories from legacy_holds h
+		join sessions s on s.id=h.session where s.create_key='j-two-executors' and h.delivery_id='j-two-close'`).
+		Scan(&ids, &dirs); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []string{"legacy-other", "legacy-split"}) || len(dirs) != 2 {
+		t.Fatalf("legacy close did not hold both executors and directories: %v, %v", ids, dirs)
+	}
+	for i, dir := range dirs {
+		_, err := l.Create(ctx, event.Person("different@example.com"), SessionSpec{
+			Agent: "worker", Workspace: &event.WorkspaceRef{ExecutorID: ids[i], Dir: dir},
+		})
+		if !errors.Is(err, ErrBusy) {
+			t.Fatalf("another owner claimed a held directory or got the wrong refusal (%s): %v", dir, err)
+		}
+	}
+	var writes int
+	if err := admin.QueryRow(ctx, `select count(*) from pg_roles r where rolname in
+		('agentsession_reader','agentsession_gateway','agentsession_driver','agentsession_executor','agentsession_fencer')
+		and (has_table_privilege(r.oid,'public.legacy_holds','UPDATE') or has_table_privilege(r.oid,'public.legacy_holds','DELETE'))`).Scan(&writes); err != nil || writes != 0 {
+		t.Fatalf("a harness login can modify old holds: %d, %v", writes, err)
 	}
 }
