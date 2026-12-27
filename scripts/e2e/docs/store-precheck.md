@@ -15,7 +15,7 @@ TMPDIR=<short scratch directory> bash scripts/e2e/store-precheck.sh \
 ```
 
 Tools: `go`, `git`, `tar`, `jq`, `psql`, `pg_restore`, `curl`, `python3`, `unshare`, `ip`, `sha256sum`, `od`, `rev`, `tmux`.
-Cases: `clean`, `second-project`, `already-applied`, `unreachable-proxy`, `wrong-password`, `missing-file`, `invocation`, `loopback-proxy`, `iam-proxy`, `boot-late-finding`, `server-error-filter`, `server-error-control` (only when `--cases` names it), `fixture-<dump>` (or `workflow-stores` without dumps), `leak-scan`.
+Cases: `clean`, `second-project`, `already-applied`, `unreachable-proxy`, `wrong-password`, `missing-file`, `invocation`, `loopback-proxy`, `iam-proxy`, `boot-late-finding`, `boot-late-writer`, `unknown-before-refusal`, `server-error-filter`, `server-error-control` (only when `--cases` names it), `fixture-<dump>` (or `workflow-stores` without dumps), `leak-scan`.
 It runs no container: the PostgreSQL server, the daemons and the proxy are processes of the run.
 It needs a kernel that lets an unprivileged user make a user and network namespace (`unshare -rn`).
 The run exits 0 only when every case passed.
@@ -80,9 +80,9 @@ No command line of the run holds it: a daemon takes its DSN from its environment
 An old daemon is the old commit's `legion start` with a minimal config, the tmux and plugin set-up of [`lib/daemon-rig.sh`](lib/daemon-rig.md) and a port that a [`lib/held-port.py`](lib/held-port.md) keeper holds, as `epoch-gate-two-daemons.sh` starts one.
 It serves when `/healthz` answers.
 The candidate daemon starts the same way.
-Its boot passes the backstop when it serves; it refuses when it exits non-zero without serving, and the run then reads `schema_version` (its row count, newest version and a digest of every version) and a fingerprint of the schema (the columns, indexes, constraints, functions and triggers of `public`) before and after the boot, which must be equal.
+Its boot passes the backstop when it serves; it refuses when it exits non-zero without serving, and where its own precheck refused, the run then reads `schema_version` (its row count, newest version and a digest of every version) and a fingerprint of the schema (the columns, indexes, constraints, functions and triggers of `public`) before and after the boot, which must be equal; where a version's own transaction refused (`boot-late-writer`), the store must record what the boot's refusal line says it applied.
 The boot must also log an error line that names the status, the error and every finding's condition, issues and projects that the command printed for the same store.
-No case inserts or changes a row of an application table: SQL is only for readback.
+No case inserts or changes a row of an application table of a store the command reads: SQL is only for readback, and the legacy-wait oracle changes only a copy of the store that it makes and drops.
 
 ## The loopback proxy
 
@@ -113,7 +113,8 @@ A command run with `--through-local-proxy` that reached the server must show:
 ## The output contract
 
 Every run of the command that the contract calls valid must exit 0, 2 or 3 with stderr empty and stdout one JSON object and one LF, whose keys are `status`, `checks`, `findings`, `error`, `suspension_versions` and `reported` in that order, whose checks are `writer_census`, `legacy_agent_waits`, `obsolete_holds` and `suspension_preservation` in that order, each with `name` and `status`;
-the status must be the first refused, unknown or uninitialized check's (`clean` where there is none), the exit status the status's (0, 2, 3), `error` set exactly when the status is unknown, no finding when it is clean, each finding's issues sorted and distinct, and each `reported` entry `migration`, `condition`, `rows`, `issues` (sorted and distinct) and a boolean `out_of_workflow`.
+the status must be the one the case states for that store (`clean` with exit 0, `refused` with exit 2, `unknown` with exit 3), `error` set exactly when the status is unknown, no finding when it is clean, each finding's issues sorted and distinct, and each `reported` entry `migration`, `condition`, `rows`, `issues` (sorted and distinct) and a boolean `out_of_workflow`.
+The rig never derives the status from the checks the command printed: each case states it from what it built.
 A run that could not read the store has every check unknown, no finding, no version and nothing reported.
 Where the command read the store, it lists at least one lossy version, ascending, each once; each one's `applied` is what the store's `schema_version` holds, its `history` is `unavailable_history` when applied and `not_applied` otherwise, and, with `--candidate-tree`, each is a migration of the candidate.
 Each receipt quotes, under `reported`, the `reported` entries of every step that printed a result.
@@ -180,11 +181,26 @@ Each item below names a case, then what it runs and what must hold.
 
   the candidate daemon of `PROOF` refuses at boot before any schema change, `OTHER` still answers health, and a command run afterwards exits 2 naming `OTHER`, which the boot's log line names too
 
+- `boot-late-writer` — a writer that lands after the boot's own precheck and before a guarded version's transaction, with a control
+
+  The pause point is the migration lock (`pg_advisory_lock(1208001)`), which a session of the run holds; the run starts the candidate daemon and waits until `pg_locks` shows it waiting for that lock, which it reaches only after its precheck passed.
+  Control: on a clean old store of `PROOF`, the run releases the lock with no late write, and the candidate serves and records every candidate version the store lacked.
+  Then, on a second clean old store, while the candidate waits, a real old daemon of `OTHER` starts and serves, and the run releases the lock.
+  The candidate must refuse and exit non-zero without serving, and its ERROR line must carry `status` `refused`, a `migration` that is a candidate version the store did not record (not 0, so the refusal came from that version's own transaction), `applied` equal to the number of versions the boot recorded, and `last_applied` equal to the newest version `schema_version` records; the store must record exactly its old versions and the pending candidate versions below `migration`.
+  A command run afterwards exits 2 with a writer census finding of `["OTHER"]`, which the boot's line names too, and `OTHER` still answers health
+
+- `unknown-before-refusal` — an earlier check that cannot be read before a later refusal, on `suspended-claims.dump` restored
+
+  the command for the store's project first exits 2, `refused`, with `writer_census` `clean` and `suspension_preservation` `refused` with findings; an old daemon of `OTHER` then starts and stops on the store, leaving rows of `OTHER` and no hold; the command then exits 3, `unknown`, with `writer_census` `unknown` and `writer_unknown`, `suspension_preservation` still `refused`, and exactly the findings it printed before.
+  The other order, a refusal before a check that cannot be read, is the `legacy-wait` fixture below
+
 - `fixture-<dump>` — each dump of `--fixtures`, restored with `pg_restore --exit-on-error --no-owner --no-privileges` as the fixture login into its own database, leaving out the extensions `template1` already holds
 
   The store must name one project in `daemon_boot`, and the run reads its conditions from the store itself.
   On a store of the old commit: the cold check's refusing classes with rows in the workflow, and the issues of the nonzero rows of the candidate's `obsolete_holds_precheck.sql`, which the command must name; and the classes that only report.
-  On a store without `20261218200127_legacy_agent_waits`: the running tasks at a legacy agent wait that that migration reads, of which the command's `legacy_agent_waits` check must refuse at least one and name no other.
+  On a store without `20261218200127_legacy_agent_waits`, the oracle is that migration itself: the run copies the store (`create database … template`), applies to the copy, each in its own transaction, every earlier migration of the candidate tree that the store does not record, and then runs the candidate's `20261218200127_legacy_agent_waits.up.sql` in a transaction it rolls back.
+  Where the migration raises, the run takes the issue, task and generation its error names, clears that row's wait in the copy, and runs it again, until it raises no more; the command's `legacy_agent_waits` check must then refuse with one finding of that version whose rows are the number of rows the migration stopped at and whose issues are theirs, or, where it stopped at none, must not refuse.
+  On such a store the run also reads the candidate's `obsolete_holds_precheck.sql`; where it cannot be read there and the legacy check refuses, the command must print `legacy_agent_waits` `refused` and `obsolete_holds` `unknown`, status `refused`, exit 2 and error `null`: a refusal before a check that cannot be read.
   A store with a refusing condition must make the command exit 2 and the candidate's boot refuse before any schema change and log why.
   A store with only classes that report must make the command exit 0, with those classes in `reported`, and the candidate's boot pass the backstop and migrate.
   A store that shows neither makes the case UNKNOWN.
