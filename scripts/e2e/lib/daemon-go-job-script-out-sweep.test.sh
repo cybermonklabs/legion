@@ -20,7 +20,11 @@ case "\$*" in *daemon-go-job.stuck/tree.index*)
 esac
 exec "$(command -v rm)" "\$@"
 BASH
-chmod +x "$scratch/lockless/flock" "$scratch/unremovable/rm"
+cat >"$scratch/recorded" <<'BASH'
+#!/usr/bin/env bash
+echo "$$" >"$0.pid" && exec "$@"
+BASH
+chmod +x "$scratch/lockless/flock" "$scratch/unremovable/rm" "$scratch/recorded"
 
 left() {
   mkdir "$tmp/daemon-go-job.$1"
@@ -38,8 +42,7 @@ finish
 ended
 expect 'a client that cannot lock: it runs until its Bazel query fails' "$held_status" 2
 
-# shellcheck disable=SC2016 # The nested shell expands $$, $0 and $@.
-hold killed bash -c 'echo "$$" >"$0" && exec "$@"' "$scratch/killed-pid"
+hold killed "$scratch/recorded"
 for name in dead unreadable unlocked linked-lock; do left "$name"; done
 mkdir "$tmp/daemon-go-job.unreadable/closed"
 rm "$tmp/daemon-go-job.unlocked/client.lock"
@@ -66,7 +69,7 @@ expect 'a client.lock that is a symbolic link: the directory stays' "$(there "$t
 expect 'a symbolic link to a directory with a lock nobody holds: the link stays' "$(there "$tmp/daemon-go-job.x")" kept
 expect 'a symbolic link to a directory with a lock nobody holds: what it names stays' "$(there "$scratch/linked/tree.index")" kept
 
-kill -KILL "$(<"$scratch/killed-pid")"
+kill -KILL "$(<"$scratch/recorded.pid")"
 ended
 expect 'the running client is killed' "$held_status" 137
 aged "$running" '61 minutes'
