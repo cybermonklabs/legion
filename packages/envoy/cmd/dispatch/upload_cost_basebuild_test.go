@@ -449,19 +449,39 @@ func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // testAdditionalUploadCosts compares uploadTimes against the twice-base elapsed-time bound without parallel tests' load.
+//nolint:paralleltest // testUploadCosts compares uploadTimes against the twice-base elapsed-time bound without parallel tests' load.
 func TestTheAdditionalReuploadShapesCostAtMostTwiceTheBase(t *testing.T) {
-	testAdditionalUploadCosts(t, uploadTimes)
+	testUploadCosts(t, additionalCostShapes(), uploadTimes)
 }
 
-//nolint:paralleltest // testAdditionalUploadCosts compares anchoredUploadTimes against the twice-base elapsed-time bound without parallel tests' load.
+//nolint:paralleltest // testUploadCosts compares anchoredUploadTimes against the twice-base elapsed-time bound without parallel tests' load.
 func TestTheAdditionalAnchoredReuploadShapesCostAtMostTwiceTheBase(t *testing.T) {
-	testAdditionalUploadCosts(t, anchoredUploadTimes)
+	testUploadCosts(t, additionalCostShapes(), anchoredUploadTimes)
 }
 
-func testAdditionalUploadCosts(t *testing.T, measure func(*testing.T, []string, []costShape) [][]time.Duration) {
+//nolint:paralleltest // testUploadCosts compares uploadTimes against the twice-base elapsed-time bound without parallel tests' load.
+func TestTheReadingsSearchShapesCostAtMostTwiceTheBase(t *testing.T) {
+	testUploadCosts(t, readingsCostShapes(), uploadTimes)
+}
+
+func readingsCostShapes() []costShape {
+	lines := func(text string) string { return "Kept.\n\n" + strings.Repeat(text+"\n\n", 4_096) }
+	rows := func(count int, status string) string {
+		var markdown strings.Builder
+		for row := range count {
+			fmt.Fprintf(&markdown, "Row %d\n\n%s\n\n", row, status)
+		}
+		return markdown.String()
+	}
+	return []costShape{
+		{name: "equal_lines_all_replaced", live: lines("a"), upload: lines("b")},
+		{name: "32_rows_each_status_changed", live: rows(32, "Status: open"), upload: rows(32, "Status: done")},
+	}
+}
+
+func testUploadCosts(t *testing.T, shapes []costShape, measure func(*testing.T, []string, []costShape) [][]time.Duration) {
 	t.Helper()
-	for _, shape := range additionalCostShapes() {
+	for _, shape := range shapes {
 		t.Run(shape.name, func(t *testing.T) {
 			base := baseRelease(t)
 			head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)

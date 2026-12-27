@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"hash/fnv"
+	"math"
 	"runtime"
 	"slices"
 	"strings"
@@ -199,6 +200,52 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 			}
 			if shape.timed && took > alignCostWall {
 				t.Errorf("the alignment took %v, want at most %v", took, alignCostWall)
+			}
+		})
+	}
+}
+
+// The base is not in this package, so each shape is held against the same text uploaded over itself, whose blocks
+// all pair with no search; the service's cost test holds the shapes to twice the base.
+//
+//nolint:paralleltest // it holds a write parse's time to twice another parse's, which tests running beside it would stretch.
+func TestAWriteParseOfAReadingsSearchShapeTakesAtMostTwiceAnUnchangedReupload(t *testing.T) {
+	lines := func(text string) string { return "Kept.\n\n" + strings.Repeat(text+"\n\n", 4_096) }
+	rows := func(count int, status string) string {
+		var markdown strings.Builder
+		for row := range count {
+			fmt.Fprintf(&markdown, "Row %d\n\n%s\n\n", row, status)
+		}
+		return markdown.String()
+	}
+	for _, shape := range []struct{ name, live, upload string }{
+		{name: "4,096 equal lines, all replaced", live: lines("a"), upload: lines("b")},
+		{name: "32 rows, each with its status line changed", live: rows(32, "Status: open"), upload: rows(32, "Status: done")},
+		{name: "256 rows, each with its status line changed", live: rows(256, "Status: open"), upload: rows(256, "Status: done")},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			parsed := func(markdown string) *Node {
+				tree, err := ParseForWrite(markdown, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return tree
+			}
+			live, same := parsed(shape.live), parsed(shape.upload)
+			parse := func(over *Node) time.Duration {
+				started := time.Now()
+				if _, err := ParseForWrite(shape.upload, over); err != nil {
+					t.Fatal(err)
+				}
+				return time.Since(started)
+			}
+			written, unchanged := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+			for range 5 {
+				written, unchanged = min(written, parse(live)), min(unchanged, parse(same))
+			}
+			t.Logf("the write parse over the live document took %v, over the same text %v", written, unchanged)
+			if written > 2*unchanged {
+				t.Errorf("the write parse over the live document took %v, more than twice the %v of the same text uploaded unchanged", written, unchanged)
 			}
 		})
 	}
