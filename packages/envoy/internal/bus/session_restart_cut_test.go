@@ -50,6 +50,32 @@ func loggingListener(t *testing.T, urls []string, logger *slog.Logger, options .
 	return consumers
 }
 
+const restartTimeLimit = 5 * time.Second
+
+func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string, filters []string) SessionConsumerStart {
+	t.Helper()
+	ctx := testwait.Context(t)
+	for {
+		try, cancel := context.WithTimeout(ctx, restartTimeLimit)
+		start, err := consumers.RestartAtFloor(try, sessionID, filters)
+		unanswered := try.Err() != nil
+		cancel()
+		if err == nil {
+			return start
+		}
+		if !unanswered || ctx.Err() != nil {
+			t.Fatalf("the restart: %v", err)
+		}
+		t.Logf("the cluster left a call of the restart unanswered for %s, so it is made again: %v", restartTimeLimit, err)
+	}
+}
+
+func pullOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string) *SessionPull {
+	t.Helper()
+	testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, fixedName(t, sessionID), 3)
+	return pullSession(t, consumers, sessionID)
+}
+
 func heldClock(consumers *SessionConsumers) *clocktest.Fake {
 	return consumers.client.ownClock().(*clocktest.Fake)
 }
@@ -667,7 +693,7 @@ func TestRepliesAroundARestartsCallsLoseNoMessageAfterAChangeOfLeader(t *testing
 				t.Fatalf("ensure: %v", err)
 			}
 			lower, higher := publishStored(t, owner, agent, "lower"), publishStored(t, owner, agent, "higher")
-			pull := pullSession(t, consumers, tc.session)
+			pull := pullOnACluster(t, consumers, tc.session)
 			requireNext(t, pull, lower, "the message the session never sees")
 			held := requireNext(t, pull, higher, "the message another listener still answers for")
 			pull.Stop()
@@ -691,18 +717,15 @@ func TestRepliesAroundARestartsCallsLoseNoMessageAfterAChangeOfLeader(t *testing
 				}
 				replied <- errors.Join(err, reply())
 			}()
-			_, err := consumers.RestartAtFloor(ctx, tc.session, filters)
+			restartOnACluster(t, consumers, tc.session, filters)
 			end()
-			if err != nil {
-				t.Fatalf("the restart: %v", err)
-			}
 			if err := testwait.Receive(t, "the last reply after the restart", replied); err != nil {
 				t.Fatalf("the replies during and after the restart: %v", err)
 			}
 			changeConsumerLeader(t, owner, fixedName(t, tc.session))
 
 			later := publishStored(t, owner, agent, "later")
-			again := pullSession(t, consumers, tc.session)
+			again := pullOnACluster(t, consumers, tc.session)
 			for _, seq := range []uint64{lower, higher, later} {
 				requireNext(t, again, seq, "the session gets each message that it has not finished")
 			}
@@ -728,7 +751,7 @@ func TestARestartAfterAChangeOfLeaderStartsAtItsConsumersOwnStart(t *testing.T) 
 		t.Fatalf("ensure: %v", err)
 	}
 	unseen := publishStored(t, owner, topic, "unseen")
-	pull := pullSession(t, consumers, session)
+	pull := pullOnACluster(t, consumers, session)
 	requireNext(t, pull, unseen, "the message the relay holds back from the session")
 	pull.Stop()
 	waitForOwedAndNoRequest(t, owner, consumers, session, 1)
@@ -738,11 +761,10 @@ func TestARestartAfterAChangeOfLeaderStartsAtItsConsumersOwnStart(t *testing.T) 
 	}
 	waitForOwedAndNoRequest(t, owner, consumers, session, 1)
 
-	start, err := consumers.RestartAtFloor(ctx, session, filters)
-	if err != nil || start.StartSeq != unseen {
-		t.Fatalf("the restart = %+v, %v; want a start at %d", start, err, unseen)
+	if start := restartOnACluster(t, consumers, session, filters); start.StartSeq != unseen {
+		t.Fatalf("the restart = %+v; want a start at %d", start, unseen)
 	}
-	requireNext(t, pullSession(t, consumers, session), unseen, "the session's first message; a start from the server's own floor delivers the ones stored before the session's start")
+	requireNext(t, pullOnACluster(t, consumers, session), unseen, "the session's first message; a start from the server's own floor delivers the ones stored before the session's start")
 }
 
 func TestARestartWhoseConsumerWasRemovedSinceItsReadLosesNoMessage(t *testing.T) {

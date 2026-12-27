@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const restartTimeLimit = 5 * time.Second
-
 type silentStore struct {
 	uri                    string
 	owner                  *Client
@@ -358,6 +356,10 @@ func TestTheThirdRestartGoesOnWithoutAStoreThatHasNoLeader(t *testing.T) {
 	if err := consumers.starts.find(testwait.Context(t), false); err != nil {
 		t.Fatalf("find the store: %v", err)
 	}
+	if _, err := consumers.Ensure(testwait.Context(t), session, newCutSession(session).filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, fixedName(t, session), 3)
 	s := leaveUnseenMessage(t, owner, consumers, session, true)
 	cluster.Servers[host].Stop(t)
 	asked, err := consumers.client.Connection().JetStream(testnats.MaxWait(t))
@@ -365,21 +367,29 @@ func TestTheThirdRestartGoesOnWithoutAStoreThatHasNoLeader(t *testing.T) {
 		t.Fatalf("open JetStream on the listener's connection: %v", err)
 	}
 	again := testnats.NewReadLimit()
-	waitUntil(t, "the stream and the consumer to have a leader", func() (bool, string) {
-		stream, streamErr := testnats.ReadAgain(testwait.Context(t), again, func(ctx context.Context) (*natsgo.StreamInfo, error) {
-			return asked.StreamInfo(Stream, natsgo.Context(ctx))
+	awaitLeaders := func() {
+		t.Helper()
+		waitUntil(t, "the stream and the consumer to have a leader", func() (bool, string) {
+			stream, streamErr := testnats.ReadAgain(testwait.Context(t), again, func(ctx context.Context) (*natsgo.StreamInfo, error) {
+				return asked.StreamInfo(Stream, natsgo.Context(ctx))
+			})
+			info, err := testnats.ReadAgain(testwait.Context(t), again, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+				return asked.ConsumerInfo(Stream, fixedName(t, session), natsgo.Context(ctx))
+			})
+			led := streamErr == nil && stream.Cluster != nil && stream.Cluster.Leader != "" && err == nil && info.Cluster != nil && info.Cluster.Leader != ""
+			return led, fmt.Sprintf("%v, %v", streamErr, err)
 		})
-		info, err := testnats.ReadAgain(testwait.Context(t), again, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-			return asked.ConsumerInfo(Stream, fixedName(t, session), natsgo.Context(ctx))
-		})
-		led := streamErr == nil && stream.Cluster != nil && stream.Cluster.Leader != "" && err == nil && info.Cluster != nil && info.Cluster.Leader != ""
-		return led, fmt.Sprintf("%v, %v", streamErr, err)
-	})
+	}
+	awaitLeaders()
 
 	requireUnknownSaveKeepsTheConsumer(t, limitPassed, consumers, s, "the first restart")
 	requireUnknownSaveKeepsTheConsumer(t, limitPassed, consumers, s, "the second restart")
-	requireRestartServes(t, limitPassed, consumers, s, "the third restart")
+	if start := restartOnACluster(t, consumers, session, s.filters); !start.Created || start.StartSeq != s.unseen {
+		t.Fatalf("the third restart = %+v; want the consumer made again at %d", start, s.unseen)
+	}
 	requireGoesOnLine(t, logs)
+	awaitLeaders()
+	requireNext(t, pullSession(t, consumers, session), s.unseen, "the message the session never saw")
 
 	other := newCutSession(missing)
 	reads.PassThenDrop(1000, 0)

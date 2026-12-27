@@ -167,6 +167,7 @@ func TestAListenerGivesItsStoreOfSavedStartsTheStreamsCopies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("make a session's consumer: %v", err)
 	}
+	testnats.AwaitConsumerCopies(t, client.JS(), bus.Stream, made.Name, 3)
 	if _, err := client.JS().Publish(filters[0], []byte("waiting")); err != nil {
 		t.Fatalf("store the session's message: %v", err)
 	}
@@ -178,8 +179,14 @@ func TestAListenerGivesItsStoreOfSavedStartsTheStreamsCopies(t *testing.T) {
 		t.Fatalf("read the session's message: %v", err)
 	}
 	pull.Stop()
-	if _, err := delivery.consumers.RestartAtFloor(ctx, session, filters); err != nil {
-		t.Fatalf("restart the session's consumer, the listener's first save: %v", err)
+	for restarted := false; !restarted; {
+		try, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err := delivery.consumers.RestartAtFloor(try, session, filters)
+		unanswered := try.Err() != nil
+		cancel()
+		if restarted = err == nil; !restarted && (!unanswered || ctx.Err() != nil) {
+			t.Fatalf("restart the session's consumer, the listener's first save: %v", err)
+		}
 	}
 	settings := func(stream string) natsgo.StreamConfig {
 		t.Helper()
