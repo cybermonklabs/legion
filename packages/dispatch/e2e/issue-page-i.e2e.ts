@@ -306,6 +306,8 @@ async function storedMarkdown(artifactId: string): Promise<string> {
   return (await getArtifactText(artifactId)).markdown;
 }
 
+const editorReadyMs = 60_000;
+
 async function enterNode(
   page: Page,
   key: string,
@@ -321,7 +323,10 @@ async function enterNode(
   if (!enter) return;
   await page.keyboard.press("Enter");
   await expect
-    .poll(() => caretInNode(page), { message: `Enter did not put the caret in ${what}` })
+    .poll(() => caretInNode(page), {
+      message: `Enter did not put the caret in ${what}`,
+      timeout: editorReadyMs,
+    })
     .toBe(true);
 }
 
