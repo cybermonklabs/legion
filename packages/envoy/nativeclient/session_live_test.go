@@ -1451,6 +1451,7 @@ type liveHostEvent struct {
 
 type liveRuleRun struct {
 	rules        *liveRules
+	untilClosed  context.Context
 	id           int
 	session      string
 	ready        chan struct{}
@@ -1473,7 +1474,7 @@ func newLiveRules(r *liveRig) *liveRules {
 
 func (g *liveRules) prepare(cfg *nativeclient.SessionConfig) *liveRuleRun {
 	g.mu.Lock()
-	run := &liveRuleRun{rules: g, id: len(g.runs) + 1, session: cfg.Session, ready: make(chan struct{}), conns: &recorded[*nats.Conn]{}, ambiguous: map[uint64][]liveFrameIdentity{}}
+	run := &liveRuleRun{rules: g, untilClosed: testwait.Context(g.r.t), id: len(g.runs) + 1, session: cfg.Session, ready: make(chan struct{}), conns: &recorded[*nats.Conn]{}, ambiguous: map[uint64][]liveFrameIdentity{}}
 	run.wireBuffers = map[wireDirection][]byte{}
 	run.wireContexts = map[int64]string{}
 	run.wireFrames = map[liveFrameIdentity]liveFrameSource{}
@@ -1621,18 +1622,14 @@ func (h *liveRuleHost) WithheldCopies(ctx context.Context, session, cid string, 
 	return h.Host.WithheldCopies(ctx, session, cid, count)
 }
 
-func (r *liveRuleRun) flush(ctx context.Context) error {
-	flushContext, cancel := context.WithCancel(testwait.Context(r.rules.r.t))
-	stop := context.AfterFunc(ctx, cancel)
-	defer func() { stop(); cancel() }()
-	ctx = flushContext
+func (r *liveRuleRun) flush() error {
 	select {
 	case <-r.ready:
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-r.untilClosed.Done():
+		return r.untilClosed.Err()
 	}
 	if r.s != nil {
-		if _, err := r.s.Views(ctx); err != nil && !errors.Is(err, nativeclient.ErrClosed) {
+		if _, err := r.s.Views(r.untilClosed); err != nil && !errors.Is(err, nativeclient.ErrClosed) {
 			return err
 		}
 	}
@@ -1641,7 +1638,7 @@ func (r *liveRuleRun) flush(ctx context.Context) error {
 	}
 	for _, c := range r.conns.all() {
 		if !c.IsClosed() {
-			if err := c.FlushWithContext(ctx); err != nil && !errors.Is(err, nats.ErrConnectionClosed) {
+			if err := c.FlushWithContext(r.untilClosed); err != nil && !errors.Is(err, nats.ErrConnectionClosed) {
 				return err
 			}
 		}
@@ -1650,7 +1647,7 @@ func (r *liveRuleRun) flush(ctx context.Context) error {
 }
 
 func (r *liveRuleRun) checkHeld(cid, key string) {
-	if err := r.flush(testwait.Context(r.rules.r.t)); err != nil {
+	if err := r.flush(); err != nil {
 		r.rules.r.t.Errorf("flush before releasing host answer: %v", err)
 		return
 	}

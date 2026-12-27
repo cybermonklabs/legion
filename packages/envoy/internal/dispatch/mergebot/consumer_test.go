@@ -604,8 +604,11 @@ func TestRunnerConsumerAppliesAStoredEventThatASendNowRefuses(t *testing.T) {
 	if writes, identities := r.counts(t); writes != 1 || identities != 1 {
 		t.Fatalf("the stored event wrote %d times and %d identities, want one of each", writes, identities)
 	}
-	if applied.ExpiresAt == nil || *applied.ExpiresAt != past || applied.GithubBody != "x" {
-		t.Fatalf("the handler got expires_at %v and github_body %q, want %d and x", applied.ExpiresAt, applied.GithubBody, past)
+	if applied.ExpiresAt == nil {
+		t.Fatalf("the handler got no expires_at, want %d", past)
+	}
+	if *applied.ExpiresAt != past || applied.GithubBody != "x" {
+		t.Fatalf("the handler got expires_at %d and github_body %q, want %d and x", *applied.ExpiresAt, applied.GithubBody, past)
 	}
 }
 
