@@ -6,9 +6,10 @@ body: |-
   The daemon's boot runs the same checks before its first pending migration and again inside the transaction of each migration a check guards, and exits non-zero when they refuse or cannot read the store.
   Each migration commits in its own transaction, so its error line names the migration that refused (0 before the first), the migrations the boot applied first in the order it applied them (`applied_versions`), how many (`applied`) and the last of them (`last_applied`, 0 where it applied none).
   Those migrations stay applied.
-  The line also lists every version the store's `schema_version` recorded when the boot refused (`recorded_versions`).
-  No release may start on the store that does not hold every one of them, until a rollback takes back the versions that release lacks, as `docs/kubernetes/the-ways-back-a-rollback-runs.md` says: with every daemon stopped, each one's way back, newest first, or the restore a migration's header requires.
-  For each migration the boot applied, `ways_back` gives `{version, migration, way_back}`, and the line's message says whether its way back is the last paragraph of its header or, where it carries none, that going back past it restores the database from a point-in-time clone taken before its `schema_version.applied_at`.
+  The line also lists every version the store's `schema_version` recorded when the boot refused, newest first (`recorded_versions`).
+  A release may start on the store only where each of them is one that release holds or one that stands for it; to start an older release, a rollback first takes back, with every daemon stopped and newest first, each recorded version that release lacks and that does not stand for it, as `docs/kubernetes/the-ways-back-a-rollback-runs.md` says, and that set comes from the store, never from `applied_versions`.
+  Where the store records every version of `6ca8f1c4` (the migrations of `legion-v34.1.0`), `rollback_target` is `6ca8f1c4` and `rollback` lists each recorded version it lacks, newest first, as `{version, migration, action, reason}`, with `way_back`, `standing` or `unknown`; for any other release the guide's command prints the set, and a boot that applied nothing says its store needs no rollback for that boot.
+  Where the writer census cannot rule out a writer, `legion store precheck` and the boot list each source under migration 0: recorded projects whose daemon no lock shows, writer gates no recorded project owns, and hold keys a session holds that names no daemon.
 time: 2026-12-27T05:44:56Z
 custom:
   Issue: INFRA-3570

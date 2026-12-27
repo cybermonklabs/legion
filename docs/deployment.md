@@ -28,21 +28,27 @@ Every project uses the rebuilt role prompts, per-role skill rows, task agents an
 The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
 The boot checks the store before it applies the migrations of this release, checks it again inside the transaction of each migration a check guards, and refuses an upgrade that would lose why work was stopped.
-The daemon then logs one error line with the precheck's `status`, `code`, `checks` and `findings`, with `migration`, `applied`, `last_applied`, `applied_versions` and `ways_back`, and with `recorded_versions`, and exits non-zero.
+The daemon then logs one error line with the precheck's `status`, `code`, `checks` and `findings`, with `migration`, `applied`, `last_applied` and `applied_versions`, with `recorded_versions`, and with `rollback_target` and `rollback`, and exits non-zero.
 Each migration commits in its own transaction, so `migration`, `applied`, `last_applied` and `applied_versions` say how far the boot went.
 `migration` is the version whose own transaction refused, or 0 where the boot refused before its first migration.
 `applied_versions` lists the migrations this boot applied before it refused, in the order it applied them.
 `applied` counts them, and `last_applied` is the last of them, or 0 where the boot applied none.
 Where `applied` is 0, this boot changed no schema.
 Where `applied` is above 0, the migrations it applied stay applied.
-`recorded_versions` lists every version the store's `schema_version` recorded when the boot refused, in ascending order, and the line's message gives how many there are.
-In either case, start no release on the store that does not hold every one of those versions, unless a rollback has first taken the store back to that release: a release that lacks a version does not refuse the store, and runs its code against a schema it was not written for.
+`recorded_versions` lists every version the store's `schema_version` recorded when the boot refused, newest first (`order by applied_at desc, version desc`), and the line's message gives how many there are.
+In either case, a release may start on the store only where each version the store records is one that release holds or one that stands for it: a release that lacks a version does not refuse the store, and runs its code against a schema it was not written for.
 A version does not say which release added a migration, so compare the two sets, never the versions alone.
-The rollback runs as [The ways back a rollback runs](kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says: with every daemon stopped, the way back of each version the store records and that release lacks, newest first, or a restore of the database where a migration's header requires one.
-For the release that ran before, those are the versions a refused boot listed in `applied_versions`.
-`ways_back` names the migration of each of them, in the same order, as `{version, migration, way_back}`, where `migration` is `<version>_<name>`.
-`way_back` is true where the last paragraph of the migration's header is its way back, and false where the migration carries no way back, so that going back past it restores the database from a point-in-time clone taken before its `schema_version.applied_at`.
-The line's message says the same of each, and points to `docs/rollbacks/<migration>.md` where the repository holds one and to the guide's sections "Which ways back", "In what order" and "How to run them".
+To start a release that this rule refuses, take back first, with every daemon stopped and newest first, each version the store records that the release lacks and that does not stand for it, as [The ways back a rollback runs](kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says.
+That set comes from the store and the release, never from `applied_versions`: a second boot applies nothing and lists none.
+Where the store records every version of `6ca8f1c4` (the migrations of `legion-v34.1.0`), `rollback_target` is `6ca8f1c4` and `rollback` lists each version the store records that `6ca8f1c4` lacks, newest first, as `{version, migration, action, reason}`, where `migration` is `<version>_<name>`, or empty where this build does not embed the version.
+Otherwise `rollback_target` is `""` and `rollback` is `[]`.
+`action` is `way_back` where the last paragraph of the migration's header is the SQL to run.
+It is `standing` where the version stays recorded and `6ca8f1c4` runs with it, for the `reason` the entry gives.
+It is `unknown` where nothing proves that `6ca8f1c4` runs with the version recorded, for the `reason` the entry gives, such as a version this build does not embed: `6ca8f1c4` may not start while it is recorded, so remove the stop the findings name and boot this release again.
+For any other release, the guide's command ("The command that prints them") prints the set for its tag, and this build proves for no other release that it runs with a version that carries no way back.
+The line's message says the same, and points to `docs/rollbacks/<migration>.md` where the repository holds one and to the guide's "How to run them".
+Where `applied` is 0, the message also says that a store this boot did not change needs no rollback for this boot.
+No boot runs a rollback.
 A boot of this release refuses the store again, and applies nothing, until the stop the findings name is gone.
 Read the store the same way before you stop the daemon that serves it, with `legion store precheck --postgres-dsn-file <file> --project <KEY>`, which exits 0 when the upgrade is clean and 2 when it is refused.
 

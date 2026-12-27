@@ -2089,13 +2089,13 @@ Closing the terminal leaves the project without one, and the daemon logs
    and each finding names the migration, the condition and its issues; end those with the old
    daemon and check again. Exit 3 (`unknown`) means the store was not checked, and `error` says
    why.
-   A daemon of this release runs the same checks before its first migration and again inside the transaction of each migration a check guards, and on a refusal it exits non-zero with one error line that names `migration`, `applied`, `last_applied`, `applied_versions`, `recorded_versions` and `ways_back`.
-   Each migration commits in its own transaction: where `applied` is 0 the boot changed no schema, and where it is above 0 the migrations `applied_versions` lists stay applied.
-   `recorded_versions` lists every version the store's `schema_version` recorded when the boot refused.
-   Start no release on the store that does not hold every one of them, since such a release does not refuse that store.
-   The old daemon may start there again only after a rollback takes back the versions it lacks.
-   The repository's `docs/kubernetes/the-ways-back-a-rollback-runs.md` ("The ways back a rollback runs") gives that rollback: with every daemon stopped, the way back of each of those versions, newest first, or a restore of the database where a migration's header requires one.
-   `ways_back` names each migration of `applied_versions` as `{version, migration, way_back}`: where `way_back` is true, its way back is the last paragraph of its header, and where it is false, going back past it restores the database from a point-in-time clone taken before its `schema_version.applied_at`.
+   A daemon of this release runs the same checks before its first migration and again inside the transaction of each migration a check guards, and on a refusal it exits non-zero with one error line that names `migration`, `applied`, `last_applied`, `applied_versions`, `recorded_versions`, `rollback_target` and `rollback`.
+   Each migration commits in its own transaction: where `applied` is 0 the boot changed no schema, and needs no rollback for that boot, and where it is above 0 the migrations `applied_versions` lists stay applied.
+   `recorded_versions` lists every version the store's `schema_version` recorded when the boot refused, newest first.
+   A release may start on the store only where each of them is one that release holds or one that stands for it, since a release that lacks one does not refuse that store.
+   To start an older release, a rollback first takes back, with every daemon stopped and newest first, each recorded version that release lacks and that does not stand for it, as the repository's `docs/kubernetes/the-ways-back-a-rollback-runs.md` ("The ways back a rollback runs") says; the set comes from the store and that release, never from `applied_versions`, which a second boot leaves empty.
+   Where the store records every version of `6ca8f1c4` (the migrations of `legion-v34.1.0`), `rollback_target` is `6ca8f1c4` and `rollback` lists each recorded version it lacks, newest first, as `{version, migration, action, reason}`: `way_back` runs the last paragraph of the migration's header, `standing` stays recorded and `6ca8f1c4` runs with it, and `unknown` means nothing proves that `6ca8f1c4` runs with it recorded, so `6ca8f1c4` may not start while it is.
+   For any other release, `rollback_target` is `""`, `rollback` is `[]`, and the guide's command prints the set for that release's tag.
    The repository's `docs/kubernetes/checking-a-store-before-an-upgrade.md` ("Checking a store before an upgrade") has the file the command takes, each key it prints and each code.
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts

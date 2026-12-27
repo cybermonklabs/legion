@@ -20,11 +20,14 @@ A daemon of this release runs the same checks at its boot, before its first pend
 A check that cannot read the store because a migration still pending builds what it reads does not stop the boot there, and the guarded migrations' own transactions check instead.
 Each guarded migration then checks again inside its own transaction: it runs the writer census and the suspension classes again, and `20261218200127` and `20261223231252` themselves stop on the rows the other two checks count, so a row written after the boot's check still stops the upgrade.
 That refusal comes after the earlier migrations of the run were applied, and the daemon's log line names the migration that refused (`migration`), the migrations the run applied, in the order it applied them (`applied_versions`), how many (`applied`) and the last of them (`last_applied`).
-It also lists every version the store's `schema_version` recorded when the boot refused, in ascending order (`recorded_versions`), and names each migration of `applied_versions` as `{version, migration, way_back}` (`ways_back`).
-Start no release on a store that does not hold every version its `schema_version` records: an older release does not refuse such a store, and runs its code against a schema it was not written for.
-To start the older release on a store that such a refusal left partly upgraded, roll the store back first, as [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says: with every daemon stopped, the way back of each version the store records and that release lacks, newest first, or a restore of the database where a migration's header requires one.
-Where `way_back` is true, the migration's way back is the last paragraph of its header; where it is false, the migration carries no way back, and going back past it restores the database from a point-in-time clone taken before its `schema_version.applied_at`.
-Read `docs/rollbacks/<migration>.md` too where the repository holds one, and the guide's sections "Which ways back", "In what order" and "How to run them", which the line's message points to.
+It also lists every version the store's `schema_version` recorded when the boot refused, newest first (`recorded_versions`), and, where the store records every version of `6ca8f1c4` (the migrations of `legion-v34.1.0`), the rollback to that release: `rollback_target` is `6ca8f1c4` and `rollback` lists each recorded version `6ca8f1c4` lacks, newest first, as `{version, migration, action, reason}`.
+Elsewhere `rollback_target` is `""` and `rollback` is `[]`.
+A release may start on a store only where each version its `schema_version` records is one that release holds or one that stands for it: an older release does not refuse such a store, and runs its code against a schema it was not written for.
+To start the older release on a store that such a refusal left partly upgraded, roll the store back first, as [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says: with every daemon stopped, newest first, the way back of each version the store records that the release lacks and that does not stand for it.
+That set comes from the store and the release, never from `applied_versions`, which a second boot leaves empty, and a store that the refusing boot did not change needs no rollback for that boot.
+In `rollback`, `way_back` means the last paragraph of the migration's header is the SQL to run, `standing` that the version stays recorded and `6ca8f1c4` runs with it, and `unknown` that nothing proves `6ca8f1c4` runs with it recorded, so `6ca8f1c4` may not start while it is.
+For any other release, the guide's command ("The command that prints them") prints the set for its tag.
+Read `docs/rollbacks/<migration>.md` too where the repository holds one, and the guide's section "How to run them", which the line's message points to.
 
 ## The flags
 
@@ -58,6 +61,7 @@ The object's keys, in this order:
   A check's status is `clean`, `refused`, `already_applied` (the store records the migration the check guards), `uninitialized` (the store lacks a table or column the check reads) or `unknown`.
 
 - `findings`: one `{migration, condition, rows, issues}` for each class that refuses, with the migration whose statement loses it, how many of its rows belong to issues still in the workflow and which issues; a `writer_census` finding names migration 0 and lists the other `projects`.
+  Where `writer_census` is `unknown`, `findings` also lists, under migration 0, what the census could not rule out, as "What to do with the answer" says.
 
 - `error`: `null`, or why the store could not be checked: `dsn_file` (the file is missing, unreadable, empty, too large or no regular file), `dsn_invalid` (the DSN does not parse, names several hosts, lacks a user, a database or, without the proxy, a host, names a service, a password file or a host address, or `PGSERVICE` selects a service that cannot be read), `connect`, `permission`, `timeout`, `schema`, `query` or `writer_unknown`.
 
@@ -66,7 +70,9 @@ The object's keys, in this order:
 
 - `reported`: one `{migration, condition, rows, issues, out_of_workflow}` for each class the upgrade rewrites or deletes without losing stored work, and one for the rows of a refusing class that belong to an issue the workflow has left (`triage`, `icebox`, `backlog`, `done`), which never refuse.
   Each class of a migration the store does not record is listed even at 0 rows, ordered by migration and, within a migration, in a fixed class order; a non-refusing class is listed twice, first its rows in the workflow and then its rows out of it.
-  A class whose rows two migrations take is listed under each, with the rows that one takes: `release.session_snapshot` counts the sessions of an uncommitted idle release under `20261225235258`, which deletes that release and its sessions with it, and every other session under `20261225235356`, which drops the table.
+  A class whose rows several migrations take is listed under each, with the rows that one takes: `release.session_snapshot` counts the sessions of an uncommitted idle release under `20261225235258`, which deletes that release and its sessions with it, and every other session under `20261225235356`, which drops the table.
+  `release.queued.teardown` and `release.queued.workspace_check` are split the same way: `20261225235258` deletes the queued rows of an uncommitted idle release with no pod release, and `20261225235356` deletes the rest.
+  `claim.suspended.kept_phase_task`, which refuses, is listed in `findings` and `reported` under the migration that rewrites each claim's stop: `20261225235258` for a release's stop, `20261225235259` for an operator's or the controller's, and `20261225235301` for a project release's.
   `condition` is the class's name, such as `claim.suspended.operator`, and the six classes that refuse are:
 
   - `claim.suspended.operator` — a claim an operator suspended, which the upgrade queues to start again with no record of who stopped it
@@ -90,7 +96,8 @@ Every check still runs whatever another answers, so the refusal's findings are p
 
 The checks:
 
-- `writer_census` refuses where another project's daemon writes this database, by its live hold or writer lock, and is `unknown` with `writer_unknown` where the store names another project and nothing shows whether its daemon still runs.
+- `writer_census` refuses where another project's daemon writes this database, by its live hold or writer lock, and is `unknown` with `writer_unknown` where nothing shows whether a daemon writes it.
+  It names each of three sources it finds, as one finding under migration 0 with `issues` empty: the projects the store records whose daemon holds no lock (`projects`, and `rows` their count), the sessions that hold this database's writer gate under a key no recorded project owns (`rows` their count), and the projects whose hold key a session holds that names no daemon (`projects`, and `rows` their count).
 
 - `legacy_agent_waits` refuses on each running retro wait that `20261218200127_legacy_agent_waits` stops at.
 
@@ -112,6 +119,21 @@ The checks:
 - Exit 3: do not upgrade; the store was not checked.
   `error` says what stopped the command: fix the file or the connection for `dsn_file`, `dsn_invalid`, `connect`, `permission` and `timeout`, and run again.
   `schema` means the store lacks a table or column a check reads: check that the file names the daemon's own database.
-  `writer_unknown` means the store records another project's daemon (a `daemon_boot` or `leader` row) and holds no lock that shows whether it still runs; the command has no way to learn that a daemon has left for good.
-  Stop that project's daemon everywhere it runs, confirm `select project, epoch from leader` and `select project, max(started_at) from daemon_boot group by project` name no project you still serve from this database, delete the rows of the projects that have left (`delete from leader where project = '<KEY>'`, `delete from daemon_boot where project = '<KEY>'`), and run the command again.
-  The daemon's boot refuses on the same answer, so the same step lets it migrate.
+  `writer_unknown` means the census could not rule out a writer, and its findings under migration 0 name each source; the command has no way to learn that a daemon has left for good.
+  Find the sessions that hold an advisory lock on this database with
+
+  ```sql
+  select a.pid, a.application_name, a.client_addr, a.backend_start, l.objsubid, l.classid, (l.classid::bigint << 32) | l.objid::bigint as key
+  from pg_locks l join pg_stat_activity a on a.pid = l.pid
+  where l.locktype = 'advisory' and l.granted and l.database = (select oid from pg_database where datname = current_database());
+  ```
+
+  A project's hold key is `select hashtextextended('legion.daemon:<KEY>', 0)`, held with `objsubid` 1, and the writer gate is a lock with `objsubid` 2 and `classid` 1208002.
+
+  - For a finding that names the projects the store records and no lock shows: stop that project's daemon everywhere it runs, confirm `select project, epoch from leader` and `select project, max(started_at) from daemon_boot group by project` name no project you still serve from this database, delete the rows of the projects that have left (`delete from leader where project = '<KEY>'`, `delete from daemon_boot where project = '<KEY>'`), and run the command again.
+
+  - For a finding of a writer gate no recorded project owns: find the session that holds the gate with the query, stop the process it belongs to (its `application_name` and `client_addr` say which), and run the command again.
+
+  - For a finding that names the projects whose hold key a session holds that names no daemon: find the session that holds that project's hold key with the query, stop the process it belongs to, and run the command again.
+
+  The daemon's boot refuses on the same answer, with the same findings, so the same steps let it migrate.
