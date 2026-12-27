@@ -1,7 +1,10 @@
-Control resume-above-checkpoint: a restarted owner resumes at the notifications tail instead of
-its checkpoint, so N's registration and eligible retained sources above the checkpoint are skipped.
-It must fail TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint$' ./internal/fanout/store/
+Control resume-above-checkpoint: an owner starts with seen and settled at the notifications tail,
+not at its recovered checkpoint. Its open rebuild can then resume past its stored boundary.
+It must fail the row a_takeover_after_rebuild_complete_before_any_commit_step of
+TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers at the check that the next owner's rebuild
+does not include a source stored after the first owner's boundary read. The a_restart and
+a_takeover rows also fail when a rebuild commit tries to move the checkpoint backwards.
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers$/^a_takeover_after_rebuild_complete_before_any_commit_step$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
