@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2, Sight: sightPath,
+		Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Caller: callerRule{Kind: callerNoticeDaemon}, Versions: onlyV2, Sight: sightPath,
 		Description: "Post one raw queued notice as an ordinary root issue comment, including on a closed issue. " +
 			"Only a credential proving legion-daemon:<PROJECT> for the issue's project may call it, with that exact actor; legion-status is not required. " +
 			"body ends with \\n\\n<!-- legion-outbox:N --> for a positive int64 N. Normalize line endings once, then apply ordinary raw block count, 32000 UTF-16 units per block and decision-block rules. " +
@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.createNoticeCommentV2, Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: noticeCommentInput{}}, BodyLimit: noticeCommentBodyLimit,
 		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue, Replay: replayRecovered(s, s.replayComment),
+		Scope: scopeProject, ProjectOf: projectPathIssue, OwnProjectOnly: true, Replay: replayRecovered(s, s.replayComment),
 		NoCommand: "program-only:daemon notices",
 		Refusals: commentWriteRefusals(issueMissingRefusal,
 			apicode.Refusal{Condition: apicode.NoticeCallerNotDaemon, Code: apicode.NoticeDaemonRequired},

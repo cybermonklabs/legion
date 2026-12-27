@@ -277,15 +277,6 @@ type callerHandlerCheck struct {
 }
 
 var callerHandlerChecks = []callerHandlerCheck{
-	{code: apicode.NoticeDaemonRequired, check: "the notice create's hold of the caller to the proven Legion daemon of the issue's project (createNoticeCommentV2)",
-		why:     "the signed-in rule admits every signed-in caller, and the daemon kinds also require legion-status, which this route does not",
-		mounts:  []string{"POST /api/v2/issues/{key}/notice-comments"},
-		witness: callerMounted{mount: "POST /api/v2/issues/{key}/notice-comments"},
-		admit: func(t *testing.T, v callerVary) callerReply {
-			v.kind = capturedCallers[slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "daemon" })]
-			built := v.fresh(t)
-			return v.send(t, built.send, built.target)
-		}},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},

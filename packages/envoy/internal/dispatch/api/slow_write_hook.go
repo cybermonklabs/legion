@@ -73,12 +73,7 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			if arm.refuseNotice {
-				project, _, err := s.callerProject(r)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				s.writeHandlerError(w, r, outsideProjectScopeError(project))
+				writeError(w, r, apicode.ActorSessionMismatch, "the slow-write test hook refuses this notice")
 				return
 			}
 		}

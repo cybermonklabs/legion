@@ -27,7 +27,9 @@ Changing from an ordinary comment or message route can answer `422 KEY_REUSED` f
 The notice decoder refuses malformed `artifact_refusal` metadata with `400 NOTICE_ARTIFACT_REFUSAL_INVALID` before claiming a key.
 A genuine router `404 NO_ROUTE` also claims none, and `500 NOTICE_RENDER_FAILED` releases the key when rendering wrote nothing.
 The same row can retry immediately after any of those causes is fixed.
-A handler's refusal after key claim, including `403 PROJECT_SCOPE`, keeps the ordinary stored-answer rule and can replay for 24 hours.
+Every caller but the daemon of the issue's project is refused before a key is claimed: `403 NOTICE_DAEMON_REQUIRED` for a credential that proves no daemon's session, and `403 PROJECT_SCOPE` for another project's daemon, for a missing issue and for an issue that the daemon's person does not see.
+So no other caller of the daemon's person can read the kept answer or leave a refusal under the daemon's key.
+A handler's refusal after key claim, such as `403 ACTOR_SESSION_MISMATCH`, keeps the ordinary stored-answer rule and can replay for 24 hours.
 The outbox retains all of these notice rows; a retained status reason holds later status rows of that issue, while a standalone notice adds no barrier.
 
 For an array or bodiless success, `Prefer: return=representation; include="dispatch-recipients"` asks this build for an object whose `value` is the original answer and whose `write_recipients` names its audience.

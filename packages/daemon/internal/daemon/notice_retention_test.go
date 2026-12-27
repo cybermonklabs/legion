@@ -58,7 +58,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 					run.unchangedContent()
 					run.status("in_progress")
 					run.laterPending()
-					wantStatus, wantCode := http.StatusForbidden, "PROJECT_SCOPE"
+					wantStatus, wantCode := http.StatusForbidden, "ACTOR_SESSION_MISMATCH"
 					switch fault {
 					case "router_no_route":
 						wantStatus, wantCode = http.StatusNotFound, "NO_ROUTE"
@@ -92,7 +92,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 						run.status(wantStatus)
 						run.laterPending()
 						calls = run.transport.forMarker(run.row.marker())
-						run.answer(calls, 1, http.StatusForbidden, "PROJECT_SCOPE", "?1")
+						run.answer(calls, 1, http.StatusForbidden, "ACTOR_SESSION_MISMATCH", "?1")
 						if got := run.content(); got != afterIndependent {
 							t.Fatalf("replayed refusal wrote content/events/recipients: before=%+v after=%+v", afterIndependent, got)
 						}
@@ -787,7 +787,7 @@ func (transport *retentionTransport) RoundTrip(request *http.Request) (*http.Res
 			cloned.URL.Path += "-not-served"
 		case "handler_404":
 			parts := strings.Split(cloned.URL.Path, "/")
-			parts[4] = "LEGION-999999"
+			parts[4], parts[5] = "LEGION-999999", "comments"
 			cloned.URL.Path = strings.Join(parts, "/")
 		}
 	}

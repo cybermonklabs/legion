@@ -12,13 +12,14 @@ A mixed receiver fleet can therefore delay these writes without losing their tex
 The router's `404 NO_ROUTE` and the decoder's `400 NOTICE_ARTIFACT_REFUSAL_INVALID` claim no request key.
 A `500 NOTICE_RENDER_FAILED` before writing releases its key.
 Those requests can succeed under the same key as soon as their cause is fixed.
-A refusal that the keyed handler stores, such as a `403 PROJECT_SCOPE` produced after key claim, keeps answering that refusal until 24 hours after the key was created.
+Every caller but the daemon of the issue's project is refused before a key is claimed, so none of those refusals is stored.
+A refusal that the keyed handler stores, such as a `403 ACTOR_SESSION_MISMATCH`, keeps answering that refusal until 24 hours after the key was created.
 Changing from the former ordinary-comment or message route can separately answer `422 KEY_REUSED` for up to 24 hours.
 Do not replace the row or key to avoid that wait: marker recovery first finds a committed earlier post without creating a duplicate.
 
 Rolling Dispatch back removes availability of the new route but requires no database change.
 Already stored escaped comments remain inert and readable by the earlier receiver.
-Deletion remains author-only and has no body-size bound.
+The daemon can still shorten or delete one that exceeds the ordinary limits: an edit keeps those limits, and a deletion has no body-size bound.
 
 Rolling the daemon back to a comment-posting build without the notice route restores ordinary comment sending and its size-refusal risk for enlarged queued bodies.
 That build still finds stored notices in both comment and message events.

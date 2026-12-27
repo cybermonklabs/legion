@@ -71,31 +71,9 @@ func (input noticeCommentInput) forbidden() string {
 }
 
 func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
-		return
-	}
-	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
+	session, _, err := s.callerSession(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	provenProject, scoped, err := s.callerProject(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if scoped && provenProject != project {
-		s.writeHandlerError(w, r, outsideProjectScopeError(provenProject))
-		return
-	}
-	session, proved, err := s.callerSession(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !scoped || !proved || session != legionDaemonSessionPrefix+project {
-		writeError(w, r, apicode.NoticeDaemonRequired, "only the credential-proven daemon of this issue's project can post a notice")
 		return
 	}
 	input := v2Body[noticeCommentInput](r)
@@ -154,5 +132,5 @@ func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, issueOwner(key), validatedComment{input: comment, actor: actor, visibility: graphstore.VisibilityProject, delivery: delivery, parties: parties})
+	s.writeComment(w, r, issueOwner(r.PathValue("key")), validatedComment{input: comment, actor: actor, visibility: graphstore.VisibilityProject, delivery: delivery, parties: parties})
 }
