@@ -134,7 +134,8 @@ func TestReadLayoutStepUsesLiveObjectsAndLastOutput(t *testing.T) {
 		{name: "live step overrides annotation and last", cm: layoutConfig(map[string]string{"step": "containment"}), sts: layoutStatefulSet("first-hold"), last: "first-hold", want: natslayout.StepContainment},
 		{name: "invalid CM step", cm: layoutConfig(map[string]string{"step": "private-secret-step"}), refusal: "step"},
 		{name: "invalid prior step", last: "private-secret-step", refusal: "lastAppliedStep"},
-		{name: "opaque hold", cm: layoutConfig(map[string]string{"step": "containment", "hold": " opaque / hold "}), want: natslayout.StepContainment},
+		{name: "malformed gated", cm: layoutConfig(map[string]string{"step": "first-hold", "gated": "hub-2,hub-10"}), want: natslayout.StepFirstHold},
+		{name: "malformed releasedAt", cm: layoutConfig(map[string]string{"step": "first-hold", "releasedAt": "not-a-time"}), want: natslayout.StepFirstHold},
 		{name: "hold and held without a step on an annotated hub", cm: layoutConfig(map[string]string{"hold": "own-hold", "held": "true"}), sts: layoutStatefulSet("first-hold"), last: "containment", refusal: "first-hold"},
 	}
 	for step, want := range map[string]natslayout.Step{"": natslayout.StepNone, "none": natslayout.StepNone, "first-hold": natslayout.StepFirstHold} {
@@ -202,7 +203,6 @@ func TestObserveDecodesLayoutDataStrictly(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, got.Exists)
 		require.Equal(t, natslayout.StepNone, got.Step)
-		require.Equal(t, data["step"] != "", got.StepSet)
 		require.Empty(t, got.Hold)
 		require.True(t, got.ReleasedAt.IsZero())
 		require.Empty(t, got.Gated)
@@ -216,7 +216,6 @@ func TestObserveDecodesLayoutDataStrictly(t *testing.T) {
 	got, err := layoutstep.Observe(t.Context(), api.client(t), "hub")
 	require.NoError(t, err)
 	require.Equal(t, natslayout.StepContainment, got.Step)
-	require.True(t, got.StepSet)
 	require.Equal(t, " opaque / hold ", got.Hold)
 	require.Equal(t, "2026-12-23T12:34:56.123456789Z", got.ReleasedAt.Format(time.RFC3339Nano))
 	require.Equal(t, []string{"hub-10", "hub-2"}, got.Gated)

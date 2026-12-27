@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,7 +29,6 @@ const (
 type Observation struct {
 	Exists          bool
 	Step            natslayout.Step
-	StepSet         bool
 	Hold            string
 	ReleasedAt      time.Time
 	Gated           []string
@@ -48,23 +48,20 @@ func ParseStep(name string) (natslayout.Step, error) {
 
 func MatchHold(hold, holdID string) error {
 	if hold != "" && hold != holdID {
-		return fmt.Errorf("layout is held by %q; supply the matching holdId", hold)
+		return fmt.Errorf("layout is held by %q", hold)
 	}
 	return nil
 }
 
 func Observe(ctx context.Context, client kubernetes.Interface, namespace string) (Observation, error) {
-	cm, err := client.CoreV1().ConfigMaps(namespace).Get(ctx, configMapName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return Observation{}, nil
+	cm, found, err := readConfigMap(ctx, client, namespace)
+	if err != nil || !found {
+		return Observation{}, err
 	}
+	observation := Observation{Exists: true, Hold: cm.Data[holdKey], ResourceVersion: cm.ResourceVersion}
+	observation.Step, err = configMapStep(cm)
 	if err != nil {
-		return Observation{}, readError("ConfigMap", err)
-	}
-	observation := Observation{Exists: true, StepSet: cm.Data[stepKey] != "", Hold: cm.Data[holdKey], ResourceVersion: cm.ResourceVersion}
-	observation.Step, err = ParseStep(cm.Data[stepKey])
-	if err != nil {
-		return Observation{}, fmt.Errorf("ConfigMap/%s data.step: %w", configMapName, err)
+		return Observation{}, err
 	}
 	if released := cm.Data[releasedAtKey]; released != "" {
 		if !UTCTimestamp(released) {
@@ -84,6 +81,25 @@ func Observe(ctx context.Context, client kubernetes.Interface, namespace string)
 		}
 	}
 	return observation, nil
+}
+
+func readConfigMap(ctx context.Context, client kubernetes.Interface, namespace string) (*corev1.ConfigMap, bool, error) {
+	cm, err := client.CoreV1().ConfigMaps(namespace).Get(ctx, configMapName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return &corev1.ConfigMap{}, false, nil
+	}
+	if err != nil {
+		return nil, false, readError("ConfigMap", err)
+	}
+	return cm, true, nil
+}
+
+func configMapStep(cm *corev1.ConfigMap) (natslayout.Step, error) {
+	step, err := ParseStep(cm.Data[stepKey])
+	if err != nil {
+		return natslayout.StepNone, fmt.Errorf("ConfigMap/%s data.step: %w", configMapName, err)
+	}
+	return step, nil
 }
 
 // UTCTimestamp reports whether value is an RFC3339Nano time in UTC: a zero-padded date and time,

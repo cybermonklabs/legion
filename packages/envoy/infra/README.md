@@ -121,8 +121,8 @@ Output above the transport bound gives no reading rather than truncated evidence
 
 The same plugin exposes `envoy-infra:index:readLayoutStep` and `envoy-infra:index:declaredGraphDigest`.
 The step invoke reads live objects in preview and update, and fails rather than treating an unreadable object as absent.
-It takes no hold ID: a `hold` or `held` key in the layout ConfigMap changes neither its answer nor its failures.
-A census still gives no reading while that ConfigMap names another caller's hold.
+It takes no hold ID and judges only the key `step` of the layout ConfigMap, so no key that a writer hold sets there, a malformed one included, changes its answer.
+A census still gives no reading while that ConfigMap names another caller's hold or carries a malformed key.
 The digest invoke takes secret `authConf` content and calls the shared declared-graph helper.
 Neither invoke changes the cluster.
 The [released-interface proof](../../../scripts/e2e/docs/early-provider-release-check.md) checks published plugin, command and broker artifacts against isolated fixtures without applying a stack.
