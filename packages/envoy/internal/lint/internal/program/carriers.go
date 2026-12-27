@@ -23,42 +23,14 @@ type handOn struct {
 
 var statementMethods = []string{"Exec", "Query", "QueryRow"}
 
-func (b *builder) interfaceStatement(n *node, c *ast.CallExpr) (InterfaceStatement, bool) {
-	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
-	if !ok || len(c.Args) < 2 {
-		return InterfaceStatement{}, false
-	}
-	selection, ok := b.pass.TypesInfo.Selections[selector]
-	if !ok || selection.Kind() != types.MethodVal || !mayHoldPool(selection.Recv()) {
-		return InterfaceStatement{}, false
-	}
-	method, ok := selection.Obj().(*types.Func)
-	if !ok || !slices.Contains(statementMethods, method.Name()) {
-		return InterfaceStatement{}, false
-	}
-	parameters := method.Signature().Params()
-	if parameters.Len() < 2 || !types.Identical(parameters.At(1).Type(), types.Typ[types.String]) {
-		return InterfaceStatement{}, false
-	}
-	statement := InterfaceStatement{
-		At:       b.pos(c.Pos()),
-		Receiver: -1,
-		SQL:      *b.sql(n, c.Args[1]),
-	}
-	if index, ok := b.parameter(n, selector.X); ok && !n.assigned[index] {
-		statement.Receiver = index
-	}
-	n.interfaceMethods = append(n.interfaceMethods, types.TypeString(selection.Recv(), nil)+"."+method.Name())
-	return statement, true
-}
-
 func mayHoldPool(t types.Type) bool {
 	return types.IsInterface(t) && !runsInside(t)
 }
 
 func runsInside(t types.Type) bool {
 	commit, _, _ := types.LookupFieldOrMethod(t, true, nil, "Commit")
-	return commit != nil
+	_, ok := commit.(*types.Func)
+	return ok
 }
 
 func (b *builder) staticType(expression ast.Expr) types.Type {
@@ -160,8 +132,8 @@ func (b *builder) parameterUses(n *node) []parameterUse {
 				use.calls = append(use.calls, c)
 				followed++
 			}
-			for at, argument := range c.expr.Args {
-				if names(argument) {
+			for at, argument := range c.args.all(b.pass.TypesInfo) {
+				if names(argument.expr) {
 					use.hands = append(use.hands, handOn{call: c, arg: at})
 					followed++
 				}
@@ -197,8 +169,8 @@ func (b *builder) markCarriers() {
 				continue
 			}
 			for _, c := range n.calls {
-				for at, argument := range c.expr.Args {
-					index, ok := b.parameter(n, argument)
+				for at, argument := range c.args.all(b.pass.TypesInfo) {
+					index, ok := b.parameter(n, argument.expr)
 					if !ok || n.carries[index] || n.assigned[index] || !b.carriesArgument(c, at) {
 						continue
 					}
@@ -217,17 +189,16 @@ func (b *builder) carriesArgument(c *call, at int) bool {
 }
 
 func (b *builder) carried(t target) []int {
+	var carried []int
 	switch {
 	case t.node != nil:
-		var carried []int
 		for index := range t.node.carries {
 			carried = append(carried, index)
 		}
-		return carried
 	case t.fn != nil && t.fn.Pkg() != nil:
-		return b.carriers[Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}]
+		carried = b.carriers[Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}]
 	}
-	return nil
+	return carried
 }
 
 func (b *builder) moduleInterface(t target) bool {

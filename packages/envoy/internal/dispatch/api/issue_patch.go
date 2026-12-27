@@ -320,6 +320,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			call.closeRead = read
 			if read != nil && read.refusal == nil {
 				s.settleIssueBeforeClose(call.outliving, key)
+				if s.afterCloseSettlement != nil {
+					s.afterCloseSettlement(ctx, key)
+				}
 			}
 		}
 	}

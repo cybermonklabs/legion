@@ -235,6 +235,7 @@ type routeRow struct {
 	BodyLimit routeBodyLimit
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner     bool
+	RaisesFence            bool
 	NoRequestKey           bool
 	NoSession              bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool

@@ -1056,6 +1056,7 @@ type server struct {
 	serverPrioritiesState
 	serverResultsState
 	serverQuestionsState
+	serverFenceState
 	serverAuthState
 	serverIssueMapsState
 	serverIssueListState
@@ -1501,6 +1502,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.authSeconds = registerAuthSeconds(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.legionFenceChecks, s.legionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
@@ -1712,6 +1714,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
 	}
+	if route.RaisesFence {
+		handler = s.refuseFenceInput(handler)
+	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
@@ -1731,7 +1736,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
-		// A write made for a run of the command bar: the one reader of its header, inside the
+		// A write made for a run of the command bar: the one check of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
 		// layer and the upload's spool, so a run it refuses claims no key and costs no body
 		// (withinGoingRun). A refused request whose key already holds an answer still reaches
@@ -1742,36 +1747,34 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
 		handler = s.gateDelegatedWrite(route, decoder, handler)
-		// Just inside the project check, once the project the row writes is known and a
-		// credential named for another project was refused it, and outside the keyed layer, so a
-		// row that names the controller rule admits its project's controller there, or refuses
-		// a credential that lacks the row's scopes before it claims an idempotency key
-		// (gateControllerRule).
 		handler = s.gateControllerRule(route, handler)
-		// Outside the keyed layer and the upload's spool, so a write to another project's
-		// object, into another session's own rows, or by a machine's credential that names no
-		// person claims no idempotency key and costs no body (withinProjectScope,
+		handler = s.fenceDaemonWrites(route, handler)
+		// Outside the keyed layer and the upload's spool, so a write that the project, session or
+		// sign-in check refuses claims no idempotency key and costs no body (withinProjectScope,
 		// withinSessionScope, writeNeedsASignedInPerson).
 		handler = s.withinProjectScope(route, handler)
-		// The sight gate, just outside the project check: for a caller that does not see every
-		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
-		// one answer before the project check reads either, since that check answers a row of
-		// another project and a missing row differently. The session, login and sign-in checks
-		// outside answer first, as they do for a missing row (sight.go). A row the hidden-target
-		// check outside holds is that check's alone (withinSeenTarget): the gate carries its viewer,
-		// and both writes get the route's own answer of a missing row.
+		// The sight gate, just outside the project check. A project's write under a credential that
+		// names one project is passed on, and the project check answers a missing row and a row that
+		// credential does not cover alike. On a row held by its path, any other caller that does not
+		// see every row gets the gate's one answer for a row it does not see and for a row nobody
+		// holds, but where the row's declaration lets the caller through (AdminsReach,
+		// PrivacyStoresReach, AccessAccountsReach) and for a sign-in on a bearer-only row. The
+		// session, login and sign-in checks outside answer first, as they do for a missing row
+		// (sight.go). A row the hidden-target check outside holds is that check's alone
+		// (withinSeenTarget): the gate carries its viewer, and both writes get the route's own answer
+		// of a missing row.
 		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
-		// Outermost of the three, so a machine's credential that names a service and no person,
-		// and that no job entry and no personless account entry minted, is told it may make no
-		// write at all rather than which session the write it tried belongs to. The project check
-		// has nothing to tell it: such a token is held to no one project (broker_token.go). A
-		// job's token names a service and no person too, under the project scope named or public,
-		// and an account entry's token naming no person does under named; each passes this check
-		// to the two inside it, recorded under its service. A read-only token, which may name a
-		// service and no person as well, never reaches here except on a caller-introspection
-		// route: the limited-token gate further out has answered it on every other write
-		// (refuseLimitedToken).
+		// Outermost of the three, so a machine's credential that names a service and no person, and
+		// that no job entry and no personless account entry minted, is told it may make no write at
+		// all rather than which session the write it tried belongs to. The project check has nothing
+		// to tell it: such a token is held to no one project (broker_token.go). A job's token names a
+		// service and no person too, under the project scope named or public, and an account entry's
+		// token naming no person does under named; each passes this check to the two inside it,
+		// recorded under its service. A deploy entry's token names a service and no person as well,
+		// and a read-only token may: the limited-token gate further out has refused the first on
+		// every route that does not state DeploysScope, and has answered the second on every write
+		// but a caller-introspection route's (refuseLimitedToken).
 		handler = s.writeNeedsASignedInPerson(route, handler)
 		handler = s.refuseChangedLogin(handler)
 	} else {
@@ -1796,24 +1799,26 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Query(decoder, handler)
 	}
 	if len(route.OAuthScopes) > 0 {
-		// Ahead of the keyed layer and the project and session checks, so the row's own
-		// scopes are the first thing a request is held to once the limited-token gate outside it
-		// has let it through: a credential that holds none is told so rather than told its
-		// write belongs to another project or another session, and its refusal claims no
-		// idempotency key, so the person who ticks the scope back is not answered the stored
-		// refusal under the same key. It is inside the drain, so a client that asked to be
-		// told to continue is handled as it is for every other early answer.
+		// Ahead of the keyed layer and the project and session checks, so a credential that lacks one
+		// of the row's scopes is told so rather than told its write belongs to another project or
+		// another session, and its refusal claims no idempotency key, so the person who ticks the
+		// scope back is not answered the stored refusal under the same key. The browser sign-in gate,
+		// the as_of gate, the full-member check of a settings row and the limited-token gate, all
+		// outside it, may refuse first. On a row that names the controller rule, a credential that
+		// proves a session passes here, and gateControllerRule decides. It is inside the drain, so a
+		// client that asked to be told to continue is handled as it is for every other early answer.
 		handler = s.gateRouteScopes(route, handler)
 	}
 	if route.Auth == authBrowser {
 		handler = s.gateBrowserSignIn(handler)
 	}
-	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
-	// that holds no history, or an as_of the row cannot read, is refused before anything the row
-	// does: before the row's own scopes, an id prefix's lookup, the stored-text check, the
-	// project and session checks and the Idempotency-Key, none of which it reaches, so it claims
-	// no key. It is inside the limited-token gate, which resolves the caller first, so the cut a
-	// read-only token carries is known before as_of is read (asOfGate).
+	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row that
+	// holds no history and whose query no decoder reads, or an as_of the row cannot read, is refused
+	// before anything the row does: before the row's own scopes, an id prefix's lookup, the
+	// stored-text check, the project and session checks and the Idempotency-Key, none of which it
+	// reaches, so it claims no key. The decoder refuses as_of on a decoded row that does not answer
+	// it. The one token that carries a cut is resolved outside these layers (decideBrokerToken), so
+	// the cut is known before as_of is read (asOfGate).
 	handler = s.asOfGate(route, handler)
 	// A limited member cannot use any query, scope or target check of a settings write.
 	if route.Sight == sightProjectSettings {
@@ -1831,11 +1836,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
 	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, handler)
-	// One place for the whole table: every answer says its body depends on Dispatch-Trees
-	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
-	// trees an answer written for a reader without them. It is outside the scope gate and the
-	// limited-token gate, so a refusal by either carries the header too. The answer's other Vary,
-	// on Accept-Encoding, is added outside it, where the encoding is chosen (compressAnswers).
+	// One place for the whole table: every answer of a layer inside it says its body depends on
+	// Dispatch-Trees (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader
+	// with trees an answer written for a reader without them. It is outside the scope gate and the
+	// limited-token gate, so a refusal by either carries the header too. The Vary on Accept-Encoding
+	// is added outside it, where the encoding is chosen (compressAnswers).
 	handler = varyOnDisplayTrees(handler)
 	if route.Method != http.MethodGet {
 		// Every layer above may answer before the body is read; the answer waits for the body.
