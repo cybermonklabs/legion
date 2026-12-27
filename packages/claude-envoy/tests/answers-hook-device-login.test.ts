@@ -53,6 +53,7 @@ test("a read with the device login is left to the refresher: the hook exits by i
   )
   expectWithinDeadline(run)
   const refresher = await readerHoldingLock(state)
+  cleanup.push(() => processEnded(refresher))
 
   await until("the refresher's refresh of the login", () => {
     rowGoesOn()

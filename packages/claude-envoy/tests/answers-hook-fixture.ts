@@ -99,7 +99,7 @@ export function answersHookFixture(): void {
   afterAll(async () => {
     if (bundleDirectory) await rm(bundleDirectory, { recursive: true, force: true })
     await rm(timingDirectory, { recursive: true, force: true })
-  }, 150_000)
+  })
 
   afterEach(async () => {
     const current = lastRow
