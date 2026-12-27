@@ -38,7 +38,10 @@ const eventStoreQuietAfter = 10 * time.Second
 const eventStoreFirstPendingVersion = "20261224013000"
 
 func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
+	mark := func(step string) { t.Logf("T1-TIME %s %s", time.Now().UTC().Format("15:04:05.000"), step) }
+	mark("test start")
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	mark("store started")
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	settings := eventStoreSettings(store.URL)
 	boot := func(env map[string]string) *dispatchProcess {
@@ -57,8 +60,11 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		t.Fatalf("step 1: the built store already records %s versions at or after %s", pending, eventStoreFirstPendingVersion)
 	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
+	mark("first boot starts")
 	first := boot(settings)
+	mark("first boot healthy")
 	first.awaitLog(t, eventStoreAppliedLine)
+	mark("first boot applied the event store")
 	versions := recordedVersions(t, store)
 	pending := slices.DeleteFunc(slices.Clone(versions), func(version string) bool { return slices.Contains(prepared, version) })
 	applied := "[" + strings.Join(pending, " ") + "]"
@@ -80,7 +86,9 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 	requireAPIAnswers(t, first, "step 1")
 	t.Logf("step 1: the first boot kept the %d existing version records and applied %s after %s; GET /api/v1 answers 200", len(prepared), applied, began)
+	mark("step 1 checked")
 	store.StartReader(t)
+	mark("reader answers /ping")
 	store.GrantReaders(t)
 	database := connectEventStoreDatabase(t, databaseURL)
 
@@ -89,13 +97,17 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	unstated := uniqueProjectKey(t, "NV")
 	first.createProject(t, unstated, "No visibility in the store")
 	first.createIssueIn(t, unstated, "A row of a project whose visibility the store lacks", "A row of a project whose visibility the store lacks.")
+	mark("events made")
 	awaitEveryEventPublished(t, database)
+	mark("events published")
 	store.Settle(t)
+	mark("store settled")
 	if n := publicRows(t, store, stale); n == 0 {
 		t.Fatalf("step 4: legion_reader reads no row of %s while its project.created says public in the store, so its leaving the public views would say nothing", stale)
 	}
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
+	mark("first Dispatch exited")
 	testwait.Until(t, "ClickHouse to end each write of a project's visibility that the first Dispatch sent it (the writes last counted)", func() (int, bool) {
 		running := storeCount(t, store, "SELECT count() FROM system.processes WHERE user = '"+telemetrytest.Schema.User+"' AND position(query, 'project_visibility') > 0")
 		return running, running == 0
@@ -123,7 +135,9 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		}
 	}
 	recorded := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version")
+	mark("second boot starts")
 	second := boot(settings)
+	mark("second boot healthy")
 	second.awaitLog(t, eventStoreAppliedLine, "applied=[]")
 	if again := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version"); again != recorded {
 		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
@@ -131,6 +145,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	t.Logf("step 4: the second boot logged %s applied=[], and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
 	snapshotLine := "msg=" + strconv.Quote(telemetry.SnapshotLine)
 	second.awaitLog(t, snapshotLine)
+	mark("second boot snapshot")
 	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.logLines(snapshotLine)[0],
 		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
 	staleAfter, unstatedAfter := publicRows(t, store, stale), publicRows(t, store, unstated)
@@ -149,6 +164,12 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 
 	second.Terminate(t)
 	second.WaitExit(t, "SIGTERM")
+	mark("second Dispatch exited")
+	for _, line := range strings.Split(first.Output.String(), "\n") {
+		if strings.Contains(line, "migrat") || strings.Contains(line, "dispatch: listening") {
+			t.Logf("T1-FIRST %s", line)
+		}
+	}
 	errorsByCode := store.Query(t, telemetrytest.Admin, "SELECT name, code, value FROM system.errors ORDER BY code")
 	t.Logf("step 6: ClickHouse's system.errors (name, code, count):\n%s", errorsByCode)
 	if nats := store.Query(t, telemetrytest.Admin, "SELECT name, value FROM system.errors WHERE name ILIKE '%NATS%'"); nats != "" {
