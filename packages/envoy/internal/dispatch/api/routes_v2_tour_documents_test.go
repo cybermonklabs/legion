@@ -840,6 +840,12 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	document := createProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 	const asked = includedPageMax + 1
+	for index := range asked - 1 {
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Listed issue " + strconv.Itoa(index), "force": true}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("POST /api/v1/issues: %d %s", created.Code, created.Body.String())
+		}
+	}
 	for index := range asked {
 		for _, owner := range []string{"/api/v1/issues/" + issue.Key + "/asks", "/api/v1/artifacts/" + document.ID + "/asks"} {
 			created := dispatchRequest(t, handler, http.MethodPost, owner, map[string]any{"question": "Which way, " + strconv.Itoa(index) + "?"}, "alice")
@@ -881,8 +887,8 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 			list: "/api/v2/artifacts/" + document.ID + "/asks", include: "thread",
 			missing: "/api/v2/artifacts/" + uuid.NewString() + "/asks", reads: marked, rows: asked, field: "thread",
 		},
-		{list: "/api/v2/issues", include: "steps", field: "steps"},
-		{list: "/api/v2/projects/CORE/issues", include: "steps", missing: "/api/v2/projects/NOPE/issues", field: "steps"},
+		{list: "/api/v2/issues", include: "steps", rows: asked, field: "steps"},
+		{list: "/api/v2/projects/CORE/issues", include: "steps", missing: "/api/v2/projects/NOPE/issues", rows: asked, field: "steps"},
 	} {
 		refused := []string{row.list + "?limit=21&include=" + row.include, row.list + "?limit=200&include=" + row.include}
 		if row.missing != "" {

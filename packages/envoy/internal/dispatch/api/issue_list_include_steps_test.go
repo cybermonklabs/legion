@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,13 +44,32 @@ func rawTexts(raws []json.RawMessage) []string {
 	return texts
 }
 
-func wantStepsPollRefused(t *testing.T, handler http.Handler, path string) {
+func runIDs(t *testing.T, what string, raws []json.RawMessage) []string {
+	t.Helper()
+	ids := make([]string, len(raws))
+	for index, raw := range raws {
+		var run struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &run); err != nil {
+			t.Fatalf("decode a run of %s: %v (%s)", what, err, raw)
+		}
+		ids[index] = run.ID
+	}
+	return ids
+}
+
+func wantStepsPollRefused(t *testing.T, handler http.Handler, path string) apiErrorBody {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	if refusal := decodeBody[apiErrorBody](t, response); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" {
+	refusal := decodeBody[apiErrorBody](t, response)
+	if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" {
 		t.Errorf("%s answered %d %s, want 400 INVALID_QUERY", path, response.Code, response.Body.String())
 	}
+	return refusal
 }
+
+var namedReadRoute = regexp.MustCompile(`GET (/api/v2/[A-Za-z0-9_{}/-]+)`)
 
 func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 	t.Parallel()
@@ -143,43 +165,48 @@ func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 	}
 }
 
-func TestIssueListIncludeStepsHoldsARowToTheLargestStepsPage(t *testing.T) {
+func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	createTestProject(t, handler, "LEG")
-	busy := createProjectIssue(t, handler, "LEG", "An issue one run past the largest steps page, over two tasks", "")
-	const largestPage, ran = 200, 201
+	busy := createProjectIssue(t, handler, "LEG", "An issue past two pages of runs, over two tasks", "")
+	const ran = 451
+	written := make([]string, ran)
 	for index := ran - 1; index >= 0; index-- {
-		startRun(t, handler, "LEG", busy, []string{"a", "b"}[index%2], "implementer", 1, 1, stepStart.Add(time.Duration(index)*time.Minute))
+		written[index] = startRun(t, handler, "LEG", busy, []string{"a", "b"}[index%2], "implementer", 1, 1, stepStart.Add(time.Duration(index)*time.Minute))
 	}
-
-	pagePath := "/api/v2/issues/" + busy + "/steps?limit=200"
-	largest := wantStatus(t, pagePath, dispatchRequest(t, handler, http.MethodGet, pagePath, nil, "alice"), http.StatusOK)
-	var page struct {
-		Items []json.RawMessage `json:"items"`
-		Total int               `json:"total"`
-	}
-	if err := json.Unmarshal(largest.Body.Bytes(), &page); err != nil {
-		t.Fatalf("decode %s: %v", pagePath, err)
-	}
-	if len(page.Items) != largestPage || page.Total != ran {
-		t.Fatalf("%s answered %d runs of a total %d, want %d of %d", pagePath, len(page.Items), page.Total, largestPage, ran)
+	var want []string
+	for _, task := range []int{0, 1} {
+		for index := task; index < ran; index += 2 {
+			want = append(want, written[index])
+		}
 	}
 
 	for _, path := range []string{"/api/v2/projects/LEG/issues?include=steps", "/api/v2/issues?project=LEG&include=steps"} {
 		row, listed := listedRows(t, handler, path)[busy]
-		if !listed || row.Steps == nil {
-			t.Errorf("%s gives %s no steps member (listed: %v)", path, busy, listed)
+		if !listed || row.Steps == nil || row.StepCount == nil {
+			t.Errorf("%s gives %s no steps or step_count member (listed: %v)", path, busy, listed)
 			continue
 		}
-		if !slices.Equal(rawTexts(*row.Steps), rawTexts(page.Items)) {
-			t.Errorf("%s gives %s %d runs, want the %d that %s answers, in its order", path, busy, len(*row.Steps), len(page.Items), pagePath)
+		read := runIDs(t, path, *row.Steps)
+		if len(read) != 200 || *row.StepCount != ran {
+			t.Errorf("%s gives %s %d runs of a step_count %d, want 200 of %d", path, busy, len(read), *row.StepCount, ran)
 		}
-		switch {
-		case row.StepCount == nil:
-			t.Errorf("%s gives %s no step_count member", path, busy)
-		case *row.StepCount != ran:
-			t.Errorf("%s gives %s the step_count %d, want %d, the total %s answers", path, busy, *row.StepCount, ran, pagePath)
+		for offset := 200; offset < *row.StepCount; offset += 200 {
+			pagePath := "/api/v2/issues/" + busy + "/steps?offset=" + strconv.Itoa(offset) + "&limit=200"
+			var page struct {
+				Items []json.RawMessage `json:"items"`
+			}
+			if err := json.Unmarshal(wantStatus(t, pagePath, dispatchRequest(t, handler, http.MethodGet, pagePath, nil, "alice"), http.StatusOK).Body.Bytes(), &page); err != nil {
+				t.Fatalf("decode %s: %v", pagePath, err)
+			}
+			if len(page.Items) == 0 {
+				break
+			}
+			read = append(read, runIDs(t, pagePath, page.Items)...)
+		}
+		if !slices.Equal(read, want) {
+			t.Errorf("%s and the steps pages after it read %d runs, want each of the %d written once: task a's in the order they started, then task b's", path, len(read), ran)
 		}
 	}
 }
@@ -195,19 +222,21 @@ func TestIssueListIncludeStepsRefusesAChangedAfterPollForTheStepsRoute(t *testin
 		"/api/v2/projects/LEG/issues?changed_after=0&include=steps",
 		"/api/v2/issues?changed_after=0&include=steps",
 	} {
-		wantStepsPollRefused(t, handler, path)
-	}
-
-	stepsPath := "/api/v2/issues/" + issue + "/steps"
-	var steps struct {
-		Items []struct {
-			ID string `json:"id"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(wantStatus(t, stepsPath, dispatchRequest(t, handler, http.MethodGet, stepsPath, nil, "alice"), http.StatusOK).Body.Bytes(), &steps); err != nil {
-		t.Fatalf("decode %s: %v", stepsPath, err)
-	}
-	if len(steps.Items) != 1 || steps.Items[0].ID != run {
-		t.Errorf("%s, the route the refusal names, answered %+v, want the run %s", stepsPath, steps.Items, run)
+		refusal := wantStepsPollRefused(t, handler, path)
+		named := namedReadRoute.FindStringSubmatch(refusal.Error)
+		if named == nil {
+			t.Errorf("%s answered %q, which names no GET route to read the steps from", path, refusal.Error)
+			continue
+		}
+		remedy := strings.ReplaceAll(named[1], "{key}", issue)
+		var steps struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(wantStatus(t, remedy, dispatchRequest(t, handler, http.MethodGet, remedy, nil, "alice"), http.StatusOK).Body.Bytes(), &steps); err != nil {
+			t.Fatalf("decode %s: %v", remedy, err)
+		}
+		if ids := runIDs(t, remedy, steps.Items); !slices.Contains(ids, run) {
+			t.Errorf("%s, the route %s names, answered the runs %v, want the run %s among them", remedy, path, ids, run)
+		}
 	}
 }

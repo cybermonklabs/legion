@@ -205,13 +205,15 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"the reader may see below the first one it may not stays. include=steps adds steps and step_count to "+
 	"each row: steps holds the issue's runs as GET /api/v2/issues/{key}/steps?limit=%d answers them, the first "+
 	"%d in that route's order, [] for an issue no step ran on, and step_count counts every run of the issue, as "+
-	"that route's total does, so where step_count is more than steps holds, that route at offset=%d reads the "+
-	"rest. The runs of the page's issues are read together. include=steps beside changed_after is 400 "+
-	"INVALID_QUERY: a step write appends no event of its issue, so it does not move the issue's last_event_id, "+
-	"and a changed_after poll would miss an issue whose steps alone changed; GET /api/v2/issues/{key}/steps reads "+
-	"an issue's steps.",
+	"that route's total does. Where step_count is more than steps holds, read the rest from that route a page "+
+	"of %d at a time: offset=%d&limit=%d, then offset=%d&limit=%d, and so on until step_count runs are read (a "+
+	"page read without limit holds %d). The runs of the page's issues are read together. include=steps beside "+
+	"changed_after is 400 INVALID_QUERY: a step write appends no event of its issue, so it does not move the "+
+	"issue's last_event_id, and a changed_after poll would miss an issue whose steps alone changed; "+
+	"GET /api/v2/issues/{key}/steps reads an issue's steps.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
-	issuePriorityFields, maxListLimit, maxListLimit, maxListLimit)
+	issuePriorityFields, maxListLimit, maxListLimit, maxListLimit, maxListLimit, maxListLimit, 2*maxListLimit,
+	maxListLimit, defaultListLimit)
 
 const issueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
 	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
