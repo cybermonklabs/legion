@@ -285,29 +285,90 @@ build "$W"
 reported
 expect "a reported subtest under no refusal" INCOMPLETE "('TestOne/dyn-7', 'under no refusal of the scanner')" "$W"
 
+also() { # the reference reports this subtest too
+	printf '{"Action":"run","Test":"%s"}\n{"Action":"pass","Test":"%s"}\n' "$1" "$1" >>"$W/inventory/$C2/$SLUG.plain.run.jsonl"
+}
+keyed() { # name, then the arms that give it a key
+	local name=$1 arm
+	shift
+	for arm in "$@"; do printf '%s\t%s\n' "$name" "$(sum "$name")" >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
+}
+loop='a loop decides how often it runs: n'
+taken='a refused subtest may have taken its name'
+
 build "$W"
 reported
-refused TestOne a_test.go:9 'a loop decides how often it runs: n' computed
+refused TestOne a_test.go:9 "$loop" computed
 expect "a reported subtest whose computing site is shown" PASS "('TestOne/dyn-7', 'TestOne at a_test.go:9 (a loop" "$W"
 
+# A constant name that the scanner refuses, and the run reports, is expected: both arms must key it.
+for given in "kept fresh:PASS:c-stored-equals-fresh: PASS" ":INCOMPLETE:the read-nothing run lacks 1 expected key(s): ['TestOne/dyn-7']" "kept:FAIL:1 key(s) differ"; do
+	build "$W"
+	reported
+	refused TestOne a_test.go:9 "$loop" computed
+	refused TestOne a_test.go:12 "$taken: \"dyn-7\"" constant
+	# shellcheck disable=SC2086 # the arms are words
+	keyed TestOne/dyn-7 ${given%%:*}
+	rest=${given#*:}
+	expect "a refused constant name the run reports, keyed by: ${given%%:*}" "${rest%%:*}" "${rest#*:}" "$W"
+done
+
+# The same at a call that no test is seen to reach.
+for given in "kept fresh:PASS:c-stored-equals-fresh: PASS" ":INCOMPLETE:the kept run lacks 1 expected key(s): ['TestOne/lost']"; do
+	build "$W"
+	also TestOne/lost
+	refused '' a_test.go:9 'no test that this program follows reaches it: "lost"' constant
+	# shellcheck disable=SC2086
+	keyed TestOne/lost ${given%%:*}
+	rest=${given#*:}
+	expect "a reported name of a call no test is seen to reach, keyed by: ${given%%:*}" "${rest%%:*}" "${rest#*:}" "$W"
+done
+
+# A literal can hold ": ", a space and a slash. Read short, it matches no name, and the loop beside
+# it would take the name for a computed one.
 build "$W"
-reported
-refused TestOne a_test.go:9 'a condition decides whether it runs: "dyn-7"' constant
-expect "a reported constant name the scanner refuses" INCOMPLETE "refuses 1 constant subtest name(s): ['TestOne at a_test.go:9" "$W"
+also "TestOne/a:_b/c_d"
+refused TestOne a_test.go:9 "$loop" computed
+refused TestOne a_test.go:12 "$taken: \"a: b/c d\"" constant
+expect "a refused literal that holds a colon, a space and a slash" INCOMPLETE "lacks 1 expected key(s): ['TestOne/a:_b/c_d']" "$W"
+
+# The scanner records a call in the body of a refused subtest under the test around that subtest.
+build "$W"
+also TestOne/outer
+also TestOne/outer/inner
+refused TestOne a_test.go:9 'a condition decides whether it runs: "outer"' constant
+refused TestOne a_test.go:10 'the subtest around it is refused: "inner"' constant
+keyed TestOne/outer kept fresh
+expect "a constant name inside a refused constant one, without a key" INCOMPLETE "lacks 1 expected key(s): ['TestOne/outer/inner']" "$W"
 
 build "$W"
+reported
+also TestOne/dyn-7/inner
+refused TestOne a_test.go:9 "$loop" computed
+refused TestOne a_test.go:10 'the subtest around it is refused: "inner"' constant
+expect "a constant name inside a computed one, without a key" INCOMPLETE "1 constant-named subtest(s) have no key, inside a subtest whose name the code computes: [('TestOne/dyn-7/inner'" "$W"
+
+# A refused constant name that no run reports is listed with its site and its reason, and decides
+# nothing.
+build "$W"
 refused TestOne a_test.go:9 'a condition decides whether it runs: "off"' constant
-expect "a refused constant name the run does not report" INCOMPLETE "refuses 1 constant subtest name(s)" "$W"
+expect "a refused constant name no run reports" PASS "a_test.go:9 TestOne (a condition decides whether it runs: \"off\")" "$W"
 
 build "$W"
 refused '' a_test.go:9 'no test that this program follows reaches it: "lost"' constant
-expect "a constant name at a call no test is seen to reach" INCOMPLETE "no known test at a_test.go:9" "$W"
+expect "the same at a call no test is seen to reach" PASS "a_test.go:9 no known test (no test that this program follows reaches it: \"lost\")" "$W"
 
 build "$W"
 reported
-refused TestOne a_test.go:9 'a loop decides how often it runs: n' computed
+refused TestOne a_test.go:9 "$loop" computed
 refused TestOne a_test.go:12 'an interface method that can register subtests is called: sub' opaque
 expect "a computing site beside a place that names nothing" INCOMPLETE "no site shows that the code computes them" "$W"
+
+build "$W"
+reported
+refused TestOne a_test.go:9 "$loop" computed
+refused TestOne a_test.go:12 "$taken: string(kind)" constant
+expect "a computing site beside a constant the refusal does not spell" INCOMPLETE "no site shows that the code computes them" "$W"
 
 build "$W"
 printf '%s\t?TestOne\ta_test.go:9\ta loop decides how often it runs: n\n' "$DIR" >>"$W/inventory/$C2/$SLUG.plain.subtests"

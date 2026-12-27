@@ -24,6 +24,7 @@ not name one. They are counted and named at the end.
 Usage: compare.py WORKDIR COMMITS PROGRAMS [WINDOW]
 """
 
+import ast
 import json
 import os
 import re
@@ -190,6 +191,94 @@ def run_names(path):
     return reported, result
 
 
+def rewritten(name):
+    """What testing.rewrite makes of a name, which is how the events of a run spell it."""
+    out = []
+    for r in name:
+        if r.isspace():
+            out.append("_")
+        elif r.isprintable():
+            out.append(r)
+        else:
+            code = ord(r)
+            out.append({7: "\\a", 8: "\\b"}.get(code) or
+                       ("\\x%02x" if code < 128 else "\\u%04x" if code < 65536 else "\\U%08x") % code)
+    return "".join(out)
+
+
+def literal_of(reason):
+    """The name a refusal is of, where its expression is a string literal, else None. The scanner
+    writes `reason: expression` and no reason of its own holds ": ", so the first one ends it; a
+    literal can hold more."""
+    expression = reason.partition(": ")[2]
+    if expression[:1] == "`":
+        return rewritten(expression[1:-1])
+    if expression[:1] != '"':
+        return None
+    try:
+        return rewritten(ast.literal_eval(expression))
+    except (SyntaxError, ValueError):
+        return None
+
+
+def settle(reported, scanned, refusals):
+    """{subtest name the run reports: (what the source says of it, the refusal that says so)}.
+
+      constant   the source fixes the name, and every subtest it is in
+      inside     the source fixes the name, and the code computes that of a subtest it is in
+      computed   the code computes the name
+      unsettled  the source does not say, or a refusal beside it leaves that open
+
+    A name is settled at its own site. That is the refusal whose literal is the last part of the
+    name, below the nearest test that the run reports. The scanner walks the body of a refused
+    subtest as the test around it, so the site is recorded under that test or one above it, or
+    under none where no test it follows reaches the call. A name with no literal of its own comes
+    from the nearest refused test above it: from a site that computes a name, unless a place that
+    names nothing, or a constant this cannot read, is refused there too."""
+    under, literals, out = {}, {}, {}
+    for refusal in refusals:
+        under.setdefault(refusal[0][1:], []).append(refusal)
+        literal = literal_of(refusal[2]) if refusal[3] == "constant" else None
+        if literal is not None:
+            literals.setdefault(literal, []).append(refusal)
+
+    def of(name):
+        if name in out:
+            return out[name]
+        if name in scanned:
+            out[name] = ("constant", None)
+            return out[name]
+        parts = name.split("/")
+        above = ["/".join(parts[:i]) for i in range(len(parts) - 1, 0, -1)]
+        parent = next(a for a in above if "/" not in a or a in reported)
+        last = name[len(parent) + 1:]
+        # `testing` numbers a name it has given before: x, x#01.
+        sites = [r for l in dict.fromkeys((last, re.sub(r"#\d\d+$", "", last))) for r in literals.get(l, ())
+                 if not r[0][1:] or parent == r[0][1:] or parent.startswith(r[0][1:] + "/")]
+        if sites:
+            says, site = "constant", max(sites, key=lambda r: len(r[0]))
+        else:
+            near = next((under[a] for a in above if a in under), [])
+            site = near[0] if near else None
+            making = [r for r in near if r[3] == "computed"]
+            blind = [r for r in near if r[3] not in ("computed", "constant")
+                     or (r[3] == "constant" and literal_of(r[2]) is None)]
+            says = "computed" if making and not blind else "unsettled"
+            site = (blind or making or [site])[0]
+        if "/" in parent:
+            around = of(parent)[0]
+            if around == "unsettled":
+                says = "unsettled"
+            elif around in ("computed", "inside") and says == "constant":
+                says = "inside"
+        out[name] = (says, site)
+        return out[name]
+
+    for name in reported:
+        of(name)
+    return out
+
+
 def subtest_names(path):
     """(the constant names the source fixes, the refusals) from the harness's copy of
     check/subtestnames (subtestnames-kind.patch). A refusal is (the test it is under, where it is,
@@ -282,6 +371,7 @@ verdicts = []
 findings = {"extra": 0, "unresolved": 0, "computed": 0, "skipped": 0, "inherited": 0}
 extra_examples, unresolved_examples = [], []
 computed_examples, skipped_examples = [], []
+quiet_sites = {}
 spared_shown = []
 missing_rows = []
 
@@ -387,73 +477,49 @@ for index, commit in enumerate(COMMITS):
             scanned_sub = {n for n in scanned if "/" in n}
             reported_sub = {n for n in reported if "/" in n}
             mine = lambda n: n.split("/")[0] in expected_top
-            # A refusal says where a registration is that the scanner could not settle, and what
-            # the source says of its name. The nearest refused test above a name is the one that
-            # speaks for it: a refusal of TestX says nothing about a name under TestX/a that
-            # TestX/a's own refusal explains.
-            sites = {}
-            for refusal in refusals:
-                if refusal[0][1:]:
-                    sites.setdefault(refusal[0][1:], []).append(refusal[1:])
-
-            def refusals_above(name):
-                """(the nearest refused test above this name, its refusals), or None."""
-                parts = name.split("/")
-                for cut in range(len(parts) - 1, 0, -1):
-                    parent = "/".join(parts[:cut])
-                    if parent in sites:
-                        return parent, sites[parent]
-                return None
-
-            # A constant-named subtest the run reports is expected, and must have a key. One the
-            # run does not report has no evidence that it runs, and one the scanner refuses is a
-            # name the source does not settle: both leave the row incomplete and are named. A name
-            # is computed only where the site that computes it is shown.
-            expected_sub = {n for n in scanned_sub & reported_sub if mine(n)}
+            # The run gives the names and the source says what each is. A refusal is therefore an
+            # answer about a name that the run reports, and never by itself a reason that the row
+            # has none: one that no reported name comes from decides nothing, and the output lists
+            # it with its site and its reason.
+            here = [r for r in refusals if not r[0][1:] or mine(r[0][1:])]
+            unsaid = [r for r in here if r[3] not in ("constant", "computed", "opaque")]
+            if unsaid:
+                incomplete.append("%d refusal(s) of the scanner do not say whether the name is "
+                                  "constant: %s" % (len(unsaid), unsaid[:2]))
+            settled = settle({n for n in reported_sub if mine(n)}, scanned_sub, refusals)
+            by_kind = {}
+            for name, (says, site) in sorted(settled.items()):
+                where = "%s at %s (%s)" % (site[0][1:] or "no known test", site[1], site[2]) if site else ""
+                by_kind.setdefault(says, []).append((name, where))
+            expected_sub = {n for n, _ in by_kind.get("constant", [])}
             expected = expected_top | expected_sub
             silent = sorted(n for n in scanned_sub - reported_sub if mine(n))
             if silent:
                 incomplete.append("the reference run reports no event for %d constant-named "
                                   "subtest(s) of the source: %s" % (len(silent), silent[:5]))
-            # A refusal with no test is of a call that no test the scanner follows reaches: some
-            # test of this program may still make it, so it counts against the row.
-            here = [r for r in refusals if not r[0][1:] or mine(r[0][1:])]
-            refused_constant = sorted("%s at %s (%s)" % (r[0][1:] or "no known test", r[1], r[2])
-                                      for r in here if r[3] == "constant")
-            if refused_constant:
-                incomplete.append("the scanner refuses %d constant subtest name(s): %s"
-                                  % (len(refused_constant), refused_constant[:3]))
-            unsaid = [r for r in here if r[3] not in ("constant", "computed", "opaque")]
-            if unsaid:
-                incomplete.append("%d refusal(s) of the scanner do not say whether the name is "
-                                  "constant: %s" % (len(unsaid), unsaid[:2]))
-            # Every subtest name the run reports is accounted for: a constant name of the scanner
-            # is keyed, a name whose nearest refused test has a site that computes a name is
-            # computed and the row gives that site, and a name that is neither is unresolved, which
-            # leaves the row incomplete. An opaque refusal beside the site may be where the name
-            # comes from, so there the site shows nothing.
-            computed, unresolved_run = [], []
-            for name in sorted(reported_sub - scanned_sub):
-                if not mine(name):
-                    continue
-                parent, found = refusals_above(name) or ("", [])
-                making = [r for r in found if r[2] == "computed"]
-                if making and all(r[2] in ("computed", "constant") for r in found):
-                    computed.append((name, "%s at %s (%s)" % (parent, making[0][0], making[0][1])))
-                elif found:
-                    unresolved_run.append((name, "%s is refused at %s (%s)" % (parent, found[0][0], found[0][1])))
-                else:
-                    unresolved_run.append((name, "under no refusal of the scanner"))
+            inside = [(n, w) for n, w in by_kind.get("inside", [])
+                      if any(got is None or not HEX64.match(str(got.get(n, ""))) for got in (kept, fresh))]
+            if inside:
+                incomplete.append("%d constant-named subtest(s) have no key, inside a subtest whose "
+                                  "name the code computes: %s" % (len(inside), inside[:3]))
+            computed = by_kind.get("computed", [])
             if computed:
                 findings["computed"] += len(computed)
                 computed_examples.extend((commit, program, variant, name, site)
                                          for name, site in computed[:3])
                 notes.append("the run reports %d subtest(s) whose name the source computes, each "
                              "at the site the scanner refused: %s" % (len(computed), computed[:3]))
-            if unresolved_run:
+            unsettled = [(n, w or "under no refusal of the scanner") for n, w in by_kind.get("unsettled", [])]
+            if unsettled:
                 incomplete.append("%d reported subtest(s) are no constant name of the scanner and "
                                   "no site shows that the code computes them: %s"
-                                  % (len(unresolved_run), unresolved_run[:3]))
+                                  % (len(unsettled), unsettled[:3]))
+            spoke = {site for _, site in settled.values() if site}
+            quiet = [r for r in here if r[3] == "constant" and r not in spoke]
+            if quiet:
+                notes.append("%d constant name(s) that the scanner refuses are reported by no run" % len(quiet))
+                for r in quiet:
+                    quiet_sites.setdefault((commit, r[1], r[0][1:] or "no known test", r[2]), []).append((program, variant))
             notes.append("expected %d (top %d, subtests %d); refusals %d; the run reported %d name(s)"
                          % (len(expected), len(expected_top), len(expected_sub), len(refusals), len(reported)))
         else:
@@ -652,6 +718,10 @@ print("findings (the check's three lists name none of these, so none of them dec
 print("  names keyed that the scanner decides and no run reports: %d, for example %s" % (findings["extra"], extra_examples[:3]))
 print("  names keyed under a test whose names the scanner refuses, so unresolved: %d, for example %s" % (findings["unresolved"], unresolved_examples[:3]))
 print("  subtests the executed run reports under a refusal of the scanner, with its site: %d, for example %s" % (findings["computed"], computed_examples[:3]))
+print("  constant names the scanner refuses that no reported name comes from: %d site(s)" % len(quiet_sites))
+for (at_commit, where, test, why), rows in sorted(quiet_sites.items())[:5]:
+    print("    %s %s %s (%s) in %d row(s), first %s %s"
+          % (at_commit[:12], where, test, why, len(rows), rows[0][0], rows[0][1]))
 print("  tests that skipped themselves in the reference run: %d, for example %s" % (findings["skipped"], skipped_examples[:3]))
 print("  programs whose executed reference was inherited from a byte-identical binary: %d" % findings["inherited"])
 
