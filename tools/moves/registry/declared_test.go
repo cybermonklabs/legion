@@ -15,21 +15,23 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 type comparison struct {
-	Base     string
-	Head     string
-	Main     string
-	BaseIDs  []byte `json:"base_ids"`
-	HeadIDs  []byte `json:"head_ids"`
-	MainIDs  []byte `json:"main_ids"`
-	Changed  []byte
-	BaseTree string `json:"base_tree"`
-	HeadTree string `json:"head_tree"`
-	Logs     map[string][]byte
+	Base         string
+	Head         string
+	Main         string
+	BaseIDs      []byte `json:"base_ids"`
+	HeadIDs      []byte `json:"head_ids"`
+	MainIDs      []byte `json:"main_ids"`
+	Changed      []byte
+	BaseTree     string `json:"base_tree"`
+	HeadTree     string `json:"head_tree"`
+	Logs         map[string][]byte
+	PatchesBases []string `json:"patches_bases"`
 }
 
 type declaredComparison struct {
@@ -154,6 +156,17 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, ta
 			})
 			if err != nil {
 				return report, err
+			}
+			for _, move := range moves {
+				if len(move.Patches) > 0 && !slices.Contains(entry.PatchesBases, move.PatchesBase) {
+					file := refuse.Path(move.Dir + "/manifest.json")
+					return report, &refuse.Refusal{
+						Kind:    "bad-move-map",
+						Subject: file,
+						Reason:  fmt.Sprintf("patches_base %s is not a commit of main: a squash merge leaves a commit of the move's own branch out of main", move.PatchesBase),
+						Next:    "fix " + file + " and run the command again",
+					}
+				}
 			}
 			for _, move := range moves {
 				if tested := registryTargetOf(move.Manifest); !slices.Contains(registryTargets, tested) {

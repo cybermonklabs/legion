@@ -694,16 +694,14 @@ It requires each Gazelle diff to be empty and `bazel mod tidy` to change neither
 It requires each moved package to keep its target names, its libraries to take the root's internal visibility and a fresh Gazelle run to give it the same names, and `model` to keep its rules.
 It requires the derived targets, and the `go_test_part` targets among them that the build test leaves out, to be the ones `native_clock_targets.bzl` lists, and the action's two trees to be the pinned carried commits', naming the first path of the output that differs.
 It requires no target of the build test's closure to carry `no-sandbox`, `requires-network` or `local`, which Bazel copies into the target's actions (`:native_clock_tagged`, a `genquery` of that closure).
-It classifies both paths of each compatibility-patch entry, including metadata-only renames, copies, mode changes and empty-file changes.
-Both paths must name BUILD, module, `.bzl` or Go files; binary content whose changed lines cannot be checked is refused.
-It fails on a changed line that names a folded module's path or a carried label, a changed `module`, `replace` or `tool` line of a module file, or a changed line of a BUILD or `.bzl` file that sets or passes `name`, `visibility` or `default_visibility`.
-It decodes Starlark string literals before checking labels, including raw and multiline strings, and checks labels in build directives.
-It checks the fixture's repository identity from its pinned `MODULE.bazel` and treats that repository's named labels as self-references.
-It refuses edits to the root `module(...)` declaration and the pinned `go_deps` extension binding; the native action checks the repository identity again after the patch.
-It classifies MODULE arguments by their established qualified calls, preserving Gazelle override configuration strings while checking override `patches` as labels.
-Bare target names are labels only in established label-valued argument or assignment contexts; tag and outside-module configuration strings keep their own meaning.
-It refuses changed strings whose possible label context cannot be established from the supplied hunk.
-It refuses a changed fragment whose string boundaries cannot be established from its hunk.
+The compatibility patch carries complete old and new files, generated with `git diff --full-index -U1000000`.
+The test reconstructs both versions and verifies their Git blob IDs before parsing BUILD, `.bzl` and `MODULE.bazel` files with buildtools, Go module files with modfile, and Go source with `go/parser`.
+It accepts edits to existing files only: renames, copies, mode changes, additions, deletions, binary sections and incomplete file contents are refused.
+It compares the ordered protected items and their owners, refusing the first difference with its file and line.
+These items are folded module paths, carried labels including bare labels and Gazelle resolve labels, BUILD and `.bzl` names and visibility, the root module declaration, the pinned `go_deps` extension binding, and module-file `module`, `replace` and `tool` entries.
+Layout changes pass when the items, their order and their owners stay unchanged.
+The native action checks the fixture's repository identity before and after applying the patch.
+Outside-module dependency and configuration changes remain permitted; whether a dependency change needs each hunk, and whether a Go hunk changes a declaration named by a carried map, stays with review.
 
 The carried commits are pushed once to a tag of this repository, `fixtures/native-clock-carried-<n>`: the map commit on the fixture's head, and the output on it.
 `@native_clock_carried` is the output commit, fetched as GitHub's archive of it, held to its SHA-256 and its tree.
@@ -760,7 +758,8 @@ That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
 Bazel uses the Go software development kit selected by `go.work` to collect the range's registry facts and complete base and head trees for new maps.
-For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that the comparison's `main` (the base, or a merged-range entry's first parent) does not reach is left out, and the test refuses the map because its `patches_base` is not a commit of `main`.
+For each added map with `patches`, it also packs each eligible `patches_base` commit and its tree, but not its history, and records the eligible bases separately for each comparison.
+The test refuses a base that the comparison's `main` (the base, or a merged-range entry's first parent) does not reach, even when another comparison put that commit in the shared pack.
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
 A map that sets `bazel_format` runs the head's `//:gazelle` with a nested Bazel of the head's own module graph, which reads no network.

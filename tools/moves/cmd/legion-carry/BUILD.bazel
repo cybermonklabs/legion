@@ -57,6 +57,7 @@ go_test(
         "jj_immutable_test.go",
         "main_test.go",
         "modulemerge_test.go",
+        "nativeclock_patch_test.go",
         "nativeclock_test.go",
         "outputbase_test.go",
         "patch_test.go",

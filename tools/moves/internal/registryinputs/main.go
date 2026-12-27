@@ -38,27 +38,30 @@ type newMaps struct {
 type comparison struct {
 	registryPaths
 	newMaps
-	Head string
-	Main string
+	Head         string
+	Main         string
+	PatchesBases []string
 }
 
 func (c comparison) MarshalJSON() ([]byte, error) {
 	if c.Main != "" {
 		return json.Marshal(struct {
 			registryPaths
-			Head string `json:"head"`
-			Main string `json:"main"`
+			Head         string   `json:"head"`
+			Main         string   `json:"main"`
+			PatchesBases []string `json:"patches_bases,omitempty"`
 			newMaps
-		}{c.registryPaths, c.Head, c.Main, c.newMaps})
+		}{c.registryPaths, c.Head, c.Main, c.PatchesBases, c.newMaps})
 	}
 	return json.Marshal(struct {
 		registryPaths
-		Base     string          `json:"base,omitempty"`
-		Head     string          `json:"head,omitempty"`
-		BaseTree string          `json:"base_tree,omitempty"`
-		HeadTree string          `json:"head_tree,omitempty"`
-		Logs     json.RawMessage `json:"logs,omitempty"`
-	}{c.registryPaths, c.Base, c.Head, c.BaseTree, c.HeadTree, c.Logs})
+		Base         string          `json:"base,omitempty"`
+		Head         string          `json:"head,omitempty"`
+		BaseTree     string          `json:"base_tree,omitempty"`
+		HeadTree     string          `json:"head_tree,omitempty"`
+		Logs         json.RawMessage `json:"logs,omitempty"`
+		PatchesBases []string        `json:"patches_bases,omitempty"`
+	}{c.registryPaths, c.Base, c.Head, c.BaseTree, c.HeadTree, c.Logs, c.PatchesBases})
 }
 
 type projection struct {
@@ -442,6 +445,7 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				}
 				if patchesBase != "" {
 					commits[patchesBase] = true
+					entry.PatchesBases = append(entry.PatchesBases, patchesBase)
 				}
 				if m.Kind == "module_merge" {
 					if err := r.moduleMergeSums(m, span, patchesBase, sums); err != nil {
@@ -449,6 +453,8 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 					}
 				}
 			}
+			slices.Sort(entry.PatchesBases)
+			entry.PatchesBases = slices.Compact(entry.PatchesBases)
 		}
 		entries = append(entries, entry)
 	}
