@@ -216,34 +216,53 @@ func LockWaitsOf(ctx context.Context, holder pgx.Tx, pid uint32) (string, error)
 	return waits, nil
 }
 
-func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, statement string) uint32 {
+type statementBehind struct {
+	Running []uint32
+	Queued  uint32
+}
+
+func statementBehindFact(statement string) string {
+	return fmt.Sprintf("a session running %q to queue behind the lock", statement)
+}
+
+func readStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, statement string) (statementBehind, bool) {
 	t.Helper()
 	ctx := context.Background()
-	type reading struct {
-		Running []uint32
-		Queued  uint32
+	rows, err := database.Pool.Query(ctx, `
+		select pid from pg_stat_activity where datname = current_database() and query = $1
+	`, statement)
+	if err != nil {
+		t.Fatalf("read the sessions running %q: %v", statement, err)
 	}
-	return testwait.Until(t, fmt.Sprintf("a session running %q to queue behind the lock", statement), func() (reading, bool) {
-		rows, err := database.Pool.Query(ctx, `
-			select pid from pg_stat_activity where datname = current_database() and query = $1
-		`, statement)
+	pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		t.Fatalf("read the sessions running %q: %v", statement, err)
+	}
+	for _, pid := range pids {
+		queued, err := QueuedBehind(ctx, holder, pid)
 		if err != nil {
-			t.Fatalf("read the sessions running %q: %v", statement, err)
+			t.Fatal(err)
 		}
-		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			t.Fatalf("read the sessions running %q: %v", statement, err)
+		if queued {
+			return statementBehind{Running: pids, Queued: pid}, true
 		}
-		for _, pid := range pids {
-			queued, err := QueuedBehind(ctx, holder, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if queued {
-				return reading{Running: pids, Queued: pid}, true
-			}
-		}
-		return reading{Running: pids}, false
+	}
+	return statementBehind{Running: pids}, false
+}
+
+func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, statement string) uint32 {
+	t.Helper()
+	return testwait.Until(t, statementBehindFact(statement), func() (statementBehind, bool) {
+		return readStatementBehind(t, database, holder, statement)
+	}).Queued
+}
+
+// WaitForStatementBehindBeforeAnswer is WaitForStatementBehind for a statement that call runs and
+// can answer before it queues: an answer on answered first fails the test with that answer.
+func WaitForStatementBehindBeforeAnswer[A any](t testing.TB, database *store.Store, holder pgx.Tx, statement, call string, answered <-chan A) uint32 {
+	t.Helper()
+	return testwait.UntilBeforeAnswer(t, statementBehindFact(statement), call, answered, func() (statementBehind, bool) {
+		return readStatementBehind(t, database, holder, statement)
 	}).Queued
 }
 

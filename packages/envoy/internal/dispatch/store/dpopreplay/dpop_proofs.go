@@ -34,8 +34,8 @@ func NewArmedDPoPProofs(pool *store.Pool, arm WaitArm) *DPoPProofs {
 	return &DPoPProofs{pool: pool, arm: arm}
 }
 
-// SpendStatement is the statement each spend runs. A test that holds the proof table waits for a
-// session running it to queue (storetest.WaitForStatementBehind) before it starts the hold's clock.
+// SpendStatement is the statement each spend runs, as pg_stat_activity shows it, so a test that
+// holds the proof table can find the session that waits for it (storetest.WaitForStatementBehind).
 const SpendStatement = `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
 		on conflict (jti, htu) do update set expires_at = excluded.expires_at
 		where dpop_proofs.expires_at <= coalesce($4::timestamptz, now())

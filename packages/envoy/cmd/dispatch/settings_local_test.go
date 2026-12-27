@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -463,7 +462,6 @@ func brokerTokenGiveUpEndsEachWait(t *testing.T) {
 		}
 	})
 	t.Run("the proof's spend", func(t *testing.T) {
-		// Past the spend's own 2 s bound, counted from the moment the spend queues behind the hold.
 		const hold = 2500 * time.Millisecond
 		verifier := verifierFor(t, clock.DeadlineAt(testwait.GiveUpAt(t)))
 		signed := caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token)
@@ -472,9 +470,7 @@ func brokerTokenGiveUpEndsEachWait(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the transaction that holds the proof table: %v", err)
 		}
-		var rolledBack sync.Once
-		release := func() { rolledBack.Do(func() { _ = holder.Rollback(context.Background()) }) }
-		t.Cleanup(release)
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
 		if _, err := holder.Exec(t.Context(), `lock table dpop_proofs in exclusive mode`); err != nil {
 			t.Fatalf("hold the proof table: %v", err)
 		}
@@ -483,11 +479,14 @@ func brokerTokenGiveUpEndsEachWait(t *testing.T) {
 			_, err := verifier.Verify(ctx, signed)
 			verified <- err
 		}()
-		storetest.WaitForStatementBehind(t, database, holder, dpopreplay.SpendStatement)
-		held := time.AfterFunc(hold, release)
-		t.Cleanup(func() { held.Stop() })
-		if err := testwait.Receive(t, "the check whose proof's spend waits for the held table", verified); err != nil {
-			t.Errorf("a check under the test's give-up while the proof table is held %v past the moment its spend queued: %v, want the spend to wait for the table", hold, err)
+		storetest.WaitForStatementBehindBeforeAnswer(t, database, holder, dpopreplay.SpendStatement, "the check", verified)
+		testwait.Quiet(t, "the check whose proof's spend waits for the held table", verified, hold,
+			"the spend's own 2 s bound runs on the real clock from the moment the spend queues, so only time passing past it shows that the give-up replaced it")
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("release the proof table after %v: %v", hold, err)
+		}
+		if err := testwait.Receive(t, "the check whose proof's spend waited for the held table", verified); err != nil {
+			t.Errorf("a check under the test's give-up whose spend waited %v behind the held table, past the spend's own 2 s bound: %v, want the spend to wait for the table", hold, err)
 		}
 	})
 }
