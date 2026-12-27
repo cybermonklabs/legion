@@ -165,9 +165,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
     return;
   }
   await refuseMissingBrowsers(config.filteredProjects, supervised);
-  const databaseTemplate = prepareLayoutAfterSharding
-    ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
-    : undefined;
+  const databaseTemplate = process.env.DISPATCH_E2E_PG_TEMPLATE;
   if (prepareLayoutAfterSharding && !databaseTemplate) {
     throw new Error("the layout shard needs the prebuilt PostgreSQL template");
   }
@@ -179,9 +177,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
       "the previous Dispatch PostgreSQL archive needs its own template, key and digest"
     );
   }
-  if (supervised) {
-    console.error(`startup phase ${Date.now() / 1000} Playwright global setup begin`);
-  }
+  console.error(`startup phase ${Date.now() / 1000} Playwright global setup begin`);
   if (
     supervised &&
     (prepareLayoutAfterSharding ||
@@ -214,13 +210,13 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
-  if (supervised) {
-    console.error(`startup phase ${Date.now() / 1000} Playwright global setup end`);
-  }
+  console.error(`startup phase ${Date.now() / 1000} Playwright global setup end`);
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
   buildChromiumNetlinkLibrary();
+  console.error(`startup phase ${Date.now() / 1000} Chromium network shim ready`);
   const stub = stubSelection({
     argv: process.argv,
     env: process.env,

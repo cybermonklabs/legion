@@ -234,6 +234,7 @@ func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
 }
 
 func TestAResultWhoseCommitReplyWasLostIsQueuedOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	r := newStateRig(t)
 	proxied, fault := testdb.CommitFaults(t, r.pool.Config().ConnString())
@@ -311,6 +312,7 @@ func TestTheWorkerLanesTickWritesTheMachinesOwedWorkerEvents(t *testing.T) {
 }
 
 func TestTheWorkerEventIDLedgerOutlivesEveryOwedResult(t *testing.T) {
+	t.Parallel()
 	if workerEventIDsKept <= supervise.MaxOwedWorkerEventAge {
 		t.Fatalf("worker_event_ids keeps an id %s, no longer than a machine keeps an owed result (%s): a retry could queue a result twice",
 			workerEventIDsKept, supervise.MaxOwedWorkerEventAge)
