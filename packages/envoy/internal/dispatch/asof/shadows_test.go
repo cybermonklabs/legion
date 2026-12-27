@@ -23,12 +23,14 @@ var shadowedTables = []string{
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
 	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 	"pull_request_heads", "merge_window_repositories", "workflow_task_slots", "workflow_tuples", "workflow_nodes",
+	"workflow_task_pull_requests", "workflow_run_reports", "workflow_run_launches",
 }
 
 var emptyAtEveryCut = map[string]bool{
 	"graph_tuples": true, "artifact_version_counts": true,
 	"pull_request_heads": true, "merge_window_repositories": true, "workflow_task_slots": true,
 	"workflow_tuples": true, "workflow_nodes": true,
+	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
 }
 
 type column struct{ name, kind, collation string }
@@ -269,6 +271,13 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete, event_at, checked_at)
 		values ('acme/widgets', 7, $1, 'legion/asof-1', 'main', 'merged', 'ASOF-1', true, $2, $2)`, strings.Repeat("b", 40), made)
 	w.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('ASOF-1', 'default/work', 'work')`)
+	w.exec(`insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ('acme/widgets', 7, 'ASOF-1', 'default/work')`)
+	const run = "00000000-0000-4000-8000-0000000000b1"
+	w.exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		values ('ASOF-1', $1, 1, 'work', 'step', 0, 1, 's-1', gen_random_uuid())`, run)
+	w.exec(`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
+		values ('ASOF-1', $1, 1, 'Report', 'pass', $2, '{}')`, run, strings.Repeat("b", 40))
 	w.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('plan', 'asof-plan', 'plan', 'project', 'live',
 			'{"issue":"ASOF-1","generation":1,"tasks":[{"id":"work","role":"implementer"}]}'::jsonb, $1, $2, 0)`,

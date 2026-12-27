@@ -436,6 +436,7 @@ func TestAClosedIssueLeavesTheOrder(t *testing.T) {
 func TestTheCommittedOrderPlacesAnEligibleActiveIssueBeforeTheTodoOfItsRank(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
+	enablePlannedBlockerDelivery(t, database)
 	keys := rankOrderIssues(t, handler, database, "CORE", "a", "m", "m")
 	higher, waiting, active := keys[0], keys[1], keys[2]
 	seedExec(t, database, "the higher issue and the older one of the pair to do",
@@ -459,6 +460,7 @@ func TestTheCommittedOrderPlacesAnEligibleActiveIssueBeforeTheTodoOfItsRank(t *t
 func TestTheCommittedOrderUsesTheBlockersVerifiedClose(t *testing.T) {
 	t.Parallel()
 	rig := newCloseRig(t, "RORD")
+	enablePlannedBlockerDelivery(t, rig.database)
 	keys := rankOrderIssues(t, rig.handler, rig.database, "CORE", "m", "m")
 	waiting, active := keys[0], keys[1]
 	seedExec(t, rig.database, "the older issue in todo", `update issues set status = 'todo' where key = $1`, waiting)

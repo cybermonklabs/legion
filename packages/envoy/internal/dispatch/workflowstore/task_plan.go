@@ -338,7 +338,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		on conflict (issue_key, task_key) do update set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect,
 			merges = excluded.merges, cancelled = false, cancel_reason = null
 		where workflow_task_slots.task_id <> excluded.task_id or workflow_task_slots.fixes_defect is distinct from excluded.fixes_defect
-			or workflow_task_slots.merges <> excluded.merges or workflow_task_slots.cancelled or workflow_task_slots.cancel_reason is not null
+			or workflow_task_slots.merges is distinct from excluded.merges or workflow_task_slots.cancelled or workflow_task_slots.cancel_reason is not null
 	`, issue, keys, slugs, defects, merges)
 	if err != nil {
 		return err

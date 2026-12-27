@@ -898,6 +898,8 @@ func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
 	check(whole)
 	check(qualified)
 	secondEvidence := finalize(producer.issue.Key, 71, secondHead, "main", secondMerge, true)
+	requireListedEligibility(t, tour.handler, "before cutover, delivery without done holds admission", whole.issue.Key, false, []string{producer.issue.Key})
+	enablePlannedBlockerDelivery(t, tour.database)
 	for _, waiter := range []dependencyPlanIssue{whole, qualified} {
 		check(waiter, firstMerge, secondMerge)
 		inputs := readDependencyWorkflow(t, waiter.taskWorkflowRig).Tasks[0].DependencyInputs

@@ -50,6 +50,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "issue.closed": "changes_text",
   "issue.created": "changes_text",
   "issue.deployed": "no_text",
+  "issue.eligibility_changed": "no_text",
   "issue.pull_request_attribution_changed": "no_text",
   "issue.pull_request_closed": "no_text",
   "issue.released": "no_text",

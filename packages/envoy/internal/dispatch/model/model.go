@@ -2650,6 +2650,23 @@ func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
 	return p
 }
 
+func (p IssueEventPayload) WithEligibility(unmet []string) any {
+	p.IssueEligibility = NewIssueEligibility(unmet)
+	return p
+}
+
+const IssueEligibilityChangedEventType = "issue.eligibility_changed"
+
+type IssueEligibilityChangedEventPayload struct {
+	Key string `json:"key"`
+	IssueEligibility
+}
+
+func (p IssueEligibilityChangedEventPayload) WithEligibility(unmet []string) any {
+	p.IssueEligibility = NewIssueEligibility(unmet)
+	return p
+}
+
 // AskEditEventPayload is the full edited ask plus its prior mutable content, the actor who made
 // the edit, and what the new question text moved in the reference graph.
 type AskEditEventPayload struct {

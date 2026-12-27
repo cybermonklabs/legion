@@ -54,6 +54,9 @@ var shadows = [...]shadow{
 	{Table: "pull_request_heads", Definition: noRowAtAnyCut("pull_request_heads")},
 	{Table: "merge_window_repositories", Definition: noRowAtAnyCut("merge_window_repositories")},
 	{Table: "workflow_task_slots", Definition: noRowAtAnyCut("workflow_task_slots")},
+	{Table: "workflow_task_pull_requests", Definition: noRowAtAnyCut("workflow_task_pull_requests")},
+	{Table: "workflow_run_reports", Definition: noRowAtAnyCut("workflow_run_reports")},
+	{Table: "workflow_run_launches", Definition: noRowAtAnyCut("workflow_run_launches")},
 	{Table: "workflow_tuples", Definition: noRowAtAnyCut("workflow_tuples")},
 	{Table: "workflow_nodes", Definition: noRowAtAnyCut("workflow_nodes")},
 	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks

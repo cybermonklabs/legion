@@ -718,6 +718,10 @@ func writeHeadAttributionAndLinkRead(
 		if err != nil {
 			return nil, err
 		}
+		finalized, err = finalizedWithEligibilityNotices(ctx, tx, finalized)
+		if err != nil {
+			return nil, err
+		}
 		changes = append(changes, finalized...)
 	}
 	if len(changes) > 0 {

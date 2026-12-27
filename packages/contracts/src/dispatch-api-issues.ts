@@ -204,6 +204,18 @@ export type IssueRoleHoldersChangedEventPayload = z.output<
   typeof IssueRoleHoldersChangedEventPayloadSchema
 >;
 
+export const IssueEligibilityChangedEventPayloadSchema = z
+  .strictObject({
+    key: z.string(),
+    eligible: z.boolean(),
+    unmet_blockers: z.array(z.string()),
+  })
+  .readonly();
+
+export type IssueEligibilityChangedEventPayload = z.output<
+  typeof IssueEligibilityChangedEventPayloadSchema
+>;
+
 export const IssueDeployedEventPayloadSchema = z.strictObject({
   repo: z.string(),
   number: z.number().int().positive(),

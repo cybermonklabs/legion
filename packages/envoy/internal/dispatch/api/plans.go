@@ -216,6 +216,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	defer tx.Rollback(ctx)
 	var waiting removedTaskWaits
+	var eligibility []model.Event
 	if taskForm || textEdit {
 		if graphWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, writer.callerProject, issueWaitsInput{}, ""); err != nil {
@@ -247,6 +248,16 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			owners = append(owners, store.IssueOwner(issue))
 			if waiter.noticeIssue != issue {
 				owners = append(owners, store.IssueOwner(waiter.noticeIssue))
+			}
+		}
+		if taskForm {
+			eligibility, err = events.IssueEligibilityNotices(ctx, tx, []string{key}, actor)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			for _, notice := range eligibility {
+				owners = append(owners, store.IssueOwner(*notice.IssueKey))
 			}
 		}
 		err = store.LockOwnersAndRead(ctx, tx, owners,
@@ -391,11 +402,21 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 		if err == nil && selected != nil && selected.ID == written.ID {
 			err = workflowstore.SyncTaskPlan(ctx, tx, key, previous, selected, reasons)
+			for i := range eligibility {
+				if err != nil {
+					break
+				}
+				eligibility[i], err = s.appendEvent(ctx, tx, eligibility[i])
+			}
+		} else {
+			eligibility = nil
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	} else {
+		eligibility = nil
 	}
 	record := planRecord(written)
 	if hasDisposition {
@@ -405,11 +426,11 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			writeError(w, r, apicode.PlanInput, "task dispositions require a newly selected plan version")
 			return
 		}
-		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, waiting, cancelledWorkers)
+		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, waiting, cancelledWorkers, eligibility)
 		return
 	}
 	if len(waiting) != 0 && selected != nil && selected.ID == written.ID {
-		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, waiting)
+		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, waiting, eligibility)
 		return
 	}
 	var eventIssue *string
@@ -418,7 +439,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	s.commitRecordWrite(w, r, tx, eventIssue, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
-	}, record)
+	}, record, eligibility...)
 }
 
 type planDispositionWrite struct {
@@ -459,6 +480,7 @@ func (s *server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 
 func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planDispositionWrite,
 	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting removedTaskWaits, cancelledWorkers []taskNoticeMessage,
+	eligibility []model.Event,
 ) {
 	ctx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
@@ -481,6 +503,7 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 	var committed []model.Event
 	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		committed = append(append([]model.Event{event}, workerEvents...), appendedEvents(notices...)...)
+		committed = append(committed, eligibility...)
 		ids := make([]int64, 0, len(committed))
 		for _, written := range committed {
 			ids = append(ids, written.ID)
@@ -529,7 +552,7 @@ func refuseLegacyPlanWrite(ctx context.Context, q queryer, issue string) error {
 }
 
 func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,
-	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting removedTaskWaits,
+	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting removedTaskWaits, eligibility []model.Event,
 ) {
 	ctx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
@@ -549,7 +572,7 @@ func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, appendedEvents(append([]*model.Event{planEvent}, notices...)...)...)
+	s.publish(ctx, append(appendedEvents(append([]*model.Event{planEvent}, notices...)...), eligibility...)...)
 	WriteJSON(w, http.StatusOK, record)
 }
 

@@ -2,6 +2,21 @@
 -- affected owners per transaction and take their revision locks in key order at commit.
 set local lock_timeout = '500ms';
 
+-- Keep the done-only rule until deployment has verified removal of the deploy-only starts.
+create function issue_planned_blocker_delivery_enabled() returns boolean
+  language sql immutable parallel safe as $$ select false $$;
+
+alter function issue_unmet_blockers(jsonb) rename to issue_unmet_planned_blockers;
+
+create function issue_unmet_blockers(blocker_facts jsonb)
+returns text[] language sql immutable parallel safe as $$
+  select case when issue_planned_blocker_delivery_enabled() then issue_unmet_planned_blockers(blocker_facts)
+         else (select coalesce(array_agg(blocker.key order by blocker.key), '{}')
+                 from jsonb_each(blocker_facts) as blocker(key, fact)
+                where coalesce(fact->>'status', fact #>> '{}') <> 'done')
+         end
+$$;
+
 create table delivery_rank_order_wakes (
   writer bigint not null default txid_current(),
   project_key text not null,
@@ -26,17 +41,16 @@ create function delivery_rank_queue_inputs() returns trigger language plpgsql as
 declare
   seeds text[];
 begin
-  if tg_table_name = 'merge_window_repositories' then
-    if (old.repo, old.default_branch) is not distinct from (new.repo, new.default_branch) then
-      return null;
-    end if;
-    select array_agg(distinct h.issue_key) into seeds from pull_request_heads h
-      where lower(h.repo) in (old.repo, new.repo) and h.state = 'merged' and h.issue_key is not null;
+  if not issue_planned_blocker_delivery_enabled() then
+    return null;
+  end if;
+  if tg_table_name = 'events' then
+    seeds := array[new.issue_key];
   else
     if tg_table_name = 'workflow_task_slots' then
-      if (old.issue_key, old.task_key, old.merges, old.cancelled) is not distinct from
-         (new.issue_key, new.task_key, new.merges, new.cancelled) or
-         not (coalesce(old.merges and not old.cancelled, false) or coalesce(new.merges and not new.cancelled, false)) then
+      if (old.issue_key, old.task_key, old.task_id, old.merges, old.cancelled, old.attempt, old.result_attempt)
+         is not distinct from
+         (new.issue_key, new.task_key, new.task_id, new.merges, new.cancelled, new.attempt, new.result_attempt) then
         return null;
       end if;
     elsif tg_table_name = 'pull_request_heads' then
@@ -80,11 +94,16 @@ end $$;
 create constraint trigger delivery_rank_commit_inputs after insert on delivery_rank_order_wakes
   deferrable initially deferred for each row execute function delivery_rank_commit_inputs();
 
-create trigger delivery_rank_plan_inputs after insert or update of issue_key, task_key, merges, cancelled or delete on workflow_task_slots
+create trigger delivery_rank_plan_inputs after insert or update of issue_key, task_key, task_id, merges, cancelled, attempt, result_attempt or delete on workflow_task_slots
   for each row execute function delivery_rank_queue_inputs();
 create trigger delivery_rank_binding_inputs after insert or update of issue_key, task_key, repo, number or delete on workflow_task_pull_requests
   for each row execute function delivery_rank_queue_inputs();
 create trigger delivery_rank_pull_inputs after insert or update of issue_key, repo, number, head_sha, state, base_ref, merge_commit_sha, attribution_complete or delete on pull_request_heads
   for each row execute function delivery_rank_queue_inputs();
-create trigger delivery_rank_base_inputs after insert or update of repo, default_branch or delete on merge_window_repositories
+create trigger delivery_rank_finalization_inputs after insert on events
+  for each row when (new.type = 'pull_request.finalized' and new.payload @> '{"protected":true}')
+  execute function delivery_rank_queue_inputs();
+create trigger delivery_rank_report_inputs after insert or update of state, result_pull_request or delete on workflow_run_reports
+  for each row execute function delivery_rank_queue_inputs();
+create trigger delivery_rank_launch_inputs after insert or update of placement or delete on workflow_run_launches
   for each row execute function delivery_rank_queue_inputs();

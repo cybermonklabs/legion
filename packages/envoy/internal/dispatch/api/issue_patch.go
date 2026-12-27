@@ -938,6 +938,22 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, owner := range above.owners() {
 		addOwner(owner)
 	}
+	var blockers []string
+	if statusChanged && (before.Status == "done") != (status == "done") {
+		blockers = append(blockers, before.Key)
+	}
+	for _, move := range above.moves {
+		if move.before.Status == "done" {
+			blockers = append(blockers, move.before.Key)
+		}
+	}
+	eligibility, err := events.IssueEligibilityNotices(ctx, tx, blockers, actor)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	for _, notice := range eligibility {
+		addOwner(notice.IssueKey)
+	}
 	if len(owners) > 1 {
 		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 			return issueWriteResult{}, err
@@ -1062,6 +1078,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, aboveEvents...)
+	for _, notice := range eligibility {
+		event, err := s.queueEvent(ledger, notice)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, event)
+	}
 	if err := s.queueRankOrderChanges(ctx, tx, ledger, actor, rankOrdersBefore, &appended); err != nil {
 		return issueWriteResult{}, err
 	}
