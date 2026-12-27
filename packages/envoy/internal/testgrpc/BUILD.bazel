@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "testgrpc_test",
+    size = "small",
     srcs = ["testgrpc_test.go"],
     deps = [
         ":testgrpc",
