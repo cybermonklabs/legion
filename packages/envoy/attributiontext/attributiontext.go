@@ -27,6 +27,7 @@ func Keys(texts ...string) []string {
 	return prtext.Keys(texts...)
 }
 
+// IsKey reports whether text is one issue key and nothing else.
 func IsKey(text string) bool {
 	return prtext.IsKey(text)
 }
@@ -49,6 +50,7 @@ func TrailerNaming(text, key string) string {
 	return prtext.TrailerNaming(text, key)
 }
 
+// ReadBody reads the attribution inputs of body, the body of a pull request of repo.
 func ReadBody(repo, body string) BodyInputs {
 	return BodyInputs(prtext.ReadBody(repo, body))
 }
