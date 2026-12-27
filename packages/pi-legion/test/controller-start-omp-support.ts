@@ -63,9 +63,6 @@ const noticeArm: NoticeArm | undefined = ((): NoticeArm | undefined => {
   return given as NoticeArm;
 })();
 
-const SLACK_CHANNEL = "C0CONTROLLER";
-const SLACK_TEAM = "T0LEGION";
-
 const CONTROLLER_EXTENSIONS = [
   path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
   path.resolve(import.meta.dir, "../extensions/legion.ts"),
@@ -475,7 +472,6 @@ async function startDaemonController(
   fixture: ControllerFixture,
   hooks: StandinHooks,
   launch: {
-    readonly slackChannels?: readonly string[];
     readonly heartbeatMs?: number;
     readonly stuckToolDeadlineMs?: number;
     readonly extensions?: readonly string[];
@@ -521,7 +517,6 @@ async function startDaemonController(
           LEGION_ROLE_PROFILE: "rebuilt",
           LEGION_ROLE: "controller",
           LEGION_BOOT_TOKEN_FILE: bootFile,
-          LEGION_SLACK_CHANNELS: (launch.slackChannels ?? []).join(","),
           ...(launch.heartbeatMs === undefined
             ? {}
             : { ENVOY_HEARTBEAT_MS: String(launch.heartbeatMs) }),
@@ -650,7 +645,6 @@ interface ControllerInbound {
   notice(sid: string): string;
   fault(): Error | undefined;
   storeNotice(): StoredMessage;
-  storeMention(channel: string): StoredMessage;
 }
 
 async function controllerInbound(
@@ -711,19 +705,6 @@ async function controllerInbound(
       payload: JSON.stringify({ kind: "triage" }),
       trace_id: randomUUID(),
     });
-  const storeMention = (channel: string): StoredMessage =>
-    store(
-      `notifications.slack.${SLACK_TEAM}.${channel}.mention`,
-      `@controller MENTION-${randomUUID().slice(0, 8)}`,
-      {
-        event_id: randomUUID(),
-        source: "slack",
-        source_event_id: `slack-${randomUUID()}`,
-        dedupe_key: `slack:${randomUUID()}`,
-        issued_at: Date.now(),
-        trace_id: randomUUID(),
-      }
-    );
   return {
     noticeSubject,
     card(sid, label) {
@@ -765,7 +746,6 @@ async function controllerInbound(
     },
     fault: () => noticeFault,
     storeNotice,
-    storeMention,
   };
 }
 
@@ -823,7 +803,6 @@ export {
   MessageEntrySchema,
   newHold,
   PROJECT,
-  SLACK_CHANNEL,
   START_COMMAND,
   START_MESSAGE,
   START_MESSAGE_JSON,

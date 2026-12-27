@@ -70,9 +70,7 @@ func (l *Load) offerFor(t *testing.T, duration time.Duration, measured bool) {
 						answer := c.request(ctx, at)
 						if measured {
 							answer.Second = int(at.Sub(start) / time.Second)
-							l.mu.Lock()
-							l.Report.Requests = append(l.Report.Requests, answer)
-							l.mu.Unlock()
+							l.answered(answer)
 						}
 					}()
 				})
@@ -90,9 +88,7 @@ func (l *Load) offerFor(t *testing.T, duration time.Duration, measured bool) {
 						answer := c.request(ctx, at)
 						if measured {
 							answer.Second = int(at.Sub(start) / time.Second)
-							l.mu.Lock()
-							l.Report.Requests = append(l.Report.Requests, answer)
-							l.mu.Unlock()
+							l.answered(answer)
 						}
 					}()
 				})

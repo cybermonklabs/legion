@@ -78,7 +78,7 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 				t.Fatalf("open the known-session store: %v", err)
 			}
 			t.Cleanup(known.StopWatch)
-			cacheReady(t, known)
+			cacheReady(t, "the known-session store's first servable read", known)
 			if !known.Opened() {
 				t.Fatal("the store's watcher is not open once its first read ended; the case needs one open")
 			}

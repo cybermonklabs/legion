@@ -27,6 +27,27 @@ go_library(
     ],
 )
 
+_LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
+
+_LISTENER_OBSERVATION = "//packages/envoy/cmd/listener:listener_test_observation_plain"
+
+_ENVOY_TEST_BINARIES = json.encode({
+    "command": "envoy-listener",
+    "binaries": [
+        {
+            "flags": [],
+            "path": "$(rlocationpath %s)" % _LISTENER,
+        },
+        {
+            "flags": [
+                "-tags",
+                "envoy_observation_test",
+            ],
+            "path": "$(rlocationpath %s)" % _LISTENER_OBSERVATION,
+        },
+    ],
+})
+
 go_test(
     name = "listenertest_test",
     size = "small",
@@ -35,6 +56,11 @@ go_test(
         "control_test.go",
         "listenertest_test.go",
     ],
+    data = [
+        _LISTENER,
+        _LISTENER_OBSERVATION,
+    ],  # keep
+    env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     deps = [
         ":listenertest",
         "//packages/envoy/cipheraddr",
