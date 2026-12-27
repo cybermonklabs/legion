@@ -145,6 +145,15 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatalf("the store logged %d WARN lines over a lookup that drew no answer, want the one that names its bucket:\n%s", warnings, unanswered.String())
 	}
 	cacheReady(t, "WaitForCacheReady over a bucket that is not open to answer while the store's clock is held", counted)
+	unwaited := &askedContext{Context: t.Context(), asked: make(chan struct{})}
+	if err := counted.WaitForCacheReady(unwaited); err != nil {
+		t.Fatalf("WaitForCacheReady over a bucket that is not open: %v, want nil", err)
+	}
+	select {
+	case <-unwaited.asked:
+		t.Fatal("WaitForCacheReady over a bucket that is not open waited on its context, want it to wait for nothing")
+	default:
+	}
 	if sent := refused.after(t, counting); !slices.Equal(sent, []string{knownLookupSubject}) {
 		t.Fatalf("the open and the cache gate sent %q, want the bucket's lookup %s once and nothing else: the listener's start waits here before it opens /v1, and each request the server drops costs it the whole %s wait",
 			sent, knownLookupSubject, knownBucketOpenWait)
