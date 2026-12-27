@@ -201,6 +201,7 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+        "tar",
     ],
 )
 
