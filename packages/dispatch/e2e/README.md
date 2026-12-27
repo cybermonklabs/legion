@@ -1167,7 +1167,7 @@ it replays a recording
 against a build this checkout made, which says nothing about a deployed image, and because that
 command builds no `web/dist` for its server to serve. `webkit` and `firefox` select by tag as
 well, `@webkit` and `@firefox`: each tagged row exercises one engine behaviour the comment above
-the project in `e2e/playwright.config.ts` names, and a comment beside the tag names which.
+the project in `e2e/playwright.config.ts` names.
 `webkit` covers where a caret lands beside a collaborator's cursor, and `firefox` covers text
 typed over what follows a block's last line break, which that engine's own editing mishandles.
 Both run `e2e/download-names.e2e.ts`, which reads how the engine names a download from the
@@ -1378,7 +1378,7 @@ fails on loopback by design.
 The `iphone`, `webkit` and `firefox` projects run only the rows tagged `@phone` (or the
 `@phone-only` in the paragraph of `phoneOnlyTagged`), `@webkit` and `@firefox`, written at the end of the test's title.
 Which tests take `@phone` is in `e2e/README.md`, "Projects"; an engine
-tag names a row for one of two reasons, and a comment above the row says which. Either the
+tag names a row for one of two reasons, and this paragraph names each row tagged for the second. Either the
 row exercises one engine behaviour the paragraphs of `webkit` and `firefox` list - the usual reason - or every measured failure of that row was in that engine, so the row is kept where its
 cause lives: a row green only on an engine its defect was never seen on proves nothing about
 that defect. Two rows carry a tag for the second reason today: `keyed-writes.e2e.ts`'s ask
