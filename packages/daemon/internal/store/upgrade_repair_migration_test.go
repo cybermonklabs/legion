@@ -237,28 +237,46 @@ func TestTheUpgradeRepairsWayBackLeavesTheReleaseBeforeAbleToServeAndRollsForwar
 	const earlierTake = `insert into leader (project, epoch) values ('TEST', 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null`
 	execAll(t, st, earlierTake,
 		`insert into project_pauses (project, began_at, by_kind, reason) values ('TEST', now(), 'operator', 'the release before pauses')`)
-	if got := rowsAsText(t, st, `select state from upgrade_cutover`); !slices.Equal(got, []string{"reversed"}) {
-		t.Fatalf("cutover after the way back = %q, want the one row reversed", got)
+	if got := rowsAsText(t, st, `select coalesce(to_regclass('upgrade_cutover')::text, '') || coalesce(to_regclass('claim_holds')::text, '')`); !slices.Equal(got, []string{""}) {
+		t.Fatalf("after the way back the repair's tables %q stand, want none", got)
 	}
 	if _, err := st.migrate(ctx, everyMigrationBut(t, 0)); err != nil {
 		t.Fatalf("roll forward again: %v", err)
 	}
-	if got := rowsAsText(t, st, `select state from upgrade_cutover order by written_at`); !slices.Equal(got, []string{"reversed", "native"}) {
-		t.Fatalf("cutover after rolling forward again = %q, want the reversed row and a new native one", got)
+	if got := rowsAsText(t, st, `select state from upgrade_cutover order by written_at`); !slices.Equal(got, []string{"native"}) {
+		t.Fatalf("cutover after rolling forward again = %q, want one native row", got)
 	}
 	if got := rowsAsText(t, st, `select holds_controller::text from project_pauses`); !slices.Equal(got, []string{"true"}) {
 		t.Fatalf("the operator pause the release before opened after the controller could be stopped = %q, want it to hold the controller", got)
 	}
 }
 
-func TestTheUpgradeRepairsWayBackRefusesWhileAnOpenPauseHoldsTheController(t *testing.T) {
+func TestTheUpgradeRepairsWayBackRefusesWhatAnEarlierReleaseCannotKeep(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
-	execAll(t, st, `insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('TEST', now(), 'operator', 'down', true)`)
-	if _, err := st.Pool().Exec(t.Context(), wayBackOf(t, migrations.UpgradeRepair, "upgrade repair")); err == nil {
-		t.Fatal("the way back ran under an open pause that holds the controller")
-	}
-	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = $1`, migrations.UpgradeRepair); !slices.Equal(got, []string{"1"}) {
-		t.Fatalf("the refused way back left version rows %q, want the repair still recorded", got)
+	for _, tc := range []struct {
+		name string
+		seed string
+	}{
+		{name: "an open pause that holds the controller",
+			seed: `insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('TEST', now(), 'operator', 'down', true)`},
+		{name: "a standing claim hold", seed: `insert into claim_holds (conversion_id, token, class, project, role, tree_epoch, claim_generation, held_at)
+			select conversion_id, 'legion-test-test-7-implementer', 'operator', 'TEST', 'implementer', 1, 1, now() from upgrade_cutover`},
+		{name: "a standing person hold", seed: `insert into person_holds (conversion_id, issue, generation, plan_version, held_at)
+			select conversion_id, 'TEST-7', 1, 1, now() from upgrade_cutover`},
+		{name: "a pending effect", seed: `insert into effect_reconciliations (conversion_id, operation, project, reason)
+			select conversion_id, 'suspend', 'TEST', 'the suspend may have been sent' from upgrade_cutover`},
+		{name: "a converted store", seed: `update upgrade_cutover set state = 'converted'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			execAll(t, st, tc.seed)
+			if _, err := st.Pool().Exec(t.Context(), wayBackOf(t, migrations.UpgradeRepair, "upgrade repair")); err == nil {
+				t.Fatalf("the way back ran over %s", tc.name)
+			}
+			if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = $1`, migrations.UpgradeRepair); !slices.Equal(got, []string{"1"}) {
+				t.Fatalf("the refused way back left version rows %q, want the repair still recorded", got)
+			}
+		})
 	}
 }

@@ -16,8 +16,7 @@
 -- operator pauses, or one with a stop row of the controller, hold it; every insert names it.
 -- release_obligations keeps an idle or project release's owed work by stage, effect_reconciliations
 -- an external call that may have been sent, with its original lease and the evidence that settles
--- it, pending_completions a worker's completion inputs written before Dispatch is called, and
--- writer_retirements a project's fenced epoch at the retirement of its writer. The upgrade_*_rows,
+-- it, and writer_retirements a project's fenced epoch at the retirement of its writer. The upgrade_*_rows,
 -- upgrade_captured_values and upgrade_join_wait_tasks tables keep what a conversion captured before
 -- each lossy statement ran, the rows a migration inserted, and the rows it archived with the
 -- reason; no daemon writes them.
@@ -32,21 +31,34 @@
 -- know these records takes no epoch, so it writes nothing. A boot's update of leader.boot alone
 -- passes.
 --
--- Before running the way back, stop every daemon of the database. The way back refuses while an
--- open pause holds the controller. It keeps the other tables as an archive that an earlier release
--- does not read.
+-- Before running the way back, stop every daemon of the database. The way back refuses on a
+-- converted store, whose way back is the conversion's inverse (it keeps the capture), and while an
+-- open pause holds the controller, a claim or person hold stands, or an effect is unreconciled:
+-- an earlier release keeps none of them.
 --
 -- begin;
 -- do $way_back$
 -- begin
+--     if exists (select 1 from upgrade_cutover where state = 'converted') then
+--         raise exception 'the store was converted; its way back is the conversion''s inverse, which keeps the capture';
+--     end if;
 --     if exists (select 1 from project_pauses where ended_at is null and holds_controller) then
 --         raise exception 'an open pause holds the controller, which an earlier release cannot keep stopped';
+--     end if;
+--     if exists (select 1 from claim_holds where consumed_at is null)
+--         or exists (select 1 from person_holds where consumed_at is null) then
+--         raise exception 'a hold stands, which an earlier release cannot keep';
+--     end if;
+--     if exists (select 1 from effect_reconciliations where state = 'pending') then
+--         raise exception 'an effect that may have been sent is not reconciled';
 --     end if;
 -- end $way_back$;
 -- drop trigger if exists leader_admission on leader;
 -- drop function if exists legion_leader_admission();
 -- alter table project_pauses drop column if exists holds_controller;
--- update upgrade_cutover set state = 'reversed', state_at = now() where state <> 'reversed';
+-- drop table if exists claim_holds, person_holds, release_obligations, effect_reconciliations, writer_retirements,
+--     upgrade_captured_rows, upgrade_inserted_rows, upgrade_captured_values, upgrade_archived_rows,
+--     upgrade_join_wait_tasks, upgrade_cutover;
 -- delete from schema_version where version = 20261227053450;
 -- commit;
 create table if not exists upgrade_cutover (
@@ -163,20 +175,6 @@ create table if not exists effect_reconciliations (
 );
 create index if not exists effect_reconciliations_pending on effect_reconciliations (project, id) where state = 'pending';
 
-create table if not exists pending_completions (
-    event_id text primary key,
-    project text not null,
-    issue text not null check (issue ~ '^[A-Z][A-Z0-9]*-[0-9]+$'),
-    claim_token text not null,
-    issue_generation bigint not null,
-    entry bigint,
-    run_key jsonb,
-    inputs jsonb not null,
-    recorded_at timestamptz not null default now(),
-    applied_at timestamptz
-);
-create index if not exists pending_completions_unapplied on pending_completions (project, recorded_at) where applied_at is null;
-
 create table if not exists writer_retirements (
     project text not null,
     fenced_epoch bigint not null,
@@ -235,12 +233,6 @@ create trigger person_holds_tree_fence after insert or update or delete on perso
     for each row execute function legion_tree_fence('issue', 'issue');
 drop trigger if exists person_holds_truncate_fence on person_holds;
 create trigger person_holds_truncate_fence before truncate on person_holds
-    for each statement execute function legion_tree_fence();
-drop trigger if exists pending_completions_tree_fence on pending_completions;
-create trigger pending_completions_tree_fence after insert or update or delete on pending_completions
-    for each row execute function legion_tree_fence('issue', 'issue');
-drop trigger if exists pending_completions_truncate_fence on pending_completions;
-create trigger pending_completions_truncate_fence before truncate on pending_completions
     for each statement execute function legion_tree_fence();
 drop trigger if exists release_obligations_tree_fence on release_obligations;
 create trigger release_obligations_tree_fence after insert or update or delete on release_obligations
