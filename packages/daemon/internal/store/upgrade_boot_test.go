@@ -59,6 +59,10 @@ func TestAnUnknownCheckStopsTheBootUnlessAPendingMigrationStillBuildsWhatItReads
 		{name: "a refusal beside a deferred unknown", result: precheckWith(UpgradeRefused,
 			UpgradeCheck{Name: CheckWriterCensus, Status: UpgradeRefused},
 			UpgradeCheck{Name: CheckObsoleteHolds, Status: UpgradeUnknown, code: PrecheckErrorSchema}), pending: []int64{first - 1, first}, stops: true},
+		{name: "a status no check at all explains", result: precheckWith(UpgradeUnknown),
+			pending: []int64{first - 1, first}, stops: true},
+		{name: "a status every check denies", result: precheckWith(UpgradeRefused, clean,
+			UpgradeCheck{Name: CheckObsoleteHolds, Status: CheckAlreadyApplied}), pending: []int64{first - 1, first}, stops: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

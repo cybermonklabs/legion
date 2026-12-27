@@ -138,6 +138,7 @@ func upgradeStopsTheBoot(result UpgradePrecheck, pending []int64) bool {
 	if !result.Stops() {
 		return false
 	}
+	accounted := false
 	for _, check := range result.Checks {
 		switch check.Status {
 		case UpgradeRefused:
@@ -146,9 +147,10 @@ func upgradeStopsTheBoot(result UpgradePrecheck, pending []int64) bool {
 			if !checkWaitsForItsOwnVersion(check, pending) {
 				return true
 			}
+			accounted = true
 		}
 	}
-	return false
+	return !accounted
 }
 
 func checkWaitsForItsOwnVersion(check UpgradeCheck, pending []int64) bool {
