@@ -33,10 +33,11 @@ for setting in false true; do
   echo "PROBE the nogo of record=$setting, read with cquery:"
   bazel cquery --config=ci --//bazel/go:record=$setting --output=label 'deps(//bazel/go:nogo, 1)' 2>/dev/null | sed 's/ (.*//' | sort -u | head -5
 done
-bazel test --config=ci --nocache_test_results //bazel/go:nogo_in_the_ordinary_configuration_test //bazel/go:nogo_in_the_recorded_configuration_test > "$RUNNER_TEMP/nogo.log" 2>&1
-echo "PROBE the nogo rows: exit $?"
+bazel test --config=ci --nocache_test_results //bazel/go:nogo_in_the_ordinary_configuration_test \
+  //bazel/go:nogo_in_the_recorded_configuration_test //tools/reusego/rewrite:rewrite_test //:gazelle_test > "$RUNNER_TEMP/nogo.log" 2>&1
+echo "PROBE the nogo rows, the rewriter's own tests and gazelle: exit $?"
 grep -E '^(//.*(PASSED|FAILED)|Executed|ERROR)' "$RUNNER_TEMP/nogo.log" | cut -c1-200 | head -8
-grep -qE 'Executed 2 out of 2 tests: 2 tests pass' "$RUNNER_TEMP/nogo.log" || status=1
+grep -qE 'Executed 4 out of 4 tests: 4 tests pass' "$RUNNER_TEMP/nogo.log" || status=1
 
 echo "PROBE verdict $status"
 exit "$status"
