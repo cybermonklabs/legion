@@ -73,7 +73,7 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 			state, err := s.streamState(ctx)
 			return state.id, err
 		},
-		RecordFloor: s.recordResumeFloorAt,
+		RecordFloor: s.recordFreshFloor,
 		Owner:       fmt.Sprintf("%s/%s/%d", s.client.name, host, os.Getpid()),
 		Observe: func(op consumernames.Operation, outcome consumernames.Outcome) {
 			if observe := fresh.observe.Load(); observe != nil {
