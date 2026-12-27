@@ -1,6 +1,6 @@
 package PACKAGE
 
-import "internal/testlog"
+import early "0legionearly"
 
 type logger struct{}
 
@@ -11,8 +11,8 @@ func (logger) Chdir(dir string)  { Moved(dir) }
 
 func init() {
 	if Recording() {
-		testlog.Early.Hand(logger{})
+		early.Early.Hand(logger{})
 	} else {
-		testlog.Early.Hand(nil)
+		early.Early.Hand(nil)
 	}
 }

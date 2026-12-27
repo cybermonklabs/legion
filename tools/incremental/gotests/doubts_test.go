@@ -556,19 +556,17 @@ func TestDoubtALinkThatBecomesAFile(t *testing.T) {
 	}.run(t)
 }
 
-// A name in the marks is JSON, which holds no byte that is not UTF-8. So the record names a file that is not there.
+// A name in the marks is JSON, which holds no byte that is not UTF-8. So the record would name a file that is not
+// there.
 func TestDoubtAFileWhoseNameIsNotUTF8(t *testing.T) {
-	doubt{
-		files: map[string]string{
-			"plain":     "one",
-			"b\xffd":    "one",
-			"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestReads(t *testing.T) {\n\tfor _, name := range []string{\"plain\", \"b\\xffd\"} {\n\t\tif data, err := os.ReadFile(name); err != nil || string(data) != \"one\" {\n\t\t\tt.Fatal(string(data), err)\n\t\t}\n\t}\n}\n",
-		},
-		test:   "TestReads",
-		engine: true,
-		sees:   writing("plain", "two"),
-		miss:   writing("b\xffd", "two"),
-	}.run(t)
+	h := only(t, map[string]string{
+		"b\xffd":    "one",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestReads(t *testing.T) {\n\tif data, err := os.ReadFile(\"b\\xffd\"); err != nil || string(data) != \"one\" {\n\t\tt.Fatal(string(data), err)\n\t}\n}\n",
+	})
+	h.settle()
+	if r := h.records["example.com/project TestReads"]; r.ended != "done" || !strings.Contains(r.why, "UTF-8") {
+		t.Errorf("the test is %s, and what its record lacks is %q", r.ended, r.why)
+	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -797,7 +795,11 @@ func TestDoubtAnActionThatIsAskedForATestThatIsNotThere(t *testing.T) {
 		"p.go":      "package project\n",
 		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestHere(t *testing.T) {}\n",
 	}
-	if code := only(t, files).action("TestGone"); code == 0 {
+	h := only(t, files)
+	engine := program(t)
+	binary, said := h.prepared()
+	code, err := action([]string{"-engine", engine, "-binary", binary, "-analysis", said, "-store", filepath.Join(t.TempDir(), "store"), "-watched", "TestGone"})
+	if code == 0 || err == nil {
 		t.Error("WRONG RESULT: the action ends with 0, and no test ran")
 	}
 }

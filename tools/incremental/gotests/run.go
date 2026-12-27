@@ -63,6 +63,8 @@ type process struct {
 	// blind says why the marks and the analysis do not show what the process ran, and is empty where they do.
 	blind string
 	temp  string
+	// numbers are those of the process and of each copy of itself that it started.
+	numbers []string
 }
 
 // start runs these tests in one process of the recorded binary, in the directory of their package.
@@ -119,6 +121,7 @@ func (p *process) read(raw, main string) string {
 	}
 	blind := "the process wrote no marks"
 	for _, e := range entries {
+		p.numbers = append(p.numbers, strings.TrimSuffix(e.Name(), ".jsonl"))
 		one, err := marks.Read(filepath.Join(raw, e.Name()))
 		if err != nil {
 			return err.Error()
@@ -346,6 +349,9 @@ func (p *process) outside(f *facts, root string, s marks.Seen) (asked []any, why
 		return nil, "it looked at a file whose name is not UTF-8"
 	}
 	if name = plain(name); filepath.Clean(name) == name {
+		if p.itself(name) {
+			return nil, ""
+		}
 		if name == p.temp || strings.HasPrefix(name, p.temp+"/") {
 			return nil, ""
 		}
@@ -365,6 +371,20 @@ func (p *process) outside(f *facts, root string, s marks.Seen) (asked []any, why
 		return append(asked, f.alone(question{kind: "dir", of: name})), ""
 	}
 	return append(asked, f.alone(question{kind: "file", of: name})), ""
+}
+
+// itself says whether a file below /proc tells the process no more than what it did so far: the time and the
+// memory that it took, its threads, its open files. Like the clock, that has no answer that could be the same
+// again. What else stands there, such as its cgroup or its limits, comes from outside, and is asked for.
+func (p *process) itself(name string) bool {
+	rest, ok := strings.CutPrefix(name, "/proc/")
+	if !ok {
+		return false
+	}
+	of, file, _ := strings.Cut(rest, "/")
+	file, _, _ = strings.Cut(file, "/")
+	return (of == "self" || slices.Contains(p.numbers, of)) &&
+		slices.Contains([]string{"fd", "fdinfo", "io", "maps", "sched", "schedstat", "smaps", "smaps_rollup", "stat", "statm", "status", "task"}, file)
 }
 
 // plain gives a path without its ".." where that names the same file. After a link, ".." leads to the parent

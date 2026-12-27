@@ -326,3 +326,46 @@ func TestTheRecordersOwnFileIsInNoRecord(t *testing.T) {
 		})
 	}
 }
+
+// A process that asks how much memory it took asks for no input. Its cgroup is one.
+func TestWhatAProcessReadsOfItselfIsNoInput(t *testing.T) {
+	h := newHost(t)
+	h.write("self_test.go", `package project
+
+import (
+	"fmt"
+	"os"
+	"testing"
+)
+
+func read(t *testing.T, name string) {
+	if _, err := os.ReadFile(name); err != nil {
+		t.Skip(err)
+	}
+}
+
+func TestOwnTime(t *testing.T) {
+	read(t, "/proc/self/statm")
+	read(t, fmt.Sprintf("/proc/%d/stat", os.Getpid()))
+}
+
+func TestOwnGroup(t *testing.T) { read(t, "/proc/self/cgroup") }
+`)
+	h.settle()
+	h.settle()
+	for test, want := range map[string]int{"TestOwnTime": 0, "TestOwnGroup": 1} {
+		record, ok := h.records["example.com/project "+test]
+		if !ok || record.why == "it skipped itself" {
+			t.Skip("there is no /proc here")
+		}
+		found := 0
+		for q := range record.facts {
+			if strings.HasPrefix(q.of, "/proc/") {
+				found++
+			}
+		}
+		if found != want {
+			t.Errorf("the record of %s names %d files below /proc, want %d: %v", test, found, want, record.facts)
+		}
+	}
+}

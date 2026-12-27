@@ -12,7 +12,8 @@
 // that somebody has shown that none of them changes the result of another one.
 //
 // The result is that of the test and not that of go vet, which go test runs first. A test that shows no more than
-// a line number of its own source is kept when only that line moves.
+// a line number of its own source is kept when only that line moves, and one that asks for the rights or the time
+// of a file is kept when only those change: the engine asks for the content, and for whether it may be executed.
 //
 // -watched says that somebody traced the tests and found nothing that their records do not name. Without it,
 // and until the engine itself watches a process, no record is complete, because Go's test logger does not

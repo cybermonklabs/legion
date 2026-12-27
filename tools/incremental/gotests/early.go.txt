@@ -1,21 +1,25 @@
-package testlog
+// Package early is told of what a process looks at before the hook is there.
+package early
 
-import "sync"
+import (
+	"internal/testlog"
+	"sync"
+)
 
 // Early is the logger from the start of the process until the hook takes over, and keeps what it is told.
 var Early = &early{}
 
-func init() { SetLogger(Early) }
+func init() { testlog.SetLogger(Early) }
 
 type early struct {
 	mu   sync.Mutex
 	held [][2]string
 	over bool
-	to   Interface
+	to   testlog.Interface
 }
 
 // Hand gives to what was held and what comes from now on. Where to is nil, both are dropped.
-func (e *early) Hand(to Interface) {
+func (e *early) Hand(to testlog.Interface) {
 	e.mu.Lock()
 	held := e.held
 	e.held, e.over, e.to = nil, true, to

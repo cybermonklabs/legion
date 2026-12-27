@@ -113,10 +113,11 @@ func installHook(ctx context.Context, work string, replace map[string]string) er
 		return os.WriteFile(file, []byte(source), 0o644)
 	}
 	// Go starts the packages of a binary by their names where no import decides, so a module can read a file or
-	// a variable before the hook is there to be told.
-	library := filepath.Join(goroot, "src", "internal", "testlog", "zz_early.go")
-	replace[library] = filepath.Join(work, "early.go")
-	if err := os.WriteFile(replace[library], []byte(early), 0o644); err != nil {
+	// a variable before the hook, which imports much, is there to be told. A package that needs next to nothing
+	// and whose name comes first starts before all that import the os package.
+	first := filepath.Join(goroot, "src", "0legionearly", "early.go")
+	replace[first] = filepath.Join(work, "early.go")
+	if err := os.WriteFile(replace[first], []byte(early), 0o644); err != nil {
 		return err
 	}
 	err = fs.WalkDir(reusego.Hook, "rechook", func(name string, d fs.DirEntry, err error) error {
