@@ -182,7 +182,7 @@ The public targets below check all listed descriptors within one original outer 
 | `delivery-promise-restart-restore-direct-older-registered-copy-kept-k0` | `restartRestoreDirectOlderRegisteredCopyKeptK0Row` | `restartRestoreDirectOlderRegisteredCopyKeptK0` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
 | `delivery-promise-restart-restore-direct-older-registered-copy-kept-k1` | `restartRestoreDirectOlderRegisteredCopyKeptK1Row` | `restartRestoreDirectOlderRegisteredCopyKeptK1` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position`, `rebuild-stores-held-copy` |
 | `delivery-promise-restart-restore-direct-older-registered-copy-kept-k2` | `restartRestoreDirectOlderRegisteredCopyKeptK2Row` | `restartRestoreDirectOlderRegisteredCopyKeptK2` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
-| `delivery-promise-restart-restore-direct-older-registered-copy-kept-k3-up` | `restartRestoreDirectOlderRegisteredCopyKeptK3UpRow` | `restartRestoreDirectOlderRegisteredCopyKeptK3Up` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-stores-held-copy`, `rebuild-skips-standing-marker` |
+| `delivery-promise-restart-restore-direct-older-registered-copy-kept-k3-up` | `restartRestoreDirectOlderRegisteredCopyKeptK3UpRow` | `restartRestoreDirectOlderRegisteredCopyKeptK3Up` | `deliveredSeen`, `retentionGapSeen` | `rebuild-stores-held-copy`, `rebuild-skips-standing-marker` |
 | `delivery-promise-restart-restore-topic-kept` | `restartRestoreTopicKeptRow` | `restartRestoreTopicKept` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `restart-keeps-old-term`, `rebuild-stores-held-copy`, `rebuild-skips-standing-marker` |
 | `delivery-promise-restart-restore-topic-older-copy-lost` | `restartRestoreTopicOlderCopyLostRow` | `restartRestoreTopicOlderCopyLost` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-stores-held-copy`, `rebuild-skips-standing-marker` |
 | `delivery-promise-restart-restore-topic-older-copy-kept-k0` | `restartRestoreTopicOlderCopyKeptK0Row` | `restartRestoreTopicOlderCopyKeptK0` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
@@ -221,7 +221,10 @@ Every descriptor checks the eleven safety hold properties; `delivery-promise-res
 Every split row except the nine exhaustive-only returning-registration pieces declares `deliveredSeen` and `retentionGapSeen`.
 A restore of `envoy_fanout` loses no record, and a B message published before N registers is not eligible, so those rows, `delivery-promise-notifications-restore-topic-unregistered` and `delivery-promise-restore-streams-topic-unregistered` reach no `store_loss` gap.
 In `delivery-promise-restart-restore-direct-kept-unregistered`, the optional restart requires the direct message's copy to be stored first, and the kept mailbox fence requires that copy to survive the restore, so it also reaches no `store_loss` gap.
-Every other split row except those nine pieces also declares `storeLossGapSeen`.
+In `delivery-promise-restart-restore-direct-older-registered-copy-kept-k3-up`, restoring an older mailbox fence while keeping at least three mailbox items requires both the optional publication and N's registration before the restart.
+Keeping that restart's copy fence then retains all four source records, so no source is lost even when mailbox copies are lost and rebuilt.
+Its `-k2` sibling retains the split family's `storeLossGapSeen` witness.
+Every other split row except those nine pieces and `delivery-promise-restart-restore-direct-older-registered-copy-kept-k3-up` also declares `storeLossGapSeen`.
 
 ## Properties
 

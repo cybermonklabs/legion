@@ -2126,8 +2126,7 @@
         { "name": "markerBeforeCompletion", "kind": "hold" },
         { "name": "mailboxSeqKept", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
-        { "name": "retentionGapSeen", "kind": "witness" },
-        { "name": "storeLossGapSeen", "kind": "witness" }
+        { "name": "retentionGapSeen", "kind": "witness" }
       ],
       "faults": [
         {
