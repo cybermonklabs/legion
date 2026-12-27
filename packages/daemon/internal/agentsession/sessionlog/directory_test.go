@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -127,6 +128,49 @@ func TestNoRoleForgesAClosureOrACutoff(t *testing.T) {
 		if err != nil || covered != 0 {
 			t.Fatalf("%s asked for a settlement and got %d, %v; want 0 while the reaper's own right is open", role, covered, err)
 		}
+	}
+	// A login with no role of the log's own, holding only what PUBLIC carries, executes none of
+	// the trusted functions, and a role that may execute one still needs a stop behind it.
+	plain := OpenLoginForTest(t, ctx, l, dsn, "pg_monitor")
+	for _, call := range []struct {
+		name string
+		sql  string
+		args []any
+	}{
+		{"reserve", `select public.agentsession_reserve_tool_attempt($1,'x',gen_random_uuid(),'t',1,gen_random_uuid(),'reaper',null,1,0,gen_random_uuid())`, []any{sid}},
+		{"consume", `select public.agentsession_consume_launch_ticket($1,'x',gen_random_uuid(),'t',gen_random_uuid(),gen_random_uuid(),0,0,'',0,0)`, []any{sid}},
+		{"close", `select public.agentsession_close_launch_ticket($1,'x',gen_random_uuid(),'t',gen_random_uuid(),gen_random_uuid(),'abort','',0,0,'',0,0)`, []any{sid}},
+		{"drain", `select * from public.agentsession_confirm_drained($1,'x',gen_random_uuid(),'t',1,gen_random_uuid(),1,0)`, []any{sid}},
+		{"revoke", `select public.agentsession_revoke_launch_tickets($1)`, []any{sid}},
+		{"settle", `select public.agentsession_settle_reaper($1,$2,$3)`, []any{sid, key, incarnation}},
+		{"retire", `select public.agentsession_retire_directory('h','/w','person:x@example.com')`, nil},
+	} {
+		err := plain.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(call.sql, call.args...))
+			return err
+		})
+		var db *pgconn.PgError
+		if !errors.As(err, &db) || db.Code != "42501" {
+			t.Fatalf("a login with no role of the log's own called %s: %v; want 42501", call.name, err)
+		}
+	}
+	for _, role := range []string{"agentsession_gateway", "agentsession_driver"} {
+		writer := OpenLoginForTest(t, ctx, l, dsn, role)
+		err := writer.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(`select public.agentsession_revoke_launch_tickets($1)`, sid))
+			return err
+		})
+		var db *pgconn.PgError
+		if !errors.As(err, &db) || db.Code != "P1020" {
+			t.Fatalf("%s revoked a right with no stop behind it: %v; want P1020", role, err)
+		}
+	}
+	var open int
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from public.launch_tickets
+			where session_id = $1 and state = 'reserved'`, sid)).Scan(&open)
+	}); err != nil || open != 1 {
+		t.Fatalf("after the refused revocations %d rights are open, %v; want the one still owed", open, err)
 	}
 }
 

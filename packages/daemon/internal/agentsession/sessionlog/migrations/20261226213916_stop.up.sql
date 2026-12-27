@@ -1311,6 +1311,14 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     revoked integer;
 begin
+    -- Only a committed stop or a retired instance revokes a right: execute by role alone must
+    -- not let a caller turn an outstanding fork right into no-fork evidence.
+    if not exists (select 1 from public.sessions s
+        where s.id = p_sid and (cardinality(s.stop_pending) > 0
+            or exists (select 1 from jsonb_each(s.reapers) r
+                where r.value -> 'retired_cgroup_ids' <> '{}'::jsonb))) then
+        raise sqlstate 'P1020' using message = 'no pending stop or retired instance revokes a launch right';
+    end if;
     update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
     where session_id = p_sid and state = 'reserved';
     get diagnostics revoked = row_count;
