@@ -645,6 +645,48 @@ jobs:
         timeout-minutes: 3
         run: bash .github/scripts/report-test-keys.sh //packages/envoy/internal/cistore:cistore_test
 
+      - name: 'Planted: crash'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh crash
+
+      - name: 'Planted: hang'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh hang
+
+      - name: 'Planted: last-minute'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh last-minute
+
+      - name: 'Planted: store-refuses'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh store-refuses
+
+      - name: 'Planted: store-silent'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh store-silent
+
+      - name: 'Planted: none'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh none
+
+      - name: 'Planted: disk-low'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh disk-low
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
