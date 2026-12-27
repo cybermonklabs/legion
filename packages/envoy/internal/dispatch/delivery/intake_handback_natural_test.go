@@ -9,19 +9,18 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const stalledWriteDeadline = 24 * time.Hour
 
-func requireStalledWriteDeadline(t *testing.T, conn *natsgo.Conn) {
+func requireStalledWriteDeadline(t *testing.T, conn *publishertest.Connection) {
 	t.Helper()
-	if got := conn.Opts.FlusherTimeout; got != stalledWriteDeadline {
+	if got := conn.WriteDeadline(); got != stalledWriteDeadline {
 		t.Fatalf("control: the holder's connection writes with a deadline of %s (Opts.FlusherTimeout), want stalledWriteDeadline (%s): its stalled write would end by itself rather than by the sever", got, stalledWriteDeadline)
 	}
 }
@@ -43,9 +42,9 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	row.recorded = watchDurableEvents(t, natsURL)
 
 	const inFlight = 100
-	row.holderAndStandby = startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, bus.WithWriteDeadline(stalledWriteDeadline))
+	row.holderAndStandby = startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, publishertest.WithWriteDeadline(stalledWriteDeadline))
 	holder := row.holder
-	holderConn := holder.client.Connection()
+	holderConn := publishertest.ConnectionOf(holder.client)
 	requireStalledWriteDeadline(t, holderConn)
 	row.conn = holderConn
 
@@ -71,7 +70,7 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 		holding.Do(func() {
 			stopID <- goroutinetest.ID()
 			restoreWait()
-			thawed <- link.HoldStalledWrite(t, holderConn)
+			thawed <- holderConn.HoldStalledWrite(t, link)
 			close(held)
 		})
 	}
@@ -124,7 +123,7 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	})
 	row.thaw()
 	testwait.Receive(t, "the hand-back's publish to return once the link moved", row.delivery.handBacksLanded())
-	if err := row.conn.FlushWithContext(testnats.Context(t)); err != nil && !errors.Is(err, natsgo.ErrConnectionClosed) {
+	if err := row.conn.Flush(testnats.Context(t)); err != nil && !errors.Is(err, envoybus.ErrConnectionClosed) {
 		t.Fatalf("flush the holder's connection once its link moved: %v", err)
 	}
 	row.recorded.barrier(t)
@@ -147,9 +146,9 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	recorded := watchDurableEvents(t, natsURL)
 
 	const inFlight = 100
-	started := startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, bus.WithWriteDeadline(stalledWriteDeadline))
+	started := startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, publishertest.WithWriteDeadline(stalledWriteDeadline))
 	holder, stopClock, holdClock, standby := started.holder, started.stopClock, started.holdClock, started.standby
-	holderConn := holder.client.Connection()
+	holderConn := publishertest.ConnectionOf(holder.client)
 	requireStalledWriteDeadline(t, holderConn)
 	publishMergedPullRequest(t, publisher, inFlight)
 	waitFor(t, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
@@ -193,7 +192,7 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	if !loggedMessage(logs(), intakeHoldFinalizing) || !holdLive(t, pool, holder.intake.holder) {
 		t.Fatalf("control: the stop released its hold although no flush could confirm its hand-back; logged %q", loggedMessages(logs()))
 	}
-	thaw := link.HoldStalledWrite(t, holderConn)
+	thaw := holderConn.HoldStalledWrite(t, link)
 	holder.leases.cut.Store(true)
 	loseHoldUntilSevered(t, holdClock, holder.intake,
 		"the lost hold's sever to close the connection that carries the unconfirmed hand-back while the finalizer's flush waits for nats.go's lock (a finalizer that reads the loss only between its flushes leaves it open)",
@@ -206,12 +205,12 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	thaw()
 }
 
-func connectionClosed(conn *natsgo.Conn) func() (string, bool) {
+func connectionClosed(conn *publishertest.Connection) func() (string, bool) {
 	var asked chan bool
 	return func() (string, bool) {
 		if asked == nil {
 			asked = make(chan bool, 1)
-			go func(answer chan<- bool) { answer <- conn.IsClosed() }(asked)
+			go func(answer chan<- bool) { answer <- conn.Closed() }(asked)
 		}
 		select {
 		case closed := <-asked:

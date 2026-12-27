@@ -14,10 +14,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -27,48 +27,41 @@ type stopRow struct {
 	server      *testnats.Server
 	uri         string
 	hold        *testnats.HandshakeHold
-	client      *bus.Client
-	conn        *natsgo.Conn
+	client      *envoybus.Publisher
+	conn        *publishertest.Connection
 	durable     *heldDurable
 	clock       *clocktest.Fake
 	callClock   *clocktest.Fake
-	sub         *natsgo.Subscription
+	sub         *envoybus.DurableSubscription
 	subject     string
-	reconnected chan struct{}
+	reconnected <-chan struct{}
 	decided     chan struct{}
 }
 
-func startStopRow(t *testing.T, key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage), createDurable bool) *stopRow {
+func startStopRow(t *testing.T, key func(*envoybus.DurableMessage) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage), createDurable bool) *stopRow {
 	t.Helper()
 	server, uri := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	hold := testnats.StartHandshakeHold(t, uri)
-	client := reconnectTestClient(t, hold.URL(), bus.WithPromptReconnect())
+	client := reconnectTestClient(t, hold.URL(), publishertest.WithPromptReconnect())
 	t.Cleanup(hold.Restore)
 	t.Cleanup(hold.Release)
-	reconnected := make(chan struct{}, 8)
-	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
-		select {
-		case reconnected <- struct{}{}:
-		default:
-		}
-		return nil
-	})
+	reconnected := publishertest.ReconnectHooks(client)
 	wanted := deliveryConsumerConfig(tuningFor(t))
-	wanted.DeliverSubject = client.Connection().NewInbox()
+	wanted.DeliverSubject = client.DeliveryConsumer().NewInbox()
 	if createDurable {
-		if _, err := client.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+		if _, err := publishertest.AddConsumer(client, wanted); err != nil {
 			t.Fatalf("create the delivery durable: %v", err)
 		}
 	}
-	durable := newHeldDurable(tuningFor(t), client, nil, func(*intakeTuning) natsgo.ConsumerConfig { return wanted }, key, handle)
+	durable := newHeldDurable(tuningFor(t), client, client.DeliveryConsumer(), nil, func(*intakeTuning) envoybus.ConsumerConfig { return wanted }, key, handle)
 	clock := fakeIntakeClock()
 	durable.clock = clock
 	sub, err := durable.subscribe(wanted.DeliverSubject)
 	if err != nil {
 		t.Fatalf("subscribe at %s: %v", wanted.DeliverSubject, err)
 	}
-	row := &stopRow{server: server, uri: uri, hold: hold, client: client, conn: client.Connection(), durable: &durable, clock: clock, sub: sub, subject: wanted.DeliverSubject, reconnected: reconnected}
+	row := &stopRow{server: server, uri: uri, hold: hold, client: client, conn: publishertest.ConnectionOf(client), durable: &durable, clock: clock, sub: sub, subject: wanted.DeliverSubject, reconnected: reconnected}
 	row.callClock, _ = tuningFor(t).callClock.(*clocktest.Fake)
 	waitFor(t, func() bool { return row.subscribers(t) == 1 }, func() string {
 		return fmt.Sprintf("control: the server reports %d subscriber(s) on the deliver subject before the hold, want 1", row.subscribers(t))
@@ -157,10 +150,10 @@ func cancelled() context.Context {
 	return ctx
 }
 
-func answersWhileWriteHeld(t *testing.T, conn *natsgo.Conn, what string, calls ...func() error) {
+func answersWhileWriteHeld(t *testing.T, conn *publishertest.Connection, what string, calls ...func() error) {
 	t.Helper()
 	requireAnswered(t, what, testnats.Answers(t, what, calls...))
-	testnats.RequireLockHeld(t, conn)
+	conn.RequireLockHeld(t)
 }
 
 func requireAnswered(t *testing.T, what string, answers []error) {
@@ -230,7 +223,7 @@ func startGivenUpRow(t *testing.T) *stopRow {
 func (r *stopRow) requireNoHandBack(t *testing.T, delivery *intakeDelivery, naks func() int64) {
 	t.Helper()
 	testwait.Receive(t, "every hand-back publish the delivery left running to return once the link came back", delivery.handBacksLanded())
-	if err := r.conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := r.conn.Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the intake's client once its link was back: %v", err)
 	}
 	if n := naks(); n != 0 {
@@ -254,10 +247,10 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 	t.Run("a drain NATS has not taken", func(t *testing.T) {
 		fakeCallClock(t)
 		row := startStopRow(t, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {}, false)
-		row.hold.HoldReconnectUntilEnded(t, row.conn)
+		row.conn.HoldReconnectUntilEnded(t, row.hold)
 		first, second := row.stopPassingWaits(context.Background()), row.stopPassingWaits(context.Background())
 		passCallWait(t, row.callClock, callWait(t), "the stop's drain")
-		requireAnswered(t, "StopDelivering", row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", first, second))
+		requireAnswered(t, "StopDelivering", row.conn.AnswersWithinAttempt(t, row.hold, "StopDelivering", first, second))
 		row.reconnect(t)
 		waitFor(t, func() bool { return !row.sub.IsValid() && row.subscribers(t) == 0 }, func() string {
 			return fmt.Sprintf("after the reconnect the stopped subscription is still valid = %t and the server reports %d subscriber(s) on its deliver subject, want neither: the stop left it subscribed",
@@ -270,10 +263,10 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		row := startGivenUpRow(t)
 		naks := watchHandBacks(t, row.uri)
 		delivery := row.delivery()
-		row.hold.HoldReconnectUntilEnded(t, row.conn)
+		row.conn.HoldReconnectUntilEnded(t, row.hold)
 		first, second := row.stopPassingWaits(cancelled()), row.stopPassingWaits(cancelled())
 		passCallWait(t, row.callClock, callWait(t), "the stop's drain")
-		requireAnswered(t, "StopDelivering", row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", first, second))
+		requireAnswered(t, "StopDelivering", row.conn.AnswersWithinAttempt(t, row.hold, "StopDelivering", first, second))
 		row.reconnect(t)
 		row.requireNoHandBack(t, delivery, naks)
 	})
@@ -282,9 +275,9 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		row := startGivenUpRow(t)
 		naks := watchHandBacks(t, row.uri)
 		delivery := row.delivery()
-		row.hold.HoldReconnectUntilEnded(t, row.conn)
+		row.conn.HoldReconnectUntilEnded(t, row.hold)
 		row.hold.Cut()
-		testnats.AwaitLockFree(t, row.conn)
+		row.conn.AwaitLockFree(t)
 		between := row.hold.Attempts()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -293,9 +286,9 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			return "control: the stops' drain did not end the subscription on the down link between attempts"
 		})
 		row.hold.Restore()
-		row.hold.AwaitAttempt(t, row.conn, between)
+		row.conn.AwaitAttempt(t, row.hold, between)
 		cancel()
-		requireAnswered(t, "StopDelivering", row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", first, second))
+		requireAnswered(t, "StopDelivering", row.conn.AnswersWithinAttempt(t, row.hold, "StopDelivering", first, second))
 		row.reconnect(t)
 		row.requireNoHandBack(t, delivery, naks)
 	})
@@ -304,9 +297,9 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		row := startGivenUpRow(t)
 		naks := watchHandBacks(t, row.uri)
 		delivery := row.delivery()
-		row.hold.HoldReconnectUntilEnded(t, row.conn)
+		row.conn.HoldReconnectUntilEnded(t, row.hold)
 		row.hold.Cut()
-		testnats.AwaitLockFree(t, row.conn)
+		row.conn.AwaitLockFree(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		stopped := row.stopUnder(ctx)
@@ -345,17 +338,17 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			}, true)
 			row.publishPullRequestSeven(t)
 			testwait.Receive(t, "the first message to reach its handler (control)", entered)
-			row.hold.HoldReconnectUntilEnded(t, row.conn)
+			row.conn.HoldReconnectUntilEnded(t, row.hold)
 			goOn()
 			testwait.Receive(t, "the handler to begin its answer (control)", answering)
 			first, second := row.stopPassingWaits(cancelled()), row.stopPassingWaits(cancelled())
 			passCallWait(t, row.callClock, callWait(t), "the handler's answer or the stop's drain")
-			requireAnswered(t, "StopDelivering", row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", first, second))
+			requireAnswered(t, "StopDelivering", row.conn.AnswersWithinAttempt(t, row.hold, "StopDelivering", first, second))
 		})
 	}
 
 	t.Run("a live write leaves the drain waiting until the stop context ends", func(t *testing.T) {
-		tuningFor(t).callWait.Store(int64(bus.ConnLockWait))
+		tuningFor(t).callWait.Store(int64(envoybus.ConnLockWait))
 		tuningFor(t).drainWait.Store(int64(time.Hour))
 		row, release := startBufferedDrainRow(t)
 		defer release()
@@ -365,7 +358,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		awaitDrainWait(t, row)
 		next := row.clock.Now().Add(drainCheckEvery)
 		row.clock.AwaitArmedAt(t, "the drain wait's first connection check", next)
-		row.hold.HoldWriteLock(t, row.conn)
+		row.conn.HoldWriteLock(t, row.hold)
 		row.clock.Set(next)
 		awaitLiveDrainRecheck(t, row, stopped)
 		cancel()
@@ -383,12 +376,12 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		hook := func() {
 			publishes.Add(1)
 			holding.Do(func() {
-				release, err := row.hold.TakeWriteLock(row.conn)
+				release, err := row.conn.TakeWriteLock(row.hold)
 				if err == nil {
 					t.Cleanup(release)
 					releases <- release
 				}
-				tuningFor(t).callWait.Store(int64(bus.ConnLockWait))
+				tuningFor(t).callWait.Store(int64(envoybus.ConnLockWait))
 				taken <- err
 			})
 		}
@@ -418,7 +411,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		answersWhileWriteHeld(t, row.conn, "StopDelivering", returned(stopped))
 		testwait.Receive(t, "the hook's write release", releases)()
 		testwait.Receive(t, "both hand-backs to finish publishing", delivery.handBacksLanded())
-		if err := row.conn.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := row.conn.Flush(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the intake's hand-backs: %v", err)
 		}
 		if n := naks(); n != 2 {
@@ -428,7 +421,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 
 	for _, ending := range []string{"the drain ends", "the drain deadline passes", "NATS reports a reconnect"} {
 		t.Run("a live write leaves the drain waiting until "+ending, func(t *testing.T) {
-			tuningFor(t).callWait.Store(int64(bus.ConnLockWait))
+			tuningFor(t).callWait.Store(int64(envoybus.ConnLockWait))
 			tuningFor(t).drainWait.Store(int64(time.Hour))
 			row, release := startBufferedDrainRow(t)
 			defer release()
@@ -437,7 +430,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			awaitDrainWait(t, row)
 			next := row.clock.Now().Add(drainCheckEvery)
 			row.clock.AwaitArmedAt(t, "the drain wait's first connection check", next)
-			releaseWrite := row.hold.HoldWriteLock(t, row.conn)
+			releaseWrite := row.conn.HoldWriteLock(t, row.hold)
 			second := row.stopUnder(context.Background())
 			row.clock.Set(next)
 			awaitLiveDrainRecheck(t, row, stopped)
@@ -451,8 +444,8 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 				answersWhileWriteHeld(t, row.conn, "StopDelivering after its drain deadline", returned(stopped), second)
 			case "NATS reports a reconnect":
 				releaseWrite()
-				row.hold.HoldReconnectUntilEnded(t, row.conn)
-				requireAnswered(t, "StopDelivering after NATS reported the reconnect", row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", returned(stopped), second))
+				row.conn.HoldReconnectUntilEnded(t, row.hold)
+				requireAnswered(t, "StopDelivering after NATS reported the reconnect", row.conn.AnswersWithinAttempt(t, row.hold, "StopDelivering", returned(stopped), second))
 			}
 		})
 	}
@@ -476,13 +469,13 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		}
 		tuning := tuningFor(t)
 		tuning.stopArmed.Store(&armed)
-		row.hold.HoldReconnectUntilEnded(t, row.conn)
+		row.conn.HoldReconnectUntilEnded(t, row.hold)
 		stopped := row.stopPassingWaits(cancelled())
 		testwait.Receive(t, "the stop to arm its give-up (control)", reached)
 		testwait.Receive(t, "the given-up handler to decide its hand-back once the give-up ran (control)", row.decided)
 		close(proceed)
 		passCallWait(t, row.callClock, callWait(t), "the stop's drain")
-		requireAnswered(t, "StopDelivering", row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", stopped))
+		requireAnswered(t, "StopDelivering", row.conn.AnswersWithinAttempt(t, row.hold, "StopDelivering", stopped))
 		tuning.stopArmed.Store(nil)
 		row.reconnect(t)
 		row.requireNoHandBack(t, delivery, naks)
@@ -503,7 +496,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		t.Cleanup(releaseKey)
 		t.Cleanup(finishHandler)
 		var keyings atomic.Int64
-		row := startStopRow(t, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		row := startStopRow(t, func(msg *envoybus.DurableMessage) (string, *contracts.Envelope, bool) {
 			if keyings.Add(1) == 2 {
 				keyed <- struct{}{}
 				<-keyHeld
@@ -522,36 +515,28 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		var holding, reporting sync.Once
 		letDisconnectGoOn := func() { reporting.Do(func() { close(goOnDisconnected) }) }
 		t.Cleanup(letDisconnectGoOn)
-		busDisconnected := row.conn.DisconnectErrHandler()
-		row.conn.SetDisconnectErrHandler(func(nc *natsgo.Conn, err error) {
+		row.conn.BeforeLostReport(func(error) {
 			holding.Do(func() {
 				disconnected <- struct{}{}
 				<-goOnDisconnected
 			})
-			if busDisconnected != nil {
-				busDisconnected(nc, err)
-			}
 		})
-		busReconnected := row.conn.ReconnectHandler()
-		row.conn.SetReconnectHandler(func(nc *natsgo.Conn) {
+		row.conn.BeforeRestoredReport(func() {
 			parking.Do(func() {
 				reconnecting <- goroutinetest.ID()
 				<-goOnReconnecting
 			})
-			if busReconnected != nil {
-				busReconnected(nc)
-			}
 		})
 		row.publishPullRequestSeven(t)
 		testwait.Receive(t, "the first message to reach its handler (control)", handling)
 		testwait.Receive(t, "the second message to stay in the subscription's callback (control)", keyed)
-		before := row.conn.Stats().Reconnects
+		before := row.conn.Reconnects()
 		row.hold.Cut()
 		row.hold.Restore()
 		testwait.Receive(t, "nats.go to call the client's disconnect callback (control)", disconnected)
-		waitFor(t, func() bool { return row.conn.Stats().Reconnects > before && row.conn.IsConnected() }, func() string {
+		waitFor(t, func() bool { return row.conn.Reconnects() > before && row.conn.Connected() }, func() string {
 			return fmt.Sprintf("control: the client's connection did not reconnect in place: reconnects %d, from %d before the cut; the connection reads %s",
-				row.conn.Stats().Reconnects, before, row.conn.Status())
+				row.conn.Reconnects(), before, row.conn.Status())
 		})
 		stopped, stopping := row.startTracedStop(t, context.Background())
 		delivery := row.delivery()
@@ -571,14 +556,14 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 				t.Errorf("the client's ResendRefusedCore: %v", err)
 			}
 		})
-		row.hold.HoldWriteLock(t, row.conn)
+		row.conn.HoldWriteLock(t, row.hold)
 		letReconnectGoOn()
 		testwait.Until(t, "the reconnect callback to wait for nats.go's lock in the bus's handler at the connection's payload limit, which it reads before it reports the reconnect (bus.Client.noteConnection, nats.Conn.MaxPayload, control)", func() (string, bool) {
 			trace := goroutineTrace(callback)
 			return trace, parkedOnALock(trace) && strings.Contains(trace, ".(*Conn).MaxPayload(") && strings.Contains(trace, "envoy/internal/bus.(*Client).noteConnection(")
 		})
 		testwait.Returns(t, "the client's Connection to answer while its reconnect callback waits for nats.go's lock (bus.Client.Connection): a callback that waits for nats.go's lock with the client's lock held keeps every call that takes the client's lock waiting until the write is let go", func() {
-			row.client.Connection()
+			publishertest.ConnectionOf(row.client)
 		})
 		if !row.sub.IsValid() {
 			t.Fatal("control: the stop's drain ended before its wait for it began: the drain's watch gave it up at the client's reports of the disconnect and the reconnect")
@@ -587,7 +572,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		resendIDs := make(chan uint64, 1)
 		go func() {
 			resendIDs <- goroutinetest.ID()
-			resent <- row.client.ResendRefusedCore()
+			resent <- publishertest.ResendRefusedCore(row.client)
 		}()
 		resending := testwait.Receive(t, "the client's ResendRefusedCore to start (control)", resendIDs)
 		testwait.Until(t, "the client's ResendRefusedCore to wait for nats.go's lock with the client's lock held, as it reads the connection's status (bus.Client.ResendRefusedCore, nats.Conn.Status, control)", func() (string, bool) {
@@ -612,7 +597,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		passCallWait(t, row.callClock, callWait(t), "the drain wait's read of the connection")
 		passCallWaitOnceParked(t, row.callClock, stopping, "the unsubscribe that ends the drain wait", drainUnsubscribe...)
 		testwait.Returns(t, "the stop to return once the call clock passed its drain wait's read and unsubscribe", func() { <-stopped })
-		testnats.RequireLockHeld(t, row.conn)
+		row.conn.RequireLockHeld(t)
 	})
 }
 
@@ -634,17 +619,17 @@ func TestAHandBackOutsideAStopReachesTheServerWhileAWriteHoldsTheLock(t *testing
 		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat",
 	})
 	testwait.Receive(t, "the handler to reach its wait (control)", handlerReady)
-	releaseWrite := row.hold.HoldWriteLock(t, row.conn)
+	releaseWrite := row.conn.HoldWriteLock(t, row.hold)
 	close(writeHeld)
 	delivery := row.delivery()
 	waitFor(t, func() bool { return delivery.handedBack() }, func() string {
 		return "the hand-back was withheld while a write held nats.go's lock: a connected read outside any stop blocked it"
 	})
 	passCallWait(t, row.callClock, callWait(t), "the hand-back's publish")
-	testnats.RequireLockHeld(t, row.conn)
+	row.conn.RequireLockHeld(t)
 	releaseWrite()
 	testwait.Receive(t, "the hand-back to land once the lock was let go", delivery.handBacksLanded())
-	if err := row.conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := row.conn.Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the intake's client: %v", err)
 	}
 	if n := nakCount(); n == 0 {
@@ -670,9 +655,9 @@ func TestAHandBackOnAReconnectingLinkLogsAtInfo(t *testing.T) {
 	})
 	testwait.Receive(t, "the handler to reach its wait (control)", handlerReady)
 	row.hold.Cut()
-	testwait.Until(t, "the connection to read RECONNECTING once its link is cut (control)", func() (natsgo.Status, bool) {
+	testwait.Until(t, "the connection to read RECONNECTING once its link is cut (control)", func() (string, bool) {
 		status := row.conn.Status()
-		return status, status == natsgo.RECONNECTING
+		return status, status == natsgo.RECONNECTING.String()
 	})
 	close(linkCut)
 	delivery := row.delivery()
@@ -733,7 +718,7 @@ func startBufferedDrainRow(t *testing.T) (*stopRow, func()) {
 	var released sync.Once
 	release := func() { released.Do(func() { close(hold) }) }
 	t.Cleanup(release)
-	row := startStopRow(t, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+	row := startStopRow(t, func(msg *envoybus.DurableMessage) (string, *contracts.Envelope, bool) {
 		select {
 		case keyed <- struct{}{}:
 		default:
@@ -835,5 +820,5 @@ func awaitLiveDrainRecheck(t *testing.T, row *stopRow, stopped <-chan struct{}) 
 		armed := row.clock.Armed()
 		return fmt.Sprint(armed), slices.ContainsFunc(armed, next.Equal)
 	})
-	testnats.RequireLockHeld(t, row.conn)
+	row.conn.RequireLockHeld(t)
 }

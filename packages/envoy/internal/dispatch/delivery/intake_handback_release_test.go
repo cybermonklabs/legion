@@ -13,8 +13,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,8 +39,8 @@ func watchDurableEvents(t *testing.T, uri string) *durableEvents {
 	closed := make(chan struct{})
 	conn.SetClosedHandler(func(*natsgo.Conn) { close(closed) })
 	for _, subject := range []string{
-		"$JS.ACK." + bus.Stream + "." + bus.DispatchDeliveryDurable + ".>",
-		"$JS.EVENT.ADVISORY.CONSUMER.CREATED." + bus.Stream + "." + bus.DispatchDeliveryDurable,
+		"$JS.ACK." + envoybus.Stream + "." + envoybus.DispatchDeliveryDurable + ".>",
+		"$JS.EVENT.ADVISORY.CONSUMER.CREATED." + envoybus.Stream + "." + envoybus.DispatchDeliveryDurable,
 		durableEventsBarrier,
 	} {
 		if _, err := conn.ChanSubscribe(subject, arrived); err != nil {
@@ -146,7 +147,7 @@ type holderAndStandby struct {
 	standby   *holdTries
 }
 
-func startHolderAndStandby(t *testing.T, pool *store.Pool, publisher *bus.Client, holderURL, natsURL string, inFlight int, options ...bus.ConnectOption) holderAndStandby {
+func startHolderAndStandby(t *testing.T, pool *store.Pool, publisher *envoybus.Publisher, holderURL, natsURL string, inFlight int, options ...publishertest.ConnectOption) holderAndStandby {
 	t.Helper()
 	started := holderAndStandby{stopClock: fakeIntakeClock(), holdClock: fakeIntakeClock(), callClock: fakeCallClock(t), standby: newHoldTries()}
 	var holderTried <-chan struct{}
@@ -180,7 +181,7 @@ func stopWithAHeldHandBack(t *testing.T) heldHandBack {
 	row.holderAndStandby = startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight)
 	row.take = row.holdClock.Now()
 	holder := row.holder
-	holderConn := holder.client.Connection()
+	holderConn := publishertest.ConnectionOf(holder.client)
 	row.conn = holderConn
 
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, publisher, inFlight))
@@ -202,7 +203,7 @@ func stopWithAHeldHandBack(t *testing.T) heldHandBack {
 	hook := func() {
 		holding.Do(func() {
 			restoreWait()
-			thawed <- link.HoldWriteLock(t, holderConn)
+			thawed <- holderConn.HoldWriteLock(t, link)
 			close(held)
 		})
 	}
@@ -246,8 +247,8 @@ type heldHandBack struct {
 	recorded  *durableEvents
 	from      int
 	stopped   <-chan struct{}
-	publisher *bus.Client
-	conn      *natsgo.Conn
+	publisher *envoybus.Publisher
+	conn      *publishertest.Connection
 	delivery  *intakeDelivery
 	sequences []uint64
 	take      time.Time
@@ -288,7 +289,7 @@ func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 	t.Helper()
 	var since, expiry time.Time
 	if err := r.pool.QueryRow(t.Context(), "select clock_timestamp(), expires_at from duty_holds where name = $1 and holder = $2",
-		intakeHoldName(bus.DispatchDeliveryDurable), r.holder.intake.holder).Scan(&since, &expiry); err != nil {
+		intakeHoldName(envoybus.DispatchDeliveryDurable), r.holder.intake.holder).Scan(&since, &expiry); err != nil {
 		t.Fatalf("read the database's clock and the expiry of the delivery durable's hold: %v", err)
 	}
 	renewal := r.take.Add(intakeHoldRenew)
@@ -302,7 +303,7 @@ func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 			select expires_at, expires_at - make_interval(secs => $2) between $3 and clock_timestamp(),
 				expires_at - make_interval(secs => $2) < $5
 			from duty_holds where name = $1 and holder = $4
-		`, intakeHoldName(bus.DispatchDeliveryDurable), holdRowDay.Seconds(), since, r.holder.intake.holder, expiry).Scan(&expires, &renewed, &beforeExpiry); err != nil {
+		`, intakeHoldName(envoybus.DispatchDeliveryDurable), holdRowDay.Seconds(), since, r.holder.intake.holder, expiry).Scan(&expires, &renewed, &beforeExpiry); err != nil {
 			t.Fatalf("read the delivery durable's hold: %v", err)
 		}
 		return fmt.Sprintf("the hold expires at %s; the move began after %s", expires.Format(time.RFC3339Nano), since.Format(time.RFC3339Nano)), renewed
@@ -344,13 +345,13 @@ func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {
 	var named string
 	if err := pool.QueryRow(t.Context(),
 		"select coalesce((select holder::text from duty_holds where name = $1 and expires_at > now()), '')",
-		intakeHoldName(bus.DispatchDeliveryDurable)).Scan(&named); err != nil {
+		intakeHoldName(envoybus.DispatchDeliveryDurable)).Scan(&named); err != nil {
 		t.Fatalf("read the delivery durable's hold: %v", err)
 	}
 	return named == holder.String()
 }
 
-func requireHandBackBeforeCreation(t *testing.T, recorded *durableEvents, from int, publisher *bus.Client, sequences []uint64) {
+func requireHandBackBeforeCreation(t *testing.T, recorded *durableEvents, from int, publisher *envoybus.Publisher, sequences []uint64) {
 	t.Helper()
 	recorded.waitFor(t, func() bool {
 		events := recorded.since(from)
@@ -373,11 +374,11 @@ func handBackAfterCreation(events []string) bool {
 	return created >= 0 && slices.Contains(events[created+1:], "-NAK")
 }
 
-func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *bus.Client, sequences []uint64) *natsgo.ConsumerInfo {
+func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *envoybus.Publisher, sequences []uint64) *envoybus.ConsumerInfo {
 	t.Helper()
-	var info *natsgo.ConsumerInfo
+	var info *envoybus.ConsumerInfo
 	waitFor(t, func() bool {
-		read, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		read, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return false
 		}
@@ -400,7 +401,7 @@ func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *bus.Client, sequ
 	return info
 }
 
-func requireNoHandBackAfterCreation(t *testing.T, recorded *durableEvents, from int, publisher *bus.Client, sequences []uint64) {
+func requireNoHandBackAfterCreation(t *testing.T, recorded *durableEvents, from int, publisher *envoybus.Publisher, sequences []uint64) {
 	t.Helper()
 	recorded.waitFor(t, func() bool { return slices.Contains(recorded.since(from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not create the durable: %q; %s", recorded.since(from), consumerState(publisher))
@@ -438,7 +439,7 @@ func TestAHandBackLeftRunningLandsBeforeTheStandbyTakesOver(t *testing.T) {
 		t.Parallel()
 		row := stopWithAHeldHandBack(t)
 		row.passStop(t)
-		testnats.RequireLockHeld(t, row.conn)
+		row.conn.RequireLockHeld(t)
 		if !row.handBackPending() {
 			t.Fatal("control: the stop's hand-back reached NATS while the write was held")
 		}
@@ -452,7 +453,7 @@ func TestAHandBackLeftRunningLandsBeforeTheStandbyTakesOver(t *testing.T) {
 			t.Fatalf("the standby created the durable while the holder's hand-back was pending: %q", events)
 		}
 		row.renewHoldOnItsClock(t)
-		testnats.RequireLockHeld(t, row.conn)
+		row.conn.RequireLockHeld(t)
 		if !row.handBackPending() {
 			t.Fatal("control: the stop's hand-back reached NATS while the write was held")
 		}
@@ -493,7 +494,7 @@ func TestAHandBackLeftRunningLandsBeforeTheStandbyTakesOver(t *testing.T) {
 		})
 		t.Cleanup(row.thaw)
 		t.Cleanup(release)
-		testnats.RequireLockHeld(t, row.conn)
+		row.conn.RequireLockHeld(t)
 		row.thaw()
 		moveTicks(t, row.holdClock, intakeFlushWait, func() bool { return closedChannel(finalizing) }, func() string {
 			return fmt.Sprintf("the client close did not settle the pending hand-back, so its finalizer never reached its release; its hold clock stands at %s, with %v armed", row.holdClock.Now(), row.holdClock.Armed())

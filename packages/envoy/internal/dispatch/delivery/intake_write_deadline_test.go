@@ -9,9 +9,7 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,20 +31,14 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 	t.Cleanup(link.Restore)
 	publisher := intakeTestClient(t)
 	holder := startIntakeProcessWith(t, pool, link.URL(), nil, func(intake *Intake) { intake.clock = fakeIntakeClock() },
-		bus.WithWriteDeadline(IntakeWriteDeadline))
-	conn := holder.client.Connection()
-	if got := conn.Opts.FlusherTimeout; got != IntakeWriteDeadline {
-		t.Fatalf("the holder's NATS connection writes with a deadline of %s (Opts.FlusherTimeout), want production's IntakeWriteDeadline (%s): the holder was not connected with bus.WithWriteDeadline(IntakeWriteDeadline)", got, IntakeWriteDeadline)
+		publishertest.WithWriteDeadline(IntakeWriteDeadline))
+	conn := publishertest.ConnectionOf(holder.client)
+	if got := conn.WriteDeadline(); got != IntakeWriteDeadline {
+		t.Fatalf("the holder's NATS connection writes with a deadline of %s (Opts.FlusherTimeout), want production's IntakeWriteDeadline (%s): the holder was not connected with publishertest.WithWriteDeadline(IntakeWriteDeadline)", got, IntakeWriteDeadline)
 	}
 	awaitBoundDurable(t, publisher)
 	var reconnected atomic.Int64
-	onReconnect := conn.ReconnectHandler()
-	conn.SetReconnectHandler(func(nc *natsgo.Conn) {
-		reconnected.Add(1)
-		if onReconnect != nil {
-			onReconnect(nc)
-		}
-	})
+	conn.BeforeRestoredReport(func() { reconnected.Add(1) })
 
 	numbers := []int{1, 2, 3, 4}
 	for _, number := range numbers[:2] {
@@ -56,14 +48,8 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 
 	disconnected := make(chan error, 1)
 	var firstDisconnect sync.Once
-	reported := conn.DisconnectErrHandler()
-	conn.SetDisconnectErrHandler(func(nc *natsgo.Conn, err error) {
-		firstDisconnect.Do(func() { disconnected <- err })
-		if reported != nil {
-			reported(nc, err)
-		}
-	})
-	frozen := link.FreezeWrite(t, conn)
+	conn.BeforeLostReport(func(err error) { firstDisconnect.Do(func() { disconnected <- err }) })
+	frozen := conn.FreezeWrite(t, link)
 	if t.Failed() {
 		return
 	}
@@ -71,7 +57,7 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 	writeEnded := make(chan error, 1)
 	go func() {
 		writeEnded <- testwait.InHelper("the frozen-write row", "the holder's connection to stop reading connected once its frozen write ended",
-			func() bool { return !conn.IsConnected() })
+			func() bool { return !conn.Connected() })
 	}()
 	if err := testwait.Receive(t, "the frozen write to end and the holder's connection to stop reading connected", writeEnded); err != nil {
 		t.Fatal(err)
@@ -80,7 +66,7 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 		t.Fatalf("the holder's connection disconnected with %v, want the write deadline's error (os.ErrDeadlineExceeded): its frozen write ended by another cause than the deadline", err)
 	}
 	frozen.Thaw()
-	waitFor(t, func() bool { return reconnected.Load() >= 1 && conn.IsConnected() }, func() string {
+	waitFor(t, func() bool { return reconnected.Load() >= 1 && conn.Connected() }, func() string {
 		return fmt.Sprintf("the holder's connection did not reconnect once the link thawed: nats.go reported %d reconnect(s) done (ReconnectedCB), and the connection reads %s",
 			reconnected.Load(), conn.Status())
 	})

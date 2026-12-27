@@ -50,6 +50,11 @@ func WithReconnectWait(wait time.Duration) ConnectOption {
 	return ConnectOption{bus.WithReconnectWait(wait)}
 }
 
+// WithWriteDeadline ends a write that has not finished within deadline, and the connection with it.
+func WithWriteDeadline(deadline time.Duration) ConnectOption {
+	return ConnectOption{bus.WithWriteDeadline(deadline)}
+}
+
 // Answered lets the connection's start and each of its requests wait until the test gives up.
 func Answered(t testing.TB) []ConnectOption {
 	t.Helper()
@@ -212,6 +217,98 @@ func (c *Connection) Close() { c.conn.Close() }
 
 // Closed reports whether the connection is closed for good.
 func (c *Connection) Closed() bool { return c.conn.IsClosed() }
+
+// WriteDeadline is how long one write of the connection may take before nats.go ends it.
+func (c *Connection) WriteDeadline() time.Duration { return c.conn.Opts.FlusherTimeout }
+
+// BeforeLostReport runs first with the loss's error at each report nats.go makes that the
+// connection was lost, and then lets the publisher handle the report.
+func (c *Connection) BeforeLostReport(first func(error)) {
+	own := c.conn.DisconnectErrHandler()
+	c.conn.SetDisconnectErrHandler(func(conn *natsgo.Conn, err error) {
+		first(err)
+		if own != nil {
+			own(conn, err)
+		}
+	})
+}
+
+// BeforeRestoredReport runs first at each report nats.go makes that the connection came back in
+// place, and then lets the publisher handle the report.
+func (c *Connection) BeforeRestoredReport(first func()) {
+	own := c.conn.ReconnectHandler()
+	c.conn.SetReconnectHandler(func(conn *natsgo.Conn) {
+		first()
+		if own != nil {
+			own(conn)
+		}
+	})
+}
+
+// HoldReconnectUntilEnded cuts the connection and holds the handshake of its reconnect, which keeps
+// the connection's lock until the test ends the hold.
+func (c *Connection) HoldReconnectUntilEnded(t testing.TB, hold *testnats.HandshakeHold) {
+	t.Helper()
+	hold.HoldReconnectUntilEnded(t, c.conn)
+}
+
+// AwaitAttempt waits until a handshake after the first after ones reaches hold and keeps the
+// connection's lock.
+func (c *Connection) AwaitAttempt(t testing.TB, hold *testnats.HandshakeHold, after int64) {
+	t.Helper()
+	hold.AwaitAttempt(t, c.conn, after)
+}
+
+// AnswersWithinAttempt makes calls while hold keeps one handshake, and fails the test unless each
+// answers before that handshake lets the connection's lock go.
+func (c *Connection) AnswersWithinAttempt(t testing.TB, hold *testnats.HandshakeHold, what string, calls ...func() error) []error {
+	t.Helper()
+	return hold.AnswersWithinAttempt(t, c.conn, what, calls...)
+}
+
+// HoldWriteLock freezes hold's link and takes the connection's lock, as a write that does not move
+// keeps it, until release runs.
+func (c *Connection) HoldWriteLock(t testing.TB, hold *testnats.HandshakeHold) (release func()) {
+	t.Helper()
+	return hold.HoldWriteLock(t, c.conn)
+}
+
+// TakeWriteLock takes the connection's lock as a write does, on a link that still moves, until
+// release runs.
+func (c *Connection) TakeWriteLock(hold *testnats.HandshakeHold) (release func(), err error) {
+	return hold.TakeWriteLock(c.conn)
+}
+
+// HoldStalledWrite stalls a write of nats.go's own on hold's link, which keeps the connection's lock
+// until release runs.
+func (c *Connection) HoldStalledWrite(t *testing.T, hold *testnats.HandshakeHold) (release func()) {
+	t.Helper()
+	return hold.HoldStalledWrite(t, c.conn)
+}
+
+// FreezeWrite parks a write of nats.go's own on hold's frozen link, for the write deadline to end.
+func (c *Connection) FreezeWrite(t *testing.T, hold *testnats.HandshakeHold) *testnats.FrozenWrite {
+	t.Helper()
+	return hold.FreezeWrite(t, c.conn)
+}
+
+// RequireLockHeld fails the test unless a handshake or a write holds the connection's lock now.
+func (c *Connection) RequireLockHeld(t testing.TB) {
+	t.Helper()
+	testnats.RequireLockHeld(t, c.conn)
+}
+
+// AwaitLockFree waits until nothing holds the connection's lock.
+func (c *Connection) AwaitLockFree(t testing.TB) {
+	t.Helper()
+	testnats.AwaitLockFree(t, c.conn)
+}
+
+// ResendRefusedCore sends publisher's core subscription again if the server refused it, and reads
+// the connection's status with the publisher's own lock held.
+func ResendRefusedCore(publisher *envoybus.Publisher) error {
+	return clientOf(publisher).ResendRefusedCore()
+}
 
 // ReconnectHooks answers a channel that receives once for each run of publisher's reconnect hooks
 // from now on, and drops a run that finds eight unread. The hooks run once the publisher has
