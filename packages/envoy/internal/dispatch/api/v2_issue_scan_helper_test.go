@@ -169,15 +169,27 @@ func newV2IssueScanRig(t *testing.T, database *store.Store, extra testServerOpti
 
 func (rig *v2IssueScanRig) measureRequest(t *testing.T, req *http.Request) (*httptest.ResponseRecorder, issueScanReport) {
 	t.Helper()
-	return rig.measure(t, req, false)
+	response, statements := rig.sendRequest(t, req)
+	return response, analyzeStatementsIssuesScans(t, rig.database, statements, rig.disableSeqScan)
 }
 
 func (rig *v2IssueScanRig) measureRequestThatMayReadNothing(t *testing.T, req *http.Request) (*httptest.ResponseRecorder, issueScanReport) {
 	t.Helper()
-	return rig.measure(t, req, true)
+	response, statements := rig.sendRequestThatMayReadNothing(t, req)
+	return response, analyzeStatementsIssuesScans(t, rig.database, statements, rig.disableSeqScan)
 }
 
-func (rig *v2IssueScanRig) measure(t *testing.T, req *http.Request, mayReadNothing bool) (*httptest.ResponseRecorder, issueScanReport) {
+func (rig *v2IssueScanRig) sendRequest(t *testing.T, req *http.Request) (*httptest.ResponseRecorder, []speedStatement) {
+	t.Helper()
+	return rig.send(t, req, false)
+}
+
+func (rig *v2IssueScanRig) sendRequestThatMayReadNothing(t *testing.T, req *http.Request) (*httptest.ResponseRecorder, []speedStatement) {
+	t.Helper()
+	return rig.send(t, req, true)
+}
+
+func (rig *v2IssueScanRig) send(t *testing.T, req *http.Request, mayReadNothing bool) (*httptest.ResponseRecorder, []speedStatement) {
 	t.Helper()
 	rig.trace.take()
 	beforeSent := len(rig.sent.Statements())
@@ -224,7 +236,7 @@ func (rig *v2IssueScanRig) measure(t *testing.T, req *http.Request, mayReadNothi
 	if len(measured) == 0 && !mayReadNothing {
 		t.Fatalf("%s %s sent no SQL statements", req.Method, req.URL.RequestURI())
 	}
-	return rec, analyzeStatementsIssuesScans(t, rig.database, measured, rig.disableSeqScan)
+	return rec, measured
 }
 
 func isTxControlSQL(trimmed string) bool {
