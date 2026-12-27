@@ -140,7 +140,7 @@ func (scope loaderScopeAccess) commentBlocked() string {
 	direct := commentOwnScopeOf(`null::uuid`)
 	readable := scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k")
 	return `(case when ` + direct + ` is null and k.id is not null
-		then ` + askBlocks(readable, `k.issue_key`, `c.issue_key`, askSelectsOnlyItsSpec("k", "ks")) + ` else false end)`
+		then not (` + readable + `) else false end)`
 }
 
 func askBlocks(readable, askIssue, issue, onlySpec string) string {
