@@ -240,9 +240,9 @@ func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	reviewed := record.EventMark{Seq: 11, At: reviewedAt.Add(time.Minute)}
 	for _, tc := range []struct {
-		name  string
-		gate  record.DesignGate
-		open  bool
+		name string
+		gate record.DesignGate
+		open bool
 	}{
 		{
 			name: "a changes request the architect was told of",
@@ -253,7 +253,7 @@ func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 			name: "an approval that opened the gate",
 			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4,
 				ApprovedVersion: new(4), ApprovedMark: reviewed},
-			open:  true,
+			open: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
