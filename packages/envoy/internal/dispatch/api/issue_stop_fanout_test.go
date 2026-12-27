@@ -197,6 +197,49 @@ func TestAWriteThatStopsNothingFansOutNothing(t *testing.T) {
 	}
 }
 
+// TestTheFanOutFollowsTheParentEdgesAsTheyStandWhenTheStopIsWritten is REPARENTING, in its
+// cross-project form. E6's proof covers the local form — a member of one project's tree moved
+// while its own daemon walks it — and this one covers the other: the walk Dispatch makes is over
+// the parent edges recorded **at the moment of the stop**, so a cross-project child moved out
+// from under the stopped root before the write is not notified, and one moved in is.
+//
+// The two are different claims on different trees. Neither may be cited for the other.
+func TestTheFanOutFollowsTheParentEdgesAsTheyStandWhenTheStopIsWritten(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	chain := seedStopFanoutChain(t, rig)
+	reparent := func(key string, parent any) {
+		t.Helper()
+		moved := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": parent})
+		if moved.Code != http.StatusOK {
+			t.Fatalf("move %s under %v: status=%d body=%s", key, parent, moved.Code, moved.Body.String())
+		}
+	}
+	// Out from under the stopped root: the second cross-project child becomes a child of another
+	// team's root, which the stop does not reach.
+	reparent(chain.second, chain.outsider)
+	// In: the icebox child is moved under the stopped root's same-project child AND brought back
+	// into the workflow. The parent matters as much as the move. Moved under the cross-project
+	// grandchild instead, it would sit in the same project as its nearest stopped ancestor and
+	// `OTH`'s own daemon would walk it — correctly, no notification. Measured: that was this
+	// case's first expectation, and the run refused it.
+	reparent(chain.iceboxed, chain.child)
+	rig.moveAsPerson(t, chain.iceboxed, "in_progress")
+
+	before := reachedBy(stopNotices(t, rig))
+	if len(before) != 0 {
+		t.Fatalf("premise: the moves alone notified %v, want none: only a stop fans out", before)
+	}
+	rig.moveAsPerson(t, chain.root, "backlog")
+
+	want := []string{chain.grandchild, chain.iceboxed, chain.under}
+	slices.Sort(want)
+	if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
+		t.Fatalf("after the reparenting the backlog of %s notified %v, want exactly %v: %s was moved out from under it "+
+			"and %s was moved in", chain.root, got, want, chain.second, chain.iceboxed)
+	}
+}
+
 func TestEachStopCauseFansOutItsOwnOriginatingCause(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
