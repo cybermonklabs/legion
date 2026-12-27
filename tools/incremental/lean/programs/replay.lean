@@ -131,9 +131,12 @@ def main (args : List String) : IO UInt32 := do
       let (n', ns') := c.getD kind (0, 0)
       c.insert kind (n + n', ns + ns')
     return out
+  -- with `REPLAY_SHARED` each answer takes a reference to the index that all threads share, as Lake's decision does
+  let own := (← IO.getEnv "REPLAY_SHARED").isNone
   let decide (m : Name) (t : Trace) : IO Outcome := do
     let began ← nanos
     let now ← new.answerer m t.githash
+    let now ← if own then ownAnswerer now else pure now
     let seen ← nanos
     let mut answers := Array.emptyWithCapacity t.questions.size
     for (q, _) in t.questions do answers := answers.push (← answerFor now q).1

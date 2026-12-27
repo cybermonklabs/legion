@@ -190,13 +190,11 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
     | .file f => file f
     | .dir d => Json.mkObj [("dir", .str d)]
   let facts := (← s.facts c.questions).map toJson
-  -- the files of its imports, which whoever watches the process sees it open: all of its questions together stand for
-  -- all of them, since a question that found nothing speaks of each
-  let opened := c.inParts.map file
-  let whole := (← IO.getEnv "LEANPLUG_WHOLE_FILES").isSome
-  let parts := if whole || opened.isEmpty then #[] else
+  -- the files of its imports that it opened: all of its questions together stand for all of them, since a question that
+  -- found nothing speaks of each
+  let parts := if c.inParts.isEmpty then #[] else
     #[Json.mkObj [("files", toJson c.inParts), ("asked", .arr facts)]]
-  let asked := used ++ if whole then facts ++ opened else if opened.isEmpty then facts else opened
+  let asked := if c.inParts.isEmpty then used ++ facts else used
   let outputs := c.outputs.map (fun (n, f) => (n, Json.mkObj [("path", .str f.toString)])) ++
     c.texts.map fun (n, t) => (n, Json.mkObj [("text", .str t)])
   s.say <| Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "done"),
