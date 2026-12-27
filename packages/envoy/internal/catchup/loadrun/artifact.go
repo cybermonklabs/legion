@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -156,6 +157,40 @@ type SlotChange struct {
 	Order   uint64    `json:"order"`
 }
 
+// Recorder is how long the load program's own recording held up the replicas that it measures.
+// LongestPendingRows is the most rows that stood in memory at once, waiting for the goroutine that
+// writes them. It leaves out the rows that the goroutine had already taken, and the rows of the
+// contexts still open when the measured window ended.
+//
+// LongestReplicaWaitSeconds is the longest time that one call of a replica spent in the recorder
+// to report an admitted read, a page pass, a guarded write or a leader read during the measured
+// window. It runs from the start of the call until the recorder is about to release its lock, so
+// it includes the wait for that lock. Neither the load's own requests nor slot transitions are
+// timed. Seconds ends with the last second in which a timed call began.
+type Recorder struct {
+	LongestPendingRows        int              `json:"longest_pending_rows"`
+	LongestReplicaWaitSeconds float64          `json:"longest_replica_wait_seconds"`
+	Seconds                   []RecorderSecond `json:"seconds"`
+}
+
+// RecorderSecond is the longest time that a replica's call spent in the recorder, of the calls
+// that began in one second. A call that began before the measured window counts in its first
+// second.
+type RecorderSecond struct {
+	Index                     int     `json:"second"`
+	LongestReplicaWaitSeconds float64 `json:"longest_replica_wait_seconds"`
+}
+
+func (r *Recorder) observe(started, began, ended time.Time) {
+	second := max(0, int(began.Sub(started)/time.Second))
+	for len(r.Seconds) <= second {
+		r.Seconds = append(r.Seconds, RecorderSecond{Index: len(r.Seconds)})
+	}
+	wait := ended.Sub(began).Seconds()
+	r.Seconds[second].LongestReplicaWaitSeconds = max(r.Seconds[second].LongestReplicaWaitSeconds, wait)
+	r.LongestReplicaWaitSeconds = max(r.LongestReplicaWaitSeconds, wait)
+}
+
 type Report struct {
 	Parameters              Run               `json:"parameters"`
 	SinglePageRead          bool              `json:"single_page_read"`
@@ -182,6 +217,8 @@ type Report struct {
 	ProducerErrors          []string          `json:"producer_errors,omitempty"`
 	ProducerInput           string            `json:"producer_input,omitempty"`
 	ProcessRuntime          ProcessRuntime    `json:"process_runtime,omitzero"`
+	Recorder                Recorder          `json:"recorder,omitzero"`
+	AnsweringStacks         AnsweringStacks   `json:"answering_stacks,omitzero"`
 }
 
 func artifactName(name string) string {
@@ -195,6 +232,10 @@ func (l *Load) Artifact(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	var stacksErr error
+	if l.answering != nil {
+		l.Report.AnsweringStacks, stacksErr = l.answering.saveTo(dir)
+	}
 	file, err := os.Create(filepath.Join(dir, artifactName(l.Report.Parameters.Name)))
 	if err != nil {
 		return err
@@ -207,11 +248,7 @@ func (l *Load) Artifact(dir string) error {
 	if writeErr == nil {
 		writeErr = artifact.Flush()
 	}
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	return closeErr
+	return errors.Join(stacksErr, writeErr, file.Close())
 }
 
 func measure(latencies []float64, unavailable uint64, reasons map[string]uint64) Measure {

@@ -593,15 +593,19 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 // mailboxEnd is where a read of filter's items in ENVOY_MAILBOXES through the captured tail ends: the
 // sequence of the newest item, read at the stream's leader on conn after the capture, or the tail
 // where that item is above it, and 0 where the filter holds nothing to read, as sendFrames proves
-// it. A newest item that reads "no message" while the index lists one is read once more, and one
-// still missed is bus.ErrUnreadableSubject, counted as a persisting miss of reader mailbox.
+// it. A newest item that reads "no message" while the index lists one is read once more: an item at
+// or below tail that the second read finds counts as a healed miss of reader mailbox, and one still
+// missed is bus.ErrUnreadableSubject, counted as a persisting miss of reader mailbox.
 func (s *Service) mailboxEnd(ctx context.Context, conn *bus.Client, identity, filter string, tail uint64) (uint64, error) {
 	failed := func(err error) (uint64, error) {
 		return 0, fmt.Errorf("read the newest item of %s in %s: %w", filter, native.MailboxStream, err)
 	}
-	for range 2 {
+	for attempt := range 2 {
 		newest, err := conn.LastBySubject(ctx, native.MailboxStream, filter)
 		if err == nil {
+			if attempt > 0 && newest.Sequence <= tail {
+				s.countReadMiss(ReadMissMailbox, ReadMissHealed)
+			}
 			return min(newest.Sequence, tail), nil
 		}
 		if !errors.Is(err, bus.ErrNoMessage) {
@@ -821,9 +825,9 @@ func (s *Service) unreadSibling(ctx context.Context, v *mergedView, msg bus.Subj
 // refusedItem ends a read before msg, an item that the contracts' frame builder refuses, which no
 // frame can carry: the frames before it go out, the read answers unavailable with its retry
 // interval, and no frame or answer passes the item, which a later build that frames its kind
-// delivers. The item counts mailbox persisting, so the alert on the first persisting miss fires,
-// and the log names its sequence, its stream and the headers that make the builder refuse it, so
-// the runbook tells a kind this build does not frame from a damaged record.
+// delivers. The item counts mailbox persisting with no second read, so the alert on the first
+// persisting miss fires, and the log names its sequence, its stream and the headers that make the
+// builder refuse it, so the runbook tells a kind this build does not frame from a damaged record.
 func (s *Service) refusedItem(msg bus.SubjectMessage, refusal error) error {
 	s.copiesRefused.Inc()
 	s.countReadMiss(ReadMissMailbox, ReadMissPersisting)

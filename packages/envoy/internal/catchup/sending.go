@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +19,8 @@ import (
 )
 
 const LeaseEventsSeries = "envoy_catchup_lease_events_total"
+
+const sendingNeverUsed = "it was not taken into use"
 
 type sendingLease struct {
 	mu          sync.Mutex
@@ -94,7 +97,7 @@ func (s *Service) startSending(ctx context.Context) {
 				continue
 			}
 			if ctx.Err() != nil || !s.recordFormHolds() || !s.causeHolds(servingHubCheck) {
-				next.close()
+				next.close(sendingNeverUsed)
 				continue
 			}
 			s.senders.mu.Lock()
@@ -113,7 +116,7 @@ func (s *Service) startSending(ctx context.Context) {
 			if old != nil {
 				s.leaseEvent("renewal", next, nil)
 				s.goTracked(func() {
-					defer old.close()
+					defer old.close("a renewed connection took its place")
 					flushCtx, cancel := flushContext(ctx, time.Now().Add(requestWait))
 					defer cancel()
 					_ = old.flush(flushCtx)
@@ -169,11 +172,11 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 	if !s.hooks.serverExpiryOnly {
 		// The callout's whole-second iat can precede the dial by almost a second.
 		c.endMu.Lock()
-		c.end = time.AfterFunc(max(0, time.Until(dialed.Add(life-time.Second-sendingLead(life)))), c.close)
+		c.end = time.AfterFunc(max(0, time.Until(dialed.Add(life-time.Second-sendingLead(life)))), func() { c.close("its planned end came") })
 		c.endMu.Unlock()
 	}
 	if ctx.Err() != nil || s.stopped() {
-		c.close()
+		c.close(sendingNeverUsed)
 		return nil, context.Canceled
 	}
 	gate := s.hubGate(natsversion.ServiceCatchUp, client)
@@ -185,13 +188,13 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		s.logHubCheck([]hubConnection{read}, err)
 	}
 	if err != nil {
-		c.close()
+		c.close(sendingNeverUsed)
 		return nil, err
 	}
 	if !s.hooks.serverExpiryOnly {
 		if err := c.readExpiry(ctx, life); err != nil {
 			s.leaseEvent("expiry_refused", c, err)
-			c.close()
+			c.close(sendingNeverUsed)
 			return nil, err
 		}
 	}
@@ -199,7 +202,7 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		hook(connection, time.Now())
 	}
 	if err := c.witnessed(ctx); err != nil {
-		c.close()
+		c.close(sendingNeverUsed)
 		return nil, err
 	}
 	c.usable.Store(true)
@@ -207,7 +210,7 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		for !c.closed.Load() {
 			changed := client.ConnectionChanged()
 			if !client.Connected() {
-				c.close()
+				c.close("it was disconnected")
 				return
 			}
 			select {
@@ -255,13 +258,20 @@ func (s *Service) sendingChangedLocked() {
 	s.senders.changed = make(chan struct{})
 }
 
-func (c *sendingConn) close() {
+func (c *sendingConn) close(reason string) {
 	if !c.closed.CompareAndSwap(false, true) {
 		return
 	}
 	close(c.done)
 	c.retired.Store(true)
 	c.client.Sever()
+	var lastErr error
+	if conn := c.client.Connection(); conn != nil {
+		lastErr = conn.LastError()
+		if errors.Is(lastErr, net.ErrClosed) {
+			lastErr = nil
+		}
+	}
 	if hook := c.s.hooks.socketClosed; hook != nil {
 		hook(c.connection, time.Now())
 	}
@@ -274,7 +284,8 @@ func (c *sendingConn) close() {
 	s := c.s
 	s.senders.mu.Lock()
 	delete(s.senders.connections, c)
-	if s.senders.current == c {
+	inUse := s.senders.current == c
+	if inUse {
 		s.senders.current = nil
 		if !s.stopped() {
 			s.setServing(servingSendConn, false, "the last usable sending connection ended")
@@ -282,11 +293,14 @@ func (c *sendingConn) close() {
 	}
 	s.sendingChangedLocked()
 	s.senders.mu.Unlock()
+	if inUse {
+		s.logger.Info("catch-up's sending connection in use ended", "connection", c.connection, "reason", reason, "last_error", lastErr)
+	}
 }
 
 func (s *Service) closeSending() {
 	for _, c := range s.sendingConnections() {
-		c.close()
+		c.close("the replica closed every sending connection")
 	}
 }
 
@@ -296,7 +310,7 @@ func (s *Service) closeSending() {
 func (s *Service) drainSending(ctx context.Context) {
 	for _, c := range s.sendingConnections() {
 		_ = c.flush(ctx)
-		c.close()
+		c.close("the replica drained its sending connections")
 	}
 }
 
@@ -414,7 +428,7 @@ func (c *sendingConn) flush(ctx context.Context) error {
 	select {
 	case c.serial <- struct{}{}:
 	case <-ctx.Done():
-		c.close()
+		c.close("a flush could not start: " + ctx.Err().Error())
 		return ctx.Err()
 	}
 	defer func() { <-c.serial }()
@@ -427,11 +441,11 @@ func (c *sendingConn) flush(ctx context.Context) error {
 		hook(ctx, c.connection)
 	}
 	if err := ctx.Err(); err != nil {
-		c.close()
+		c.close("a flush could not start: " + err.Error())
 		return err
 	}
 	if err := c.client.Flush(ctx); err != nil {
-		c.close()
+		c.close("a flush failed: " + err.Error())
 		return err
 	}
 	return nil

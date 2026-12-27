@@ -4,7 +4,6 @@ package loadrun
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -39,15 +38,14 @@ type secondAnswers struct {
 func (l *Load) createRowFiles(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
+	l.rows = startRowQueue()
+	t.Cleanup(func() {
+		if err := l.rows.close(); err != nil {
+			t.Error(err)
+		}
+	})
 	create := func(name string, completesOutOfOrder bool) *rowFile {
-		file := must(createRowFile(dir, name, completesOutOfOrder))
-		l.rowFiles = append(l.rowFiles, file)
-		t.Cleanup(func() {
-			if err := errors.Join(file.flush(), file.close()); err != nil {
-				t.Error(err)
-			}
-		})
-		return file
+		return must(l.rows.create(dir, name, completesOutOfOrder))
 	}
 	l.Report.Requests = Rows[Request]{file: create("requests", false)}
 	l.Report.Pages = Rows[Page]{file: create("pages", true)}
@@ -87,12 +85,18 @@ func (l *Load) answered(request Request) {
 	second.kinds[request.Kind] = counts
 }
 
+func (l *Load) replicaWaited(began time.Time) {
+	l.Report.Recorder.observe(l.Report.Started, began, time.Now())
+}
+
 func (l *Load) readAdmitted(replica int, kind string, at time.Time) {
+	began := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.recording {
 		return
 	}
+	defer l.replicaWaited(began)
 	offset := at.Sub(l.Report.Started)
 	if offset < 0 {
 		return
@@ -118,11 +122,13 @@ func (l *Load) rowsUnder(ctx context.Context, r *replica) *openRows {
 }
 
 func (l *Load) pagePassed(ctx context.Context, r *replica, filter string, start uint64, number int, short bool) {
+	began := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.recording {
 		return
 	}
+	defer l.replicaWaited(began)
 	open := l.rowsUnder(ctx, r)
 	at := slices.IndexFunc(open.pages, func(page openPage) bool {
 		return page.row.Filter == filter && page.row.StartSequence == start
@@ -147,16 +153,20 @@ func (l *Load) pagePassed(ctx context.Context, r *replica, filter string, start 
 	page := &open.pages[at]
 	page.row.Passes = append(page.row.Passes, PagePass{Number: number, Short: short})
 	if number == 3 {
-		l.Report.ThirdPassPages.add(page.row)
+		third := page.row
+		third.Passes = slices.Clone(page.row.Passes)
+		l.Report.ThirdPassPages.add(third)
 	}
 }
 
 func (l *Load) guardStarted(ctx context.Context, r *replica, kind, subject string) {
+	began := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.recording {
 		return
 	}
+	defer l.replicaWaited(began)
 	open := l.rowsUnder(ctx, r)
 	guard := openGuard{
 		ordinal: l.Report.Guards.reserve(),
@@ -175,11 +185,13 @@ func (o *openRows) guardOf(subject string) int {
 }
 
 func (l *Load) leaderCalled(ctx context.Context, subject string, call StreamCall) {
+	began := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.recording {
 		return
 	}
+	defer l.replicaWaited(began)
 	if open := l.open[ctx]; open != nil {
 		if at := open.guardOf(subject); at >= 0 {
 			guard := &open.guards[at]
@@ -212,16 +224,13 @@ func (l *Load) write(open *openRows) {
 
 func (l *Load) sealRows() error {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.recording = false
+	l.Report.Recorder.LongestPendingRows = l.rows.longestPending()
 	for _, open := range l.open {
 		open.release()
 		l.write(open)
 	}
 	clear(l.open)
-	var failed error
-	for _, file := range l.rowFiles {
-		failed = errors.Join(failed, file.flush())
-	}
-	return failed
+	l.mu.Unlock()
+	return l.rows.finish()
 }

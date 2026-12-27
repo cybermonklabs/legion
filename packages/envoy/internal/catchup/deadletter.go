@@ -377,11 +377,12 @@ func (s *Service) storeDeadLetter(ctx context.Context, conn *bus.Client, subject
 }
 
 // deadLetterOf reads subject's messages forward at the leader of ENVOY_NOTIFICATIONS on conn, one
-// read for each, and answers the newest dead letter that names record's refused copy (its
-// publication digest), nil when none does; the subject's last sequence, 0 when it holds no message,
-// which a write of a new record is conditional on; and whether that last message is a value rather
-// than a delete or purge marker. A message that does not decode as a dead letter of record's
-// context is logged and passed over: it names no refused copy of the context.
+// read for each, and answers the newest dead letter that names record's refused copy (its mailbox
+// subject, sequence and stream identity), nil when none does; the subject's last sequence, 0 when
+// it holds no message, which a write of a new record is conditional on; and whether that last
+// message is a value rather than a delete or purge marker. A message that does not decode as a
+// dead letter of record's context is logged and passed over: it names no refused copy of the
+// context.
 func (s *Service) deadLetterOf(ctx context.Context, conn *bus.Client, subject string, record listenerwire.CatchupDeadLetterRecord) (*storedDeadLetter, uint64, bool, error) {
 	var found *storedDeadLetter
 	var last uint64

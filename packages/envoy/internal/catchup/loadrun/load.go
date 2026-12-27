@@ -62,7 +62,7 @@ type Load struct {
 	open           map[context.Context]*openRows
 	answers        map[int]*secondAnswers
 	tokens         map[int]map[int]map[string]uint64
-	rowFiles       []*rowFile
+	rows           *rowQueue
 	options        options
 	fixtureStop    context.CancelFunc
 	fixtureDone    <-chan struct{}
@@ -70,6 +70,7 @@ type Load struct {
 	recording      bool
 	slotMu         sync.Mutex
 	slotChanges    []SlotChange
+	answering      *answeringStacks
 }
 
 func Start(t *testing.T, run Run, artifacts string) *Load {
@@ -90,6 +91,7 @@ func newLoad(t *testing.T, run Run, opts options) *Load {
 		options: opts,
 	}
 	l.createRowFiles(t)
+	l.answering = startAnsweringStacks(t, run.Name)
 	sessions := append([]string(nil), opts.sessionIDs...)
 	contextsPerSession := func(kind string) int {
 		if kind == "register" {
@@ -202,6 +204,7 @@ func (l *Load) startReplica(t *testing.T) *replica {
 		if l.options.configureReplica != nil {
 			l.options.configureReplica(config)
 		}
+		catchup.SetLoadClientDialed(config, func(client *bus.Client) { l.answering.watch(id, client.Connection()) })
 	})
 	l.slotMu.Lock()
 	l.slotChanges = append(l.slotChanges, SlotChange{Replica: id, At: time.Now()})
@@ -350,6 +353,7 @@ func (l *Load) execute(t *testing.T, artifacts string) {
 	final := must(l.sample(testnats.Context(t)))
 	lastSecond := &l.Report.Seconds[len(l.Report.Seconds)-1]
 	lastSecond.End = final
+	l.answering.stop()
 	l.finish(t)
 	if err := l.Artifact(artifacts); err != nil {
 		t.Error(err)

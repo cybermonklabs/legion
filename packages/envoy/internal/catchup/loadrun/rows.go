@@ -15,10 +15,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 )
 
-// Rows is one row array of a report. A load writes each row to disk once the row is complete and
-// reads the rows back one at a time; a decoded report and a fixture hold theirs in memory.
+// Rows is one row array of a report. A load hands each complete row to the one goroutine that
+// writes its rows to disk, and reads the rows back one at a time once that goroutine has ended; a
+// decoded report and a fixture hold theirs in memory.
 type Rows[T any] struct {
 	held []T
 	file *rowFile
@@ -89,7 +91,7 @@ func (r *Rows[T]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 }
 
 func (r Rows[T]) add(row T) {
-	r.file.put(r.file.reserve(), row)
+	r.put(r.file.reserve(), row)
 }
 
 func (r Rows[T]) reserve() int64 {
@@ -97,12 +99,101 @@ func (r Rows[T]) reserve() int64 {
 }
 
 func (r Rows[T]) put(ordinal int64, row T) {
-	r.file.put(ordinal, row)
+	r.file.queue.add(queuedRow{file: r.file, ordinal: ordinal, row: row})
+}
+
+type queuedRow struct {
+	file    *rowFile
+	ordinal int64
+	row     any
+}
+
+type rowQueue struct {
+	files   []*rowFile
+	mu      sync.Mutex
+	arrived *sync.Cond
+	pending []queuedRow
+	longest int
+	sealed  bool
+	written chan struct{}
+}
+
+func startRowQueue() *rowQueue {
+	q := &rowQueue{written: make(chan struct{})}
+	q.arrived = sync.NewCond(&q.mu)
+	go q.write()
+	return q
+}
+
+func (q *rowQueue) create(dir, name string, completesOutOfOrder bool) (*rowFile, error) {
+	file, err := createRowFile(dir, name, completesOutOfOrder)
+	if err != nil {
+		return nil, err
+	}
+	file.queue = q
+	q.files = append(q.files, file)
+	return file, nil
+}
+
+func (q *rowQueue) add(row queuedRow) {
+	q.mu.Lock()
+	q.pending = append(q.pending, row)
+	q.longest = max(q.longest, len(q.pending))
+	q.mu.Unlock()
+	q.arrived.Signal()
+}
+
+func (q *rowQueue) longestPending() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.longest
+}
+
+func (q *rowQueue) write() {
+	defer close(q.written)
+	var batch []queuedRow
+	for {
+		q.mu.Lock()
+		for len(q.pending) == 0 && !q.sealed {
+			q.arrived.Wait()
+		}
+		batch, q.pending = q.pending, batch[:0]
+		q.mu.Unlock()
+		if len(batch) == 0 {
+			return
+		}
+		for _, queued := range batch {
+			queued.file.put(queued.ordinal, queued.row)
+		}
+		clear(batch)
+	}
+}
+
+func (q *rowQueue) finish() error {
+	q.mu.Lock()
+	q.sealed = true
+	q.mu.Unlock()
+	q.arrived.Signal()
+	<-q.written
+	var failed error
+	for _, file := range q.files {
+		failed = errors.Join(failed, file.flush())
+	}
+	return failed
+}
+
+func (q *rowQueue) close() error {
+	failed := q.finish()
+	for _, file := range q.files {
+		failed = errors.Join(failed, file.close())
+	}
+	return failed
 }
 
 const rowPlaceBytes = 16
 
 type rowFile struct {
+	queue  *rowQueue
 	data   *os.File
 	places *os.File
 	writer *bufio.Writer

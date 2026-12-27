@@ -119,6 +119,50 @@ func TestAServerStopReportsItsBlockedShutdownAndContinuesCleanup(t *testing.T) {
 	}
 }
 
+func TestACleanupWaitsPastOneCleanupShareWhenTheTestHasTimeLeft(t *testing.T) {
+	t.Parallel()
+	var failures strings.Builder
+	held := &sharedTB{TB: t, report: &failures}
+	recorder := &shutdownDiagnosticTB{sharedTB: held}
+	cleanup := sync.OnceFunc(held.run)
+	server := start(recorder, "", nil)
+	srv := server.natsServer()
+	log := &shutdownLogHold{
+		Logger:  srv.Logger(),
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	srv.SetLoggerV2(log, false, false, false)
+	release := sync.OnceFunc(func() { close(log.release) })
+	hold := max(6*time.Second, testwait.CleanupShare()+time.Second)
+	recorder.deadline = time.Now().Add(hold + testwait.CleanupShare() + 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cleanup()
+	}()
+	defer func() {
+		release()
+		testwait.Receive(t, "the held cleanup to finish", done)
+	}()
+	testwait.Receive(t, "the cleanup shutdown to reach its held log call", log.entered)
+	timer := time.AfterFunc(hold, release)
+	defer timer.Stop()
+	testwait.Receive(t, "the cleanup to finish once shutdown resumes", done)
+	if held.failed {
+		t.Fatalf("the cleanup failed a shutdown held %s while the test still had time left:\n%s\n%s", hold, &failures, &recorder.output)
+	}
+	if failures.Len() != 0 || recorder.output.Len() != 0 {
+		t.Errorf("the passing cleanup logged failures %q and diagnostics %q, want neither", failures.String(), recorder.output.String())
+	}
+	if srv.Running() {
+		t.Error("the NATS server still runs after its cleanup returned")
+	}
+	if _, err := os.Stat(filepath.Dir(server.StoreDir())); !os.IsNotExist(err) {
+		t.Errorf("the server's directory remains after cleanup: %v", err)
+	}
+}
+
 type shutdownDiagnosticTB struct {
 	*sharedTB
 	deadline time.Time

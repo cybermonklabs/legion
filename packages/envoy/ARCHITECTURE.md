@@ -28,7 +28,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Candidates on that path keep their own landing proofs and terminal head reads, and the page's closing observation refuses a change to either stream's identity or source and recovery state; nothing is shared between pages.
   It writes only the registration witness required by the resolver and its replica's shared tail-check sync, and answers `unavailable` rather than omitting an unreadable candidate.
   Each page fits 524,288 encoded bytes, and each replica admits one read per topic in flight within a token bucket whose `ENVOY_CATCHUP_FOLLOWS_RATE` defaults to 40 page requests a second.
-  Dispatch reads catch-up's `served` key of `envoy_context_records` through `envoybus.ConnectCatchupServed`, by the one direct get of that key that `natsgrant.Dispatch` grants, and takes only catch-up's own marker as served.
+  `envoybus.ConnectCatchupServed` reads catch-up's `served` key of `envoy_context_records` by the one direct get that `natsgrant.Dispatch` grants, taking only catch-up's own marker as served; no Dispatch code calls it.
 
 - Catch-up reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers `unavailable` to every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains, and to Dispatch's removal of a follow of a session whose transfer key reads `activated`.
   The program serves nothing until three facts hold: Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on; fan-out's readiness, read through `fanoutready`, shows its partitions owned; and, while catch-up's marker does not stand on the `served` key, `envoy_context_records` holds no recovery record that lacks what dates a retirement.
@@ -37,7 +37,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Its start check reads fan-out's partition ownership through `fanoutready` (`internal/fanout/readiness`), using only the direct get of the readiness key in `envoy_fanout`, whose other keys include the secret `wake-key`.
   Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
 
-- Dispatch reads its hub's legacy-relay retirement through `envoybus.ConnectLegacyRelayRetirement`, using only the direct get of `envoy_retirements.legacy-relay`.
+- `envoybus.ConnectLegacyRelayRetirement` reads a hub's legacy-relay retirement using only the direct get of `envoy_retirements.legacy-relay`; no Dispatch code calls it.
   A positive result requires a canonical bounded record on a put with a stored expectation and no source header; those headers do not authenticate its writer.
   Absence, an unreadable record and a delete marker grant no permission to start closing.
 

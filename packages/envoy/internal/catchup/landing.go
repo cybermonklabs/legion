@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -28,7 +29,7 @@ const (
 )
 
 // landingPath is the path that waits for a landing, the label path of the landing waits' counter:
-// a change's step 2, the tail check, an owner's retirement or the collection pass.
+// a change's step 2, the tail check, an owner's retirement, the collection pass or a followers read.
 type landingPath string
 
 const (
@@ -239,7 +240,9 @@ func (s *Service) sharedSync(ctx context.Context, conn *bus.Client) (put bool, e
 	}
 	s.sharedSyncAt = time.Now()
 	s.sharedSyncMu.Unlock()
-	if _, err := s.syncOnce(ctx, conn); err != nil {
+	putCtx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
+	defer cancel()
+	if _, err := s.syncOnce(putCtx, conn); err != nil {
 		return false, err
 	}
 	return true, nil

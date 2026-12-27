@@ -14,9 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,7 +62,6 @@ func MainRun(run func() int) int {
 	mainRuns = true
 	code := run()
 	if sharedCleanup != nil {
-		sharedCleanup.endOfTests = true
 		sharedCleanup.runAfterTests()
 		if sharedCleanup.failed && code == 0 {
 			code = 1
@@ -106,7 +103,6 @@ type sharedTB struct {
 	cleanups   []func()
 	failed     bool
 	afterTests bool
-	endOfTests bool
 	report     io.Writer
 }
 
@@ -306,8 +302,6 @@ type Server struct {
 	keepMonitorHost    bool
 	keepShortFirstPing bool
 	name               string
-	stacks             func() string
-	stallLog           io.Writer
 
 	mu        sync.Mutex
 	srv       *natsserver.Server
@@ -343,32 +337,24 @@ func (s *Server) Stop(t testing.TB) {
 
 func (s *Server) stop(t testing.TB) {
 	t.Helper()
-	s.stopByGiveUp(t, false)
-}
-
-func (s *Server) stopByGiveUp(t testing.TB, atEnd bool) {
-	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
-	s.stopBy(t, end, bounded, atEnd, "when every wait for a fact gives up")
+	s.stopBy(t, end, bounded, "when every wait for a fact gives up")
 }
 
 func (s *Server) cleanup(t testing.TB) {
 	t.Helper()
-	if shared, ok := t.(*sharedTB); ok {
-		s.stopByGiveUp(t, shared.endOfTests)
+	if _, shared := t.(*sharedTB); shared {
+		s.stop(t)
 		return
 	}
 	end := time.Now().Add(testwait.CleanupShare())
 	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
-		if latest.Before(end) {
-			end = latest
-		}
+		end = testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
 	}
-	s.stopBy(t, end, true, true, "when its cleanup allowance ended")
+	s.stopBy(t, end, true, "when its cleanup allowance ended")
 }
 
-func (s *Server) stopBy(t testing.TB, end time.Time, bounded, atEnd bool, cutoff string) {
+func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string) {
 	t.Helper()
 	srv := s.detach()
 	if srv == nil {
@@ -401,68 +387,10 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded, atEnd bool, cutoff
 	if s.name != "" {
 		name = s.name + " at " + s.url
 	}
-	slow := fmt.Sprintf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
+	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
 		name, s.store, time.Since(began).Round(time.Millisecond), cutoff)
-	if knownShutdownStall(atEnd, fmt.Sprintf("%p", srv), s.stacks()) {
-		fmt.Fprintln(s.stallLog, excusedStall)
-		fmt.Fprintln(t.Output(), slow)
-	} else {
-		t.Errorf("%s", slow)
-	}
 	fmt.Fprintf(t.Output(), "the NATS server %s shutdown diagnostics (nats-server %p)\n", name, srv)
 	testwait.Diagnose(t, "the NATS server "+name+" to shut down", began, end, "the end of the stop's allowance")
-}
-
-const (
-	excusedStall = "testnats: excused the known nats-server shutdown stall: stopMonitoring waits for processSnapshot of the same stream"
-
-	natsServerFrames = "github.com/nats-io/nats-server/v2/server."
-)
-
-func knownShutdownStall(atEnd bool, server, stacks string) bool {
-	if !atEnd {
-		return false
-	}
-	awaited := ""
-	catchingUp := map[string]bool{}
-	for goroutine := range strings.SplitSeq(stacks, "\n\n") {
-		frames := strings.Split(goroutine, "\n")
-		stream, callers, _ := callOf(frames, "(*stream).stopMonitoring")
-		stopped, callers, _ := callOf(callers, "(*Server).shutdownJetStream")
-		if _, _, found := callOf(callers, "(*Server).Shutdown"); found && stopped == server {
-			awaited = stream
-		}
-		stream, callers, _ = callOf(frames, "(*stream).processSnapshot")
-		if _, _, found := callOf(callers, "(*jetStream).monitorStream"); found {
-			catchingUp[stream] = true
-		}
-	}
-	return exactAddress(awaited) && catchingUp[awaited]
-}
-
-func callOf(frames []string, function string) (receiver string, callers []string, found bool) {
-	for i, frame := range frames {
-		if arguments, ok := strings.CutPrefix(frame, natsServerFrames+function+"("); ok {
-			receiver, _, _ = strings.Cut(strings.TrimSuffix(arguments, ")"), ",")
-			return receiver, frames[i+1:], true
-		}
-	}
-	return "", nil, false
-}
-
-func exactAddress(printed string) bool {
-	address, err := strconv.ParseUint(printed, 0, 64)
-	return err == nil && address != 0
-}
-
-func goroutineStacks() string {
-	dump := make([]byte, 1<<20)
-	for {
-		if n := runtime.Stack(dump, true); n < len(dump) {
-			return string(dump[:n])
-		}
-		dump = make([]byte, 2*len(dump))
-	}
 }
 
 func (s *Server) detach() *natsserver.Server {
@@ -757,8 +685,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 		host:               listener.Addr().(*net.TCPAddr).IP.String(),
 		keepMonitorHost:    settings.keepMonitorHost,
 		keepShortFirstPing: settings.keepShortFirstPing,
-		stacks:             goroutineStacks,
-		stallLog:           os.Stderr,
 	}
 	if observing() {
 		server.id = fmt.Sprintf("nats-%d", serverIDs.Add(1))

@@ -24,7 +24,7 @@ import (
 
 // The settings of envoy-catchup's table (Settings), which ReadSettings alone reads.
 const (
-	// NATSURLsSetting is the store account's NATS servers, which both connections dial.
+	// NATSURLsSetting is the store account's NATS servers, which every connection dials.
 	NATSURLsSetting = "ENVOY_CATCHUP_NATS_URLS"
 	// IdentitySetting is the catch-up identity the deployed grant of catchup-answer names: the
 	// answering connection takes every answer to its own requests under that identity's reply
@@ -103,7 +103,7 @@ func Settings() []serviceboot.Setting {
 		return fmt.Sprintf("Go duration such as 30s, at least %s", minimum)
 	}
 	return []serviceboot.Setting{
-		{Name: NATSURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account, which both connections dial"},
+		{Name: NATSURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account, which every connection dials"},
 		{Name: IdentitySetting, Type: "string", Default: "none", RuleText: identityRule, Required: "always", Description: "the catch-up identity the deployed grant of catchup-answer names, whose reply prefix _INBOX_envoy.catchup.<identity> the answering connection takes its answers under; the deployment that first runs catch-up gives it"},
 		{Name: NATSTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding the projected ServiceAccount token", Required: "always", Description: "the token every connection presents, as the storage or the answering identity's CONNECT user"},
 		{Name: HealthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},

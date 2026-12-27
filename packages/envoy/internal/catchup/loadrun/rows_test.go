@@ -9,12 +9,16 @@ import (
 	"time"
 )
 
+func writeRow[T any](rows Rows[T], row T) {
+	rows.file.put(rows.file.reserve(), row)
+}
+
 func diskRows[T any](t *testing.T, rows ...T) Rows[T] {
 	t.Helper()
 	disk := Rows[T]{file: must(createRowFile(t.TempDir(), "rows", true))}
 	t.Cleanup(func() { _ = disk.file.close() })
 	for _, row := range rows {
-		disk.add(row)
+		writeRow(disk, row)
 	}
 	if err := disk.file.flush(); err != nil {
 		t.Fatal(err)
@@ -98,7 +102,7 @@ func TestRowsThatCannotBeWrittenOrReadBackFailTheChecksAndTheReport(t *testing.T
 			if err := rows.file.data.Close(); err != nil {
 				t.Fatal(err)
 			}
-			rows.add(admitted)
+			writeRow(rows, admitted)
 			if err := rows.file.flush(); err == nil {
 				t.Error("a refused write was not reported when the rows were sealed")
 			}
@@ -115,7 +119,7 @@ func TestRowsThatCannotBeWrittenOrReadBackFailTheChecksAndTheReport(t *testing.T
 		}},
 		{"row-never-completed", func(_ *testing.T, rows Rows[Request]) {
 			rows.reserve()
-			rows.add(admitted)
+			writeRow(rows, admitted)
 			_ = rows.file.flush()
 		}},
 	} {
@@ -137,9 +141,9 @@ func TestSequentialRowsCutShortFailTheChecksAndTheReport(t *testing.T) {
 	rows := Rows[Request]{file: must(createRowFile(t.TempDir(), "rows", false))}
 	t.Cleanup(func() { _ = rows.file.close() })
 	first := Request{ID: "first", Outcome: "admitted"}
-	rows.add(first)
+	writeRow(rows, first)
 	firstEnds := rows.file.size
-	rows.add(Request{ID: "second", Outcome: "admitted"})
+	writeRow(rows, Request{ID: "second", Outcome: "admitted"})
 	if err := rows.file.flush(); err != nil {
 		t.Fatal(err)
 	}

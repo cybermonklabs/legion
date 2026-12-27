@@ -26,7 +26,7 @@ import (
 // r is, never unavailable: the own-mailbox read with the held copy as a bodyless withheld item, the
 // merged and inherited reads with their result, and the stored read refused subject_not_visible.
 func renewalDecidesTheHeldSendAgain(t *testing.T, path closingPath) {
-	const life = 6 * time.Second
+	const life = 10 * time.Second
 	held, release := make(chan struct{}, 1), make(chan struct{})
 	witnessing, witnessGo := make(chan struct{}, 1), make(chan struct{})
 	var armed, renewing, released, again atomic.Bool
@@ -81,14 +81,14 @@ func renewalDecidesTheHeldSendAgain(t *testing.T, path closingPath) {
 	// The held send waits under its read's bound, which must outlast the renewal at L/2 and the
 	// renewed connection's held witness; the own-mailbox read's first frame then holds its page
 	// to that bound.
-	c := newClosingSendCaseWith(t, path, hooks, catchup.ReadBoundSetting+"=12s")
-	renewals := counter(t, c.a.service, catchup.LeaseEventsSeries+`{event="renewal"}`)
+	c := newClosingSendCaseWith(t, path, hooks, catchup.ReadBoundSetting+"=20s")
 	armed.Store(true)
 	result := make(chan closingResult, 1)
 	go func() { result <- path.start(c, c.n) }()
 	testwait.Receive(t, "one of N's sends of P to be held under the public pass record", held)
 	renewing.Store(true)
 	testwait.Receive(t, "the renewed connection's witness to reach its store", witnessing)
+	renewals := counter(t, c.a.service, catchup.LeaseEventsSeries+`{event="renewal"}`)
 	c.pass(native.ProjectVisibilityPrivate, 11)
 	witnessOnce.Do(func() { close(witnessGo) })
 	testwait.Until(t, "the renewed connection to become current after its witness", func() (int64, bool) {
