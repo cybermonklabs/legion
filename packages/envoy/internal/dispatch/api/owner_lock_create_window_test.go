@@ -851,7 +851,7 @@ func TestProjectCreateAndPrecedingCutoverAcrossSupportedBuildsPreserveTheirOutco
 			newRead, oldDDL := make(chan struct{}), make(chan struct{})
 			if !precedingFirst {
 				gate.Arm(func(data pgx.TraceQueryStartData) bool {
-					return strings.Contains(data.SQL, "select member_kind from people")
+					return strings.Contains(data.SQL, "select member_kind from people") && strings.Contains(data.SQL, "for share")
 				}, func(ctx context.Context, _ *pgx.Conn) {
 					close(newRead)
 					select {

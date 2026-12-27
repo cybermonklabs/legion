@@ -35,8 +35,10 @@ func readyDecisionKeepOwnerWindow(t *testing.T, heading bool) lockedItemWrite {
 	ctx := context.Background()
 	var artifactID, blockID string
 	if heading {
-		artifactID = seedDecisionsDocument(t, fixture.database, fixture.deps.Docs.(*docs.Service), fixture.issueKey,
+		documents := fixture.deps.Docs.(*docs.Service)
+		artifactID = seedDecisionsDocument(t, fixture.database, documents, fixture.issueKey,
 			"# Decisions\n\n## Transport\n\nHTTP it is.\n")
+		documents.SettleNow(artifactID)
 		blockID = blockIDsByText(t, fixture.handler, artifactID)["## Transport"]
 		if blockID == "" {
 			t.Fatal("the compatibility decisions document has no Transport heading block")
@@ -54,7 +56,7 @@ func readyDecisionKeepOwnerWindow(t *testing.T, heading bool) lockedItemWrite {
 	if err != nil {
 		t.Fatalf("load the decision document: %v", err)
 	}
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{Kind: "user", ID: "alice", Proven: true}
 	decision, onNode, err := fixture.served.keptDecision(ctx, actor, document, blockID)
 	if err != nil || onNode == heading {
 		t.Fatalf("read the intended decision branch: node=%t heading=%t error=%v", onNode, heading, err)
@@ -183,7 +185,7 @@ func readyAskSnoozeOwnerWindow(t *testing.T, deleting, document bool) lockedItem
 			}
 			awaitSettledDocuments(t, fixture.database)
 			requireOrderedWindowEvent(t, fixture.database, baseline, store.ProjectOwner("LOCK"), "user_state.updated",
-				model.Actor{Kind: "user", ID: "alice"}, map[string]any{"login": "alice", "changed": []string{"snoozed"}})
+				model.Actor{Kind: "user", ID: "alice", Proven: true}, map[string]any{"login": "alice", "changed": []string{"snoozed"}})
 		})
 	write.owner = store.ProjectOwner("LOCK")
 	write.meanwhile = func(t *testing.T, holder pgx.Tx) {
@@ -260,17 +262,18 @@ func requireOrderedWindowEvent(t *testing.T, database *store.Store, baseline int
 		t.Fatalf("encode the expected event payload: %v", err)
 	}
 	var total, matching int
+	var stored string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*), count(*) filter (
+		select coalesce(string_agg(to_jsonb(events)::text, E'\n' order by id), ''), count(*), count(*) filter (
 		    where type = $2 and issue_key is not distinct from $3::text and artifact_id is null
 		      and project_key is not distinct from $4::text and actor = $5::jsonb and payload = $6::jsonb
 		)
 		from events where id > $1
-	`, baseline, eventType, issue, project, actorJSON, payloadJSON).Scan(&total, &matching); err != nil {
+	`, baseline, eventType, issue, project, actorJSON, payloadJSON).Scan(&stored, &total, &matching); err != nil {
 		t.Fatalf("read all events after the settled baseline: %v", err)
 	}
 	if total != 1 || matching != 1 {
-		t.Fatalf("operation appended %d events, %d matching %s owned by %s actor=%s payload=%s; want exactly that event once",
-			total, matching, eventType, owner.LockKey(), actorJSON, payloadJSON)
+		t.Fatalf("operation appended %d events, %d matching %s owned by %s actor=%s payload=%s; want exactly that event once, got:\n%s",
+			total, matching, eventType, owner.LockKey(), actorJSON, payloadJSON, stored)
 	}
 }
