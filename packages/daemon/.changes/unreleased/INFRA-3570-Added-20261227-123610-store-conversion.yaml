@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  A store the `6ca8f1c4` daemon wrote now upgrades in place in one PostgreSQL transaction at boot,
+  keeping every fact about why work was stopped: an operator's or controller's suspension, a `claims
+  stop`, a person's hold of a task or an issue, a suspended claim's kept phase task, a pause's
+  owed launches, release work and queued starts. The boot fences the old writer, captures each row a
+  pending migration deletes or rewrites, runs the unchanged migrations, restores the facts as claim
+  holds, person holds, release obligations, effect records and kept starts, and commits all of it or
+  none of it; a store recording a version this release does not embed stops before any schema
+  change. `legion store precheck` no longer refuses a store this release converts.
+  `legion store retire-writer --postgres-dsn-file <file> --project <KEY>` fences a departed
+  project's writer so the writer census can read it as gone. `legion store downgrade
+  --postgres-dsn-file <file> --project <KEY> --to compat|6ca8f1c4` takes a converted store back to
+  the compatibility image or to `6ca8f1c4`, and refuses before any write where the target cannot
+  keep the work.
+time: 2026-12-27T12:36:10Z
+custom:
+  Issue: INFRA-3570
