@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,11 +12,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -339,6 +344,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 		t.Run("readers", oidcGiveUpEndsEachIssuerRead)
 	},
+	"DISPATCH_TEST_PROOF_GIVE_UP": func(t *testing.T) {
+		const name = "DISPATCH_TEST_PROOF_GIVE_UP"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.ProofGiveUp.IsZero() {
+			t.Errorf("%s unset: ProofGiveUp = %q, want the zero value (each spend's own bound)", name, boot.ProofGiveUp)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 27, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()})
+			if got := boot.ProofGiveUp; got.String() != want.String() {
+				t.Errorf("%s=%q: ProofGiveUp = %q, want %q", name, want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "2s", "2026-12-27"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		t.Run("reader", proofGiveUpEndsEachSpend)
+	},
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
@@ -398,6 +424,40 @@ func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 			if ended := err != nil; ended != run.ends {
 				t.Errorf("%s under %s: err = %v, want an ended read %t", reader, run.name, err, run.ends)
 			}
+		}
+	}
+}
+
+func proofGiveUpEndsEachSpend(t *testing.T) {
+	const (
+		origin = "https://dispatch.example"
+		token  = "a-token-whose-proof-the-store-records"
+	)
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	broker.Says(token, ciphertoken.Introspection{
+		Active: true, Session: "ses_proof_give_up", Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
+		Projects: []string{"INFRA"}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+	})
+	database := storetest.Open(t)
+	accountToken := writeFile(t, "account-token", "dispatchs-own-account-token")
+	for _, run := range []struct {
+		name   string
+		giveUp clock.Deadline
+		ends   bool
+	}{
+		{"the test's give-up", clock.DeadlineAt(testwait.GiveUpAt(t)), false},
+		{"a moment already past", clock.DeadlineAt(time.Now().Add(-time.Minute), true), true},
+	} {
+		boot := bootConfig{AgentSecretsURL: broker.Server.URL, AgentSecretsTokenFile: accountToken, ProofGiveUp: run.giveUp}
+		verifier, err := brokerTokenVerifier(boot, database, origin)
+		if err != nil {
+			t.Fatalf("build the broker token verifier under %s: %v", run.name, err)
+		}
+		_, err = verifier.Verify(testwait.Context(t), caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token))
+		if ended := errors.Is(err, context.DeadlineExceeded); ended != run.ends || (!ended && err != nil) {
+			t.Errorf("a proof's spend under %s: err = %v, want a spend ended at its give-up %t", run.name, err, run.ends)
 		}
 	}
 }

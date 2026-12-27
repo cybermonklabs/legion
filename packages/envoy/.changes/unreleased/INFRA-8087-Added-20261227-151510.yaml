@@ -1,0 +1,5 @@
+kind: Added
+body: "`DISPATCH_TEST_PROOF_GIVE_UP` ends each spend of a broker token's DPoP proof that a test process records in its database at an RFC 3339 moment, or never with `none`, instead of 2 seconds after the spend starts. It is test-only: it needs `DISPATCH_TEST_HOOKS=1`, and a deployment never sets it, so a deployment's spends keep their 2-second bound and still answer `503 PROOF_STORE_UNAVAILABLE` when the proof store does not answer in time."
+time: 2026-12-27T15:15:10Z
+custom:
+    Issue: INFRA-8087

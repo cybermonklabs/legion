@@ -81,6 +81,15 @@ func oidcGiveUp(giveUp clock.Deadline) oidc.LazyOption {
 	})
 }
 
+func proofStore(giveUp clock.Deadline, database *store.Store) *dpopreplay.DPoPProofs {
+	if giveUp.IsZero() {
+		return dpopreplay.NewDPoPProofs(database.Pool)
+	}
+	return dpopreplay.NewArmedDPoPProofs(database.Pool, func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		return giveUp.WithTimeout(clock.Real(), ctx, bound)
+	})
+}
+
 func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL string) (*ciphertoken.Verifier, error) {
 	if boot.AgentSecretsURL == "" {
 		return nil, nil
@@ -89,7 +98,7 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		BrokerURL:         boot.AgentSecretsURL,
 		Account:           ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile),
 		Origins:           proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins),
-		Replay:            dpopreplay.NewDPoPProofs(database.Pool),
+		Replay:            proofStore(boot.ProofGiveUp, database),
 		Address:           auth.ForwardedAddress,
 		ServesReadOnly:    true,
 		ServesResults:     true,

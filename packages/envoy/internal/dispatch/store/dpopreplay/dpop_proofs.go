@@ -26,8 +26,9 @@ type DPoPProofs struct {
 func NewDPoPProofs(pool *store.Pool) *DPoPProofs { return &DPoPProofs{pool: pool} }
 
 // NewArmedDPoPProofs is for a test that spends proofs on its own database and does not measure
-// proofSpendTimeout: its arm (testwait.BoundArm) ends each spend at the test's give-up instead, so a
-// slow machine is not answered PROOF_STORE_UNAVAILABLE as a store that does not answer would be.
+// proofSpendTimeout: its arm (testwait.BoundArm, or the moment DISPATCH_TEST_PROOF_GIVE_UP names to a
+// Dispatch process a test starts) ends each spend there instead, so a slow machine is not answered
+// PROOF_STORE_UNAVAILABLE as a store that does not answer would be.
 func NewArmedDPoPProofs(pool *store.Pool, arm WaitArm) *DPoPProofs {
 	return &DPoPProofs{pool: pool, arm: arm}
 }

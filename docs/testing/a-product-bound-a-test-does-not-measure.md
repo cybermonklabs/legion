@@ -41,6 +41,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - Build the DPoP proof store with `dpopreplay.NewArmedDPoPProofs(pool, testwait.BoundArm(t))` when a test spends proofs on its own database and does not measure `proofSpendTimeout`, as `internal/dispatch/api`'s `stubBrokerTokens` does.
   The arm replaces the 2 s bound with the test's give-up, so a slow machine is not answered as a store that does not answer.
+  Dispatch's own verifier (`brokerTokenVerifier` in `packages/envoy/cmd/dispatch`) builds its store from `bootConfig.ProofGiveUp`, which `DISPATCH_TEST_PROOF_GIVE_UP` sets under `DISPATCH_TEST_HOOKS=1`; an in-process test sets the field to `clock.DeadlineAt(testwait.GiveUpAt(t))`, as `TestDispatchReadsItsProofOrigins` does.
   `TestTheSpendGivesUpAtItsTimeout` and the held-lock case of `TestAProofStoreThatHangsRefusesWithinItsBound` keep the bound itself, with `dpopreplay.NewDPoPProofs`.
 
 - Give `secrets.SlackLogin.WaitArm` an arm when a test of the minter's answers runs it against the test's own stand-in Slack and database, as `newSlackFixture` in `packages/envoy/internal/cipher/secrets` does with `slackFixtureArm`.
