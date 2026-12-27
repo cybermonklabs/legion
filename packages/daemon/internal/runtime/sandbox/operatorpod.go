@@ -69,7 +69,6 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	add(ompsessions.DSNFileName, "is the name the providers volume mounts the session database's URL under (runtime.kubernetes.session_store)", false)
 	add(ompdirs.ConfigRootVariable, "replaces the config root Oh My Pi keeps the agent directory and a session's path key under (Legion's runtime sets none)", false)
 	add(agentDirVariable, "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)", false)
-	add(slackChannelsVariable, "Legion's runtime sets for the controller it launches, from the project's slack_channels alone", false)
 	add(launcher.TestPGVariable, "Legion's runtime sets in every role of an issue pod whose deployment serves the pod's own test database (runtime.kubernetes.test_postgres), and refuses here whether or not it does, since a pod env naming another server would point every test at it", false)
 	const claude = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
 	for _, pair := range claudelaunch.Environment("") {
@@ -77,6 +76,9 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		add(name, claude, false)
 	}
 	add(claudelaunch.SessionVariable, claude, false)
+	for _, name := range runtime.CodexRuntimeVariables {
+		add(name, "Legion's runtime sets for a role it launches on Codex (worker_backends)", false)
+	}
 	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
 		add(name, composed[name], true)
@@ -108,6 +110,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(runtime.RoleIdentitiesVariable, "every launch sets (the identities of the issue's roles, which the push step reads)", false)
 	add(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)", false)
+	add(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)", false)
 	add(runtime.GitBaseURLVariable, "every launch sets where legion.yaml names git_base_url (the git origin's base URL, which a role's leak guard and a pod reviewer's role-init read)", false)
 	add(workspace.GitOriginCAFileVariable, "every launch sets where legion.yaml names git_ca_file (the file holding the git origin's CA bundle)", false)
 	for _, name := range launchSecrets {

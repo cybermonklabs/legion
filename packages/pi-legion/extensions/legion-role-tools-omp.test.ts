@@ -11,6 +11,7 @@ import {
   type ToolResult,
   toolResultsIn,
 } from "@legion/pi-shared/test/omp-harness";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 
@@ -24,7 +25,21 @@ const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 }, COLD_PANE_GUARD_MS);
 
 async function toolsPane(
@@ -94,6 +109,7 @@ async function expectEverySucceeded(pane: LegionPane, count: number): Promise<To
 test.skipIf(skip)(
   "a root architect runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await toolsPane(setup(), { role: "architect", root: true }, [
       [call("bash", { command: "jj log" })],
       [call("bash", { command: "cat /proc/self/cgroup" })],
@@ -109,6 +125,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a reviewer writes, reads and edits a file; jj undo --help runs",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await toolsPane(setup(), { role: "reviewer", root: false }, SCRATCH_TURNS);
     await expectEverySucceeded(pane, 4);
   },
@@ -118,6 +135,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a merger writes, reads and edits a file; jj undo --help runs",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await toolsPane(setup(), { role: "merger", root: false }, SCRATCH_TURNS);
     await expectEverySucceeded(pane, 4);
   },
