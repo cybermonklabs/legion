@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  Queued notices, status reasons and reassertion fences send their original text to POST /api/v2/issues/{key}/notice-comments under the existing row key and marker. Missing routes, invalid artifact-refusal metadata and rendering failures retain the row instead of dropping its reason; a retained status reason keeps later status writes of that issue pending. Artifact refusals travel separately from the original text. Changing the request route can replay KEY_REUSED until the original key expires, for up to 24 hours, without replacing the key. The proven daemon author can correct an enlarged notice through the existing edit routes using bounded generated-growth accounting. Daemon API entry 20261226081036 also checks the canonical raw request when accepting new reasons, without re-admitting existing queued rows.
+time: 2026-12-26T08:16:06Z
+custom:
+  Issue: pr14343

@@ -226,7 +226,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := patternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
-	bodyLimit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
 	run := handler
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
@@ -236,6 +235,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		authorizeStoredSuccess: mounted.AuthorizeStoredSuccess,
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		selected := commentEditReadLimit(r, mounted.BodyLimit)
+		bodyLimit, tooLarge := selected.Bytes, selected.TooLarge
 		key, present, err := requestKeyHeader(r)
 		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
 			return
@@ -960,7 +961,8 @@ func (s *server) answerFromKeyAlone(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 	unanswered func(w http.ResponseWriter, stopped bool, freed json.RawMessage),
 ) {
-	limit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
+	selected := commentEditReadLimit(r, mounted.BodyLimit)
+	limit, tooLarge := selected.Bytes, selected.TooLarge
 	digest := sha256.New()
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
 	lift := s.readFor(w)

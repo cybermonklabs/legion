@@ -98,6 +98,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/githubrateevents",
@@ -169,6 +170,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
+    "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
 ] + _DAEMON_TEST_BINARIES
 
 go_test(
@@ -315,6 +317,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/contractshape",
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/hosttool",

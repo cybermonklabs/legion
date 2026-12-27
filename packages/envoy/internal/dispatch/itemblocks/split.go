@@ -3,8 +3,10 @@ package itemblocks
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -15,8 +17,17 @@ type Block struct {
 	From, To int
 }
 
+const overBudgetEntryBytes = 256
+
+const overBudgetCacheBytes = 1 << 20
+
+var overBudgetBodies = bytelru.New[[sha256.Size]byte, string](overBudgetCacheBytes)
+
 func Split(body string) []Block {
 	blocks, _ := split(body)
+	for index := range blocks {
+		blocks[index].Hash = Hash(blocks[index].Text)
+	}
 	return blocks
 }
 
@@ -24,21 +35,29 @@ func split(body string) ([]Block, *pmdoc.Node) {
 	if strings.TrimSpace(body) == "" {
 		return nil, nil
 	}
+	sum := sha256.Sum256([]byte(body))
+	if _, over := overBudgetBodies.Get(sum); over {
+		return byBlankLines(body), nil
+	}
 	var blocks []Block
 	ok := false
 	doc, starts, err := pmdoc.ParseWithSourceStarts(body)
 	if err != nil {
 		doc = nil
+		if overBudgetInEveryManifest(body, err) {
+			overBudgetBodies.PutSize(sum, "", overBudgetEntryBytes)
+		}
 	} else {
 		blocks, ok = bySourceStarts(body, doc, starts)
 	}
 	if !ok {
 		blocks = byBlankLines(body)
 	}
-	for index := range blocks {
-		blocks[index].Hash = Hash(blocks[index].Text)
-	}
 	return blocks, doc
+}
+
+func overBudgetInEveryManifest(body string, err error) bool {
+	return errors.Is(err, pmdoc.ErrTooManyElements) && !strings.Contains(body, ":::") && !strings.Contains(body, "\r")
 }
 
 func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) {

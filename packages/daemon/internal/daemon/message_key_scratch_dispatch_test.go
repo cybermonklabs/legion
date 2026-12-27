@@ -63,7 +63,7 @@ func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
 		}
 	}
-	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/comments") {
+	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/comments") && !strings.HasSuffix(req.URL.Path, "/notice-comments") {
 		return p.base.RoundTrip(req)
 	}
 	body, err := io.ReadAll(req.Body)
@@ -136,7 +136,7 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), "select id from outbox where "+notStateRows).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true}
+	transport := &messageKeyTransport{base: signedScratchDaemonTransport(t, "LEGION", nil), drop: true}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(base, api.DaemonAPIVersion(), transport), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
@@ -189,10 +189,11 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	if _, err := tx.Exec(context.Background(), "lock table comments in access exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
-	request := daemonPostRequest(t, d, issue, "comments", payload.Posted(id), key)
+	request := daemonPostRequest(t, d, issue, "notice-comments", payload.RawPost(id), key)
 	done := make(chan error, 1)
+	signedClient := &http.Client{Transport: signedScratchDaemonTransport(t, "LEGION", nil)}
 	go func() {
-		response, err := http.DefaultClient.Do(request)
+		response, err := signedClient.Do(request)
 		if err == nil {
 			_, _ = io.Copy(io.Discard, response.Body)
 			response.Body.Close()
@@ -209,7 +210,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	}) {
 		t.Fatal("the first request did not claim its key")
 	}
-	transport := &messageKeyTransport{base: dispatch.BearerTransport(d.token, nil)}
+	transport := &messageKeyTransport{base: signedScratchDaemonTransport(t, "LEGION", nil)}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), transport), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
@@ -310,9 +311,20 @@ func (r *noticeRestart) postStopped(t *testing.T, issue string, payload record.O
 		}
 		return nil
 	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seededID int64
+	if err := r.raw.QueryRow(context.Background(), `insert into outbox(issue,kind,payload,created_at,attempts,next_at,last_error)
+		values($1,$2,$3::jsonb,now(),0,now(),'') returning id`, issue, string(payload.OutboxKind()), encoded).Scan(&seededID); err != nil {
+		t.Fatal(err)
+	}
 	first := startDaemon(t, r.cfg, r.o)
-	enqueueOutbox(t, store.NewPool(r.raw), record.NewStore(), mustOutboxRow(t, issue, payload, time.Now().UTC()))
 	id := testwait.Receive(t, "the notice's failed finish", failed)
+	if id != seededID {
+		t.Fatalf("the stopped notice is row %d, want the directly seeded legacy row %d", id, seededID)
+	}
 	first.stop()
 	return id
 }
@@ -336,11 +348,15 @@ type requestLog struct {
 	base     http.RoundTripper
 	mu       sync.Mutex
 	requests []string
+	keys     []string
 }
 
 func (l *requestLog) RoundTrip(req *http.Request) (*http.Response, error) {
 	l.mu.Lock()
 	l.requests = append(l.requests, req.Method+" "+req.URL.Path)
+	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/notice-comments") {
+		l.keys = append(l.keys, req.Header.Get("Idempotency-Key"))
+	}
 	l.mu.Unlock()
 	return l.base.RoundTrip(req)
 }
@@ -351,32 +367,59 @@ func (l *requestLog) all() []string {
 	return slices.Clone(l.requests)
 }
 
+func (l *requestLog) noticeKeys() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.keys)
+}
+
 func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
 	issue := createScratchDispatchIssue(t, scratch.base)
-	requests := &requestLog{base: http.DefaultTransport}
+	lost := &messageKeyTransport{base: http.DefaultTransport, drop: true}
+	requests := &requestLog{base: lost}
 	r := startNoticeRestart(t, natsURL, scratch, requests)
-	id := r.postStopped(t, issue, record.MessagePost{Body: "A notice across a daemon restart."})
+	const party = "dispatch://role/a "
+	body := strings.Repeat(party, 1760) + "\n\n" + strings.Repeat("x", 12000)
+	id := r.postStopped(t, issue, record.MessagePost{Body: body})
 	marker := record.MessageMarker(id)
-	if got := markedEvents(t, scratch.base, scratch.token, issue, marker); !slices.Equal(got, []string{"comment.created"}) {
-		t.Fatalf("before the restart, the events that carry the notice's marker = %q, want the notice's one comment.created", got)
+	want := strings.Repeat(`dispatch\://role/a `, 1760) + "\n\n" + strings.Repeat("x", 12000) + "\n\n" + marker
+	requireWhole := func() {
+		t.Helper()
+		var comments []struct {
+			Body string `json:"body"`
+		}
+		dispatchCall(t, scratch.base, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, &comments)
+		var marked []string
+		for _, comment := range comments {
+			if strings.Contains(comment.Body, marker) {
+				marked = append(marked, comment.Body)
+			}
+		}
+		if !slices.Equal(marked, []string{want}) {
+			t.Errorf("the issue holds %d complete notices for row %d, want one independently expected whole comment", len(marked), id)
+		}
+	}
+	requireWhole()
+	if eventBody, truncated := commentCreatedEvent(t, scratch.base, scratch.token, issue); !truncated || strings.Contains(eventBody, marker) {
+		t.Fatal("the recovery witness needs a truncated event whose marker appears only in its whole comment")
 	}
 	suggestNoText(t, scratch.base, scratch.token, issue)
 	endRequestKey(t, scratch, messageKey("LEGION", id))
 	var logs syncBuffer
 	r.restart(t, id, jsonLogger(&logs))
-	if got := markedEvents(t, scratch.base, scratch.token, issue, marker); !slices.Equal(got, []string{"comment.created"}) {
-		t.Fatalf("after the restart, the events that carry the notice's marker = %q, want still the one comment.created", got)
-	}
-	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{"POST /api/v1/issues/" + issue + "/comments"}) {
-		t.Errorf("the daemon posted %q, want the notice's one comment and no post after the restart", posts)
+	requireWhole()
+	noticeRoute := "POST /api/v2/issues/" + issue + "/notice-comments"
+	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute}) {
+		t.Errorf("the daemon posted %q, want the lost answer's identical retry and no post after restart", posts)
 	}
 	found := loggedMessages(t, logs.String(), "outbox notice found posted already")
 	if len(found) != 1 || found[0]["event"] != "comment.created" || found[0]["row"] != float64(id) {
 		t.Errorf("the restarted daemon logged %v, want one line naming row %d and the comment.created event that held its marker", found, id)
 	}
+	lost.check(t, messageKey("LEGION", id))
 }
 
 func suggestNoText(t *testing.T, baseURL, token, issue string) {
@@ -405,9 +448,9 @@ func endRequestKey(t *testing.T, d *scratchDispatch, key string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	deleted, err := db.Exec(context.Background(), "delete from request_keys where idempotency_key = $1", key)
-	if err != nil || deleted.RowsAffected() != 1 {
-		t.Fatalf("delete request key %s: %d rows, %v; want its one row", key, deleted.RowsAffected(), err)
+	aged, err := db.Exec(context.Background(), "update request_keys set created_at=now()-interval '25 hours' where idempotency_key=$1 and login=$2", key, scratchBrokerOperator)
+	if err != nil || aged.RowsAffected() != 1 {
+		t.Fatalf("age request key %s: %d rows, %v; want its one row", key, aged.RowsAffected(), err)
 	}
 }
 
@@ -418,7 +461,7 @@ func sentPosts(t *testing.T, requests *requestLog) []string {
 		if strings.Contains(request, "/messages") && !strings.HasPrefix(request, http.MethodGet+" ") {
 			t.Errorf("the daemon sent Dispatch %s, a write to a message route", request)
 		}
-		if strings.HasPrefix(request, http.MethodPost+" ") && strings.HasSuffix(request, "/comments") {
+		if strings.HasPrefix(request, http.MethodPost+" ") && (strings.HasSuffix(request, "/comments") || strings.HasSuffix(request, "/notice-comments")) {
 			posts = append(posts, request)
 		}
 	}
@@ -462,13 +505,20 @@ func TestANoticeAnOlderDaemonPostedAsAMessageIsNotPostedAgain(t *testing.T) {
 	unkeyedID := newestRowID(t, pool)
 	postAs(t, d, issue, "messages", keyed.Posted(keyedID), messageKey("LEGION", keyedID))
 	postAs(t, d, issue, "messages", unkeyed.Posted(unkeyedID), "")
-	requests := &requestLog{base: dispatch.BearerTransport(d.token, nil)}
+	if saved := scratchKeyOf(t, d.database, messageKey("LEGION", keyedID)); saved.status != http.StatusCreated || !saved.committed || saved.expired {
+		t.Fatalf("the older daemon's keyed message has %+v, want a live committed 201 under the upgraded daemon's login", saved)
+	}
+	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := outboxRows(t, pool); got != 0 {
-		t.Fatalf("after the run: %d rows, want both rows settled", got)
+		var retained string
+		if err := pool.QueryRow(context.Background(), "select coalesce(string_agg(id::text || ': ' || last_error, '; ' order by id), '') from outbox where "+notStateRows).Scan(&retained); err != nil {
+			t.Fatal(err)
+		}
+		t.Errorf("after the run: %d rows, want both rows settled; retained %s", got, retained)
 	}
 	if posts := sentPosts(t, requests); len(posts) != 0 {
 		t.Errorf("the upgraded daemon sent %q, want no post of a notice already on the issue", posts)
@@ -501,10 +551,16 @@ func TestALongNoticeIsFoundWholeInEitherEventKind(t *testing.T) {
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, long, now))
 		id := newestRowID(t, pool)
 		postAs(t, d, issue, route, long.Posted(id), messageKey("LEGION", id))
+		if saved := scratchKeyOf(t, d.database, messageKey("LEGION", id)); saved.status != http.StatusCreated || !saved.committed || saved.expired {
+			t.Fatalf("%s's key before expiry = %+v, want the upgraded daemon's live committed 201", route, saved)
+		}
 		endRequestKey(t, d, messageKey("LEGION", id))
+		if saved := scratchKeyOf(t, d.database, messageKey("LEGION", id)); !saved.expired {
+			t.Fatalf("%s's original key did not expire under the upgraded daemon's login: %+v", route, saved)
+		}
 		issues[route] = issue
 	}
-	requests := &requestLog{base: dispatch.BearerTransport(d.token, nil)}
+	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
 	restarted := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
@@ -539,7 +595,8 @@ func newestRowID(t *testing.T, pool *store.Pool) int64 {
 
 func postAs(t *testing.T, d *scratchDispatch, issue, route, body, key string) {
 	t.Helper()
-	response, err := http.DefaultClient.Do(daemonPostRequest(t, d, issue, route, body, key))
+	client := &http.Client{Transport: signedScratchDaemonTransport(t, "LEGION", nil)}
+	response, err := client.Do(daemonPostRequest(t, d, issue, route, body, key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,12 +620,15 @@ func daemonPostRequest(t *testing.T, d *scratchDispatch, issue, route, body, key
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, d.base+"/api/v1/issues/"+issue+"/"+route, bytes.NewReader(encoded))
+	version := "/api/v1"
+	if route == "notice-comments" {
+		version = "/api/v2"
+	}
+	request, err := http.NewRequest(http.MethodPost, d.base+version+"/issues/"+issue+"/"+route, bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+d.token)
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)
 	}
@@ -581,7 +641,7 @@ func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
 	issue := createScratchDispatchIssue(t, base)
 	now := time.Now().UTC()
 	row := record.OutboxRow{ID: 42, Issue: issue, Kind: record.OutboxKindDispatchMessage, CreatedAt: now}
-	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true, refuseArtifact: true}
+	transport := &messageKeyTransport{base: signedScratchDaemonTransport(t, "LEGION", nil), drop: true, refuseArtifact: true}
 	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, api.DaemonAPIVersion(), transport), log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	payload := record.MessagePost{Body: "Original message.", Artifact: &record.MessageArtifact{Name: "full-list", Content: "A full list."}}
 	if err := runner.message(context.Background(), row, payload); err == nil {

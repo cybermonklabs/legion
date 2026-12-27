@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-const scratchAgentKeyLogin = "agent-token"
-
 const expireScratchKey = `update request_keys set created_at = now() - interval '25 hours'
 	where login = $1 and idempotency_key = $2`
 
@@ -55,7 +53,7 @@ func readScratchKey(ctx context.Context, database, key string) (scratchKeyRow, e
 	var row scratchKeyRow
 	var status *int
 	if err := conn.QueryRow(ctx, `select status, committed_at is not null, created_at < now() - interval '24 hours'
-		from request_keys where login = $1 and idempotency_key = $2`, scratchAgentKeyLogin, key).Scan(&status, &row.committed, &row.expired); err != nil {
+		from request_keys where login = $1 and idempotency_key = $2`, scratchBrokerOperator, key).Scan(&status, &row.committed, &row.expired); err != nil {
 		return scratchKeyRow{}, fmt.Errorf("read the row of the key %s: %w", key, err)
 	}
 	if status != nil {
@@ -70,7 +68,7 @@ func updateScratchKey(ctx context.Context, database, statement, key string) (int
 		return 0, fmt.Errorf("connect to Dispatch's database: %w", err)
 	}
 	defer conn.Close(ctx)
-	tag, err := conn.Exec(ctx, statement, scratchAgentKeyLogin, key)
+	tag, err := conn.Exec(ctx, statement, scratchBrokerOperator, key)
 	if err != nil {
 		return 0, fmt.Errorf("update the row of the key %s: %w", key, err)
 	}
@@ -512,7 +510,7 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 			pending, mnwRoot, asks)
 	}
 	seq := d.patch(mnwRoot, map[string]any{"status": "in_progress", "labels": []string{"legion"}})
-	client := dispatch.New(server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(server.token, nil))
+	client := dispatch.New(server.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, mnwProject, nil))
 	shown, err := client.IssueRow(context.Background(), mnwRoot)
 	if err != nil || shown.LastSeq != seq || shown.Status != "in_progress" {
 		t.Fatalf("Dispatch's %s after the person's move = %+v, %v; want in_progress at %d", mnwRoot, shown, err, seq)

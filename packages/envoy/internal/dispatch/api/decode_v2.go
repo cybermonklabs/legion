@@ -784,7 +784,8 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		}
 		return refusal
 	}
-	data, err := readBounded(r, d.route.BodyLimit)
+	limit := commentEditReadLimit(r, d.route.BodyLimit)
+	data, err := readBounded(r, limit)
 	if err != nil {
 		return err
 	}
@@ -809,7 +810,7 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if body.TextChecked {
 		read = readJSONBodyAllowingNUL
 	}
-	if _, err := read(r, value.Interface(), d.route.BodyLimit.Bytes, d.route.BodyLimit.TooLarge); err != nil {
+	if _, err := read(r, value.Interface(), limit.Bytes, limit.TooLarge); err != nil {
 		return err
 	}
 	logUndeclaredMembers(r, value.Interface(), data)
