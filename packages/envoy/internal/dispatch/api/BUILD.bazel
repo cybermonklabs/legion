@@ -152,6 +152,8 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
+CATCHUP_PROCESS = ["TestAWrongInboxPrefixFailsClosed"]  # keep
+
 _TEST_MEMBERSHIP = {
     group: [
         path.removeprefix("test_membership/" + group + "/")
@@ -191,6 +193,7 @@ go_test(
         "-test.skip",
         anchored(
             NO_DATABASE +
+            CATCHUP_PROCESS +
             _TEST_MEMBERSHIP["dispatch_cli"] +
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
@@ -766,4 +769,25 @@ filegroup(
 exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+go_test_part(
+    name = "api_catchup_process_test",
+    of = "api_test",
+    args = ["-test.run", anchored(CATCHUP_PROCESS)],
+    data = [
+        "//packages/envoy:tree",
+        "//packages/envoy/cmd/catchup:catchup",
+    ],
+    env = _API_ENV | {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-catchup",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/catchup:catchup)",
+        }],
+    })},
+    deadline = 60,
+    tags = ["exclusive", "resources:memory:7500"],
+    tools = ["go", "source_tree"],
 )

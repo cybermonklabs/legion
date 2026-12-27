@@ -28,7 +28,10 @@ go_binary(
     name = "catchup_natslive",
     embed = [":catchup_lib"],
     gotags = ["natslive"],
-    visibility = ["//packages/envoy/internal/catchup:__pkg__"],
+    visibility = [
+        "//packages/envoy/envoybus:__pkg__",
+        "//packages/envoy/internal/catchup:__pkg__",
+    ],
 )
 
 # keep

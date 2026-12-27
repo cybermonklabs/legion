@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // NativeRemoval is how a follow removal reaches catch-up and the sessions' transfer states where the
@@ -32,7 +33,7 @@ import (
 type NativeRemoval interface {
 	TransferBucket(ctx context.Context) (created time.Time, present bool, err error)
 	Transfer(ctx context.Context, sessionID string) (TransferState, error)
-	Remove(ctx context.Context, request NativeRemovalRequest, wait time.Duration) (NativeRemovalResult, error)
+	Remove(ctx context.Context, request NativeRemovalRequest) (NativeRemovalResult, error)
 }
 
 // TransferState is a session's state in the transfer bucket, as NativeRemoval.Transfer reads it.
@@ -268,10 +269,10 @@ func pendingOutcome(cause string) removalOutcome {
 	return removalOutcome{end: removalPending, cause: cause}
 }
 
-// completion's transaction, and beforeRefusal before the transaction of refuseRemoval, each with the
 type removalHooks struct {
 	beforeCompletion func(ctx context.Context, record pendingRemoval)
 	beforeRefusal    func(ctx context.Context, record pendingRemoval)
+	afterRead        func(context.Context, pendingRemoval, bool)
 }
 
 type removalMarks struct {
@@ -293,7 +294,13 @@ const (
 	followRemovalRefusedLine      = "dispatch: follow removal refused: subscription.remove_refused recorded"
 )
 
-var removalRefusedCodes = []string{"bad_request", apicode.OAuthScopeRequired.Name()}
+var removalRefusedCodes = []string{
+	string(listenerwire.CatchupRefusalTransferPending), string(listenerwire.CatchupRefusalRetired),
+	string(listenerwire.CatchupRefusalUnknown), string(listenerwire.CatchupRefusalRestrictedLane),
+	string(listenerwire.CatchupRefusalSubjectNotVisible), string(listenerwire.CatchupRefusalOtherProject),
+	string(listenerwire.CatchupRefusalCopyNotFound), string(listenerwire.CatchupRefusalBadRequest),
+	apicode.OAuthScopeRequired.Name(),
+}
 
 func registerRemovalMarks(registry *metrics.Registry) removalMarks {
 	if registry == nil {
@@ -320,6 +327,9 @@ func (s *server) advanceRemoval(
 ) (removalOutcome, error) {
 	if err := s.markRemovalAttempt(ctx, record.RequestID); err != nil {
 		return removalOutcome{}, err
+	}
+	if hook := s.removalHooks.afterRead; hook != nil {
+		hook(ctx, record, bounds.sweep)
 	}
 	if !step.On() {
 		if outcome, _, stop, err := s.runLegacyPart(ctx, record, completer, bounds); err != nil || stop {
@@ -383,7 +393,7 @@ func (s *server) askCatchUp(
 ) (removalOutcome, error) {
 	request := NativeRemovalRequest{SessionID: record.SessionID, Topics: record.Topics, Change: record.change(), Asker: asker}
 	callCtx, cancel := s.clock().WithTimeout(ctx, bounds.catchUp)
-	result, err := remover.Remove(callCtx, request, bounds.catchUp)
+	result, err := remover.Remove(callCtx, request)
 	expired := errors.Is(callCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	var unavailable *NativeUnavailableError

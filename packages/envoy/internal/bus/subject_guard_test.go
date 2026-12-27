@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -290,12 +291,12 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 		want SubjectRead
 	}{
 		{"never", SubjectRead{}},
-		{"value", SubjectRead{Listed: true, Seq: value}},
+		{"value", SubjectRead{Listed: true, Seq: value, Data: []byte("v1")}},
 		{"deleted", SubjectRead{Listed: true, Seq: deleted, Marker: true}},
 		{"purged", SubjectRead{Listed: true, Seq: purged, Marker: true}},
 	} {
 		got, err := ReadSubject(testwait.Context(t), api, stream, subject(row.key), guardWriter)
-		if err != nil || got != row.want {
+		if err != nil || !reflect.DeepEqual(got, row.want) {
 			t.Errorf("ReadSubject(%s) = %+v, %v; want %+v", row.key, got, err, row.want)
 		}
 	}
@@ -491,7 +492,7 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got != row.want || count != 0 {
+			if err != nil || !reflect.DeepEqual(got, row.want) || count != 0 {
 				t.Fatalf("ReadSubject = %+v, %v with %d counted; want %+v, uncounted", got, err, count, row.want)
 			}
 		})

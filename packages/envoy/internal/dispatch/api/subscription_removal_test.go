@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
@@ -28,7 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type fakeRemoval struct {
@@ -40,7 +44,6 @@ type fakeRemoval struct {
 	transfers map[string]int
 	buckets   int
 	requests  []NativeRemovalRequest
-	waits     []time.Duration
 }
 
 func (f *fakeRemoval) TransferBucket(ctx context.Context) (time.Time, bool, error) {
@@ -80,10 +83,9 @@ func (f *fakeRemoval) Transfer(ctx context.Context, sessionID string) (TransferS
 	return state, err
 }
 
-func (f *fakeRemoval) Remove(ctx context.Context, request NativeRemovalRequest, wait time.Duration) (NativeRemovalResult, error) {
+func (f *fakeRemoval) Remove(ctx context.Context, request NativeRemovalRequest) (NativeRemovalResult, error) {
 	f.mu.Lock()
 	f.requests = append(f.requests, request)
-	f.waits = append(f.waits, wait)
 	call, answer := len(f.requests), f.remove
 	f.mu.Unlock()
 	if answer == nil {
@@ -883,58 +885,84 @@ func TestThePendingRemovalStepStopsAtItsFirstTimeoutAndTakesTheOldestAttemptFirs
 	sessions := []string{"s1", "s2", "s3", "s4", "s5"}
 	t.Run("a", func(t *testing.T) {
 		t.Parallel()
-		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})
+		fake := clocktest.New(time.Now())
+		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true, clock: fake})
+		_, uri := testnats.Start(t)
+		responder := newUnfollowResponder(t, uri)
+		frame.served.deps.NativeRemoval = busNativeRemoval(t, uri, frame.registry)
 		for _, session := range sessions {
 			frame.seedRequest(t, session, aliceActor, true)
 		}
-		frame.removal.answering(func(_ context.Context, request NativeRemovalRequest, _ int) (NativeRemovalResult, error) {
+		held := make(chan struct{}, 1)
+		responder.answering(func(msg *nats.Msg, request listenerwire.CatchupDispatchUnfollowRequest) {
 			if request.SessionID == "s3" {
-				return NativeRemovalResult{}, ErrNativeTimeout
+				held <- struct{}{}
+				return
 			}
-			return NativeRemovalResult{Contexts: 1}, nil
+			replyUnfollow(t, msg, request, nil)
 		})
-		if delivered := frame.sweep(t); !delivered {
+		started := fake.Now()
+		swept := make(chan bool, 1)
+		go func() { swept <- frame.sweep(t) }()
+		testwait.Receive(t, "the third removal reaching catch-up", held)
+		fake.AwaitArmedAt(t, "catch-up's ten-second wait", started.Add(10*time.Second))
+		fake.Set(started.Add(10*time.Second - time.Nanosecond))
+		select {
+		case <-swept:
+			t.Fatal("the pass ended before catch-up's ten-second wait")
+		default:
+		}
+		fake.Set(started.Add(10 * time.Second))
+		if !testwait.Receive(t, "the pass ending at its first timeout", swept) {
 			t.Fatal("the delivery pass did not run in the same maintenance pass")
 		}
-		sent := frame.removal.sent()
-		if len(sent) != 3 || sent[2].SessionID != "s3" || frame.removal.waits[2] != 10*time.Second {
-			t.Fatalf("the pass sent %+v with waits %v, want s1, s2 and s3 alone, s3 waited 10 s", sent, frame.removal.waits)
-		}
+		sent := responder.sent()
+		require.Len(t, sent, 3)
+		require.Equal(t, "s3", sent[2].SessionID)
 		for session, pending := range map[string]bool{"s1": false, "s2": false, "s3": true, "s4": true, "s5": true} {
 			if open := frame.open(t, session); (len(open) == 1) != pending {
 				t.Fatalf("%s pending %t, want %t", session, len(open) == 1, pending)
 			}
 		}
-		frame.removal.answering(nil)
+		responder.answering(nil)
 		frame.sweep(t)
-		if sent := frame.removal.sent()[3:]; len(sent) != 3 || sent[0].SessionID != "s4" || sent[2].SessionID != "s3" {
+		if sent := responder.sent()[3:]; len(sent) != 3 || sent[0].SessionID != "s4" || sent[2].SessionID != "s3" {
 			t.Fatalf("the next pass sent %+v, want s4 and s5 first and the timed-out s3 last", sent)
 		}
 	})
 	t.Run("d", func(t *testing.T) {
 		t.Parallel()
 		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})
+		server, uri := testnats.StartConfig(t, "", []string{"-js", "-DV"}, true)
+		frame.served.deps.NativeRemoval = busNativeRemoval(t, uri, frame.registry)
 		for _, session := range sessions {
 			frame.seedRequest(t, session, aliceActor, true)
 		}
-		frame.removal.answeringErr(ErrNoResponders)
 		frame.sweep(t)
-		if sent := frame.removal.sent(); len(sent) != len(sessions) {
-			t.Fatalf("with no responders the pass sent %d requests, want one for each of %d removals", len(sent), len(sessions))
+		subject, err := listenerwire.CatchupDispatchUnfollowSubject(removalBusIdentity)
+		require.NoError(t, err)
+		require.Equal(t, len(sessions), strings.Count(server.Log(), "<<- [PUB "+subject+" "))
+		for _, session := range sessions {
+			require.Len(t, frame.open(t, session), 1)
 		}
 	})
 	t.Run("e", func(t *testing.T) {
 		t.Parallel()
 		a := newRemovalFrame(t, removalFrameOptions{stepOn: true})
 		b := newRemovalFrame(t, removalFrameOptions{database: a.database, key: a.key})
+		_, uri := testnats.Start(t)
+		responder := newUnfollowResponder(t, uri)
 		for _, frame := range []removalFrame{a, b} {
-			frame.removal.answering(func(_ context.Context, request NativeRemovalRequest, _ int) (NativeRemovalResult, error) {
-				if request.SessionID == "s1" {
-					return NativeRemovalResult{}, &NativeUnavailableError{}
-				}
-				return NativeRemovalResult{Contexts: 1}, nil
-			})
+			frame.served.deps.NativeRemoval = busNativeRemoval(t, uri, frame.registry)
 		}
+		responder.answering(func(msg *nats.Msg, request listenerwire.CatchupDispatchUnfollowRequest) {
+			if request.SessionID == "s1" {
+				retry := uint64(1000)
+				replyUnfollow(t, msg, request, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry})
+				return
+			}
+			replyUnfollow(t, msg, request, nil)
+		})
 		for _, session := range []string{"s1", "s2"} {
 			record := a.seedRequest(t, session, aliceActor, true)
 			if err := a.served.markRemovalAttempt(context.Background(), record.RequestID); err != nil {
@@ -955,6 +983,9 @@ func TestThePendingRemovalStepStopsAtItsFirstTimeoutAndTakesTheOldestAttemptFirs
 	t.Run("f", func(t *testing.T) {
 		t.Parallel()
 		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})
+		_, uri := testnats.Start(t)
+		responder := newUnfollowResponder(t, uri)
+		frame.served.deps.NativeRemoval = busNativeRemoval(t, uri, frame.registry)
 		for _, session := range []string{"s1", "s2"} {
 			record := frame.seedRequest(t, session, aliceActor, true)
 			if err := frame.served.markRemovalAttempt(context.Background(), record.RequestID); err != nil {
@@ -964,7 +995,7 @@ func TestThePendingRemovalStepStopsAtItsFirstTimeoutAndTakesTheOldestAttemptFirs
 		frame.ageAttempts(t)
 		frame.seedRequest(t, "older", aliceActor, true)
 		frame.sweep(t)
-		if sent := frame.removal.sent(); len(sent) != 3 || sent[0].SessionID != "older" {
+		if sent := responder.sent(); len(sent) != 3 || sent[0].SessionID != "older" {
 			t.Fatalf("the pass sent %+v, want the older build's removal first", sent)
 		}
 	})

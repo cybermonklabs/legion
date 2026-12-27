@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -23,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/stretchr/testify/require"
 )
 
 const turnOnRecordCommit = "0123456789abcdef0123456789abcdef01234567"
@@ -136,7 +140,11 @@ func TestARemovalWaitsForCatchUpWhileTheTurnOnRecordExists(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	recorded := writeTurnOnRecord(t, database)
-	frame := newLatchFrame(t, database, database)
+	_, uri := testnats.Start(t)
+	frame := newLatchFrameWith(t, database, database, NewLatch(database.Pool, false, false, "", clock.Real(), nil), busNativeRemoval(t, uri, nil))
+	response := dispatchRequest(t, frame.handler, http.MethodDelete, "/api/v1/issues/"+frame.key+"/subscribers/"+frame.session, nil, "alice")
+	requireAnswer(t, "the removal while the record exists", response, http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+	requireRemovalPending(t, frame, database)
 
 	state, err := frame.latch.ReadStep(t.Context(), database.Pool)
 	if err != nil {
@@ -315,6 +323,56 @@ func requireLatchWait(t testing.TB, fake *clocktest.Fake, from time.Time, arms i
 func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 	t.Parallel()
 
+	t.Run("row_02", func(t *testing.T) {
+		t.Parallel()
+		frame := newRemovalFrame(t, removalFrameOptions{})
+		frame.failingListener(true)
+		frame.follow("planner")
+		requireAnswer(t, "the older pending removal", frame.remove(t, "v1", "planner"), http.StatusBadGateway, "")
+		frame.failingListener(false)
+		writeTurnOnRecord(t, frame.database)
+		_, uri := testnats.Start(t)
+		frame.served.deps.NativeRemoval = busNativeRemoval(t, uri, frame.registry)
+		before := frame.open(t, "planner")[0].change()
+		frame.sweep(t)
+		requireAnswer(t, "the client's retry", frame.remove(t, "v1", "planner"), http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+		require.Equal(t, before, frame.open(t, "planner")[0].change())
+	})
+	t.Run("row_04", func(t *testing.T) {
+		t.Parallel()
+		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})
+		_, uri := testnats.Start(t)
+		frame.served.deps.NativeRemoval = busNativeRemoval(t, uri, frame.registry)
+		requireAnswer(t, "no legacy follow", frame.remove(t, "v1", "planner"), http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+		records := frame.open(t, "planner")
+		require.Len(t, records, 1)
+		var topics []string
+		for _, base := range issueSubscriberBases("TEST", frame.key) {
+			topics = append(topics, base, base+".>")
+		}
+		require.ElementsMatch(t, topics, records[0].Topics)
+	})
+	t.Run("row_12", func(t *testing.T) {
+		t.Parallel()
+		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})
+		_, uri := testnats.Start(t)
+		newUnfollowResponder(t, uri)
+		frame.served.deps.NativeRemoval = busNativeRemoval(t, uri, frame.registry)
+		record := frame.seedRequest(t, "planner", aliceActor, true)
+		tx, err := frame.database.Pool.Begin(t.Context())
+		require.NoError(t, err)
+		_, err = frame.served.appendEvent(t.Context(), tx, record.Owner.event("subscription.removed", aliceActor,
+			map[string]any{"session_id": "planner", "request_event_id": record.RequestID}))
+		_ = tx.Rollback(t.Context())
+		var refusal *pgconn.PgError
+		require.ErrorAs(t, err, &refusal)
+		require.Equal(t, pgerrcode.CheckViolation, refusal.Code)
+		require.Len(t, frame.open(t, "planner"), 1)
+		frame.sweep(t)
+		removed := frame.removed(t, "planner")
+		require.Len(t, removed, 1)
+		require.Equal(t, 1, removed[0].NativeRemovalProtocol)
+	})
 	t.Run("row_01", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -351,7 +409,8 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 	t.Run("row_05", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		remover := &fakeRemoval{}
+		_, uri := testnats.Start(t)
+		remover := busNativeRemoval(t, uri, nil)
 		frame := newLatchFrameWith(t, database, database, NewLatch(database.Pool, false, false, "", clock.Real(), nil), remover)
 		frame.served.removalHooks.beforeCompletion = func(context.Context, pendingRemoval) {
 			if len(frame.listener.unsubscribeCalls()) == 1 {
@@ -370,8 +429,9 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		if calls := frame.listener.unsubscribeCalls(); len(calls) != 1 {
 			t.Fatalf("listener unsubscribe calls = %#v, want the request's one alone", calls)
 		}
-		if removed, sent := countEventsOfType(t, database, "subscription.removed"), remover.sent(); removed != 1 || len(sent) != 1 {
-			t.Fatalf("after the sweep %d subscription.removed and catch-up was sent %+v, want the removal completed through catch-up", removed, sent)
+		requireRemovalPending(t, frame, database)
+		if removed := countEventsOfType(t, database, "subscription.removed"); removed != 0 {
+			t.Fatalf("after no responders the store holds %d subscription.removed, want none", removed)
 		}
 	})
 
@@ -398,12 +458,19 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 				t.Fatalf("the store holds %d subscription.remove_requested, want none", recorded)
 			}
 		}
+		_, uri := testnats.Start(t)
+		pending := newLatchFrameWith(t, stepOn, stepOn, NewLatch(stepOn.Pool, false, false, "", clock.Real(), nil), busNativeRemoval(t, uri, nil))
+		response = dispatchRequest(t, pending.handler, http.MethodDelete, "/api/v1/issues/"+pending.key+"/subscribers/"+pending.session, nil, "alice")
+		requireAnswer(t, "the pending removal", response, http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+		require.Contains(t, response.Body.String(), "pending")
+		requireRemovalPending(t, pending, stepOn)
 	})
 
 	t.Run("row_13", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		frame := newLatchFrame(t, database, database)
+		_, uri := testnats.Start(t)
+		frame := newLatchFrameWith(t, database, database, NewLatch(database.Pool, false, false, "", clock.Real(), nil), busNativeRemoval(t, uri, nil))
 		frame.listener.mu.Lock()
 		frame.listener.failUnsubscribe = true
 		frame.listener.mu.Unlock()
@@ -423,6 +490,8 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		if calls := frame.listener.unsubscribeCalls(); len(calls) != 1 {
 			t.Fatalf("the pass made listener calls %v, want its legacy part's one", calls)
 		}
+		requireRemovalPending(t, frame, database)
+		maintenancePass(context.Background(), database.Pool, nil, frame.served.resumePendingRemovals)
 		requireRemovalPending(t, frame, database)
 	})
 

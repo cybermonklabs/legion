@@ -172,7 +172,7 @@ func requireServedRead(t *testing.T, what string, latch *Latch, database *store.
 	requireMemberTime(t, what+": served_read.at", read["at"], &at)
 }
 
-func (f latchFrame) requireRemovalAsksCatchUp(t *testing.T, what string, remover *fakeRemoval) {
+func (f latchFrame) requireRemovalAsksCatchUp(t *testing.T, what string, remover *unfollowResponder) {
 	t.Helper()
 	asked := len(remover.sent())
 	f.listener.mu.Lock()
@@ -187,7 +187,7 @@ func (f latchFrame) requireRemovalAsksCatchUp(t *testing.T, what string, remover
 	}
 }
 
-func (f latchFrame) requireRemovalAsAtMainAskingNothing(t *testing.T, what string, remover *fakeRemoval) {
+func (f latchFrame) requireRemovalAsAtMainAskingNothing(t *testing.T, what string, remover *unfollowResponder) {
 	t.Helper()
 	f.requireRemovalAsAtMain(t, what)
 	if sent := remover.sent(); len(sent) != 0 {
@@ -195,10 +195,12 @@ func (f latchFrame) requireRemovalAsAtMainAskingNothing(t *testing.T, what strin
 	}
 }
 
-func stepFrame(t *testing.T, process *repairProcess) (latchFrame, *fakeRemoval) {
+func stepFrame(t *testing.T, process *repairProcess) (latchFrame, *unfollowResponder) {
 	t.Helper()
-	remover := &fakeRemoval{}
-	return newLatchFrameWith(t, process.database, process.served, process.latch, remover), remover
+	_, uri := testnats.Start(t)
+	responder := newUnfollowResponder(t, uri)
+	frame := newLatchFrameWith(t, process.database, process.served, process.latch, busNativeRemoval(t, uri, nil))
+	return frame, responder
 }
 
 type hangingRead struct{}
@@ -338,8 +340,9 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		requireSetting(t, latch, database, true)
 		requireTurnOnRecord(t, database, false, "after a read that never answered")
 		requireServedRead(t, "after a read that never answered", latch, database, "read_failed", fake.Now())
-		remover := &fakeRemoval{}
-		newLatchFrameWith(t, database, database, latch, remover).requireRemovalAsAtMainAskingNothing(t, "after a read that never answered", remover)
+		process := &repairProcess{database: database, served: database, servingLatch: &servingLatch{latch: latch}}
+		frame, remover := stepFrame(t, process)
+		frame.requireRemovalAsAtMainAskingNothing(t, "after a read that never answered", remover)
 	})
 
 	t.Run("value_off", func(t *testing.T) {

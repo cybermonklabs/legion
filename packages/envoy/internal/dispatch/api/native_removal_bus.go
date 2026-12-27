@@ -5,8 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // BusServedReader is the read of catch-up's served key over a NATS connection of its own, which it
@@ -123,5 +128,95 @@ func (r *BusServedReader) connectOnce(ended chan struct{}) {
 		_ = reader.Close()
 	default:
 		r.reader, r.failed = reader, nil
+	}
+}
+
+// BusNativeRemoval implements NativeRemoval through Envoy's published operations.
+type BusNativeRemoval struct {
+	conn       *envoybus.NativeRemovalClient
+	identity   string
+	unreadable *metrics.Counter
+}
+
+// NewBusNativeRemoval builds the remover over conn and declares its unreadable-transfer series.
+func NewBusNativeRemoval(conn *envoybus.NativeRemovalClient, identity string, registry *metrics.Registry) *BusNativeRemoval {
+	r := &BusNativeRemoval{conn: conn, identity: identity}
+	if registry != nil {
+		r.unreadable = registry.NewCounter("envoy_unreadable_subject_total",
+			"Transfer subjects listed by their stream leader whose last message it cannot read")
+		r.unreadable.Declare([2]string{"stream", "KV_" + native.TransfersBucket}, [2]string{"writer", "dispatch"})
+	}
+	return r
+}
+
+// TransferBucket returns the transfer stream's creation time, or absent.
+func (r *BusNativeRemoval) TransferBucket(ctx context.Context) (time.Time, bool, error) {
+	return r.conn.TransferBucket(ctx)
+}
+
+// Transfer reads a session's transfer state at the stream leader.
+func (r *BusNativeRemoval) Transfer(ctx context.Context, sessionID string) (TransferState, error) {
+	state, bucket, err := r.conn.TransferState(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, envoybus.ErrTransferUnreadable) {
+			r.unreadable.Inc([2]string{"stream", "KV_" + native.TransfersBucket}, [2]string{"writer", "dispatch"})
+		}
+		return TransferAbsent, fmt.Errorf("%w: %w", ErrTransferUnreadable, err)
+	}
+	if !bucket {
+		return TransferNoBucket, nil
+	}
+	switch state {
+	case "":
+		return TransferAbsent, nil
+	case native.TransferPrepared:
+		return TransferPrepared, nil
+	case native.TransferCommitted:
+		return TransferCommitted, nil
+	case native.TransferOpen:
+		return TransferOpen, nil
+	case native.TransferActivated:
+		return TransferActivated, nil
+	case native.TransferAborted:
+		return TransferAborted, nil
+	default:
+		return TransferAbsent, ErrTransferUnreadable
+	}
+}
+
+// Remove asks catch-up once, under a fresh attempt id and the record's stable change id.
+func (r *BusNativeRemoval) Remove(ctx context.Context, request NativeRemovalRequest) (NativeRemovalResult, error) {
+	answer, err := r.conn.DispatchUnfollow(ctx, r.identity, listenerwire.CatchupDispatchUnfollowRequest{
+		RequestID: id.New(), SessionID: request.SessionID, Topics: request.Topics, Change: request.Change,
+		Asker: listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupDispatchAskerKind(request.Asker.Kind.Wire()), ID: request.Asker.ID},
+	})
+	switch {
+	case errors.Is(err, envoybus.ErrNoResponders):
+		return NativeRemovalResult{}, ErrNoResponders
+	case errors.Is(err, envoybus.ErrNativeRemovalPermission):
+		return NativeRemovalResult{}, ErrNativePermission
+	case errors.Is(err, envoybus.ErrNativeRemovalTimeout):
+		return NativeRemovalResult{}, ErrNativeTimeout
+	case err != nil:
+		return NativeRemovalResult{}, err
+	case answer.Refusal != nil:
+		return NativeRemovalResult{}, nativeRemovalRefusal(answer.Refusal)
+	default:
+		return NativeRemovalResult{Contexts: answer.Result.Contexts, Seq: answer.Result.Seq}, nil
+	}
+}
+
+func nativeRemovalRefusal(refusal *listenerwire.CatchupRefusal) error {
+	switch refusal.Code {
+	case listenerwire.CatchupRefusalNotNative:
+		return ErrNotNative
+	case listenerwire.CatchupRefusalUnavailable:
+		var retry time.Duration
+		if refusal.RetryAfterMs != nil {
+			retry = time.Duration(*refusal.RetryAfterMs) * time.Millisecond
+		}
+		return &NativeUnavailableError{RetryAfter: retry}
+	default:
+		return &NativeRefusedError{Code: string(refusal.Code), Reason: string(refusal.Reason)}
 	}
 }

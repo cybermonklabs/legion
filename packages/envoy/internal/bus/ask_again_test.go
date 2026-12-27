@@ -66,7 +66,7 @@ func TestAskAgainAsksAReadAgainWhileNoLeaderAnswersIt(t *testing.T) {
 			}}
 			ctx := AskAgain(testwait.Context(t), 20*time.Millisecond, time.Millisecond)
 			read, err := ReadSubject(ctx, JetStreamAPI{Requests: requests}, refusedStream, refusedSubject, guardWriter)
-			if want := (SubjectRead{Listed: true, Seq: 9}); err != nil || read != want {
+			if want := (SubjectRead{Listed: true, Seq: 9}); err != nil || read.Listed != want.Listed || read.Seq != want.Seq || read.Marker != want.Marker || len(read.Data) != 0 {
 				t.Fatalf("ReadSubject = %+v, %v; want %+v, the leader's answer", read, err, want)
 			}
 			if want := []string{refusedInfo, refusedInfo, refusedInfo, refusedGet, refusedGet, refusedGet}; !slices.Equal(requests.sent, want) {

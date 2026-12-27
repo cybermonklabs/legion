@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Envoy exposes native follow removal, guarded transfer-state reads and the transfer stream's
+  creation time through a dedicated connection. Dispatch's adapter keeps unavailable removals
+  pending, maps transport and catch-up refusals separately, and declares the unreadable-transfer
+  and final-refusal metric series. The catch-up served reader accepts an optional inbox prefix.
+time: 2026-12-27T03:00:00Z
+custom:
+    Issue: INFRA-9377

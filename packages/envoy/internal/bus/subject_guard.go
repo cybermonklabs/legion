@@ -79,6 +79,7 @@ type SubjectRead struct {
 	Listed bool
 	Seq    uint64
 	Marker bool
+	Data   []byte
 }
 
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
@@ -159,6 +160,7 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 		Message *struct {
 			Sequence uint64 `json:"seq"`
 			Header   []byte `json:"hdrs,omitempty"`
+			Data     []byte `json:"data,omitempty"`
 		} `json:"message,omitempty"`
 	}
 	if err := json.Unmarshal(answer.Data, &got); err != nil {
@@ -170,7 +172,7 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 	if got.Message == nil {
 		return SubjectRead{}, errors.New("the stream's answer holds no message")
 	}
-	read := SubjectRead{Listed: true, Seq: got.Message.Sequence}
+	read := SubjectRead{Listed: true, Seq: got.Message.Sequence, Data: got.Message.Data}
 	if len(got.Message.Header) > 0 {
 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
 		if err != nil {
