@@ -227,9 +227,13 @@ reportIssue! "{"sorry"}" reportDbgIssue! "{"sorry"}" reportEMatchIssue! "{"sorry
 		{"a trace's interpolated string", `trace[Meta.a] "{"sorry"}" trace_goal[a] "{"sorry"}" Macro.trace[a] "{"sorry"}" sorry`, 1},
 		{"arguments before an interpolated string", `throwErrorAt x "{"sorry"}" throwNamedError a.b "{"sorry"}" throwNamedErrorAt x a.b "{"sorry"}"
 logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning a.b "{"sorry"}" logNamedWarningAt x a.b "{"sorry"}"`, 0},
-		{"arguments with no string before the line's end", "throwErrorAt x e\npanic! \"{\" sorry", 1},
+		{"a bare token in each message that is certain", `throwError "{sorry}" trace[Meta.a] "{sorry}" throwErrorAt x "{sorry}" throwNamedErrorAt x a.b "{sorry}"`, 4},
 		{"a second string after the interpolated one", `throwErrorAt x "{sorry}" "{" sorry`, 2},
-		{"a comment before an interpolated string", "throwError -- \"\n  /- \" -/ \"{\"sorry\"}\"", 0},
+		{"a comment before an interpolated string", `throwError /- " -/ "{"sorry"}"`, 0},
+		{"a line's end before a prefixed string", "s! -- \"\n  \"{\"sorry\"} {sorry}\"", 1},
+		{"an unclear message with no brace in any later string", "throwNamedError missingProof\n  \"sorry\"\nthrowErrorAt (mkIdentFrom ref \"x\") \"admit\"\nexample := { a := sorry }", 1},
+		{"a prefixed string after an unclear message", "throwErrorAt (f \"x\")\n  m!\"{sorry} {(\"admit\" : String)}\"", 1},
+		{"a raw string after an unclear message", "throwErrorAt ref\n  r\"{sorry}\" sorry", 1},
 		{"another argument before a plain string", `throwError e "{" sorry`, 1},
 		{"a letter-like neighbour", "sorry℘ ℘admit", 0},
 		{"each range of letter-like neighbours", "sorryé Āadmit sorryΩ ωsorry sorryϕ ἀsorry sorryℕ 𝒜sorry sorry𝔸 ÿadmit", 0},
@@ -240,11 +244,57 @@ logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if got := leanPlaceholders([]byte(row.text)); got != row.want {
-				t.Errorf("placeholders of %q = %d, want %d", row.text, got, row.want)
+			if got, certain := leanPlaceholders([]byte(row.text)); got != row.want || !certain {
+				t.Errorf("placeholders of %q = %d, certain %v; want %d, certain", row.text, got, certain, row.want)
 			}
 		})
 	}
+}
+
+func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
+	t.Parallel()
+	texts := map[string]string{
+		"a line's end before the message of throwNamedError": "throwNamedError missingProof\n  \"{sorry}\"",
+		"a line's end before the message of throwErrorAt":    "throwErrorAt ref\n  \"{sorry}\"",
+		"a string in the argument of throwErrorAt":           "throwErrorAt (mkIdentFrom ref \"x\") \"{sorry}\"",
+		"a string in the argument of throwNamedErrorAt":      "throwNamedErrorAt (mkIdentFrom ref \"x\") missingProof \"{sorry}\"",
+		"a string as the argument":                           `throwErrorAt "x" "{sorry}"`,
+		"a prefixed string as the argument":                  `throwErrorAt s!"x" "{sorry}"`,
+		"an argument that is no plain name":                  `throwErrorAt x.1 "{sorry}"`,
+		"more names than arguments":                          `throwErrorAt x f "{sorry}"`,
+		"fewer names than arguments":                         `throwNamedErrorAt x "{sorry}"`,
+		"a comment that ends the line":                       "throwErrorAt x -- why\n  \"{sorry}\"",
+		"a comment over lines":                               "throwErrorAt x /- why\n -/ \"{sorry}\"",
+		"a brace in a later string":                          "throwErrorAt x e\nexample := \"{\" ++ sorry",
+		"an unclear message inside an interpolation":         "s!\"{throwErrorAt x\n \"{sorry}\"}\"",
+	}
+	for _, form := range []string{"println!", "throwError", "dbg_trace", "reportIssue!", "reportDbgIssue!", "reportEMatchIssue!",
+		"trace[a]", "trace_goal[a]", "Macro.trace[a]", "throwErrorAt x", "throwNamedError a.b", "throwNamedErrorAt x a.b", "logNamedError a.b",
+		"logNamedErrorAt x a.b", "logNamedWarning a.b", "logNamedWarningAt x a.b"} {
+		texts["a line's end after "+form] = form + "\n  \"{sorry}\""
+	}
+	for name, text := range texts {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got, certain := leanPlaceholders([]byte(text)); certain {
+				t.Errorf("placeholders of %q = %d, certain; want an uncertain count", text, got)
+			}
+		})
+	}
+}
+
+func TestGitFactsMarksAProofFileItCannotCountIncomplete(t *testing.T) {
+	t.Parallel()
+	const unclear, clear, plain = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean", "Linux/lib/c/C/Proof.lean"
+	const message = "elab \"a\" : tactic => throwNamedErrorAt (mkIdentFrom ref \"x\") missingProof \"{sorry}\"\n"
+	h := newProofHistory(t, proofRepo, map[string]string{unclear: message + proofText("A", 1), clear: proofText("B", 1),
+		plain: "elab \"c\" : tactic => throwErrorAt ref\n  \"no brace\"\n" + proofText("C", 1)})
+	sha := h.landed("Prove A, B and C (#5)", map[string]string{unclear: proofText("A", 0), clear: proofText("B", 0),
+		plain: "elab \"c\" : tactic => throwErrorAt ref\n  \"no brace\"\n" + proofText("C", 0)})
+	wantProofs(t, h.only(3, sha), "incomplete",
+		proofFile{OldPath: unclear, NewPath: unclear, Status: "modified", After: countOf(0)},
+		proofFile{OldPath: clear, NewPath: clear, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1},
+		proofFile{OldPath: plain, NewPath: plain, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 }
 
 func TestGitFactsRecordsNoProofPathForAnyOtherFile(t *testing.T) {

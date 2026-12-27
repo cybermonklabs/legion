@@ -283,7 +283,12 @@ func (j *gitFactsJob) placeholders(ctx context.Context, read *repoRead, side fil
 	if err != nil {
 		return nil, err
 	}
-	count := leanPlaceholders(text)
+	count, certain := leanPlaceholders(text)
+	if !certain {
+		slog.Warn("git facts: a proof file's placeholders cannot be counted with certainty; its evidence is incomplete",
+			"repository", read.repo.name, "path", side.path, "blob", side.blob)
+		return nil, nil
+	}
 	return &count, nil
 }
 
@@ -294,49 +299,77 @@ func gitCannotRead(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == gitFatal
 }
 
-var leanInterpolators = []string{
-	"s!", "m!", "f!", "v!", "println!", "throwError", "dbg_trace", "reportIssue!", "reportDbgIssue!", "reportEMatchIssue!",
-}
+var leanStringPrefixes = []string{"s!", "m!", "f!", "v!"}
 
-var leanInterpolatorsWithArguments = []string{
-	"throwErrorAt", "throwNamedError", "throwNamedErrorAt", "logNamedError", "logNamedErrorAt", "logNamedWarning", "logNamedWarningAt",
+var leanMessageArguments = map[string]int{
+	"println!": 0, "throwError": 0, "dbg_trace": 0, "reportIssue!": 0, "reportDbgIssue!": 0, "reportEMatchIssue!": 0,
+	"throwErrorAt": 1, "throwNamedError": 1, "throwNamedErrorAt": 2,
+	"logNamedError": 1, "logNamedErrorAt": 2, "logNamedWarning": 1, "logNamedWarningAt": 2,
 }
 
 var leanTraces = []string{"trace", "trace_goal", "Macro.trace"}
 
-func leanPlaceholders(text []byte) uint32 {
-	count, _ := leanCode(text, false)
-	return count
+type leanMessage struct {
+	awaited   bool
+	first     bool
+	arguments int
+	unclear   bool
 }
 
-func leanCode(text []byte, interpolated bool) (count uint32, size int) {
-	braces, interpolates, awaitsString := 0, false, false
+func (m *leanMessage) await(arguments int) {
+	m.awaited, m.first, m.arguments = true, arguments == 0, arguments
+}
+
+func (m *leanMessage) lose() {
+	m.unclear, m.awaited = m.unclear || m.awaited, false
+}
+
+func (m *leanMessage) pass(plainName bool) {
+	switch {
+	case plainName && m.arguments > 0:
+		m.arguments--
+	case m.first:
+		m.awaited = false
+	default:
+		m.lose()
+	}
+}
+
+func leanPlaceholders(text []byte) (count uint32, certain bool) {
+	count, _, certain = leanCode(text, false)
+	return count, certain
+}
+
+func leanCode(text []byte, interpolated bool) (count uint32, size int, certain bool) {
+	var message leanMessage
+	braces, prefixed := 0, false
 	for size < len(text) {
 		rest := text[size:]
-		switch {
-		case bytes.HasPrefix(rest, []byte("--")):
-			size += until(rest, "\n")
-			awaitsString = false
-			continue
-		case bytes.HasPrefix(rest, []byte("/-")):
-			size += leanBlockComment(rest)
-			continue
-		case strings.IndexByte(" \t\r\n", rest[0]) >= 0:
-			size++
-			awaitsString = awaitsString && rest[0] != '\n'
+		if blank := leanBlank(rest); blank > 0 {
+			if bytes.IndexByte(rest[:blank], '\n') >= 0 {
+				message.lose()
+			}
+			size += blank
 			continue
 		}
-		token, opensInterpolation := 0, false
+		token, prefix, plainName, arguments := 0, false, false, -1
 		switch rest[0] {
 		case '"':
-			if interpolates || awaitsString {
-				var inside uint32
-				inside, token = leanInterpolated(rest)
-				count += inside
-				awaitsString = false
-			} else {
+			isMessage := message.awaited && message.arguments == 0
+			if !prefixed && !isMessage {
+				message.lose()
 				token = leanString(rest)
+				if message.unclear && bytes.IndexByte(rest[:token], '{') >= 0 {
+					return 0, size, false
+				}
+				break
 			}
+			var inside uint32
+			if inside, token, certain = leanInterpolated(rest); !certain {
+				return 0, size, false
+			}
+			count += inside
+			message.awaited = false
 		case '\'':
 			token = leanCharacter(rest)
 		case '`':
@@ -347,7 +380,7 @@ func leanCode(text []byte, interpolated bool) (count uint32, size int) {
 			token = 1
 		case '}':
 			if interpolated && braces == 0 {
-				return count, size + 1
+				return count, size + 1, true
 			}
 			braces--
 			token = 1
@@ -359,24 +392,40 @@ func leanCode(text []byte, interpolated bool) (count uint32, size int) {
 				_, token = utf8.DecodeRune(rest)
 				break
 			}
-			switch name := string(rest[:token]); {
-			case name == "sorry" || name == "admit":
-				if !leanFieldFollows(text[:size]) {
-					count++
-				}
-			case slices.Contains(leanInterpolators, name):
-				opensInterpolation = true
-			case slices.Contains(leanInterpolatorsWithArguments, name):
-				awaitsString = true
-			case slices.Contains(leanTraces, name) && token < len(rest) && rest[token] == '[':
+			name := string(rest[:token])
+			prefix = slices.Contains(leanStringPrefixes, name)
+			plainName = !prefix
+			if n, takesMessage := leanMessageArguments[name]; takesMessage {
+				arguments = n
+			} else if slices.Contains(leanTraces, name) && token < len(rest) && rest[token] == '[' {
 				token += until(rest[token:], "]")
-				opensInterpolation = true
+				arguments = 0
+			} else if (name == "sorry" || name == "admit") && !leanFieldFollows(text[:size]) {
+				count++
 			}
 		}
-		interpolates = opensInterpolation
+		if rest[0] != '"' {
+			message.pass(plainName)
+		}
+		if arguments >= 0 {
+			message.await(arguments)
+		}
+		prefixed = prefix
 		size += token
 	}
-	return count, size
+	return count, size, true
+}
+
+func leanBlank(text []byte) int {
+	switch {
+	case bytes.HasPrefix(text, []byte("--")):
+		return until(text, "\n")
+	case bytes.HasPrefix(text, []byte("/-")):
+		return leanBlockComment(text)
+	case strings.IndexByte(" \t\r\n", text[0]) >= 0:
+		return 1
+	}
+	return 0
 }
 
 func leanFieldFollows(before []byte) bool {
@@ -384,22 +433,25 @@ func leanFieldFollows(before []byte) bool {
 	return bytes.HasSuffix(line, []byte(".")) && !bytes.HasSuffix(line, []byte("..")) && len(bytes.TrimLeft(line, " .")) > 0
 }
 
-func leanInterpolated(text []byte) (count uint32, size int) {
+func leanInterpolated(text []byte) (count uint32, size int, certain bool) {
 	for size = 1; size < len(text); {
 		switch text[size] {
 		case '\\':
 			size += 2
 		case '"':
-			return count, size + 1
+			return count, size + 1, true
 		case '{':
-			inside, end := leanCode(text[size+1:], true)
+			inside, end, certain := leanCode(text[size+1:], true)
+			if !certain {
+				return 0, size, false
+			}
 			count += inside
 			size += 1 + end
 		default:
 			size++
 		}
 	}
-	return count, len(text)
+	return count, len(text), true
 }
 
 func until(text []byte, end string) int {
