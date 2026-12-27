@@ -84,13 +84,13 @@ begin
 end
 $$;
 alter table public.sessions add column awaiting_evidence boolean generated always as (
-    jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff) && @.fenced == false)')
+    jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.cutoff) && @.fenced == false)')
 ) stored;
 alter table public.sessions add column unfinished boolean generated always as (
     open_turn > 0 or cardinality(open_calls) > 0 or compact_pending or auto_compact_id is not null
     or (cardinality(stop_pending) = 0 and cardinality(held_by) = 0 and cardinality(pending_wake) > 0)
     or (cardinality(stop_pending) > 0 and stop_awaiting = 0
-        and (not jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff) && @.fenced == false)')
+        and (not jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.cutoff) && @.fenced == false)')
             or evidence_round < stop_last))
 ) stored;
 create index sessions_held_by on public.sessions using gin (held_by);
@@ -115,7 +115,7 @@ alter table public.events add constraint events_kind_check check (kind in (
     'cancel_requested', 'compact_requested', 'workspace_set', 'cancel_applied', 'compaction_failed',
     'turn_ended', 'checkpoint', 'doc_revision', 'stop_requested', 'stop_children', 'stop_complete',
     'child_stopped', 'hold_set', 'hold_released', 'processes_ended', 'processes_lost',
-    'cgroup_retired', 'evidence_asked', 'calls_fenced', 'migrated'
+    'cgroup_retired', 'evidence_asked', 'calls_fenced', 'launch_reserved', 'evidence_settled', 'migrated'
 )) not valid;
 alter table public.events drop constraint events_actor;
 alter table public.events add constraint events_actor check (
@@ -583,6 +583,42 @@ begin
         raise sqlstate 'P1007' using message = format('incarnation %s is fenced', inc);
     end if;
     gen := coalesce((entry ->> 'generation')::bigint, 0);
+    if event_kind = 'launch_reserved' then
+        if event_body ->> 'launch_kind' = 'reaper' then
+            if entry is null then
+                if g <> 1 then
+                    raise sqlstate 'P1008' using message = 'stale_generation: the first reaper of an incarnation is generation 1';
+                end if;
+                entry := jsonb_build_object('generation', 0, 'last_started', 0, 'last_reserved', 0, 'cutoff', 0,
+                    'lost', '[]'::jsonb, 'fenced', false, 'cgroup_ids', '{}'::jsonb, 'retired_cgroup_ids', '{}'::jsonb);
+            elsif g <> gen + 1 then
+                raise sqlstate 'P1008' using message = format('stale_generation: a reaper after generation %s is %s, not %s', gen, gen + 1, g);
+            elsif not (entry -> 'lost') @> to_jsonb(gen) and (
+                (entry ->> 'last_started')::bigint > (entry ->> 'cutoff')::bigint
+                or exists (select 1 from public.launch_tickets t where t.session_id = sid
+                    and t.incarnation = inc and t.generation = gen and t.state <> 'closed')) then
+                raise sqlstate 'P1008' using message = format('stale_generation: generation %s is neither lost nor discharged', gen);
+            end if;
+        elsif entry is null or g <> gen then
+            raise sqlstate 'P1008' using message = format('stale_generation: a %s names generation %s, the recorded one is %s',
+                event_body ->> 'launch_kind', g, coalesce(gen, 0));
+        end if;
+        if cgroup is not null then
+            if coalesce(entry -> 'cgroup_ids' ->> g::text, cgroup) <> cgroup then
+                raise sqlstate 'P1008' using message = format('stale_generation: generation %s recorded another cgroup', g);
+            end if;
+            if exists (select 1 from jsonb_each(all_reapers) r
+                where r.value -> 'retired_cgroup_ids' ? cgroup) then
+                raise sqlstate 'P1008' using message = format('cgroup_retired: cgroup %s is retired', cgroup);
+            end if;
+            entry := jsonb_set(entry, '{cgroup_ids}', coalesce(entry -> 'cgroup_ids', '{}'::jsonb)
+                || jsonb_build_object(g::text, cgroup::numeric));
+        end if;
+        entry := entry || jsonb_build_object('generation', g, 'last_reserved', event_seq);
+        update public.sessions set reapers = jsonb_set(reapers, array[key], entry, true), evidence_round = 0
+        where id = sid;
+        return 'ok';
+    end if;
     if event_kind = 'tool_started' then
         if entry is null then
             if g <> 1 then
@@ -958,6 +994,16 @@ begin
     if p_kind = 'cgroup_retired' then
         p_body := jsonb_set(p_body, '{cutoff}', to_jsonb(head), true);
     end if;
+    if p_kind = 'processes_ended' and exists (select 1 from public.launch_tickets t
+        where t.session_id = p_sid and t.incarnation = reported) then
+        if not exists (select 1 from public.stop_drains d
+            where d.drain_id = nullif(p_body ->> 'drain_id', '')::uuid and d.session_id = p_sid
+                and d.incarnation = reported
+                and d.generation = coalesce((p_body ->> 'generation')::bigint, 0)) then
+            raise sqlstate 'P1008' using message = 'stale_report: the report answers no challenge of this instance';
+        end if;
+    end if;
+
     outcome := public.agentsession_reaper_apply(p_sid, head + 1, p_kind, p_body);
     if outcome = 'repeat' then
         return 0;
@@ -1031,7 +1077,7 @@ declare
     head bigint;
     live boolean;
     held public.launch_tickets%rowtype;
-    body jsonb;
+    payload jsonb;
     holder text;
 begin
     if p_attempt is null or p_launcher is null or p_generation <= 0
@@ -1073,13 +1119,13 @@ begin
             raise sqlstate 'P1003' using message = 'the call was already started';
         end if;
     end if;
-    body := json_strip_nulls(json_build_object(
+    payload := json_strip_nulls(json_build_object(
         'attempt_id', p_attempt, 'executor_id', p_id, 'incarnation', p_reporter,
         'generation', p_generation, 'launch_kind', p_kind, 'call_id', nullif(p_call, ''),
         'cgroup_id', nullif(coalesce(p_cgroup, 0), 0)))::jsonb;
-    perform public.agentsession_reaper_apply(p_sid, head + 1, 'launch_reserved', body);
+    perform public.agentsession_reaper_apply(p_sid, head + 1, 'launch_reserved', payload);
     insert into public.events (session_id, seq, kind, author, epoch, body)
-    values (p_sid, head + 1, 'launch_reserved', 'executor', p_epoch, body);
+    values (p_sid, head + 1, 'launch_reserved', 'executor', p_epoch, payload);
     insert into public.launch_tickets (attempt_id, session_id, seq, executor_id, incarnation,
         generation, launch_kind, call_id, cgroup_id, launcher_id)
     values (p_attempt, p_sid, head + 1, p_id, p_reporter, p_generation, p_kind,
@@ -1212,6 +1258,34 @@ end
 $$;
 revoke execute on function public.agentsession_confirm_drained(uuid, text, uuid, text, bigint, uuid, bigint, bigint) from public;
 grant execute on function public.agentsession_confirm_drained(uuid, text, uuid, text, bigint, uuid, bigint, bigint) to agentsession_executor;
+
+create function public.agentsession_revoke_launch_tickets(p_sid uuid) returns integer
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    revoked integer;
+begin
+    update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
+    where session_id = p_sid and state = 'reserved';
+    get diagnostics revoked = row_count;
+    return revoked;
+end
+$$;
+revoke execute on function public.agentsession_revoke_launch_tickets(uuid) from public;
+grant execute on function public.agentsession_revoke_launch_tickets(uuid)
+    to agentsession_gateway, agentsession_driver, agentsession_executor;
+
+create function public.agentsession_settle_reaper(p_sid uuid, p_key text, p_covered bigint)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    update public.sessions
+    set reapers = jsonb_set(reapers, array[p_key, 'cutoff'], to_jsonb(greatest(
+        coalesce((reapers -> p_key ->> 'cutoff')::bigint, 0), p_covered)))
+    where id = p_sid and reapers ? p_key;
+end
+$$;
+revoke execute on function public.agentsession_settle_reaper(uuid, text, bigint) from public;
+grant execute on function public.agentsession_settle_reaper(uuid, text, bigint)
+    to agentsession_gateway, agentsession_driver, agentsession_executor;
 
 -- agentsession-stop-upgrade
 alter table public.sessions drop column state, drop column close_pending,

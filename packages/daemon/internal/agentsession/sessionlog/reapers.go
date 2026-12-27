@@ -47,8 +47,11 @@ func (l *PG) AppendEvidence(ctx context.Context, sid uuid.UUID, reporter Executo
 		if err := redactBearerErrors(ctx, tx); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, pg.Write(`select public.agentsession_append_evidence($1, $2, $3, $4, $5, $6)`,
-			sid, reporter.ExecutorID, reporter.Incarnation, bearerParameter{token: reporter.Token}, string(ev.Kind), string(body))).Scan(&seq)
+		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_append_evidence($1, $2, $3, $4, $5, $6)`,
+			sid, reporter.ExecutorID, reporter.Incarnation, bearerParameter{token: reporter.Token}, string(ev.Kind), string(body))).Scan(&seq); err != nil {
+			return err
+		}
+		return settleEvidence(ctx, tx, sid, inc.ExecutorID, inc.Incarnation)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("sessionlog: append evidence to %s: %w", sid, appendCallError(err))

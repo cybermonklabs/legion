@@ -444,7 +444,18 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 				return 0, false, err
 			}
 			if blocked {
-				return 0, false, ErrStopping
+				cut, err := h.localCut(ctx, tx)
+				if err != nil {
+					return 0, false, err
+				}
+				if cut == 0 || len(b.InputSeqs) == 0 {
+					return 0, false, ErrStopping
+				}
+				for _, in := range b.InputSeqs {
+					if in >= cut {
+						return 0, false, ErrStopping
+					}
+				}
 			}
 		}
 		seq, err := h.insert(ctx, tx, ev)
