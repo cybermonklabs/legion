@@ -1,61 +1,92 @@
 #!/usr/bin/env bash
-# Scratch probe, never merged: the control that recorder4-gosrcs.sh lacked. That script found the
-# same 11,962 files from the go_srcs targets with the recorder's setting off and on, and its own
-# control failed (run 20261227T003049Z-ae00b736985d-b26d), because it read the outputs of a
-# go_library, which are archives of one name either way, and not the library's sources.
-# Here the control is the fault itself: with `cfg = _as_written` deleted from go_srcs's deps, the
-# reading under the setting must differ from the reading of the unedited rule.
+# Scratch probe, never merged: the Go sources that each rule of bazel/go/as_written_check.py reads,
+# with //bazel/go:record off and on. A rule's outputs say nothing of what it read, save for go_srcs,
+# whose outputs are the sources, so each rule is read where it names them:
+#   go_srcs                the files it reports
+#   go_notices             the manifest it writes, <name>.files
+#   cipher_reference       the manifest it writes, <name>.inputs
+#   cipher_refusals_test   the root symlinks of its runfiles
+# The control makes AS_WRITTEN pass the setting through, in the one place all four take it from:
+# each rule's reading under the setting must then lose files, and with the setting off lose none.
 set -uo pipefail
 source .github/scripts/ci-tools.sh
 ci_tools_fetch bazel "$RUNNER_TEMP/bazel"
 chmod +x "$RUNNER_TEMP/bazel"
 bazel() { "$RUNNER_TEMP/bazel" "$@"; }
+work=$RUNNER_TEMP/gosrcs
+mkdir -p "$work"
+rules="go_srcs go_notices cipher_reference cipher_refusals_test"
+status=0
 
-# Only the configuration's name is replaced, so a generated path stays apart from a source one.
-read_files() { # <setting> <name>
-  bazel cquery --config=ci --//bazel/go:record="$1" --output=files "set($(tr '\n' ' ' < "$RUNNER_TEMP/gosrcs"))" > "$RUNNER_TEMP/raw-$2" 2> "$RUNNER_TEMP/err-$2"
-  local status=$?
-  sed -E 's|^bazel-out/[^/]+/|bazel-out/CFG/|' "$RUNNER_TEMP/raw-$2" | sort -u > "$RUNNER_TEMP/$2"
-  echo "PROBE $2: cquery exit $status, $(wc -l < "$RUNNER_TEMP/$2") files, $(grep -c '^bazel-out/' "$RUNNER_TEMP/$2") of them generated"
-  if [ "$status" -ne 0 ] || [ ! -s "$RUNNER_TEMP/$2" ]; then
-    echo "PROBE UNKNOWN: the reading $2 is not whole, so nothing was compared"
-    grep -E '^ERROR' "$RUNNER_TEMP/err-$2" | cut -c1-400 | head -5
-    exit 1
-  fi
+for rule in $rules; do
+  bazel query "kind(\"^$rule rule\$\", //...)" 2>"$work/$rule.err" | sort > "$work/$rule.targets"
+  echo "PROBE $rule: $(wc -l < "$work/$rule.targets") targets"
+  [ -s "$work/$rule.targets" ] || { echo "PROBE UNKNOWN: the query named no $rule target"; head -3 "$work/$rule.err"; exit 1; }
+done
+
+read_rule() { # <rule> <setting> <arm>
+  local rule=$1 setting=$2 out=$work/$1.$3 set code
+  set="set($(tr '\n' ' ' < "$work/$rule.targets"))"
+  local flags=(--config=ci "--//bazel/go:record=$setting")
+  case $rule in
+  go_srcs)
+    bazel cquery "${flags[@]}" --output=files "$set" > "$out.raw" 2> "$out.err"
+    code=$?
+    ;;
+  cipher_refusals_test)
+    bazel cquery "${flags[@]}" --output=starlark \
+      --starlark:expr='"\n".join([s.path for s in providers(target)["DefaultInfo"].default_runfiles.root_symlinks.to_list()])' "$set" > "$out.raw" 2> "$out.err"
+    code=$?
+    ;;
+  *)
+    bazel aquery "${flags[@]}" --output=jsonproto --include_file_write_contents "mnemonic(\"FileWrite\", $set)" > "$out.json" 2> "$out.err"
+    code=$?
+    python3 - "$out.json" > "$out.raw" <<'EOF' || code=1
+import base64, json, sys
+for action in json.load(open(sys.argv[1])).get("actions", []):
+    text = action.get("fileContents", "")
+    try:
+        text = base64.b64decode(text, validate=True).decode()
+    except ValueError:
+        pass
+    for line in text.splitlines():
+        print(line.split("\t")[0])
+EOF
+    ;;
+  esac
+  sed -E 's|bazel-out/[^/]+/|bazel-out/CFG/|' "$out.raw" | grep '\.go$' | sort -u > "$out"
+  echo "PROBE   $rule $3: exit $code, $(wc -l < "$out") Go files, $(grep -c '^bazel-out/' "$out") generated"
+  [ "$code" = 0 ] || { echo "PROBE UNKNOWN: $rule $3 was not read"; grep -m3 -E '^ERROR' "$out.err" | cut -c1-400; status=1; }
 }
 
-# Every rule that reads the Go sources of its deps, which bazel/go/as_written_check.py lists:
-# go_srcs, and the three that join it, each of whose instances must report the same files with the
-# setting off and on.
-kinds='kind("go_srcs rule", //...) + kind("go_notices rule", //...) + kind("cipher_reference rule", //...) + kind("cipher_refusals_test rule", //...)'
-bazel query "$kinds" 2>/dev/null | sort > "$RUNNER_TEMP/gosrcs"
-echo "PROBE targets that read their deps' Go sources: $(wc -l < "$RUNNER_TEMP/gosrcs")"
-for kind in go_srcs go_notices cipher_reference cipher_refusals_test; do
-  echo "PROBE   $kind: $(bazel query "kind(\"$kind rule\", //...)" 2>/dev/null | grep -c .)"
+for rule in $rules; do read_rule "$rule" false off; read_rule "$rule" true on; done
+
+python3 - <<'EOF' || { echo "PROBE UNKNOWN: the control does not apply to record.bzl"; exit 1; }
+import pathlib
+path = pathlib.Path("bazel/go/record.bzl")
+text = path.read_text()
+for old, new in (
+    ("def _as_written_impl(_settings, _attr):\n    return {RECORD_FLAG: False}",
+     "def _as_written_impl(settings, _attr):\n    return {RECORD_FLAG: settings[RECORD_FLAG]}"),
+    ("transition(implementation = _as_written_impl, inputs = [], ",
+     "transition(implementation = _as_written_impl, inputs = [RECORD_FLAG], "),
+):
+    assert text.count(old) == 1, old
+    text = text.replace(old, new)
+path.write_text(text)
+EOF
+for rule in $rules; do read_rule "$rule" false control-off; read_rule "$rule" true control-on; done
+git checkout -- bazel/go/record.bzl
+
+for rule in $rules; do
+  differ() { diff "$work/$rule.$1" "$work/$rule.$2" | grep -c '^[<>]'; }
+  verdict=ok
+  [ -s "$work/$rule.off" ] || verdict="UNKNOWN: it read no Go file"
+  [ "$(differ off on)" = 0 ] || verdict="FAIL: the setting changes what it reads"
+  [ "$(differ on control-on)" != 0 ] || verdict="UNKNOWN: the control did not fire"
+  [ "$(differ off control-off)" = 0 ] || verdict="UNKNOWN: the control changes the ordinary reading"
+  [ "$verdict" = ok ] || status=1
+  echo "PROBE $rule: off/on differ in $(differ off on) lines; without the transition in $(differ on control-on): $verdict"
 done
-test -s "$RUNNER_TEMP/gosrcs" || { echo "PROBE UNKNOWN: the query named no such target"; exit 1; }
-
-read_files false plain
-read_files true recorded
-same=0
-diff "$RUNNER_TEMP/plain" "$RUNNER_TEMP/recorded" > "$RUNNER_TEMP/files.diff" || same=1
-echo "PROBE off against on: $(grep -c '^[<>]' "$RUNNER_TEMP/files.diff") lines differ"
-head -20 "$RUNNER_TEMP/files.diff" | cut -c1-200
-
-# A rule that declares the function-transition allowlist and no transition is refused while the
-# build file loads, so the control takes both lines out: what is left is go_srcs as it was before
-# cf33494c4fb, reading its deps in the configuration of whoever asked.
-[ "$(grep -c '^            cfg = _as_written,$' bazel/go/srcs.bzl)" = 1 ] &&
-  [ "$(grep -c '^        "_allowlist_function_transition":' bazel/go/srcs.bzl)" = 1 ] ||
-  { echo "PROBE UNKNOWN: the control does not apply to bazel/go/srcs.bzl"; exit 1; }
-sed -i -e '/^            cfg = _as_written,$/d' -e '/^        "_allowlist_function_transition":/d' bazel/go/srcs.bzl
-read_files false mutated-plain
-read_files true mutated
-live=1
-diff "$RUNNER_TEMP/recorded" "$RUNNER_TEMP/mutated" > "$RUNNER_TEMP/control.diff" && live=0
-echo "PROBE control, no transition: $(grep -c '^[<>]' "$RUNNER_TEMP/control.diff") lines differ from the unedited rule under the setting"
-head -10 "$RUNNER_TEMP/control.diff" | cut -c1-200
-quiet=1
-diff "$RUNNER_TEMP/plain" "$RUNNER_TEMP/mutated-plain" > /dev/null || quiet=0
-echo "PROBE verdict: same=$([ $same = 0 ] && echo yes || echo no) control-fires=$live edit-alone-quiet=$quiet"
-[ "$same" = 0 ] && [ "$live" = 1 ] && [ "$quiet" = 1 ]
+echo "PROBE verdict $status"
+exit "$status"
