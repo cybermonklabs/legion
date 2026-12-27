@@ -616,7 +616,7 @@ type Store interface {
 
 	AdmissionWritePending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 
-	AdmittedArchitectStarts(ctx context.Context, tx pgx.Tx, root string, generation uint64) ([]OutboxRow, error)
+	QueuedTreeStarts(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)
 
 	EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish GatedStepsPublish, nextAt time.Time) error
 

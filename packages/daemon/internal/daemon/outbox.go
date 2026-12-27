@@ -458,7 +458,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if err := r.expediteAdmittedStart(ctx, tx, row); err != nil {
+		if err := r.expediteAdmittedStarts(ctx, tx, row); err != nil {
 			return err
 		}
 		return r.expediteNextRoleMessage(ctx, tx, row)
@@ -468,7 +468,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	return nil
 }
 
-func (r *outbox) expediteAdmittedStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+func (r *outbox) expediteAdmittedStarts(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
 	if row.Kind != record.OutboxKindDispatchStatus {
 		return nil
 	}
@@ -479,15 +479,18 @@ func (r *outbox) expediteAdmittedStart(ctx context.Context, tx pgx.Tx, row recor
 	if write, ok := payload.(record.StatusWrite); !ok || write.Kind != record.AdmissionStatusRow {
 		return nil
 	}
-	root, err := r.records.Issue(ctx, tx, row.Issue)
-	if err != nil || root == nil {
-		return err
-	}
-	starts, err := r.records.AdmittedArchitectStarts(ctx, tx, root.Key, root.GenerationOf("start", claim.RoleArchitect))
+	starts, err := r.records.QueuedTreeStarts(ctx, tx, row.Issue)
 	if err != nil {
 		return err
 	}
 	for _, start := range starts {
+		payload, err := record.DecodeOutboxPayload(start)
+		if err != nil {
+			return fmt.Errorf("decode outbox row %d: %w", start.ID, err)
+		}
+		if request, ok := payload.(record.SuperviseRequest); !ok || !workflowStart(request) {
+			continue
+		}
 		if _, err := r.records.ExpediteOutbox(ctx, tx, start, r.now().UTC()); err != nil {
 			return err
 		}
@@ -3084,10 +3087,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			first := !found && childArchitectFirstStart(issue, payload)
-			admitted := payload.Role == claim.RoleArchitect && payload.Phase == "" && claim.IsTreeRoot(issue.Key, issue.Tree)
-			root, waitsFor, err := r.startRoot(ctx, issue, first, admitted)
+			root, admitting, waitsFor, err := r.startRoot(ctx, issue, first)
 			if err != nil {
 				return err
+			}
+			if admitting {
+				return wait.Routine(wait.Errorf("the %s start of %s waits for the admission write of %s to in_progress to land", payload.Role, issue.Key, issue.Tree))
 			}
 			if waitsFor != "" {
 				return wait.Routine(wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor))
@@ -3673,26 +3678,17 @@ func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, e
 	return root, nil
 }
 
-func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first, admitted bool) (*record.Issue, string, error) {
+func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, bool, string, error) {
 	var root *record.Issue
+	var admitting bool
 	waitsFor := ""
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
 			return err
 		}
-		if admitted {
-			pending, err := r.records.AdmissionWritePending(ctx, tx, root.Key)
-			if err != nil {
-				return err
-			}
-			if pending {
-				waitsFor = fmt.Sprintf("its admission write of %s to in_progress to land", root.Key)
-				return nil
-			}
-		}
-		if !first {
-			return nil
+		if admitting, err = r.records.AdmissionWritePending(ctx, tx, root.Key); err != nil || admitting || !first {
+			return err
 		}
 		waits := root.Lingers()
 		if !waits {
@@ -3707,9 +3703,9 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first, admit
 		}
 		return nil
 	}); err != nil {
-		return nil, "", fmt.Errorf("read the tree root of %s: %w", issue.Key, err)
+		return nil, false, "", fmt.Errorf("read the tree root of %s: %w", issue.Key, err)
 	}
-	return root, waitsFor, nil
+	return root, admitting, waitsFor, nil
 }
 
 func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, token claim.Token) error {

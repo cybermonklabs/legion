@@ -2148,14 +2148,24 @@ func (a *operation) releaseRefusedGrant(ctx context.Context, tx pgx.Tx, fact int
 			"issue", fact.Issue, "generation", fact.Generation)
 		return nil, nil
 	}
-	starts, err := a.store.AdmittedArchitectStarts(ctx, tx, root.Key, root.GenerationOf("start", claim.RoleArchitect))
+	queued, err := a.store.QueuedTreeStarts(ctx, tx, root.Key)
 	if err != nil {
 		return nil, err
 	}
-	for _, start := range starts {
+	ended := 0
+	for _, start := range queued {
+		payload, err := record.DecodeOutboxPayload(start)
+		if err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", start.ID, err)
+		}
+		request, ok := payload.(record.SuperviseRequest)
+		if !ok || !grantedStart(*root, start.Issue, request) {
+			continue
+		}
 		if _, err := a.store.DropOutboxRow(ctx, tx, start); err != nil {
 			return nil, err
 		}
+		ended++
 	}
 	root.Status = "todo"
 	if err := a.engine.WriteIssue(ctx, tx, *root); err != nil {
@@ -2174,9 +2184,17 @@ func (a *operation) releaseRefusedGrant(ctx context.Context, tx pgx.Tx, fact int
 	a.mu.Unlock()
 	pg.OnCommit(ctx, func() {
 		a.log.Warn("admission released the grant of a root whose move to in_progress Dispatch refused; the root waits until Dispatch shows a change past the refused reading",
-			"issue", root.Key, "generation", root.Generation, "seq", held, "starts_ended", len(starts))
+			"issue", root.Key, "generation", root.Generation, "seq", held, "starts_ended", ended)
 	})
 	return []string{root.Key}, nil
+}
+
+func grantedStart(root record.Issue, issue string, request record.SuperviseRequest) bool {
+	if readmitted := root.Readmitted(); readmitted != nil && request.Readmission != nil && *request.Readmission == *readmitted {
+		return true
+	}
+	return issue == root.Key && request.Role == claim.RoleArchitect && request.Phase == "" &&
+		request.Generation == root.GenerationOf("start", claim.RoleArchitect)
 }
 
 func (a *Admission) HoldForCatchUp(keys ...string) {

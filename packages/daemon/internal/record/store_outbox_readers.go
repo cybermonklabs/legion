@@ -89,19 +89,18 @@ func (s *Postgres) AdmissionWritePending(ctx context.Context, tx pgx.Tx, issue s
 	return pending, nil
 }
 
-func (s *Postgres) AdmittedArchitectStarts(ctx context.Context, tx pgx.Tx, root string, generation uint64) ([]OutboxRow, error) {
+func (s *Postgres) QueuedTreeStarts(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3
-		and payload->>'tree' = $2 and coalesce(payload->>'phase', '') = '' and payload->>'generation' = $4
-		order by id`, string(OutboxKindSupervise), root, string(claim.RoleArchitect), strconv.FormatUint(generation, 10))
+		where kind = $1 and payload->>'op' = 'start' and payload->>'tree' = $2
+		order by id`, string(OutboxKindSupervise), tree)
 	if err != nil {
-		return nil, fmt.Errorf("read the queued architect starts of %s's generation %d: %w", root, generation, err)
+		return nil, fmt.Errorf("read the queued starts of the tree of %s: %w", tree, err)
 	}
 	starts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) {
 		return scanOutbox(row)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the queued architect starts of %s's generation %d: %w", root, generation, err)
+		return nil, fmt.Errorf("read the queued starts of the tree of %s: %w", tree, err)
 	}
 	return starts, nil
 }
