@@ -66,7 +66,6 @@ go_library(
 )
 
 SOURCE_GUARDS = [
-    "TestEveryConnectionConfigurationMarksItsSessions",
     "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable",
 ]
 
@@ -222,7 +221,7 @@ go_test_part(
         anchored(SOURCE_GUARDS),
     ],
     data = [
-        "//packages/envoy/cmd:tree",
+        "//packages/envoy/cmd/dispatch:tree",
         "//packages/envoy/internal/dispatch:tree",
     ],
     deadline = 60,

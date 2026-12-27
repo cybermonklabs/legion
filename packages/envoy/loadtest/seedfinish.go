@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const seedFinishPoll = 2 * time.Second
@@ -150,7 +151,7 @@ func runSeedFinish(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, f.pg)
+	conn, err := store.Connect(ctx, f.pg, "loadgen-seed-finish")
 	if err != nil {
 		return fmt.Errorf("connect to -pg: %w", err)
 	}

@@ -74,7 +74,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, 
 	return 0
 }
 
-// carries says whether this build holds each migration that args name by version, without a database.
 func carries(args []string, out, errOut io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(errOut, "carries: name at least one migration version, such as 20261224003158")

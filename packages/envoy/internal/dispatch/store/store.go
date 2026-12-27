@@ -151,11 +151,11 @@ func openSessions(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
 		pgdsn.SetRuntimeParam(config.RuntimeParams, name, value)
 	}
-	config.AfterConnect = openSession
+	config.AfterConnect = openSession //nolint:forbidigo // The hook that marks each session.
 }
 
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
-	config, err := pgxpool.ParseConfig(databaseURL)
+	config, err := pgxpool.ParseConfig(databaseURL) //nolint:forbidigo // openSessions marks its sessions.
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
@@ -167,7 +167,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 }
 
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
-	config, err := pgx.ParseConfig(databaseURL)
+	config, err := pgx.ParseConfig(databaseURL) //nolint:forbidigo // openSessions marks its sessions.
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
@@ -197,7 +197,7 @@ func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {
 }
 
 func declaresPoolSize(databaseURL string) (bool, error) {
-	config, err := pgx.ParseConfig(databaseURL)
+	config, err := pgx.ParseConfig(databaseURL) //nolint:forbidigo // It opens nothing.
 	if err != nil {
 		return false, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}

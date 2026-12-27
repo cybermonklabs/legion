@@ -10,7 +10,7 @@ import (
 )
 
 func Connect(ctx context.Context, databaseURL, applicationName string) (*pgx.Conn, error) {
-	config, err := pgx.ParseConfig(databaseURL)
+	config, err := pgx.ParseConfig(databaseURL) //nolint:forbidigo // openSessions marks its sessions.
 	if err != nil {
 		return nil, fmt.Errorf("parse Postgres URL: %w", err)
 	}

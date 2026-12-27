@@ -594,7 +594,7 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 // DSN pgx cannot parse is named through pgdsn.ConnectError, never by pgx's text, which quotes it;
 // resolveBootConfig has refused one whose host would hold part of a password (pgdsn.Refusal).
 func loopbackDatabase(databaseURL string) error {
-	config, err := pgx.ParseConfig(databaseURL)
+	config, err := pgx.ParseConfig(databaseURL) //nolint:forbidigo // It opens nothing.
 	if err != nil {
 		return pgdsn.ConnectError(store.DSNSetting, databaseURL, err)
 	}

@@ -1,0 +1,47 @@
+version: "2"
+
+run:
+  tests: false
+
+linters:
+  default: none
+  enable:
+    - forbidigo
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^pgx\.(Connect|ConnectWithOptions|ParseConfig|ParseConfigWithOptions)$
+          pkg: ^github\.com/jackc/pgx/v5$
+          msg: &marked >-
+            a session of Dispatch's database shows its build: open it with internal/dispatch/store's
+            Open, PoolConfig, ConnConfig or Connect
+        - pattern: ^pgx\.ConnConfig\.AfterConnect$
+          pkg: ^github\.com/jackc/pgx/v5$
+          msg: *marked
+        - pattern: ^pgxpool\.(New|ParseConfig)$
+          pkg: ^github\.com/jackc/pgx/v5/pgxpool$
+          msg: *marked
+        - pattern: ^pgconn\.(Connect|ConnectWithOptions|ParseConfig|ParseConfigWithOptions)$
+          pkg: ^github\.com/jackc/pgx/v5/pgconn$
+          msg: *marked
+        - pattern: ^stdlib\.
+          pkg: ^github\.com/jackc/pgx/v5/stdlib$
+          msg: *marked
+  exclusions:
+    generated: disable
+    rules:
+      - path: ^internal/dispatch/(evals|legionfacts)/independent/cmd/ # judge a finished database apart from the server
+        linters: [forbidigo]
+      - path: ^internal/dispatch/store/cmd/(baseline|coldmigration)/ # build and compare schemas on a scratch server
+        linters: [forbidigo]
+      - path: ^(internal/cipher|cmd/cipherd)/ # the secrets broker's own database
+        linters: [forbidigo]
+      - path: ^pgdsn/ # opens nothing, reads what a database URL says
+        linters: [forbidigo]
+      - path: ^(cmd/dispatch-write-counts-test|loadtest|testpool|internal/testpg|internal/dispatch/store/storetest)/ # a test's own database, in no program of the image
+        linters: [forbidigo]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

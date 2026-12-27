@@ -2,13 +2,19 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -18,34 +24,49 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const ownRowsProject = "OWNROWS"
 
-// ownRowsRig serves requests on one connection whose statements it records.
 type ownRowsRig struct {
 	database *store.Store
 	deps     Deps
 	sent     *storetest.SentStatements
 	seeded   *seedMoments
+	last     *lastContext
 	handler  http.Handler
 	pid      uint32
 }
 
-// seedMoments is a document service that notes how many statements its transaction had sent each time
-// the work on a new document's text came back, and the context that the write went on with.
 type seedMoments struct {
 	docs.API
-	sent   *storetest.SentStatements
-	at     []int
-	joined context.Context
+	sent *storetest.SentStatements
+	at   []int
 }
 
-func (d *seedMoments) Join(ctx context.Context, tx pgx.Tx) (context.Context, *docs.Ledger) {
-	joined, ledger := d.API.Join(ctx, tx)
-	d.joined = joined
-	return joined, ledger
+type lastContext struct {
+	mu  sync.Mutex
+	ctx context.Context
 }
+
+func (l *lastContext) note(ctx context.Context) context.Context {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ctx = ctx
+	return ctx
+}
+
+func (l *lastContext) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return l.note(ctx)
+}
+func (l *lastContext) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (l *lastContext) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return l.note(ctx)
+}
+func (l *lastContext) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (l *lastContext) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
 func (d *seedMoments) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (docs.Stored, error) {
 	stored, err := d.API.SeedText(ctx, artifactID, markdown, actor)
@@ -70,12 +91,14 @@ func newOwnRowsRig(t *testing.T) *ownRowsRig {
 
 func ownRowsRigOn(t *testing.T, database *store.Store, deps Deps) *ownRowsRig {
 	t.Helper()
-	rig := &ownRowsRig{database: database, sent: new(storetest.SentStatements)}
+	rig := &ownRowsRig{database: database, sent: new(storetest.SentStatements), last: new(lastContext)}
 	recorded := storetest.SentStore(t, database, rig.sent, storetest.SentStoreWithMaxConns(1))
 	rig.seeded = &seedMoments{API: deps.Docs, sent: rig.sent}
 	deps.Docs = rig.seeded
 	rig.deps = deps
-	rig.handler, rig.pid = oneConnectionHandlerOn(t, deps, recorded.Pool.Config())
+	config := recorded.Pool.Config()
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, rig.last)
+	rig.handler, rig.pid = oneConnectionHandlerOn(t, deps, config)
 	return rig
 }
 
@@ -96,8 +119,6 @@ func (r *ownRowsRig) createIssue(t *testing.T, title string) *http.Request {
 	}, "alice")
 }
 
-// transaction answers the statements of the one transaction, among those sent since from, that holds
-// a statement of which is true, and where each of them stands among all that were sent.
 func (r *ownRowsRig) transaction(t *testing.T, from int, is func(storetest.SentStatement) bool) (statements []storetest.SentStatement, first int) {
 	t.Helper()
 	all := r.sent.Statements()
@@ -328,8 +349,8 @@ func TestANewProjectDocumentTakesItsOwnerBeforeItsRoom(t *testing.T) {
 }
 
 // What a create made is unlocked in the create's transaction alone. After the commit, another
-// transaction on the context that the create went on with, which carries all that the request's own
-// context does, waits for the new issue's owner lock before it appends an event to the issue.
+// transaction waits for the new issue's owner lock before it appends an event to the issue, on the
+// context of the last statement that the create's handler sends, after its commit.
 func TestALaterTransactionOnACreatesContextLocksItsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newOwnRowsRig(t)
@@ -338,7 +359,11 @@ func TestALaterTransactionOnACreatesContextLocksItsIssue(t *testing.T) {
 		t.Fatalf("the create answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
 	key := decodeBody[model.Issue](t, answer).Key
-	later := context.WithoutCancel(rig.seeded.joined)
+	statements := rig.sent.Statements()
+	if last := strings.ToLower(strings.TrimSpace(statements[len(statements)-1].SQL)); strings.HasPrefix(last, "commit") {
+		t.Fatal("the create's handler sent nothing after its commit, so this holds no context that it goes on with")
+	}
+	later := context.WithoutCancel(rig.last.ctx)
 	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: key + "'s owner lock"}, store.IssueOwner(key))
 	tx, err := rig.database.Pool.Begin(later)
 	if err != nil {
@@ -361,4 +386,179 @@ func TestALaterTransactionOnACreatesContextLocksItsIssue(t *testing.T) {
 	if err := <-appended; err != nil {
 		t.Fatalf("append the later event: %v", err)
 	}
+}
+
+type deadlockTrace struct{ seen atomic.Int32 }
+
+func (d *deadlockTrace) note(err error) {
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		d.seen.Add(1)
+	}
+}
+
+func (d *deadlockTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+func (d *deadlockTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	d.note(data.Err)
+}
+func (d *deadlockTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+func (d *deadlockTrace) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	d.note(data.Err)
+}
+func (d *deadlockTrace) TraceBatchEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	d.note(data.Err)
+}
+
+// A PATCH meets an open create at a lock that both take before the PATCH reads its parent: the
+// project's rank lock, or the dependency lock where the create names a parent or a blocker. The one
+// that comes second waits there. A PATCH that waited finds the new issue and puts its own under it. A
+// PATCH that came first reads no such parent and refuses. The create that waits for the rank lock
+// holds its project's owner lock, so a PATCH that asked for that lock after the rank lock would
+// close a cycle.
+func TestAPatchMeetsTheCreateOfItsParentAtOneLock(t *testing.T) {
+	t.Parallel()
+	const first, second, moved, next = ownRowsProject + "-1", ownRowsProject + "-2", ownRowsProject + "-3", ownRowsProject + "-4"
+	between := map[string]string{"after": first, "before": second}
+	for _, meeting := range []struct {
+		name          string
+		create, patch map[string]any
+		parent        bool
+		holdsProject  bool
+	}{
+		{"a rank move alone", nil, map[string]any{"rank": between}, false, true},
+		{"a rank move and the new parent", nil, map[string]any{"parent": next, "rank": between}, true, true},
+		{"a create under a parent", map[string]any{"parent": first}, map[string]any{"parent": next}, true, false},
+		{"a create with a blocker", map[string]any{"blocked_by": []string{first}}, map[string]any{"parent": next}, true, false},
+	} {
+		for _, createFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/create_first=%t", meeting.name, createFirst), func(t *testing.T) {
+				t.Parallel()
+				rig := newOwnRowsRig(t)
+				for _, key := range []string{first, second, moved} {
+					if answer := <-rig.send(rig.createIssue(t, "Seeded "+key)); answer.Code != http.StatusCreated || decodeBody[model.Issue](t, answer).Key != key {
+						t.Fatalf("seed %s: %d %s", key, answer.Code, answer.Body.String())
+					}
+				}
+				awaitSettledDocuments(t, rig.database)
+				deadlocks := new(deadlockTrace)
+				serve := func() (http.Handler, uint32, *storetest.StatementGate) {
+					gate := storetest.NewStatementGate()
+					config := rig.database.Pool.Config()
+					config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, gate, deadlocks)
+					handler, pid := oneConnectionHandlerOn(t, rig.deps, config)
+					return handler, pid, gate
+				}
+				creating, creator, creates := serve()
+				writing, writer, writes := serve()
+				body := map[string]any{"project": ownRowsProject, "title": "The next issue", "spec": "Its own text.\n", "force": true}
+				maps.Copy(body, meeting.create)
+				send := func(handler http.Handler, method, path string, body map[string]any) <-chan *httptest.ResponseRecorder {
+					answered := make(chan *httptest.ResponseRecorder, 1)
+					request := newDispatchRequest(t, method, path, body, "alice")
+					go func() {
+						answer := httptest.NewRecorder()
+						handler.ServeHTTP(answer, request)
+						answered <- answer
+					}()
+					return answered
+				}
+				create := func() <-chan *httptest.ResponseRecorder {
+					return send(creating, http.MethodPost, "/api/v1/issues", body)
+				}
+				patch := func() <-chan *httptest.ResponseRecorder {
+					return send(writing, http.MethodPatch, "/api/v1/issues/"+moved, meeting.patch)
+				}
+				stopAt := func(gate *storetest.StatementGate, statement string) (reached chan struct{}, release func()) {
+					reached, resume := make(chan struct{}), make(chan struct{})
+					release = sync.OnceFunc(func() { close(resume) })
+					testcleanup.Add(t, release)
+					gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, statement) },
+						func(ctx context.Context, _ *pgx.Conn) {
+							close(reached)
+							select {
+							case <-resume:
+							case <-ctx.Done():
+							}
+						})
+					return reached, release
+				}
+				var created, patched <-chan *httptest.ResponseRecorder
+				wantPatch := http.StatusOK
+				if createFirst {
+					reached, release := stopAt(creates, "set next_number = next_number + 1")
+					created = create()
+					requireReached(t, "the create, with its last lock", reached, created)
+					patched = patch()
+					if answer, early := storetest.WaitForQueuedBehindBackend(t, rig.database, creator, writer, patched); early {
+						t.Fatalf("the PATCH answered %d %s beside the open create, want it to wait", answer.Code, answer.Body.String())
+					}
+					release()
+				} else {
+					reached, release := stopAt(writes, "select exists (select 1 from issues where key = $1), $2 = ''")
+					patched = patch()
+					requireReached(t, "the PATCH, before it reads its parent", reached, patched)
+					created = create()
+					if answer, early := storetest.WaitForQueuedBehindBackend(t, rig.database, writer, creator, created); early {
+						t.Fatalf("the create answered %d %s beside the open PATCH, want it to wait", answer.Code, answer.Body.String())
+					}
+					if holds := holdsProjectOwner(t, rig.database, creator); holds != meeting.holdsProject {
+						t.Errorf("the create that waits holds its project's owner lock: %t, want %t", holds, meeting.holdsProject)
+					}
+					release()
+					if meeting.parent {
+						wantPatch = http.StatusBadRequest
+					}
+				}
+				if answer := testwait.Receive(t, "the create", created); answer.Code != http.StatusCreated || decodeBody[model.Issue](t, answer).Key != next {
+					t.Errorf("the create answered %d %s, want 201 for %s", answer.Code, answer.Body.String(), next)
+				}
+				answer := testwait.Receive(t, "the PATCH", patched)
+				if answer.Code != wantPatch {
+					t.Fatalf("the PATCH answered %d %s, want %d", answer.Code, answer.Body.String(), wantPatch)
+				}
+				if got := decodeBody[refusalAnswer](t, answer).Code; wantPatch == http.StatusBadRequest && got != "PARENT_INPUT" {
+					t.Errorf("the PATCH refused with %s, want PARENT_INPUT", got)
+				}
+				var parent *string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select parent_key from issues where key = $1`, moved).Scan(&parent); err != nil {
+					t.Fatal(err)
+				}
+				if under := parent != nil && *parent == next; under != (meeting.parent && createFirst) {
+					t.Errorf("%s is under the new issue: %t, want %t", moved, under, meeting.parent && createFirst)
+				}
+				if seen := deadlocks.seen.Load(); seen != 0 {
+					t.Errorf("Postgres ended %d statements with 40P01, want none", seen)
+				}
+			})
+		}
+	}
+}
+
+func requireReached(t *testing.T, what string, reached <-chan struct{}, answered <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case <-reached:
+			return "", true
+		case answer := <-answered:
+			t.Fatalf("%s: the request answered %d %s first", what, answer.Code, answer.Body.String())
+		default:
+		}
+		return "not yet", false
+	})
+}
+
+func holdsProjectOwner(t *testing.T, database *store.Store, pid uint32) bool {
+	t.Helper()
+	var holds bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_locks
+		where pid = $1 and locktype = 'advisory' and granted and objsubid = 2
+		  and classid = ($2::bigint & 4294967295)::oid and objid = (hashtext($3)::bigint & 4294967295)::oid)`,
+		pid, store.OwnerLockNamespace, store.ProjectOwner(ownRowsProject).LockKey()).Scan(&holds); err != nil {
+		t.Fatal(err)
+	}
+	return holds
 }

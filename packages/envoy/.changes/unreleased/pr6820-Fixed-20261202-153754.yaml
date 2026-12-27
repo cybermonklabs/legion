@@ -11,7 +11,7 @@ body: |-
   its before-commit steps, so those writes cannot mark the caller's request key.
   A write that appends events takes the locks of the issues, documents and projects of those
   events before it writes or locks a row, so it holds no transaction id while it waits for
-  another writer. This covers the Inbox marks, the architecture and spec sources, the
+  another writer. It takes no lock of an issue that it creates. This covers the Inbox marks, the architecture and spec sources, the
   architecture importer, deploy records, merge groups, stack lending and the pull request intake.
   Each database session that Dispatch opens now holds one shared advisory lock, `request-key-holder`,
   and has the setting `dispatch.request_key_holder` on, so an operator can tell the sessions of an

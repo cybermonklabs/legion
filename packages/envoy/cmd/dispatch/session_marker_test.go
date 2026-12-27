@@ -26,7 +26,6 @@ import (
 
 const recordedOpeningBytes = 8 << 10
 
-// recordedOpening is a client's connection to a countingRelay that keeps the first bytes it sent.
 type recordedOpening struct {
 	net.Conn
 	mu   sync.Mutex
@@ -46,9 +45,6 @@ type openedSession struct {
 	statements []string
 }
 
-// session answers how the connection opened, and false for one that carried a cancel request or
-// ended before its first statement. It reads the frames themselves, since a password exchange's
-// messages have no shape of their own that a reader could tell without the server's side.
 func (o *recordedOpening) session(t *testing.T) (openedSession, bool) {
 	t.Helper()
 	const sslRequest, cancelRequest, gssEncryptionRequest = 80877103, 80877102, 80877104
@@ -127,8 +123,6 @@ func requireMarkedOpenings(t *testing.T, sessions []openedSession) {
 	}
 }
 
-// unmarkedSessions names each other session of the database that lacks the marker's lock, as the
-// migration that refuses an older build reads them.
 const unmarkedSessions = `
 	select a.application_name || ' (last statement: ' || a.query || ')'
 	from pg_stat_activity a
@@ -179,7 +173,10 @@ func TestEverySessionOfAServingProcessShowsItsBuild(t *testing.T) {
 		}
 		return listens
 	})
-	testwait.Eventually(t, "every standing session to hold the marker", func() bool { return len(readUnmarkedSessions(t, database)) == 0 })
+	testwait.Until(t, "every standing session to hold the marker (the sessions without it)", func() ([]string, bool) {
+		unmarked := readUnmarkedSessions(t, database)
+		return unmarked, len(unmarked) == 0
+	})
 	requireMarkedOpenings(t, relay.sessions(t))
 	t.Logf("sessions opened, by application name: %v", opened())
 }
