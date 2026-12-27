@@ -903,7 +903,7 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 			if column.listed == nil {
 				column.listed = listed
 			} else {
-				column.listed = slices.DeleteFunc(column.listed, func(value string) bool { return !slices.Contains(listed, value) })
+				column.listed = slices.DeleteFunc(listed, func(value string) bool { return !slices.Contains(column.listed, value) })
 			}
 		}
 		return nil
