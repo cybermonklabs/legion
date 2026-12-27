@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,6 +24,7 @@ type contractTask struct {
 	id        string
 	needs     []string
 	roles     []string
+	keys      []string
 	mergeVeto bool
 }
 
@@ -39,7 +41,11 @@ func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...cont
 			if def, ok := roles[role]; ok {
 				kind = def.Type
 			}
-			steps = append(steps, record.PlanStep{Issue: issueKey, Generation: 7, Task: task.id, Position: i + 1, Role: role, Type: kind})
+			key := ""
+			if i < len(task.keys) {
+				key = task.keys[i]
+			}
+			steps = append(steps, record.PlanStep{Issue: issueKey, Generation: 7, Task: task.id, Position: i + 1, Role: role, Type: kind, AgentKey: key})
 		}
 	}
 	if err := records.PutPlan(ctx, tx, version, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
@@ -430,5 +436,85 @@ func TestTheReviewAfterBranchPreparationGivesTheIndependentPass(t *testing.T) {
 					stale.Evidence, stale.Tasks[1].PassedHead, effects, head)
 			}
 		})
+	}
+}
+
+// Arm 1 of INFRA-3570's self-merge question, observed at the merge decision rather than at the
+// helper. The three shapes are the ones main refuses at registration and this head takes. Each
+// runs twice: with task a authored by the joiner's own agent, and with a authored by another.
+func TestAJoinsOwnPassAtTheMergeDecision(t *testing.T) {
+	t.Parallel()
+	const head = "joined-head"
+	for _, shape := range []struct {
+		name  string
+		roles []string
+	}{
+		{name: "reviewer:prep", roles: []string{"reviewer"}},
+		{name: "reviewer:prep tester:prep", roles: []string{"reviewer", "tester"}},
+		{name: "tester:prep", roles: []string{"tester"}},
+	} {
+		for _, author := range []struct {
+			name string
+			key  string
+		}{
+			{name: "a authored by the joiner's own agent", key: "prep"},
+			{name: "a authored by another agent", key: "other"},
+		} {
+			t.Run(shape.name+", "+author.name, func(t *testing.T) {
+				t.Parallel()
+				keys := make([]string, len(shape.roles))
+				for i := range keys {
+					keys[i] = "prep"
+				}
+				r := newRig(t, phase.Admitted)
+				r.write(func(ctx context.Context, tx pgx.Tx) error {
+					if err := putContractPlan(ctx, tx, true,
+						contractTask{id: "a", roles: []string{"implementer"}, keys: []string{author.key}},
+						contractTask{id: "c", roles: []string{"implementer"}, keys: []string{"impl-c"}},
+						contractTask{id: "join", needs: []string{"a", "c"}, roles: shape.roles, keys: keys}); err != nil {
+						return err
+					}
+					for _, done := range []string{"a", "c"} {
+						if err := standTask(ctx, tx, done, contractStep(1), record.TaskDone); err != nil {
+							return err
+						}
+					}
+					if err := standTask(ctx, tx, "join", contractStep(1), record.TaskRunning); err != nil {
+						return err
+					}
+					records := record.NewStore()
+					for _, input := range []string{"a", "c"} {
+						if err := records.SetPassedHead(ctx, tx, issueKey, 7, input, head); err != nil {
+							return err
+						}
+					}
+					return records.SetJoinedHeads(ctx, tx, issueKey, 7, "join", head, map[string]string{"a": head, "c": head})
+				})
+				s := r.load(workflow.Event{})
+				join := 2
+				s.Tasks[join].PullState, s.Tasks[join].PullHead = workflow.PullRequestOpen, head
+				s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: head,
+					MergeState: workflow.MergeStateClean, Mergeability: workflow.MergeabilityMergeable,
+					HeadChecks: "concluded", ReviewRequestsRead: true, StateReadAt: 100}
+				t.Logf("joiner steps: %+v", s.Tasks[join].Line)
+				t.Logf("a step claim: %+v", s.Tasks[0].Line[0])
+				for i := range shape.roles {
+					step := s.Tasks[join].Line[i]
+					s.Runs = []workflow.Run{{Task: "join", Place: int64(i + 1), Role: step.Role, Claim: step.Claim, Entry: 1, Given: true}}
+					next, effects := workflow.Step(s, workflow.NewReport(core.Time(300+i), workflow.Report{
+						Key: fmt.Sprintf("pass-%d", i), Task: "join", Role: step.Role, Claim: step.Claim, Generation: 7, Serving: 7,
+						Entry: 1, Commit: head, Summary: "Checked the joined inputs.", Verdict: workflow.VerdictPass,
+					}))
+					t.Logf("after step %d (%s, claim %s): at=%d state=%q wait=%q passed=%q evidence=%+v effects=%+v",
+						i+1, step.Role, step.Claim, next.Tasks[join].At, next.Tasks[join].State, next.Tasks[join].Wait,
+						next.Tasks[join].PassedHead, next.Evidence, effects)
+					s = next
+				}
+				line := s.Tasks[join].Line
+				at := s.Tasks[join].At
+				merging := at >= 1 && at <= int64(len(line)) && line[at-1].Phase == workflow.Merging
+				t.Logf("RESULT %s / %s: at=%d of %d merging=%t wait=%q state=%q", shape.name, author.name, at, len(line), merging, s.Tasks[join].Wait, s.Tasks[join].State)
+			})
+		}
 	}
 }
