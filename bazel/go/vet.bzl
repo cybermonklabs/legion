@@ -10,9 +10,9 @@ nothing else. Every other Go package is analyzed only for the facts those packag
 vet does a package's dependencies. A code rule reports only in packages/envoy's own files
 (nogo_config.bzl).
 
-A vet test reads nogo's findings under each requested platform and tag set.
-Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
-Bazel does not link their binaries.
+A vet test reads nogo's findings under each requested platform and tag set. For a test's package
+they are those of `<name>_vet`, the go_test_package that compiles the package for the vets and for
+each binary that links its tests (test_package), so one configuration compiles a package once.
 
 A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
 the module's build constraints. `<name>_tag_sets` compares them with bazel/go/go_build_tags.py.
@@ -24,7 +24,7 @@ Supplemental vets read findings from their library and test archive inputs. File
 on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
 """
 
-load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
+load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_package", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -74,21 +74,38 @@ def vet_module(package):
             return module
     return None
 
-_TWIN_ATTRS = ["srcs", "deps", "embed", "embedsrcs", "importpath", "x_defs", "gc_goopts", "cgo", "cdeps", "cppopts", "copts", "cxxopts", "clinkopts"]
+_COMPILED_APART = ["packages/envoy/infra/gcp"]
 
-def vet_twin(name, attrs):
-    """Declares a compile-only variant of the test for the vet aggregates."""
+_PACKAGE_ATTRS = ["srcs", "deps", "embed", "embedsrcs", "importpath", "gc_goopts", "cgo", "cdeps", "cppopts", "copts", "cxxopts", "clinkopts"]
+
+def test_package(name, attrs):
+    """Declares `<name>_vet`, the package of the go_test `name` with attrs, in a module the vets read.
+
+    A package of external tests alone has no import path to take from a library, and rules_go would
+    name it after its target: it takes the name of the test's own binary.
+
+    Returns:
+      The test_package of the test's binaries, or None in another module and in _COMPILED_APART,
+      where each binary compiles the package itself.
+    """
     if not vet_module(native.package_name()):
-        return
-    nogo_test_findings(
+        return None
+    compiled = {attr: attrs[attr] for attr in _PACKAGE_ATTRS if attr in attrs}
+    if not attrs.get("embed") and not attrs.get("importpath"):
+        compiled["importpath"] = native.package_name() + "/" + name + "_inner"
+    go_test_package(
         name = name + "_vet",
         tags = ["manual"],
         testonly = True,
-        **{attr: attrs[attr] for attr in _TWIN_ATTRS if attr in attrs}
+        **compiled
     )
+    if native.package_name() in _COMPILED_APART:
+        return None
+    return ":" + name + "_vet"
 
 _PLATFORMS = "//command_line_option:platforms"
 _TAGS = "@rules_go//go/config:tags"
+_ORIGINAL_TAGS = "@rules_go//go/private/rules:original_tags"
 _RACE = "@rules_go//go/config:race"
 
 _PLATFORM_LABELS = {
@@ -96,20 +113,24 @@ _PLATFORM_LABELS = {
 }
 
 def _variants_impl(settings, attr):
+    """A tag set's configuration is the one the gotags of a go_test give, which records the tags it
+    replaced, so the vets and the tests of a tag set share each package they both compile."""
     configurations = {}
     for platform, tag_sets in attr.variants.items():
-        for tags in tag_sets:
-            configurations[platform + ":" + tags] = {
+        for joined in tag_sets:
+            tags = sorted(joined.split(",")) if joined else []
+            configurations[platform + ":" + joined] = {
                 _PLATFORMS: settings[_PLATFORMS] if platform == "host" else [_PLATFORM_LABELS[platform]],
                 _RACE: False,
-                _TAGS: sorted(tags.split(",")) if tags else [],
+                _TAGS: tags,
+                _ORIGINAL_TAGS: json.encode(settings[_TAGS]) if tags != settings[_TAGS] else "",
             }
     return configurations
 
 _variants = transition(
     implementation = _variants_impl,
-    inputs = [_PLATFORMS],
-    outputs = [_PLATFORMS, _RACE, _TAGS],
+    inputs = [_PLATFORMS, _TAGS],
+    outputs = [_PLATFORMS, _RACE, _TAGS, _ORIGINAL_TAGS],
 )
 
 _VetInputs = provider(fields = ["findings"])
@@ -133,7 +154,7 @@ def _vet_targets_impl(name, visibility, children):
     targets = [
         target
         for target in native.existing_rules().values()
-        if target["kind"] in ["go_library", "nogo_test_findings"]
+        if target["kind"] in ["go_library", "go_test_package"]
     ]
     for target in targets:
         if type(target.get("cdeps")) != "select" and target.get("cdeps"):
@@ -338,8 +359,6 @@ go_vet_suite_test = rule(
     toolchains = ["@rules_go//go:toolchain"],
     doc = "Compares the analyzers in the built nogo tools with cmd/vet and cmd/code-rules.",
 )
-
-nogo_test_findings = go_test_nogo_rule()
 
 def _nogo_findings_impl(ctx):
     go = go_context(ctx, importpath = ctx.attr.importpath)

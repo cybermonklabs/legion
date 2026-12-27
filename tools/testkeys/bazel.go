@@ -126,6 +126,7 @@ var (
 		"generator_name":         "the name that the BUILD file gives that macro",
 		"name":                   "a part of the label, which each line of the rule starts with",
 		"target_compatible_with": "the platforms Bazel may build the rule for, and it built the rule for this one",
+		"test_package":           "the rule that compiles the binary's own package, and rules_go refuses one with other sources, dependencies or compile options than this rule's",
 		"testonly":               "which rules may depend on this one",
 		"visibility":             "which packages may depend on this one",
 	}

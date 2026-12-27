@@ -35,7 +35,7 @@ single_version_override(
         "//patches:rules_go-nogo-cgo-line-paths.patch",
         "//patches:rules_go-tool-gc-goopts.patch",
         "//patches:rules_go-nogo-list-analyzers.patch",
-        "//patches:rules_go-test-archive-nogo.patch",
+        "//patches:rules_go-test-package.patch",
         "//patches:rules_go-sdk-license.patch",
         "//bazel/patches:rules_go-test-binary.patch",
     ],

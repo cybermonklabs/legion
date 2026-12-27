@@ -1,0 +1,231 @@
+Compile the package of a test once, for its nogo findings and for each test binary that links it.
+
+diff --git a/go/def.bzl b/go/def.bzl
+--- a/go/def.bzl
++++ b/go/def.bzl
+@@ -69,6 +69,7 @@ load(
+ load(
+     "//go/private/rules:test.bzl",
+     _go_test = "go_test",
++    _go_test_package = "go_test_package",
+ )
+ load(
+     "//go/private/rules:transition.bzl",
+@@ -184,6 +185,7 @@ go_binary = _go_binary_macro
+ 
+ # See docs/go/core/rules.md#go_test for full documentation.
+ go_test = _go_test
++go_test_package = _go_test_package
+ 
+ # See docs/go/core/rules.md#go_test for full documentation.
+ go_source = _go_source
+diff --git a/go/private/rules/test.bzl b/go/private/rules/test.bzl
+--- a/go/private/rules/test.bzl
++++ b/go/private/rules/test.bzl
+@@ -40,6 +40,7 @@ load(
+ )
+ load(
+     "//go/private:providers.bzl",
++    "EXPLICIT_PATH",
+     "GoArchive",
+     "GoInfo",
+     "INFERRED_PATH",
+@@ -54,23 +55,29 @@ load(
+     "non_go_transition",
+ )
+ 
+-def _go_test_impl(ctx):
+-    """go_test_impl implements go testing.
+-
+-    It emits an action to run the test generator, and then compiles the
+-    test into a binary."""
++GoTestPackage = provider(
++    doc = "The package a test compiles, without what only its own link and run read.",
++    fields = {
++        "compiled_from": "The attributes that decide the archives.",
++        "internal": "The GoArchive of the package with its internal tests.",
++        "external": "The GoArchive of its external tests.",
++        "main_go": "The generated main file.",
++        "validation_outputs": "The nogo validation outputs of both archives.",
++        "nogo_diagnostics": "The nogo diagnostics of both archives.",
++    },
++)
+ 
+-    go = go_context(
+-        ctx,
+-        importpath = ctx.attr.importpath,
+-        embed = ctx.attr.embed,
+-        go_context_data = ctx.attr._go_context_data,
+-        maybe_needs_cc_toolchain = maybe_needs_cc_toolchain(ctx.attr, go_infos = ctx.attr.deps),
+-        goos = ctx.attr.goos,
+-        goarch = ctx.attr.goarch,
+-        static = ctx.attr.static,
++def _compiled_from(ctx):
++    attr = ctx.attr
++    return struct(
++        srcs = ctx.files.srcs,
++        embedsrcs = ctx.files.embedsrcs,
++        labels = [[t.label for t in targets] for targets in (attr.deps, attr.embed, attr.cdeps)],
++        options = [attr.cgo, attr.gc_goopts, attr.cppopts, attr.copts, attr.cxxopts, attr.clinkopts],
+     )
+ 
++def _compile_test_package(ctx, go):
++    """Compiles the package under test with its tests and generates its main file."""
+     validation_outputs = []
+     nogo_diagnosticss = []
+ 
+@@ -92,10 +99,8 @@ def _go_test_impl(ctx):
+         go,
+         struct(
+             srcs = [struct(files = go_srcs)],
+-            data = ctx.attr.data,
+             embedsrcs = [struct(files = internal_go_info.embedsrcs)],
+             deps = internal_archive.direct + [internal_archive],
+-            x_defs = ctx.attr.x_defs,
+         ),
+         name = internal_go_info.name + "_test",
+         importpath = internal_go_info.importpath + "_test",
+@@ -109,16 +114,6 @@ def _go_test_impl(ctx):
+         nogo_diagnosticss.append(external_archive.data._nogo_diagnostics)
+ 
+     # now generate the main function
+-    repo_relative_rundir = ctx.attr.rundir or ctx.label.package or "."
+-    if ctx.label.repo_name:
+-        # The test is contained in an external repository (Label.repo_name is always the empty
+-        # string for the main repository, which is the canonical repository name of this repo).
+-        # The test runner cd's into the directory corresponding to the main repository, so walk up
+-        # and then down.
+-        run_dir = "../" + ctx.label.repo_name + "/" + repo_relative_rundir
+-    else:
+-        run_dir = repo_relative_rundir
+-
+     main_go = go.declare_file(go, path = "testmain.go")
+     arguments = go.builder_args(go, "gentestmain")
+     arguments.add("-output", main_go)
+@@ -150,6 +145,55 @@ def _go_test_impl(ctx):
+         env = go.env_for_path_mapping,
+         execution_requirements = SUPPORTS_PATH_MAPPING_REQUIREMENT,
+     )
++    return GoTestPackage(
++        compiled_from = _compiled_from(ctx),
++        internal = internal_archive,
++        external = external_archive,
++        main_go = main_go,
++        validation_outputs = validation_outputs,
++        nogo_diagnostics = nogo_diagnosticss,
++    )
++
++def _go_test_impl(ctx):
++    """go_test_impl implements go testing.
++
++    It emits an action to run the test generator, and then compiles the
++    test into a binary."""
++
++    go = go_context(
++        ctx,
++        importpath = ctx.attr.importpath,
++        embed = ctx.attr.embed,
++        go_context_data = ctx.attr._go_context_data,
++        maybe_needs_cc_toolchain = maybe_needs_cc_toolchain(ctx.attr, go_infos = ctx.attr.deps),
++        goos = ctx.attr.goos,
++        goarch = ctx.attr.goarch,
++        static = ctx.attr.static,
++    )
++
++    if getattr(ctx.attr, "_package_only", False):
++        package = _compile_test_package(ctx, go)
++        return [package, OutputGroupInfo(nogo_fix = package.nogo_diagnostics)]
++
++    if ctx.attr.test_package:
++        package = ctx.attr.test_package[GoTestPackage]
++        if package.compiled_from != _compiled_from(ctx) or (go.pathtype == EXPLICIT_PATH and go.importpath != package.internal.source.importpath):
++            fail("{} compiles other sources, dependencies or options than its test_package {}".format(ctx.label, ctx.attr.test_package.label))
++    else:
++        package = _compile_test_package(ctx, go)
++    internal_archive = package.internal
++    internal_go_info = internal_archive.source
++    external_archive = package.external
++
++    repo_relative_rundir = ctx.attr.rundir or ctx.label.package or "."
++    if ctx.label.repo_name:
++        # The test is contained in an external repository (Label.repo_name is always the empty
++        # string for the main repository, which is the canonical repository name of this repo).
++        # The test runner cd's into the directory corresponding to the main repository, so walk up
++        # and then down.
++        run_dir = "../" + ctx.label.repo_name + "/" + repo_relative_rundir
++    else:
++        run_dir = repo_relative_rundir
+ 
+     test_gc_linkopts = gc_linkopts(ctx)
+     if not go.mode.debug and go.mode.strip:
+@@ -175,13 +219,15 @@ def _go_test_impl(ctx):
+     test_go_info = new_go_info(
+         go,
+         struct(
++            data = ctx.attr.data,
+             deps = test_deps,
++            x_defs = {k if "." in k else internal_go_info.importmap + "." + k: v for k, v in ctx.attr.x_defs.items()},
+         ),
+         name = go.label.name + "~testmain",
+         importpath = "testmain",
+         pathtype = INFERRED_PATH,
+         is_main = True,
+-        generated_srcs = [main_go],
++        generated_srcs = [package.main_go],
+         coverage_instrumented = False,
+     )
+     test_archive, executable, runfiles = go.binary(
+@@ -226,8 +272,8 @@ def _go_test_impl(ctx):
+                 internal_archive.data.file,
+                 external_archive.data.file,
+             ],
+-            nogo_fix = nogo_diagnosticss,
+-            _validation = validation_outputs,
++            nogo_fix = package.nogo_diagnostics,
++            _validation = package.validation_outputs,
+         ),
+         coverage_common.instrumented_files_info(
+             ctx,
+@@ -281,6 +327,13 @@ _go_test_kwargs = {
+             for more information.
+             """,
+         ),
++        "test_package": attr.label(
++            providers = [GoTestPackage],
++            doc = """The go_test_package whose archives this test links in place of compiling its
++            own. Analysis fails unless both have the same sources, dependencies and compile
++            options. A test with no `importpath` and no `embed` takes the package's import path.
++            """,
++        ),
+         "embedsrcs": attr.label_list(
+             allow_files = True,
+             cfg = non_go_transition,
+@@ -542,6 +595,28 @@ _go_test_kwargs = {
+ 
+ go_test = go_rule(**_go_test_kwargs)
+ 
++_LINK_AND_RUN_ATTRS = [
++    "data",
++    "env",
++    "env_inherit",
++    "gc_linkopts",
++    "rundir",
++    "test_package",
++    "x_defs",
++    "_collect_cc_coverage",
++    "_lcov_merger",
++    "_testmain_additional_deps",
++]
++
++go_test_package = go_rule(
++    implementation = _go_test_impl,
++    attrs = {k: v for k, v in _go_test_kwargs["attrs"].items() if k not in _LINK_AND_RUN_ATTRS} | {
++        "_package_only": attr.bool(default = True),
++    },
++    cfg = go_transition,
++    doc = "Compiles the package of a test once, for each go_test whose `test_package` names it.",
++)
++
+ def _recompile_external_deps(go, external_go_info, internal_archive, library_labels):
+     """Recompiles some archives in order to split internal and external tests.
+ 
