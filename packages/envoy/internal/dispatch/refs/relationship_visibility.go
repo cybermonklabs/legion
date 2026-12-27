@@ -75,7 +75,7 @@ func projectionKind(kind string) string {
 func sessionSourceVisibility(address string) string {
 	viewer := `(select jsonb_build_object('open', public.dispatch_viewer_open(),
 		'person', public.dispatch_viewer_person(), 'sees', to_jsonb(public.dispatch_viewer_projects()),
-		'private', public.dispatch_any_project_private()))`
+		'private', public.dispatch_privacy_active()))`
 	return `(current_user <> 'dispatch_app' or (` + access.SessionClause(address, viewer) + `
 		and ((select public.dispatch_viewer_open()) or exists (
 			select 1 from (select (` + address + `)::text as key offset 0) source_key

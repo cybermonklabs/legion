@@ -82,11 +82,16 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("target endpoint of %+v is not resolvable: found=%t %v", arm, found, err)
 			}
-			for _, end := range []string{"source", "target"} {
+			ends := []string{"source", "target"}
+			if arm.OnItsOwnItem() {
+				ends = []string{"both"}
+			}
+			for _, end := range ends {
 				t.Run(end, func(t *testing.T) {
-					if end == "source" {
+					if end != "target" {
 						hideArmEndpoint(t, database, arm.FromKind, arm.FromID)
-					} else {
+					}
+					if end != "source" {
 						hideArmEndpoint(t, database, arm.ToKind, arm.ToID)
 					}
 					authorizedOfKind := 0
@@ -149,7 +154,7 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 							if err != nil && err != pgx.ErrNoRows {
 								t.Fatal(err)
 							}
-							if end == "target" && !reader.want {
+							if end != "source" && !reader.want {
 								expectedCount = 0
 							}
 							if total != expectedCount {
@@ -164,7 +169,7 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 								if ofKind <= 0 {
 									t.Errorf("authorized %s count=%d, want the seeded arm", arm.Kind, ofKind)
 								}
-							case end == "target":
+							case end != "source":
 								if total != 0 {
 									t.Errorf("hidden target count=%d, want 0", total)
 								}

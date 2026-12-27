@@ -532,7 +532,7 @@ registration and does not try again.
 
 A server with the step off serves before it builds six optional indexes
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
-release prerequisites on the server's shared pool, within one second, and answers `503` naming
+release prerequisites on the server's system pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
 yet built), or naming only `database` when that read fails.
 After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
@@ -1418,6 +1418,13 @@ files and configuration that its servers will use:
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
+
+The server runs the SQL of each request as the database role `dispatch_app`, which owns no table.
+A migration creates that role and the role `dispatch_row_limited`, so the login that `DATABASE_URL` names needs `CREATEROLE`.
+It needs no such right where both roles exist and the login is a member of `dispatch_app` with the `SET` option.
+Without either, `migrate` fails with `permission denied to create role`.
+
+On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 Concurrent migration runners take turns so a migration applies once.

@@ -477,7 +477,8 @@ func TestTheSharedStagesRenderTheSameWithTheItemClaims(t *testing.T) {
 		"live":               RowSecurityLiveSQL,
 		"document revisions": RowSecurityDocumentRevisionsSQL,
 		"search maintenance": func() (string, error) { return RowSecurityClasses.stampSQL("search_coverage_issues") },
-		"issue sessions":     func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) },
+		"issue sessions":     func() (string, error) { return RowSecurityIssueSessionsSQL(contentFinalRegistry()) },
+		"session tuples":     func() (string, error) { return RowSecuritySessionTuplesSQL(contentFinalRegistry()) },
 		"delivery":           func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) },
 		"repository mapping": func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) },
 	}

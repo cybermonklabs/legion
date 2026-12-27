@@ -76,7 +76,7 @@ func (l RowSecurityList) validateCopyKeys(parent string, row map[string]any) err
 func (l RowSecurityList) givesKeys(parent string) bool {
 	live := func(from RowSecurityParent) bool { return from.Table == parent && !from.Copy }
 	for _, table := range l {
-		if slices.ContainsFunc(table.Parents, live) || slices.ContainsFunc(table.Targets, live) {
+		if slices.ContainsFunc(table.edges(), live) {
 			return true
 		}
 	}
@@ -142,7 +142,7 @@ func (l RowSecurityList) copyKeysBelow(parent string, row map[string]any, copyTo
 				}
 				on := from.On
 				if from.Lookup != "" {
-					on = "(" + on + ") and " + from.Lookup
+					on = from.Lookup + " and (" + on + ")"
 				}
 				children := `select t.ctid as row_place, t.* from (` + rows + `) p join public.` + child + ` t on ` + on
 				statement, err := l.keyStatement(child, children, true)
@@ -166,9 +166,6 @@ func (l RowSecurityList) copyKeysBelow(parent string, row map[string]any, copyTo
 }
 
 func (l RowSecurityList) fillStatement(name string) (string, error) {
-	if table := l[name]; name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
-		return searchTermQueueFillStatementSQL(), nil
-	}
 	unfilled := l.unfilledRow(name, "t")
 	if l.everyProjectTables()[name] {
 		unfilled = "(" + unfilled + ") or (" + everyProjectRow(l[name], "t") + ")"
@@ -187,7 +184,7 @@ func (l RowSecurityList) keyStatementOf(name, rows string, copying bool, within,
 	if err != nil {
 		return "", err
 	}
-	columns := l.storedKeyColumns(name)
+	columns := l.KeyColumns(name)
 	assignments := make([]string, len(columns))
 	for index, column := range columns {
 		assignments[index] = column + ` = stale.key_` + column
@@ -213,16 +210,6 @@ func (l RowSecurityList) keyStatementOf(name, rows string, copying bool, within,
 		select count(*) from stale`, nil
 }
 
-func (l RowSecurityList) storedKeyColumns(name string) []string {
-	columns := l.KeyColumns(name)
-	if !l[name].Unkeyed || l[name].TargetOnly {
-		return columns
-	}
-	return slices.DeleteFunc(columns, func(column string) bool {
-		return column == "target_owner_required" || column == "target_parties"
-	})
-}
-
 func everyProjectRow(table RowSecurityTable, row string) string {
 	target := row + "." + table.TargetColumn()
 	if table.EachTarget {
@@ -241,25 +228,15 @@ func (l RowSecurityList) everyProjectCopyPending(name, row string) string {
 }
 
 func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
-	return l.keysOfRowWithCopies(name, copying, true)
+	return l.keysOfRowFrom(name, copying, copying, true, nil)
 }
 
-func (l RowSecurityList) keysOfRowWithCopies(name string, copying, retainCopies bool) (string, error) {
-	return l.keysOfRowFrom(name, copying, retainCopies, nil)
-}
-
-func (l RowSecurityList) keysOfRowFrom(name string, copying, retainCopies bool, read *stampSourceCache) (string, error) {
+// keysOfRowFrom takes the row's home from its copy of it if copying is true, and its targets from its copies of them if
+// copiesFilled is true.
+func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retainCopies bool, read *stampSourceCache) (string, error) {
 	table := l[name]
-	if table.RetainedComment {
-		if keys, found := RowSecurityRetainedCommentKeys(name); found {
-			return keys, nil
-		}
-	}
-	if name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
-		return searchTermQueueExpectedKeysSQL(), nil
-	}
 	reachable := l.everyProjectTables()
-	targets, err := l.targetKeysOfRow(name, copying, copying || retainCopies, reachable[name], read)
+	targets, err := l.targetKeysOfRow(name, copiesFilled, copying || retainCopies, reachable[name], read)
 	if err != nil {
 		return "", err
 	}
@@ -357,26 +334,12 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, retainCopies bool, 
 	selected := []string{"home.project as key_" + key}
 	if holdsOwner {
 		parties := "home.parties"
-		var inherited []string
-		switch name {
-		case "messages":
-			rows := "select unnest(parent.parties) as person from public.messages parent where parent.id = t.in_reply_to and parent.project_key is null"
+		if name == "messages" {
+			thread := "select unnest(parent.parties) as person from public.messages parent where parent.id = t.in_reply_to and parent.project_key is null"
 			if read != nil {
-				rows = read.rows(rowOf("messages", "p.id = t.in_reply_to"), "unnest(p.parties)", "person", "p.project_key is null", stampPeople)
+				thread = read.rows(rowOf("messages", "p.id = t.in_reply_to"), "unnest(p.parties)", "person", "p.project_key is null", stampPeople)
 			}
-			inherited = append(inherited, rows)
-		case "comments":
-			for _, parent := range []struct{ table, column string }{{"comments", "reply_to"}, {"asks", "ask_id"}} {
-				rows := "select unnest(parent.parties) as person from public." + parent.table + " parent where parent.id = t." + parent.column + " and parent.project_key is null and exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)"
-				if read != nil {
-					file := read.scalar("(select exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null))", "boolean", "false")
-					rows = read.rows(rowOf(parent.table, "p.id = t."+parent.column), "unnest(p.parties)", "person", "p.project_key is null and "+file, stampPeople)
-				}
-				inherited = append(inherited, rows)
-			}
-		}
-		if len(inherited) != 0 {
-			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + strings.Join(inherited, " union all ") + ") thread where person like 'person:%' order by person)"
+			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + ") thread where person like 'person:%' order by person)"
 		}
 		selected = append(selected, "case when home.project is null then home.owner end as key_owner", "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
 	}
@@ -450,9 +413,6 @@ func (l RowSecurityList) targetKeysOfRow(name string, copying, retain, everyProj
 		keep("source_rule_required", required)
 		keep("words_unread", unread)
 	}
-	if table.Reader {
-		selected = append(selected, l.readerOfRow(name, copying, read)+" as key_reader_person")
-	}
 	return selected, nil
 }
 
@@ -475,9 +435,10 @@ func (l RowSecurityList) writerKeys(name string) string {
 		function = "dispatch_title_writer_keys"
 	}
 	keys := "public." + function + "((" + actor + ")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (" + owner + ")::text, (" + recipient + ")::text"
-	if table.decidesRecipient() {
-		keys += ", t.recipient_decided, t.recipient_project, t.recipient_person"
+	if table.Recipient != "" {
+		keys += ", t.recipient_decided is not null, t.recipient_project, t.recipient_person"
 	}
+	keys += ", t.writer_origin"
 	return keys + ")"
 }
 
@@ -500,9 +461,6 @@ func (l RowSecurityList) targetRowsFrom(name string, copied bool, read *stampSou
 			continue
 		}
 		column := "p." + above.KeyColumn()
-		if parent.Column != "" {
-			column = "p." + parent.Column
-		}
 		if parent.Second {
 			if !above.HasTargets() {
 				continue

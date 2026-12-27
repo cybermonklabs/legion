@@ -469,14 +469,19 @@ func v2TextNames() map[string]string {
 	return names
 }
 
-// v2TextNamesBySight names the /api/v2 texts sent to a reader who sees every issue (true), which are the builder's
-// own, and those sent to a reader from whom issues are hidden (false), whose priorities v2ListingViewerTerms resolves.
+// v2TextNamesBySight names the /api/v2 texts sent to a reader who sees every issue (true) and those sent to a reader
+// from whom issues are hidden (false). A text that climbs to no parent has one form and is in both.
 var v2TextNamesBySight = sync.OnceValue(func() map[bool]map[string]string {
-	hidden := map[string]string{}
-	for key, text := range v2IssueListViewerByKey {
-		hidden[text] = key.name()
+	names := map[bool]map[string]string{true: {}, false: {}}
+	for key, text := range v2IssueListBuiltByKey {
+		if !key.filters.HidesRows {
+			names[true][text] = key.name()
+		}
+		if key.filters.HidesRows || key.index || key.stored || key.examined {
+			names[false][text] = key.name()
+		}
 	}
-	return map[bool]map[string]string{true: v2TextNames(), false: hidden}
+	return names
 })
 
 func holdV2TextToReader(t *testing.T, read, sent string, seesEveryIssue bool) {
@@ -1275,7 +1280,7 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 	t.Helper()
 	ctx := t.Context()
 	c := newV2PageCorpus(t, profile, false)
-	roster := c.served.routeRosterOrUnknown(ctx)
+	roster := c.served.routeRosterOrUnknown(asRequest(c.served))
 	if !roster.answered {
 		t.Fatalf("the listener stand-in's roster reads unanswered (%s)", roster.reason)
 	}

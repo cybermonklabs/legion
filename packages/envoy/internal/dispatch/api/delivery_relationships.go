@@ -59,12 +59,6 @@ func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop
 			return denied[delivery.PullRequestKey{Repo: refs.RepoKey(row.Repo), Number: row.Number}] || row.IssueKey != nil && hidden[*row.IssueKey]
 		})
 		for i := range rows {
-			if len(rows[i].Sessions) > 0 && !visibleSessions[rows[i].Sessions[0]] {
-				if pop.hiddenParent == nil {
-					pop.hiddenParent = make(map[delivery.PullRequestKey]bool)
-				}
-				pop.hiddenParent[delivery.PullRequestKey{Repo: rows[i].Repo, Number: rows[i].Number}] = true
-			}
 			if slices.ContainsFunc(rows[i].Sessions, func(id string) bool { return !visibleSessions[id] }) {
 				rows[i].Sessions = slices.DeleteFunc(slices.Clone(rows[i].Sessions), func(id string) bool { return !visibleSessions[id] })
 			}

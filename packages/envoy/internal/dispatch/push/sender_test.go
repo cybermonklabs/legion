@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -148,18 +149,20 @@ func (f *senderTest) put(s pushstore.Subscription) {
 }
 
 func (f *senderTest) storeDevice(ctx context.Context, s pushstore.Subscription) error {
-	return pushstore.Put(ctx, f.db, s, canonical, []string{former},
-		func(ctx context.Context, q store.Queryer, login string, now time.Time) ([]string, error) {
-			pairs, err := api.WaitingPairs(ctx, q, []string{login}, now)
-			if err != nil {
-				return nil, err
-			}
-			ids := make([]string, len(pairs))
-			for i, pair := range pairs {
-				ids[i] = pair.AskID
-			}
-			return ids, nil
-		})
+	return pgx.BeginTxFunc(ctx, f.db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		return pushstore.Put(ctx, tx, s, canonical, []string{former},
+			func(ctx context.Context, q store.Queryer, login string, now time.Time) ([]string, error) {
+				pairs, err := api.WaitingPairs(ctx, q, []string{login}, now)
+				if err != nil {
+					return nil, err
+				}
+				ids := make([]string, len(pairs))
+				for i, pair := range pairs {
+					ids[i] = pair.AskID
+				}
+				return ids, nil
+			})
+	})
 }
 
 func (f *senderTest) reconcile() {

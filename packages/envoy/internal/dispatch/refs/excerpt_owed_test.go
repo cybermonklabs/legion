@@ -295,7 +295,10 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		writeOwedRow(t, database.Pool, document.id, 2)
 	}
 	if _, err := database.Pool.Exec(ctx, `delete from artifacts where id = $1::uuid`, gone.id); err != nil {
-		t.Fatalf("delete the owed document %s: %v", gone.id, err)
+		t.Fatalf("delete the document %s: %v", gone.id, err)
+	}
+	if owed := owedVersionOf(t, database.Pool, gone.id); owed != 2 {
+		t.Fatalf("after deleting %s its owed row holds %d, want 2", gone.id, owed)
 	}
 
 	served := func(mains bool, target string) []string {

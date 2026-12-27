@@ -538,11 +538,14 @@ func readCutChainKeys(t *testing.T, handler http.Handler, trace *speedTrace, log
 		if response.Code != http.StatusOK {
 			return response
 		}
-		summaries := v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}}.name()
+		summaries := []string{
+			v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}}.name(),
+			v2IssueListTextKey{filters: v2IssueFilterSet{Key: true, HidesRows: true}}.name(),
+		}
 		var texts []string
 		for _, statement := range sent {
 			holdV2TextToReader(t, "GET "+target+" as "+login, statement.sql, seesEveryIssue)
-			if name, ok := names[statement.sql]; ok && name != summaries {
+			if name, ok := names[statement.sql]; ok && !slices.Contains(summaries, name) {
 				texts = append(texts, name)
 			}
 		}

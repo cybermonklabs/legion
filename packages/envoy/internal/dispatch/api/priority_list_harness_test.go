@@ -15,11 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var listingStatements = slices.Concat(listingTextsV1.statements(), plainV2KeysTexts(), priorityPageTexts.statements())
+var listingStatements = slices.Concat(listingTextsV1.statements(), plainV2KeysTexts(), priorityPageTexts.statements(),
+	listingTextsV1Limited.statements(), priorityPageTextsLimited.statements())
 
 func plainV2KeysTexts() []string {
 	var texts []string
@@ -141,17 +143,38 @@ func planCacheServer(t *testing.T, database *store.Store, mode string, connectio
 type forcedPlan struct {
 	mode    string
 	handler http.Handler
-	store   *store.Store
+	server  *server
 	trace   *speedTrace
 }
 
 func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan {
 	t.Helper()
 	trace := &speedTrace{}
-	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: planCacheStore(t, database, mode, 1), tracer: trace, identity: headerIdentity(database),
 	})
-	return forcedPlan{mode: mode, handler: handler, store: served, trace: trace}
+	return forcedPlan{mode: mode, handler: handler, server: served, trace: trace}
+}
+
+func asRequest(served *server) context.Context {
+	return withRequestViewer(served.requestContext(context.Background()), model.BrowserActor("alice"))
+}
+
+func beginAsRequest(served *server) (pgx.Tx, error) {
+	return served.deps.Store.Pool.Begin(asRequest(served))
+}
+
+func requestBackend(t *testing.T, served *server) uint32 {
+	t.Helper()
+	tx, err := beginAsRequest(served)
+	if err != nil {
+		t.Fatalf("begin on the one connection the server's requests run on: %v", err)
+	}
+	backend := tx.Conn().PgConn().PID()
+	if err := tx.Rollback(context.Background()); err != nil {
+		t.Fatalf("give the one connection the server's requests run on back: %v", err)
+	}
+	return backend
 }
 
 func (p forcedPlan) read(t *testing.T, target string) *httptest.ResponseRecorder {
@@ -175,16 +198,16 @@ type forcedPlanReading struct {
 func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) forcedPlanReading {
 	t.Helper()
 	ctx := context.Background()
-	connection, err := p.store.Pool.Acquire(ctx)
+	tx, err := beginAsRequest(p.server)
 	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
+		t.Fatalf("begin on the one connection the forced plan's requests run on: %v", err)
 	}
-	defer connection.Release()
+	defer func() { _ = tx.Rollback(ctx) }()
 	var reading forcedPlanReading
-	if err := connection.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
+	if err := tx.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
 		t.Fatalf("read the connection's settings: %v", err)
 	}
-	reading.generic, reading.custom = plannedRuns(t, connection, statement)
+	reading.generic, reading.custom = plannedRuns(t, tx, statement)
 	ran, other := reading.custom, reading.generic
 	if p.mode == "force_generic_plan" {
 		ran, other = reading.generic, reading.custom
@@ -193,7 +216,7 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 		t.Fatalf("the connection runs plan_cache_mode = %s and ran the listing under %d generic and %d custom plans, want %s and all of %d runs under the plan it names: the runs were not all on that connection under that plan",
 			reading.mode, reading.generic, reading.custom, p.mode, runs)
 	}
-	analysed(t, connection, statement, &reading)
+	analysed(t, tx, statement, &reading)
 	if reading.buffers() == 0 {
 		t.Fatalf("the listing's plan under %s reads no shared buffer: the plan was not read, so nothing was measured", p.mode)
 	}
@@ -202,29 +225,29 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 
 func (p forcedPlan) explainPlanted(t *testing.T, statement speedStatement) forcedPlanReading {
 	t.Helper()
-	connection, err := p.store.Pool.Acquire(context.Background())
+	tx, err := beginAsRequest(p.server)
 	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
+		t.Fatalf("begin on the one connection the forced plan's requests run on: %v", err)
 	}
-	defer connection.Release()
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	reading := forcedPlanReading{mode: p.mode}
-	analysed(t, connection, statement, &reading)
+	analysed(t, tx, statement, &reading)
 	return reading
 }
 
-func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, reading *forcedPlanReading) {
+func analysed(t *testing.T, tx pgx.Tx, statement speedStatement, reading *forcedPlanReading) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := connection.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
+	if _, err := tx.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
 		t.Fatalf("prepare the statement: %v", err)
 	}
 	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
+		if _, err := tx.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
 			t.Errorf("deallocate the statement: %v", err)
 		}
 	}()
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
 		t.Fatalf("explain the statement under %s: %v", reading.mode, err)
 	}
 	var plans []explainedPlan

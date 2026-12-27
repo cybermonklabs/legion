@@ -57,6 +57,7 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 var (
 	followerSessionBlankRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
 	followerSessionTokenRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionNotToken, Code: apicode.FollowerInput}
+	followerSessionUnseenRefusal  = apicode.Refusal{Condition: apicode.FollowerSessionUnseen, Code: apicode.FollowerInput}
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
@@ -306,7 +307,7 @@ func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *dis
 			resolveRoute(&thread.askReach)
 		}
 	}
-	if err := finishAsksV2(ctx, rows, reader); err != nil {
+	if err := s.finishAsksV2(ctx, rows, reader); err != nil {
 		return err
 	}
 	reader.resolve()
@@ -318,7 +319,7 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 		return askWriteV2{}, err
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	if err := finishAsksV2(ctx, rows, reader); err != nil {
+	if err := s.finishAsksV2(ctx, rows, reader); err != nil {
 		return askWriteV2{}, err
 	}
 	reader.resolve()
@@ -344,7 +345,9 @@ func (s *server) anchorAsksV2(ctx context.Context, rows []askV2) error {
 	return nil
 }
 
-func finishAsksV2(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
+func (s *server) finishAsksV2(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
+	var threaded []model.Ask
+	var threads []*askThread
 	for index := range rows {
 		row := &rows[index]
 		if row.Ask.OpenedEventID == nil {
@@ -353,11 +356,11 @@ func finishAsksV2(ctx context.Context, rows []askV2, reader *displayTreeReader) 
 		row.OpenedEventID = *row.Ask.OpenedEventID
 		row.Ref = askV2Ref(*row)
 		if row.Thread != nil {
-			projectApprovalThread(ctx, row.Ask, row.Thread)
+			threaded, threads = append(threaded, row.Ask), append(threads, row.Thread)
 		}
 		row.shape(ctx, reader)
 	}
-	return nil
+	return s.projectAskThreads(ctx, projectionViewer(ctx), threaded, threads)
 }
 
 func askV2Ref(row askV2) string {
@@ -456,7 +459,10 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	var held bool
 	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		err := s.readIssueWritePreflight(r.Context(), func(q queryer) error {
+			return q.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held)
+		})
+		if err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
 			return false
 		}
@@ -550,7 +556,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(person.ID))
 	default:
-		login, err := s.allowedLogin(r.Context(), waitingOn.Value)
+		login, err := s.waitingOnLogin(r.Context(), waitingOn.Value)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -558,7 +564,12 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(login))
 	}
 	if query.AuthorSession != "" {
-		read.where("a.author->>'kind' = 'session' and a.author->>'id' = " + read.argument(query.AuthorSession))
+		author, err := s.sessionToRead(r.Context(), query.AuthorSession)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		read.where("a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[" + read.argument(author) + "::text]) found))")
 	}
 	if query.From != nil {
 		read.where("a.created_at >= " + read.argument(*query.From))
@@ -818,10 +829,22 @@ func actorIdentity(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
+func (s *server) followerCallerV2(r *http.Request) (followerCaller, error) {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		return followerCaller{}, err
+	}
+	caller := followerCaller{actor: actor.Recorded(), human: human}
+	if !human {
+		caller.person, caller.named = s.callerHoldsScope(r, model.ScopePerson), v2Body[actorInput](r).Actor
+	}
+	return caller, nil
+}
+
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
-	actor, human, err := s.optionalActor(r)
+	caller, err := s.followerCallerV2(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return false
@@ -834,11 +857,9 @@ func (s *server) changeAskFollowerV2(
 	if !ok {
 		return false
 	}
-	actor = actor.Recorded()
-	if !human {
-		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
-			return false
-		}
+	actor, ok := s.admitFollower(w, r, caller, sessionID, follow, askNotFollowed, nil)
+	if !ok {
+		return false
 	}
 	var back func(ctx context.Context, q queryer) error
 	if readBack != nil {
@@ -865,6 +886,29 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// authorizeStoredFollow lets a repeat have the kept answer of a follow, which names the followed session, only while the
+// caller could add that session anew: it can have become hidden from them since.
+func (s *server) authorizeStoredFollow(w http.ResponseWriter, r *http.Request, status int, _ []byte) bool {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	if !resolved || viewerSeesEveryRow(viewer) {
+		return true
+	}
+	caller, err := s.followerCallerV2(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	sessionID, ok := followerPathSession(w, r, true)
+	return ok && s.requireFollowerSession(w, r, caller, sessionID, true, "", nil)
 }
 
 func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {

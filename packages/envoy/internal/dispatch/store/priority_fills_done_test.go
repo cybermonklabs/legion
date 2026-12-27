@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -59,14 +60,36 @@ func closePriorityFillMarkersForRequestRole(t *testing.T, ctx context.Context, s
 	for _, spec := range priorityFillMarkerSpecs {
 		table := pgx.Identifier{"public", spec.table}.Sanitize()
 		for _, statement := range []string{
-			`alter table ` + table + ` enable row level security`,
+			`alter table only ` + table + ` enable row level security`,
 			`drop policy if exists dispatch_row_security on ` + table,
 			`create policy dispatch_row_security on ` + table + ` to dispatch_app using (false) with check (false)`,
+			`revoke select, insert, update, delete on ` + table + ` from dispatch_app`,
 			`drop policy if exists dispatch_other_roles on ` + table,
 			`create policy dispatch_other_roles on ` + table + ` using (not (select public.dispatch_request_role()))`,
 		} {
 			if _, err := system.Pool.Exec(ctx, statement); err != nil {
 				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+}
+
+func assertPriorityFillMarkersDenyAllVerbs(t *testing.T, viewerName string, viewerCtx context.Context, request *Store) {
+	t.Helper()
+	for _, spec := range priorityFillMarkerSpecs {
+		table := pgx.Identifier{"public", spec.table}.Sanitize()
+		for _, verb := range []struct {
+			name string
+			sql  string
+		}{
+			{"SELECT", `select done, cursor from ` + table},
+			{"INSERT", `insert into ` + table + ` (singleton, migration_xid) values (true, '0'::xid8)`},
+			{"UPDATE", `update ` + table + ` set done = false`},
+			{"DELETE", `delete from ` + table},
+		} {
+			_, err := request.Pool.Exec(viewerCtx, verb.sql)
+			if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Errorf("%s direct %s on %s returned %v, want SQLSTATE 42501", viewerName, verb.name, spec.table, err)
 			}
 		}
 	}
@@ -218,30 +241,28 @@ func TestPriorityFillsDoneReadsCompletionThroughClosedTablesAsRequestRole(t *tes
 
 	t.Run("raw marker tables deny direct request SQL", func(t *testing.T) {
 		for _, spec := range priorityFillMarkerSpecs {
+			entry, found := RowSecurityClasses[spec.table]
+			if !found || entry.Class != RowSecurityServer || entry.Requests {
+				t.Errorf("RowSecurityClasses[%q] = %+v, want Class=%s Requests=false", spec.table, entry, RowSecurityServer)
+			}
 			table := pgx.Identifier{"public", spec.table}.Sanitize()
 			if _, err := system.Pool.Exec(ctx, `update `+table+` set cursor = 'PRIV-999', done = true, completed_at = now()`); err != nil {
 				t.Fatalf("seed %s: %v", spec.table, err)
 			}
-			for _, viewer := range viewers {
-				var count int
-				if err := request.Pool.QueryRow(viewer.ctx, `select count(*) from `+table).Scan(&count); err != nil {
-					t.Fatalf("%s direct read of %s: %v", viewer.name, spec.table, err)
-				}
-				if count != 0 {
-					t.Errorf("%s direct read of %s saw %d rows, want 0", viewer.name, spec.table, count)
-				}
-				tag, err := request.Pool.Exec(viewer.ctx, `delete from `+table)
-				if err != nil {
-					t.Fatalf("%s direct delete of %s: %v", viewer.name, spec.table, err)
-				}
-				if tag.RowsAffected() != 0 {
-					t.Errorf("%s direct delete of %s affected %d rows, want 0", viewer.name, spec.table, tag.RowsAffected())
-				}
-				_, err = request.Pool.Exec(viewer.ctx, `insert into `+table+` (singleton, migration_xid) values (true, '0'::xid8)`)
-				if !refusedByPolicy(err) {
-					t.Errorf("%s direct insert into %s returned %v, want SQLSTATE 42501", viewer.name, spec.table, err)
+			var ownerCursor string
+			if err := system.Pool.QueryRow(ctx, `select cursor from `+table).Scan(&ownerCursor); err != nil || ownerCursor != "PRIV-999" {
+				t.Fatalf("owner positive control on %s = %q (%v), want PRIV-999", spec.table, ownerCursor, err)
+			}
+		}
+		for _, fault := range closedRelationFaults(t, system.Pool) {
+			for _, spec := range priorityFillMarkerSpecs {
+				if strings.HasPrefix(fault, spec.table+"/") {
+					t.Errorf("closed marker table keeps fault %q", fault)
 				}
 			}
+		}
+		for _, viewer := range viewers {
+			assertPriorityFillMarkersDenyAllVerbs(t, viewer.name, viewer.ctx, request)
 		}
 	})
 
@@ -366,17 +387,27 @@ func TestPriorityFillsDoneReadsCompletionThroughClosedTablesAsRequestRole(t *tes
 				if _, err := isolated.Pool.Exec(ctx, `drop table `+pgx.Identifier{"public", dropped.table}.Sanitize()); err != nil {
 					t.Fatalf("drop %s: %v", dropped.table, err)
 				}
-				viewerCtx := WithViewer(ctx, Viewer{Person: "alice@example.com", Sees: []string{"PUB"}, Open: true})
-				for _, spec := range priorityFillMarkerSpecs {
-					done, err := spec.done(isolatedRequest, viewerCtx)
-					if spec.table == dropped.table {
-						if done || !errors.Is(err, spec.sentinel) {
-							t.Errorf("dropped %s: Done = (%t, %v), want (false, %v)", spec.name, done, err, spec.sentinel)
-						}
-						continue
+				for _, viewer := range viewers {
+					state, err := isolatedRequest.PriorityFillsDone(viewer.ctx)
+					if err != nil {
+						t.Fatalf("dropped %s (%s): PriorityFillsDone: %v", dropped.name, viewer.name, err)
 					}
-					if err != nil || !done {
-						t.Errorf("dropped %s: sibling %s.Done = (%t, %v), want (true, nil)", dropped.name, spec.name, done, err)
+					if got := dropped.field(state); got != nil {
+						t.Errorf("dropped %s (%s): field = %t, want nil", dropped.name, viewer.name, *got)
+					}
+					for _, spec := range priorityFillMarkerSpecs {
+						done, err := spec.done(isolatedRequest, viewer.ctx)
+						if spec.table == dropped.table {
+							if done || !errors.Is(err, spec.sentinel) || !errors.Is(err, pgx.ErrNoRows) {
+								t.Errorf("dropped %s (%s): Done = (%t, %v), want (false, %v / ErrNoRows)",
+									spec.name, viewer.name, done, err, spec.sentinel)
+							}
+							continue
+						}
+						if err != nil || !done {
+							t.Errorf("dropped %s (%s): sibling %s.Done = (%t, %v), want (true, nil)",
+								dropped.name, viewer.name, spec.name, done, err)
+						}
 					}
 				}
 			})
@@ -412,15 +443,22 @@ func TestPriorityFillsDoneReadsCompletionThroughClosedTablesAsRequestRole(t *tes
 		}
 
 		viewerCtx := WithViewer(ctx, Viewer{Person: "alice@example.com", Sees: []string{"BGFL"}, Open: true})
+		limitedCtx := WithViewer(ctx, Viewer{Person: "bob@example.com", Sees: []string{"BGFL"}})
 		for _, spec := range priorityFillMarkerSpecs {
 			if done, err := spec.done(isolatedRequest, viewerCtx); err != nil || done {
-				t.Fatalf("before %s run: Done = (%t, %v), want (false, nil)", spec.name, done, err)
+				t.Fatalf("before %s run (full): Done = (%t, %v), want (false, nil)", spec.name, done, err)
+			}
+			if done, err := spec.done(isolatedRequest, limitedCtx); err != nil || done {
+				t.Fatalf("before %s run (limited): Done = (%t, %v), want (false, nil)", spec.name, done, err)
 			}
 			if _, err := spec.run(isolated, ctx); err != nil {
 				t.Fatalf("run %s fill on owner pool: %v", spec.name, err)
 			}
 			if done, err := spec.done(isolatedRequest, viewerCtx); err != nil || !done {
-				t.Fatalf("after %s run: Done = (%t, %v), want (true, nil)", spec.name, done, err)
+				t.Fatalf("after %s run (full): Done = (%t, %v), want (true, nil)", spec.name, done, err)
+			}
+			if done, err := spec.done(isolatedRequest, limitedCtx); err != nil || !done {
+				t.Fatalf("after %s run (limited): Done = (%t, %v), want (true, nil)", spec.name, done, err)
 			}
 		}
 	})
@@ -430,12 +468,14 @@ func TestPriorityFillsDoneRollbackAndReinstall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
+	closePriorityFillMarkersForRequestRole(t, ctx, system)
 	request, err := OpenRequestStore(ctx, system)
 	if err != nil {
 		t.Fatalf("open request store: %v", err)
 	}
 	t.Cleanup(request.Pool.Close)
 	viewerCtx := WithViewer(ctx, Viewer{Person: "alice@example.com", Sees: []string{"PUB"}, Open: true})
+	limitedCtx := WithViewer(ctx, Viewer{Person: "bob@example.com", Sees: []string{"PUB"}})
 
 	if _, err := system.Pool.Exec(ctx, PriorityFillsDoneDownSQL()); err != nil {
 		t.Fatalf("apply down SQL: %v", err)
@@ -450,6 +490,7 @@ func TestPriorityFillsDoneRollbackAndReinstall(t *testing.T) {
 			t.Errorf("after rollback, %s.Done = (%t, %v), want (false, %v)", spec.name, done, err, spec.sentinel)
 		}
 	}
+	assertPriorityFillMarkersDenyAllVerbs(t, "full-after-rollback", viewerCtx, request)
 
 	if _, err := system.Pool.Exec(ctx, PriorityFillsDoneSQL()); err != nil {
 		t.Fatalf("re-apply up SQL: %v", err)
@@ -460,7 +501,12 @@ func TestPriorityFillsDoneRollbackAndReinstall(t *testing.T) {
 			t.Fatalf("mark %s done: %v", spec.table, err)
 		}
 		if done, err := spec.done(request, viewerCtx); err != nil || !done {
-			t.Errorf("after reinstall, %s.Done = (%t, %v), want (true, nil)", spec.name, done, err)
+			t.Errorf("after reinstall (full), %s.Done = (%t, %v), want (true, nil)", spec.name, done, err)
+		}
+		if done, err := spec.done(request, limitedCtx); err != nil || !done {
+			t.Errorf("after reinstall (limited), %s.Done = (%t, %v), want (true, nil)", spec.name, done, err)
 		}
 	}
+	assertPriorityFillMarkersDenyAllVerbs(t, "full-after-reinstall", viewerCtx, request)
+	assertPriorityFillMarkersDenyAllVerbs(t, "limited-after-reinstall", limitedCtx, request)
 }

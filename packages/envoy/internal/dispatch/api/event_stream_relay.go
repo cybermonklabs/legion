@@ -366,7 +366,7 @@ func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.T
 			defer ended()
 		}
 	}
-	return r.server.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, maxEventReplay)
+	return r.server.readEventsAfterIDOnLog(ctx, after, afterAt, through, maxEventReplay)
 }
 
 func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {

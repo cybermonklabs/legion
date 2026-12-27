@@ -257,13 +257,11 @@ declare
 begin
     if tg_op = 'INSERT' then
         select array_agg(i.key) into v_keys from new_rows i;
-    elsif tg_op = 'DELETE' then
-        select array_agg(i.key) into v_keys from old_rows i;
     else
         select array_agg(distinct i.key) into v_keys from (
-            (select key, project_key, parent_key, repo from new_rows except select key, project_key, parent_key, repo from old_rows)
+            (select key, parent_key, repo from new_rows except select key, parent_key, repo from old_rows)
             union all
-            (select key, project_key, parent_key, repo from old_rows except select key, project_key, parent_key, repo from new_rows)
+            (select key, parent_key, repo from old_rows except select key, parent_key, repo from new_rows)
         ) i;
     end if;
     perform public.refresh_issue_pull_request_item_claims(v_keys);
@@ -294,7 +292,7 @@ var itemClaimTriggers = []itemClaimTrigger{
 	{"pull_request_former_heads", "pull_request_former_heads_item_heads", []string{"insert", "update"}},
 	{"delivery_pull_requests", "delivery_pull_requests_item_claims", []string{"insert", "update", "delete"}},
 	{"issue_external_links", "issue_external_links_item_claims", []string{"insert", "update", "delete"}},
-	{"issues", "issues_item_claims", []string{"insert", "update", "delete"}},
+	{"issues", "issues_item_claims", []string{"insert", "update"}},
 	{"projects", "projects_item_claims", []string{"update"}},
 }
 

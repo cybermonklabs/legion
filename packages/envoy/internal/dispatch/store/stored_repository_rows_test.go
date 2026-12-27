@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -127,33 +128,52 @@ func ownerExec(t *testing.T, tx pgx.Tx, statement string, args ...any) {
 	}
 }
 
-// storedRowCopies are copies of the seeded database. Each part takes one and leaves it as it was, so that the parts run beside
-// each other although a change holds locks on what the others read.
-type storedRowCopies chan *Store
+// storedRowCopies lends copies of the seeded database. Each part takes one and leaves it as it was, so that the parts run
+// beside each other although a change holds locks on what the others read.
+type storedRowCopies struct {
+	// t is the test that the copies end with, since a part that makes one gives it to the next.
+	t      *testing.T
+	admin  url.URL
+	seeded string
+	free   chan *Store
+	unmade chan struct{}
+}
 
 const storedRowCopyCount = 4
 
-func openStoredRowCopies(t *testing.T, seeded *Store) storedRowCopies {
+func newStoredRowCopies(t *testing.T, seeded *Store) *storedRowCopies {
 	t.Helper()
-	var name string
-	if err := seeded.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&name); err != nil {
+	copies := &storedRowCopies{t: t, admin: adminDatabaseURL(t), free: make(chan *Store, storedRowCopyCount), unmade: make(chan struct{}, storedRowCopyCount)}
+	if err := seeded.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&copies.seeded); err != nil {
 		t.Fatal(err)
 	}
 	seeded.Pool.Close()
-	admin := adminDatabaseURL(t)
-	copies := make(storedRowCopies, storedRowCopyCount)
 	for range storedRowCopyCount {
-		copies <- openTemplateCopy(t, admin, name)
+		copies.unmade <- struct{}{}
 	}
 	return copies
 }
 
+func (c *storedRowCopies) take() *Store {
+	select {
+	case database := <-c.free:
+		return database
+	default:
+	}
+	select {
+	case database := <-c.free:
+		return database
+	case <-c.unmade:
+		return openTemplateCopy(c.t, c.admin, c.seeded)
+	}
+}
+
 // run is a part of t that runs beside the others.
-func (c storedRowCopies) run(t *testing.T, name string, part func(t *testing.T, database *Store)) {
+func (c *storedRowCopies) run(t *testing.T, name string, part func(t *testing.T, database *Store)) {
 	t.Run(name, func(t *testing.T) {
 		t.Parallel()
-		database := <-c
-		defer func() { c <- database }()
+		database := c.take()
+		defer func() { c.free <- database }()
 		part(t, database)
 	})
 }
@@ -170,7 +190,7 @@ func TestStoredRowsOfClosedRepositoriesReadAsTheirCasesSay(t *testing.T) {
 }
 
 func testStoredRepositoryRows(
-	t *testing.T, share storedrowstest.Share, controls func(t *testing.T, copies storedRowCopies, world *storedrowstest.World),
+	t *testing.T, share storedrowstest.Share, controls func(t *testing.T, copies *storedRowCopies, world *storedrowstest.World),
 ) {
 	t.Helper()
 	seeded := openTestStore(t)
@@ -178,7 +198,7 @@ func testStoredRepositoryRows(
 	if err != nil {
 		t.Fatal(err)
 	}
-	copies := openStoredRowCopies(t, seeded)
+	copies := newStoredRowCopies(t, seeded)
 	relations := repositoryRowRelations(t)
 	places := slices.Concat(relations, storedrowstest.EventPlaces())
 
@@ -475,14 +495,14 @@ type (
 	rowStandings = map[storedrowstest.Standing]storedrowstest.Standing
 )
 
-func runStoredRowControls(t *testing.T, copies storedRowCopies, world *storedrowstest.World, controls []storedRowControl) {
+func runStoredRowControls(t *testing.T, copies *storedRowCopies, world *storedrowstest.World, controls []storedRowControl) {
 	t.Helper()
 	for _, control := range controls {
 		copies.run(t, control.name, func(t *testing.T, database *Store) { requireControl(t, database, world, control) })
 	}
 }
 
-func testClosedRepositoryControls(t *testing.T, copies storedRowCopies, world *storedrowstest.World) {
+func testClosedRepositoryControls(t *testing.T, copies *storedRowCopies, world *storedrowstest.World) {
 	const closed = storedrowstest.ClosedRepo
 	naming, opening := repositoryArms(RepositoryNamingSQL("")), repositoryArms(RepositoryOpeningSQL(""))
 	linksArm := naming[len(naming)-1]
@@ -520,7 +540,7 @@ func testClosedRepositoryControls(t *testing.T, copies storedRowCopies, world *s
 	})
 }
 
-func testOpenRepositoryControls(t *testing.T, copies storedRowCopies, world *storedrowstest.World) {
+func testOpenRepositoryControls(t *testing.T, copies *storedRowCopies, world *storedrowstest.World) {
 	const (
 		shared  = storedrowstest.SharedRepo
 		reviews = "pull_request_reviews"

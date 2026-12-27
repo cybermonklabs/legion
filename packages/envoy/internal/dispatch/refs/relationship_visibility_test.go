@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -30,22 +29,15 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 		`insert into projects (key, name, default_assignee) values
 			('VOPEN', 'Visible', 'alice@d.example'), ('VHID', 'Hidden', 'alice@d.example')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values
-			('VOPEN-1', 'VOPEN', 1, 'Visible source, hidden copy', '{"kind":"user","id":"alice"}', 'a'),
-			('VOPEN-2', 'VOPEN', 2, 'Visible source, visible copy', '{"kind":"user","id":"alice"}', 'b'),
+			('VOPEN-2', 'VOPEN', 2, 'Visible source, recorded copy', '{"kind":"user","id":"alice"}', 'b'),
 			('VOPEN-3', 'VOPEN', 3, 'Visible source, no copy', '{"kind":"user","id":"alice"}', 'c'),
-			('VHID-1', 'VHID', 1, 'Hidden source, no copy', '{"kind":"user","id":"alice"}', 'a')`,
+			('VHID-1', 'VHID', 1, 'Hidden source, recorded copy', '{"kind":"user","id":"alice"}', 'a')`,
 		`insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-			('issue', 'VOPEN-3', 'issue', 'VOPEN-1', 'mentions'),
+			('issue', 'VOPEN-3', 'issue', 'VHID-1', 'mentions'),
 			('issue', 'VOPEN-3', 'issue', 'VOPEN-2', 'mentions')`,
-		`delete from graph_nodes where kind = 'issue' and id in ('VOPEN-1', 'VOPEN-2', 'VOPEN-3', 'VHID-1')`,
 		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
-			('issue', 'VOPEN-2', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`,
-		`set local session_replication_role = replica`,
-		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-			subject_project, target_project_keys, target_owner_required, target_parties,
-			copied_project_keys, copied_owner_required, copied_parties) values
-			('issue', 'VOPEN-1', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
-			 'VHID', '{}', false, '{}', '{}', false, '{}')`,
+			('issue', 'VOPEN-2', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0),
+			('issue', 'VHID-1', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`,
 	} {
 		if _, err := seed.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -97,13 +89,13 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 				where from_kind='issue' and from_id='VOPEN-3' and kind='mentions'`).Scan(&targets); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(targets, []string{"VOPEN-1", "VOPEN-2"}) {
+			if !slices.Equal(targets, []string{"VHID-1", "VOPEN-2"}) {
 				t.Fatalf("non-request graph targets=%v, want both existing rows", targets)
 			}
 			if _, err := login.Exec(ctx, `savepoint private_helper`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := login.Exec(ctx, `select public.dispatch_graph_node_recorded('issue', 'VOPEN-1')`); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			if _, err := login.Exec(ctx, `select public.dispatch_graph_node_recorded('issue', 'VHID-1')`); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Fatalf("private node presence helper: %v, want SQLSTATE 42501", err)
 			}
 			if _, err := login.Exec(ctx, `rollback to savepoint private_helper`); err != nil {
@@ -129,10 +121,9 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 		name, key string
 		want      bool
 	}{
-		{"recorded copy stamped hidden while its source is visible", "VOPEN-1", false},
-		{"recorded copy stamped visible", "VOPEN-2", true},
+		{"recorded copy of a visible source", "VOPEN-2", true},
 		{"visible source with no recorded copy", "VOPEN-3", true},
-		{"hidden source", "VHID-1", false},
+		{"recorded copy of a hidden source", "VHID-1", false},
 		{"no source", "MISSING-1", false},
 	} {
 		var seen bool
@@ -145,7 +136,7 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 		}
 	}
 	var recorded int
-	if err := tx.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'issue' and id = 'VOPEN-1'`).Scan(&recorded); err != nil {
+	if err := tx.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'issue' and id = 'VHID-1'`).Scan(&recorded); err != nil {
 		t.Fatal(err)
 	}
 	if recorded != 0 {
@@ -219,7 +210,12 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 	`, document, blockNode); err != nil {
 		t.Fatal(err)
 	}
-	hiddenAsk := insertAsk(t, tx, "CORE-1", "Hidden part?", model.AskOption{Label: "Hidden option"})
+	createReferenceProject(t, tx, "HIDE")
+	createReferenceIssue(t, tx, "HIDE-1", "HIDE")
+	if _, err := tx.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`); err != nil {
+		t.Fatal(err)
+	}
+	hiddenAsk := insertAsk(t, tx, "HIDE-1", "Hidden part?", model.AskOption{Label: "Hidden option"})
 	visibleAsk := insertAsk(t, tx, "CORE-1", "Visible part?", model.AskOption{Label: "Visible option"})
 	indexAskPartsAt(t, tx, hiddenAsk, 1)
 	indexAskPartsAt(t, tx, visibleAsk, 2)
@@ -240,19 +236,6 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-	}
-	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-			subject_project, target_project_keys, target_owner_required, target_parties,
-			copied_project_keys, copied_owner_required, copied_parties)
-		values ('ask_block', $1, 'block', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
-			'CORE', '{UNSEEN}', false, '{}', '{UNSEEN}', false, '{}')
-		on conflict (kind, id) do update set target_project_keys = '{UNSEEN}', copied_project_keys = '{UNSEEN}'
-	`, hiddenPart); err != nil {
-		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
 		t.Fatal(err)
@@ -527,115 +510,6 @@ func TestAHiddenAgentIsReadAsOneThatNobodyHas(t *testing.T) {
 	if !listed(store.WithViewer(ctx, outsider), hidden) {
 		t.Error("without the policy on sessions the view still leaves the hidden agent out, so another rule than its node's row decides")
 	}
-}
-
-// A constraint, a lens, its finding and its risk take the issue that they stand on from the graph's rows alone.
-func TestAStandingNodeNamesNoIssueThatItsReaderMayNotSee(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	seed, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer seed.Rollback(ctx)
-	type standing struct {
-		own, issue string
-		nodes      []Target
-	}
-	sides := []*standing{{own: "OPEN", issue: "HIDE-1"}, {own: "HIDE", issue: "OPEN-1"}}
-	for _, project := range []string{"OPEN", "HIDE"} {
-		createReferenceProject(t, seed, project)
-		createReferenceIssue(t, seed, project+"-1", project)
-	}
-	for _, side := range sides {
-		stands, _, _ := strings.Cut(side.issue, "-")
-		document, documentKey := createReferenceArtifact(t, seed, side.issue, stands, "spec")
-		constraint, lens, risk := uuid.NewString(), uuid.NewString(), uuid.NewString()
-		finding := "lens/" + lens + "#f1"
-		side.nodes = []Target{{"constraint", constraint}, {"lens", lens}, {"lens_block", finding}, {"risk", risk}}
-		for _, node := range []struct{ kind, id, attributes, toKind, toID string }{
-			{"constraint", constraint, `{"standard": "Every read answers in a second"}`, "issue", side.issue},
-			{"lens", lens, `{"artifact_id": "` + document + `"}`, "artifact", documentKey},
-			{"block", finding, `{}`, "lens", lens},
-			{"risk", risk, `{"heading": "It is late"}`, "lens", lens},
-		} {
-			if _, err := seed.Exec(ctx, `insert into graph_nodes (kind, id, supertag, project_key, visibility, state, attributes, made_at, made_by, source_event)
-				values ($1, $2, $1, $3, 'project', 'live', $4::jsonb, now(), '{"kind":"user","id":"alice"}', 0)`,
-				node.kind, node.id, side.own, node.attributes); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := seed.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				values ($1, $2, 'part_of', $3, $4, now(), '{"kind":"user","id":"alice"}', 0)`, node.kind, node.id, node.toKind, node.toID); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if _, err := seed.Exec(ctx, `update projects set visibility = 'private', owner = 'alice' where key = 'HIDE'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := seed.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	request := storetest.Request(t, database)
-	who := model.Actor{Kind: "user", ID: "bob"}
-	check := func(t *testing.T, viewer store.Viewer, seesHidden, placementsReadable bool) {
-		t.Helper()
-		read := store.WithViewer(ctx, viewer)
-		for _, side := range sides {
-			nodes, err := Nodes(read, request.Pool, who, side.nodes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, target := range side.nodes {
-				node, found := nodes[target]
-				// A lens whose document its reader may not see reads as stale once its placement is readable, and with
-				// it each node on it.
-				stale := placementsReadable && target.Kind != "constraint"
-				if want := seesHidden || side.own != "HIDE" && !stale; found != want {
-					t.Errorf("the %s of %s on %s is found=%t, want %t", target.Kind, side.own, side.issue, found, want)
-					continue
-				}
-				if !found {
-					continue
-				}
-				answer, err := json.Marshal(node)
-				if err != nil {
-					t.Fatal(err)
-				}
-				named := node.IssueKey != nil && *node.IssueKey == side.issue
-				if named != seesHidden || strings.Contains(string(answer), side.issue) != seesHidden {
-					t.Errorf("the %s of %s names %s=%t, want %t: %s", target.Kind, side.own, side.issue, named, seesHidden, answer)
-				}
-				var walked *string
-				if err := request.Pool.QueryRow(read, `select `+StandingIssueSQL("$1::text", "$2::text"), StoredKindOf(target.Kind), target.ID).Scan(&walked); err != nil {
-					t.Fatal(err)
-				}
-				if got := walked != nil && *walked == side.issue; got != (seesHidden || placementsReadable) {
-					t.Errorf("the walk from the %s of %s names %s=%t", target.Kind, side.own, side.issue, got)
-				}
-			}
-		}
-	}
-	outside := store.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN"}}
-	limited := store.Viewer{Person: "bob", Sees: []string{"OPEN"}}
-	t.Run("a member of both projects", func(t *testing.T) {
-		check(t, store.Viewer{Person: "bob", Open: true, Sees: []string{"HIDE", "OPEN"}}, true, false)
-	})
-	t.Run("a full member outside", func(t *testing.T) { check(t, outside, false, false) })
-	t.Run("a limited member outside", func(t *testing.T) { check(t, limited, false, false) })
-
-	// The row that places a constraint is hidden with its issue. Once it is not, the walk names the issue, and a node
-	// still does not.
-	if _, err := database.Pool.Exec(ctx, `create policy placements_unprotected on graph_tuples for select to dispatch_app using (true)`); err != nil {
-		t.Fatal(err)
-	}
-	t.Run("a full member outside, with each placement readable", func(t *testing.T) { check(t, outside, false, true) })
-	if _, err := database.Pool.Exec(ctx, `drop policy placements_unprotected on graph_tuples; update projects set visibility = 'public' where key = 'HIDE'`); err != nil {
-		t.Fatal(err)
-	}
-	t.Run("a full member while nothing is private", func(t *testing.T) { check(t, outside, true, false) })
 }
 
 func TestACopiedQuestionOfNoDocumentStaysOnTheMap(t *testing.T) {

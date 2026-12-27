@@ -33,6 +33,10 @@ type rowSecurityLockTable struct {
 // whole table. The guards read the inputs alone.
 // Call it after composing the registry, outside runtime writes; it neither creates a SQL type nor renders grants.
 func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInput) (string, error) {
+	return rowSecurityLockBody(classes, inputs, true)
+}
+
+func rowSecurityLockBody(classes RowSecurityList, inputs []RowSecurityLockInput, guarded bool) (string, error) {
 	var tables []rowSecurityLockTable
 	var sessions, sessionReaches []string
 	for index, input := range inputs {
@@ -129,12 +133,14 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
 		body.WriteString("declare\n  lock_input_session_id text;\n")
 	}
 	body.WriteString("begin\n")
-	guard := func(reaches []string) {
-		body.WriteString("  if exists (\n" + strings.Join(reaches, "\nunion all\n") + "\n  ) then\n")
+	lock := func(reaches []string, statement string) {
+		if guarded {
+			statement = "  if exists (\n" + strings.Join(reaches, "\nunion all\n") + "\n  ) then\n" + statement + "  end if;\n"
+		}
+		body.WriteString(statement)
 	}
 	if len(sessions) != 0 {
-		guard(sessionReaches)
-		fmt.Fprintf(&body, `  for lock_input_session_id in
+		lock(sessionReaches, fmt.Sprintf(`  for lock_input_session_id in
     select distinct named.id from (
 %s
     ) named where named.id is not null order by named.id
@@ -144,8 +150,7 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
       perform pg_advisory_xact_lock_shared(%d, hashtext(lock_input_session_id));
     end if;
   end loop;
-`, strings.Join(sessions, "\nunion all\n"), SessionLockNamespace)
-		body.WriteString("  end if;\n")
+`, strings.Join(sessions, "\nunion all\n"), SessionLockNamespace))
 	}
 	for _, table := range tables {
 		order := make([]string, len(table.order))
@@ -154,8 +159,7 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
 			order[index] = "p." + pgx.Identifier{column}.Sanitize()
 			keys[index] = pgx.Identifier{column}.Sanitize()
 		}
-		guard(table.reaches)
-		fmt.Fprintf(&body, `  perform 1 from %s p
+		lock(table.reaches, fmt.Sprintf(`  perform 1 from %s p
   join (
     select distinct %s from (
 %s
@@ -163,8 +167,7 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
   ) lock_input_keys using (%s)
   order by %s
   for key share of p;
-`, pgx.Identifier{"public", table.name}.Sanitize(), strings.Join(keys, ", "), strings.Join(table.candidates, "\nunion all\n"), strings.Join(keys, ", "), strings.Join(order, ", "))
-		body.WriteString("  end if;\n")
+`, pgx.Identifier{"public", table.name}.Sanitize(), strings.Join(keys, ", "), strings.Join(table.candidates, "\nunion all\n"), strings.Join(keys, ", "), strings.Join(order, ", ")))
 	}
 	if len(tables) == 0 && len(sessions) == 0 {
 		body.WriteString("  null;\n")

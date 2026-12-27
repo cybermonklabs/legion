@@ -82,7 +82,7 @@ func rowSecurityMainTableMigrations(files fs.FS) ([]RowSecurityMigration, error)
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := joinedObjects(RowSecurityClasses)
+	names, texts, err := registryObjects()
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +114,6 @@ func rowSecurityMainTableMigrations(files fs.FS) ([]RowSecurityMigration, error)
 			down += locked + fmt.Sprintf("drop policy dispatch_other_roles on %s;\ndrop policy %s on %[1]s;\nalter table only %[1]s disable row level security;\n",
 				relation, RowSecurityPolicyName)
 			if RowSecurityClasses[name].Class == RowSecurityServer {
-				up += "revoke all on " + relation + " from " + RequestRole + ";\n"
 				down += "grant select, insert, update, delete on " + relation + " to " + RequestRole + ";\n"
 			}
 		}

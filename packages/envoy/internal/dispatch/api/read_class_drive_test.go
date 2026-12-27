@@ -95,7 +95,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v2/request-keys/{key}/received": {target: "/api/v2/request-keys/drive-upload/received",
 		fromMemory: "it answers this process's count of a body its keyed layer reads now", status: http.StatusNotFound},
 	"GET /api/v1/projects/{key}/artifacts": {target: "/api/v1/projects/$project/artifacts",
-		statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
+		statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+artifacts\.project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/controller": {
 		target:    "/api/v1/projects/$project/controller",
 		statement: projectControllerReadStatement,
@@ -198,7 +198,7 @@ var readRowDrives = map[string]rowDrive{
 			"&read=%2Fapi%2Fv1%2Fcomments%2F$comment" +
 			"&read=%2Fapi%2Fv1%2Freferences%2Fquestions%3Fkind%3Dartifact%26id%3D$spec",
 		statement:     statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`),
-		alsoStatement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`),
+		alsoStatement: statementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*\$1\b`),
 	},
 	"GET /api/v1/references":           {target: "/api/v1/references?to=$issueRef&since=0", statement: statementOf(`\bfrom\s+graph_edges\s+g\b`)},
 	"GET /api/v1/references/questions": {target: "/api/v1/references/questions?kind=artifact&id=$spec", statement: statementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},
@@ -231,9 +231,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/messages/{id}":             {target: "/api/v1/messages/$message", statement: statementOf(`\bwith\s+recursive\s+thread\s+as\b`)},
 	"GET /api/v1/messages/{id}/blocks":      {target: "/api/v1/messages/$message/blocks", statement: statementOf(`\bfrom\s+messages\s+m\s+left\s+join\s+message_bl`)},
 	"GET /api/v1/messages/{id}/history":     {target: "/api/v1/messages/$correctedMessage/history", statement: statementOf(postHistoryStatement)},
-	"GET /api/v1/inbox": {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`),
+	"GET /api/v1/inbox": {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
 		alsoStatement: gateVersionProbe},
-	"GET /api/v2/me/inbox": {target: "/api/v2/me/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`),
+	"GET /api/v2/me/inbox": {target: "/api/v2/me/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
 		alsoStatement: gateVersionProbe},
 	"GET /api/v1/me/asks/waiting-count": {target: "/api/v1/me/asks/waiting-count", statement: inboxCountsStatement},
 	"GET /api/v1/me/asks/by-session":    {target: "/api/v1/me/asks/by-session", statement: inboxCountsStatement},
@@ -257,7 +257,7 @@ var readRowDrives = map[string]rowDrive{
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search-records": {target: "/api/v1/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
 		statement: statementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
-	"GET /api/v1/search/coverage": {target: "/api/v1/search/coverage", statement: statementOf(`\bwith\s+deltas\s+as\b`),
+	"GET /api/v1/search/coverage": {target: "/api/v1/search/coverage", statement: statementOf(`\bselect\s+\*\s+from\s+public\.dispatch_search_coverage\(`),
 		volatile: []volatileMember{
 			{"kinds.*.oldest_lacking_seconds", "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
 			{"total.oldest_lacking_seconds", "the same wait, over every kind"},
@@ -267,7 +267,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/near-copy-checks":             {target: "/api/v1/near-copy-checks?project=$project", statement: statementOf(`\bfrom\s+near_copy_checks\b`)},
 	"GET /api/v1/near-copy-checks/{id}":        {target: "/api/v1/near-copy-checks/$nearCopy", statement: statementOf(`\bfrom\s+near_copy_checks\b`)},
 	"GET /api/v1/going/capability":             {target: "/api/v1/going/capability", fromMemory: "it answers whether the deployment configured a model"},
-	"GET /api/v1/agents":                       {target: "/api/v1/agents", statement: statementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
+	"GET /api/v1/agents":                       {target: "/api/v1/agents", statement: statementOf(`\bdispatch_session_ask_keys\(\$1::text\[\]\)`)},
 	"GET /api/v1/agents/known":                 {target: "/api/v1/agents/known?id=$session", statement: statementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
 	"GET /api/v1/agents/states":                {target: "/api/v1/agents/states?id=$session", statement: statementOf(`\bleft\s+join\s+route_roster\s+r\s+on\s+true\b`)},
 	"GET /api/v1/agents/{session_id}/answers":  {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached_by_destination\s+as\b`)},
@@ -283,19 +283,19 @@ var readRowDrives = map[string]rowDrive{
 		status:     http.StatusServiceUnavailable, readOnlyRefused: true,
 	},
 	"GET /api/v1/agents/{session_id}/artifacts":        {target: "/api/v1/agents/$session/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+session_id\s*=\s*\$1\b`)},
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {target: "/api/v1/agents/$session/artifacts/$fileSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {target: "/api/v1/agents/$session/artifacts/$fileSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+artifacts\.ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {target: "/api/v1/agents/$session/artifacts/$fileSlug/versions/1",
 		statement: statementOf(`\bselect\s+content,\s*mime,\s*sha256,\s*size\b.*?\bfrom\s+artifact_versions\b`)},
 	"GET /api/v1/broadcasts":             {target: "/api/v1/broadcasts", statement: statementOf(`\bb\.id::text,\s*b\.author,\s*b\.body\b`)},
 	"GET /api/v1/broadcasts/{id}":        {target: "/api/v1/broadcasts/$broadcast", statement: statementOf(`\bfrom\s+broadcasts\s+where\s+id\s*=\s*\$1\b`)},
-	"GET /api/v1/issues/{key}/asks":      {target: "/api/v1/issues/$issue/asks?thread=1", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)},
+	"GET /api/v1/issues/{key}/asks":      {target: "/api/v1/issues/$issue/asks?thread=1", statement: statementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
 	"GET /api/v1/issues/{key}/decisions": {target: "/api/v1/issues/$issue/decisions", statement: statementOf(`\bfrom\s+decision_keeps\b`)},
 	"GET /api/v1/asks/open": {
 		target:    "/api/v1/asks/open?project=$project",
 		statement: statementOf(`\bmine\s+as\s*\(\s*select\s+a\.id,`),
 		volatile:  []volatileMember{{"as_of", readTime}, {"asks.*.age_seconds", "each ask's age, counted to the moment of the read"}},
 	},
-	"GET /api/v1/asks/{id}":                 {target: "/api/v1/asks/$ask", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)},
+	"GET /api/v1/asks/{id}":                 {target: "/api/v1/asks/$ask", statement: statementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*\$1\b`)},
 	"GET /api/v1/asks/{id}/followers":       {target: "/api/v1/asks/$followedAsk/followers", statement: statementOf(`^\s*select\s+a\.issue_key,\s*a\.artifact_id::text\s+from\s+asks\s+a\s+where\s+a\.id\s*=\s*\$1\s*$`)},
 	"GET /api/v1/asks/{id}/rewrites/stream": {target: "/api/v1/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
 	"GET /api/v2/asks/{id}/rewrites/stream": {target: "/api/v2/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
@@ -322,16 +322,16 @@ var readRowDrives = map[string]rowDrive{
 		statement: accessorVersionRead(`v\.renderer_version`, `any\(\$2::int\[\]\)`)},
 	"GET /api/v1/artifacts/{id}/spec-form": {target: "/api/v1/artifacts/$notes/spec-form?version=1",
 		statement: accessorVersionRead(`v\.renderer_version`, `\$2\b`)},
-	"GET /api/v1/issues/{key}/artifacts/{slug}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
+	"GET /api/v1/issues/{key}/artifacts/{slug}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+artifacts\.ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/text",
 		statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/blocks",
 		statement: statementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/versions/2",
 		statement: versionRead},
-	"GET /api/v1/projects/{key}/artifacts/{slug}": {target: "/api/v1/projects/$project/artifacts/$guideSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
+	"GET /api/v1/projects/{key}/artifacts/{slug}": {target: "/api/v1/projects/$project/artifacts/$guideSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+artifacts\.ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/summary": {target: "/api/v1/projects/$project/artifacts/$guideSlug/summary",
-		statement: statementOf(`\bfrom\s+artifacts\s+a\s+left\s+join\s+artifact_deletions\s+ad\s+on\s+ad\.artifact_id\s*=\s*a\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
+		statement: statementOf(`\bfrom\s+artifacts\s+a\s+left\s+join\s+artifact_deletions\s+ad\s+on\s+ad\.artifact_id\s*=\s*a\.id\s+where\s+a\.ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text": {target: "/api/v1/projects/$project/artifacts/$guideSlug/text",
 		statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": {target: "/api/v1/projects/$project/artifacts/$guideSlug/versions/1",
@@ -600,7 +600,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // deployment's shared token, joins known workers and observes two more seconds for an unknown
 // background writer. It must hold no write. Then the pre-check must see, in its own windows, the
 // insert into session_owners that ties a session to its person (a read-only token's first read of
-// a session no request has tied), an insert into text_trees (the first read of a version no other
+// a session no request has tied, which also records the session in agent_sessions), an insert into text_trees (the first read of a version no other
 // test or world has shown), one upsert of route_roster on the server's own context (a read of a
 // stale roster), and the term statistics refresh a related read starts on the server's own
 // context, so a tracer that sees nothing, or sees the request's own context alone, fails before

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const listAnswerCacheBytes = 64 << 20
@@ -160,15 +159,19 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 
 func listAnswerSight(ctx context.Context) string {
 	viewer, held := viewerFrom(ctx)
-	if !held {
+	switch {
+	case !held:
 		return "unresolved"
+	case viewerSeesEveryRow(viewer):
+		return ""
 	}
-	request := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	credential, _ := refs.VisibilityArg(request.caller).([]byte)
 	digest := sha256.New()
-	_, _ = fmt.Fprintf(digest, "person=%q\nsession=%q\nopen=%t\nrestricted=%t\nall=%t\nheld_to=%q\nprivate=%t\nprojects=%q\nevery_project=%t\nlisted=%q\ncredential=%s\n",
-		viewer.Person, viewer.Session, viewer.Open, viewer.Restricted, viewer.All, viewer.HeldTo,
-		viewer.AnyPrivate, viewer.Sees, viewer.EveryProject, viewer.Lists, credential)
+	for _, project := range viewer.Sees {
+		digest.Write([]byte(project))
+		digest.Write([]byte{0})
+	}
+	_, _ = fmt.Fprintf(digest, "open=%t\nrestricted=%t\nheld_to=%q\nevery_project=%t\n",
+		viewer.Open, viewer.Restricted, viewer.HeldTo, viewer.EveryProject)
 	return hex.EncodeToString(digest.Sum(nil))
 }
 

@@ -140,14 +140,17 @@ const projectAccessCrowd = 101
 func seedVaultWalkCrowd(t *testing.T, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-		select 'issue', 'VAULT-' || (9000 + n), 'an issue vector of VAULT', md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], 'VAULT'
-		from generate_series(1, $3) n
-	`, embedder.Identity(), embed.Literal(angledVector(0.95, 2)), projectAccessCrowd); err != nil {
-		t.Fatalf("seed VAULT's crowd of issue vectors: %v", err)
-	}
-	seedExec(t, database, "VAULT-1's issue vector, unlabelled", `update embeddings set project_key = null where kind = 'issue' and id = 'VAULT-1'`)
+	withoutEmbeddingsStamp(t, database, "seed VAULT's crowd of issue vectors", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+			select 'issue', 'VAULT-' || (9000 + n), 'an issue vector of VAULT', md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], 'VAULT'
+			from generate_series(1, $3) n
+		`, embedder.Identity(), embed.Literal(angledVector(0.95, 2)), projectAccessCrowd); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update embeddings set project_key = null where kind = 'issue' and id = 'VAULT-1'`)
+		return err
+	})
 }
 
 func requireVaultWalkCrowd(t *testing.T, database *store.Store) {
@@ -418,7 +421,8 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
 	parameters.viewer = viewer
-	found, err := f.served.runKeywordSearch(withRequestViewer(ctx, model.BrowserActor("nobody@example.com")), parameters, searchStatementBound)
+	reading := f.served.requestContext(withRequestViewer(ctx, model.BrowserActor("nobody@example.com")))
+	found, err := f.served.runKeywordSearch(reading, parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}
@@ -852,82 +856,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 }
 
-// TestASearchReadsARowOfNoProjectByItsOwnersRule keeps projectless words readable to full
-// members and their canonical person parties, regardless of unrelated private projects.
-// The broker credential proves alice, who authored both rows; its session name grants no access.
-func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const meaningQuery = "lodestarmeaning"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{meaningQuery: queryVector()}}
-	rig := newBrokerTokenRigOn(t, testServerOptions{embedder: embedder})
-	handler, database, deps := rig.handler, rig.database, rig.deps
-	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
-	const carol = "carol@example.com"
-	seedMember(t, database, deps, carol, "restricted", "HOME")
-	seedMember(t, database, deps, "bob", "full", "")
-	by := model.Actor{Kind: "user", ID: "alice"}
-	fileComment := seedConversationFileComment(t, database)
-	var fileAsk string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (artifact_id, author, question)
-		select a.id, '{"kind":"user","id":"alice"}', 'Where is the spare key kept?' from artifacts a where a.session_id = $1
-		returning id::text
-	`, conversationSession).Scan(&fileAsk); err != nil {
-		t.Fatalf("store an ask on the conversation's file: %v", err)
-	}
-	seedExec(t, database, "the ask's window, at the query's own vector", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		values ('ask_part', 'ask/' || $1 || '#b1', 'Where is the spare key kept?', 'spare', 'spare', $2, $3::vector, now(), array['b1'])
-	`, fileAsk, embedder.Identity(), embed.Literal(queryVector()))
-	caller := newBrokerCaller(t)
-	const sessionToken = "a-token-the-broker-proved-for-the-conversations-session"
-	answer := liveNamedToken(caller.jkt)
-	answer.Person, answer.Session = "alice", conversationSession
-	rig.broker.Says(sessionToken, answer)
-	reads := func(reader, target, kind, id string) bool {
-		t.Helper()
-		response := httptest.NewRecorder()
-		if reader == "alice's broker credential" {
-			handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, sessionToken, nil))
-		} else {
-			response = dispatchRequest(t, handler, http.MethodGet, target, nil, reader)
-		}
-		if response.Code != http.StatusOK {
-			t.Fatalf("search as %s: status=%d body=%s", reader, response.Code, response.Body.String())
-		}
-		return slices.ContainsFunc(decodeBody[displaymodel.SearchResponse](t, response).Results, func(result displaymodel.SearchResult) bool {
-			return result.Kind == kind && result.ID == id
-		})
-	}
-	check := func(state string, rows []struct {
-		reader string
-		want   bool
-	}) {
-		t.Helper()
-		for _, row := range rows {
-			if got := reads(row.reader, "/api/v1/search?q=zebraquill&keywords_only=true", "comment", fileComment); got != row.want {
-				t.Errorf("%s, %s reads the comment on the conversation's file: %t, want %t", state, row.reader, got, row.want)
-			}
-			if got := reads(row.reader, "/api/v1/search?q="+meaningQuery, "ask", fileAsk); got != row.want {
-				t.Errorf("%s, %s reads the ask on the conversation's file by its meaning: %t, want %t", state, row.reader, got, row.want)
-			}
-		}
-	}
-	check("while no project is private", []struct {
-		reader string
-		want   bool
-	}{{"alice's broker credential", true}, {"bob", true}, {carol, false}})
-	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by)
-		return err
-	})
-	check("once HOME is private", []struct {
-		reader string
-		want   bool
-	}{{"alice's broker credential", true}, {"bob", true}, {carol, false}})
-}
-
 // TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor: the related-item check's
 // cross-project leg reads its questions as the check's other statements read their rows, as a
 // credential that proves no author (refs.VisibleKind, relatedSearch), so an answered question of
@@ -1051,7 +979,7 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 		settings := []string{"set local plan_cache_mode = " + mode}
 		seedExec(t, held.database, "label VAULT's crowd", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id like 'VAULT-9%'`)
 		labelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
-		seedExec(t, held.database, "unlabel VAULT's crowd", `update embeddings set project_key = null where kind = 'issue' and id like 'VAULT-9%'`)
+		unlabelEmbeddings(t, held.database, `kind = 'issue' and id like 'VAULT-9%'`)
 		unlabelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
 		if !slices.Contains(labelled.items, "issue/OPEN-1") {
 			t.Fatalf("%s: bob reads %v with VAULT's crowd labelled, want issue/OPEN-1 among them, which the comparison needs", mode, labelled.items)

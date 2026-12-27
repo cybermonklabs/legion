@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -197,6 +198,51 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 	}
 }
 
+func TestAProjectBeingMadePrivateCountsAsPrivate(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into people (email, member_kind) values ('alice@example.com', 'full');
+		insert into projects (key, name, default_assignee) values ('ONE', 'One', 'alice@example.com'), ('TWO', 'Two', 'alice@example.com')`); err != nil {
+		t.Fatalf("seed two public projects: %v", err)
+	}
+	credential, err := CredentialArgument(cookie(alice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	require := func(when string, private bool) {
+		t.Helper()
+		viewer, err := Resolve(ctx, database.Pool, cookie(alice))
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", when, err)
+		}
+		var argument bool
+		if err := database.Pool.QueryRow(ctx, `select (`+ResolveArgumentSQL("$1")+`->>'private')::boolean`, credential).Scan(&argument); err != nil {
+			t.Fatalf("%s: ResolveArgumentSQL: %v", when, err)
+		}
+		if viewer.AnyPrivate != private || argument != private {
+			t.Errorf("%s: Resolve and ResolveArgumentSQL answer %t and %t, want %t", when, viewer.AnyPrivate, argument, private)
+		}
+	}
+	require("with no preparation", false)
+	for _, step := range []struct {
+		project, state string
+		revision       int
+		private        bool
+	}{
+		{"ONE", "preparing", 1, true},
+		{"TWO", "cancelled", 1, true},
+		{"ONE", "cancelled", 2, false},
+		{"TWO", "committed", 2, true},
+	} {
+		if _, err := database.Pool.Exec(ctx, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ($1, $2, $3, $4, now())`,
+			step.project, step.revision, step.state, alice); err != nil {
+			t.Fatalf("record %s revision %d: %v", step.project, step.revision, err)
+		}
+		require(fmt.Sprintf("once %s revision %d is %s", step.project, step.revision, step.state), step.private)
+	}
+}
+
 func TestALimitedMemberIsAdmittedThroughAGroup(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -235,9 +281,8 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"OpenClause":                 OpenClause("$1"),
 		"ListsClause":                ListsClause("p.key", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
-		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.parties", "$1"),
-		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
+		"StoredProjectClause":        StoredProjectClause("c.project_key", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
 		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
@@ -251,35 +296,6 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
 		}
-	}
-}
-
-func TestConversationFilePostClause(t *testing.T) {
-	database := seedAccess(t)
-	for _, tc := range []struct {
-		name    string
-		project any
-		session any
-		want    bool
-	}{
-		{"visible project without a file", "PUB", nil, true},
-		{"hidden project even with a session", "PRIV", "unregistered", false},
-		{"conversation file without session ownership", nil, "unregistered", true},
-		{"neither a project nor a file", nil, nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const viewer = `{"sees":["PUB"],"private":true}`
-			var got bool
-			query := `select ` + ConversationFilePostClause("project", "session", "$1") +
-				` from (values ($2::text, $3::text)) as owner(project, session)`
-			err := database.Pool.QueryRow(t.Context(), query, viewer, tc.project, tc.session).Scan(&got)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want {
-				t.Errorf("visible = %t, want %t", got, tc.want)
-			}
-		})
 	}
 }
 

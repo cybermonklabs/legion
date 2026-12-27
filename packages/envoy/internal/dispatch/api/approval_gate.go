@@ -47,11 +47,12 @@ func approvalGate(steps []string, documents approvalGateDocuments) []displaymode
 	return lines
 }
 
-func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Artifact) []displaymodel.ApprovalGateLine {
+func issueApprovalGate(ctx context.Context, issue model.Issue, steps []string, artifacts []model.Artifact) []displaymodel.ApprovalGateLine {
 	line := func(id string) displaymodel.ApprovalGateLine {
 		for index := range artifacts {
 			if artifacts[index].ID == id {
-				return displaymodel.ApprovalGateLine{ArtifactID: &artifacts[index].ID, Approval: artifactApprovalWithTree(artifacts[index].Approval)}
+				return displaymodel.ApprovalGateLine{ArtifactID: &artifacts[index].ID,
+					Approval: artifactApprovalWithTree(visibleArtifactApproval(ctx, artifacts[index].Project, artifacts[index].Approval))}
 			}
 		}
 		return displaymodel.ApprovalGateLine{}

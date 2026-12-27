@@ -69,6 +69,11 @@ func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Reque
 	return true
 }
 
+const (
+	hiddenIssueHolder = "an issue of another project"
+	hiddenAncestor    = "an ancestor"
+)
+
 var issueKeyShaped = regexp.MustCompile(text.IssueKeyShape)
 
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
@@ -97,6 +102,8 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	return answer, true, err
 }
 
+// readsEveryIssue reports whether each key is an issue that viewer can read, so a key that no issue
+// holds answers as a hidden one does.
 func readsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (bool, error) {
 	if len(keys) == 0 {
 		return true, nil
@@ -246,13 +253,10 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape routeSh
 	if len(keys) == 0 && !emptied {
 		return body, false, nil
 	}
-	hidden, err := hiddenIssueKeys(ctx, q, keys)
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: omit unverified issue details from a kept reply", "route", routeName(ctx), "error", err)
-	} else if len(hidden) == 0 && !emptied {
+	hides := withheldIssueKeys(ctx, q, keys)
+	if !emptied && !slices.ContainsFunc(keys, hides) {
 		return body, false, nil
 	}
-	hides := func(key string) bool { return err != nil || hidden[key] }
 	for _, entries := range arrays {
 		for i := 0; i < len(entries); {
 			if !hides(entries[i].key) {

@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -12,12 +14,17 @@ type goingCopyProtection struct {
 	projects []string
 	required bool
 	parties  []string
+	unfilled []displaymodel.SearchProtection
 }
 
 func (p *goingCopyProtection) add(source displaymodel.SearchProtection) {
-	if source.Project != nil && *source.Project != "" {
+	if source.Unfilled || deref(source.Project) == "" && source.Owner == nil {
+		p.unfilled = append(p.unfilled, source)
+		return
+	}
+	if deref(source.Project) != "" {
 		p.projects = append(p.projects, *source.Project)
-	} else if source.Owner != nil {
+	} else {
 		p.addParties(source.Parties)
 	}
 	p.projects = append(p.projects, source.TargetProjectKeys...)
@@ -35,16 +42,57 @@ func (p *goingCopyProtection) addParties(parties []string) {
 	p.parties = slices.DeleteFunc(p.parties, func(party string) bool { return !slices.Contains(parties, party) })
 }
 
+// goingUnfilledSources refuses to keep a copy of words whose protection is not stored yet. A later try can keep it.
+type goingUnfilledSources struct {
+	sources []displaymodel.SearchProtection
+}
+
+func (e *goingUnfilledSources) Error() string {
+	names := make([]string, len(e.sources))
+	for index, source := range e.sources {
+		names[index] = strings.TrimSpace(source.Table + " " + source.ID)
+	}
+	return "the run kept no copy, because Dispatch has not stored yet who may read " + strings.Join(names, ", ") + "; try again"
+}
+
+func (s *server) fillGoingSources(ctx context.Context, protection *goingCopyProtection) error {
+	filled, err := s.deps.Store.FillSources(ctx, protection.unfilled)
+	if err != nil {
+		return err
+	}
+	protection.unfilled = nil
+	for _, source := range filled {
+		protection.add(source)
+	}
+	return nil
+}
+
+// withGoingSources runs keep, whose transaction holds the run's row while it reads and copies words. Where keep refuses
+// a source without keys, it fills the source once that transaction has ended, and runs keep once more: the store's lock
+// order places every source before a run.
+func (s *server) withGoingSources(ctx context.Context, keep func() error) error {
+	err := keep()
+	var refused *goingUnfilledSources
+	if !errors.As(err, &refused) {
+		return err
+	}
+	if _, err := s.deps.Store.FillSources(ctx, refused.sources); err != nil {
+		return err
+	}
+	return keep()
+}
+
 const (
 	keepGoingRunProtection = `update going_runs set ` + goingCopiedAssignments + `
 		where id=$1::uuid returning id::text`
 	keepGoingRequestProtection = `update going_requests set ` + goingCopiedAssignments + `
 		where id=$1::uuid returning id::text`
-	keepCheckResultProtection = `update check_results set ` + goingCopiedAssignments + `
-		where id=$1::uuid returning id::text`
 )
 
 func keepGoingCopyProtection(ctx context.Context, q store.Queryer, statement, id string, protection goingCopyProtection) error {
+	if len(protection.unfilled) != 0 {
+		return &goingUnfilledSources{sources: protection.unfilled}
+	}
 	if len(protection.projects) == 0 && !protection.required {
 		return nil
 	}
@@ -60,6 +108,9 @@ const goingCopiedAssignments = `
 	copied_owner_required = coalesce(copied_owner_required, false) or $3::boolean`
 
 func keepGoingPlanProtection(ctx context.Context, q store.Queryer, run string, plan int, protection goingCopyProtection) error {
+	if len(protection.unfilled) != 0 {
+		return &goingUnfilledSources{sources: protection.unfilled}
+	}
 	if len(protection.projects) == 0 && !protection.required {
 		return nil
 	}

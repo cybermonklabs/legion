@@ -173,10 +173,8 @@ func TestAWholeReadIsAskedOfAHeadThatItsAskerMayNotSee(t *testing.T) {
 		refusal error
 		asked   string
 	}{
-		{"one statement", declared, RequestCIWholeReads, nil, head},
-		{"a transaction", declared, RequestCIWholeReadsInTransaction, nil, head},
-		{"one statement of a route that does not declare the rule", nil, RequestCIWholeReads, store.ErrOwnerRuleNotDeclared, ""},
-		{"a transaction of a route that does not declare the rule", nil, RequestCIWholeReadsInTransaction, store.ErrOwnerRuleNotDeclared, ""},
+		{"a route that declares the rule", declared, RequestCIWholeReads, nil, head},
+		{"a route that does not declare the rule", nil, RequestCIWholeReads, store.ErrOwnerRuleNotDeclared, ""},
 		{"control, the statement as the asker", declared, func(ctx context.Context, requests *store.Pool, reads []CIWholeRead) error {
 			repos, numbers, shas := wholeReadColumns(reads)
 			_, err := requests.Exec(ctx, requestWholeReads, repos, numbers, shas)

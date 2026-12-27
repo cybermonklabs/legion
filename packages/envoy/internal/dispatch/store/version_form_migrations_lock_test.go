@@ -26,6 +26,12 @@ var versionFormMigrations = []string{
 	taskRunStartsMigration,
 }
 
+// beforeRequestRoles is the last version below the migrations of the request role and its row
+// security. Those name every table that holds a project's rows, so a set that leaves out a migration
+// that makes one ends here. The runner applies pending migrations in version order, so no database
+// reaches them without the table.
+const beforeRequestRoles = 20261225163000 - 1
+
 var heldTables = []string{"artifact_versions", "server_processes"}
 
 var heldTableModes = []string{"ShareLock", "ShareRowExclusiveLock", "AccessExclusiveLock"}
@@ -102,7 +108,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
 		start := time.Now()
-		err := store.Migrate(ctx)
+		err := store.MigrateThrough(ctx, beforeRequestRoles)
 		took := time.Since(start)
 		if err != nil {
 			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
@@ -150,7 +156,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				t.Errorf("the lock read of %s found %v, want AccessExclusiveLock on %s among them", name, findings, table)
 			}
 
-			set := migrationsThrough(t, latestVersion)
+			set := migrationsThrough(t, beforeRequestRoles)
 			set["migrations/"+name] = &fstest.MapFile{Data: []byte(statement)}
 			holders := holdThePreviousReleasesLocks(t, store)
 			runCtx, cancel := context.WithCancel(ctx)
@@ -349,7 +355,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		return slices.Contains(versionFormMigrations, migration.Name)
 	})
 	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, latestVersion)
+	applyAbove(t, store, base, below, beforeRequestRoles)
 	if _, err := store.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('LOCK', 'Locks', 'alice@example.com')

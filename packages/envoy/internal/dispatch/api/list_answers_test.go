@@ -15,8 +15,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -415,17 +413,17 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 			etag := listETagOf(t, first, "the first read of "+list.target)
 
 			counter.take()
-			if err := list.basis(context.WithValue(context.Background(), countedRead{}, true)); err != nil {
+			if err := list.basis(context.WithValue(asRequest(served), countedRead{}, true)); err != nil {
 				t.Fatalf("read the basis of %s: %v", list.target, err)
 			}
-			basis := counter.take()
+			basis := withoutViewerResolve(t, callersStatements(counter.takeBatched()))
 			if len(basis) != 1 {
 				t.Fatalf("the basis of %s ran %d statements, want one:\n%s", list.target, len(basis), strings.Join(roundTripLines(basis), "\n"))
 			}
 
 			answered := served.listAnswers.answered()
 			second := listRead(t, handler, list.target, listReadOptions{trees: true, counted: true})
-			counted := withoutViewerResolve(t, counter.take())
+			counted := withoutViewerResolve(t, callersStatements(counter.takeBatched()))
 
 			if got := listETagOf(t, second, "the second read of "+list.target); got != etag {
 				t.Fatalf("the second read of %s answers %s, want the %s the first gave", list.target, got, etag)
@@ -717,54 +715,6 @@ func requireEventAskBacklinkCount(t *testing.T, response *httptest.ResponseRecor
 	}
 }
 
-func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
-	issue := createInteractionIssue(t, handler, "EVCOUNT", "Reader-specific event counts", "A public spec.")
-	ask := createReferenceAPIAsk(t, handler, issue.Key, "Which release should ship?")
-	createReferenceAPIComment(t, handler, issue.Key, "A public reference to dispatch://"+issue.Key+"/ask/"+ask.ID+".")
-	comment := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "A reference reserved for its author.")
-	seedExec(t, database, "the author-only comment's ask reference", `
-		insert into refs (from_kind, from_id, kind, to_kind, to_id)
-		values ('comment', $1, 'mentions', 'ask', $2)
-	`, comment, ask.ID)
-	alice, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bob, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("bob"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !alice.Open || !bob.Open || alice.Restricted || bob.Restricted || alice.AnyPrivate || bob.AnyPrivate || !slices.Equal(alice.Sees, bob.Sees) {
-		t.Fatalf("need two full members of the same all-public project set, got alice=%+v bob=%+v", alice, bob)
-	}
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			path := "/api/" + version + "/issues/" + issue.Key + "/events"
-			first := listRead(t, handler, path, listReadOptions{login: "alice"})
-			aliceTag := listETagOf(t, first, "alice's event page")
-			requireEventAskBacklinkCount(t, first, ask.ID, 2)
-			before := served.listAnswers.answered()
-			warm := listRead(t, handler, path, listReadOptions{login: "alice"})
-			requireEventAskBacklinkCount(t, warm, ask.ID, 2)
-			if served.listAnswers.answered() != before+1 {
-				t.Fatal("alice's second event page did not exercise the kept answer")
-			}
-			other := listRead(t, handler, path, listReadOptions{login: "bob"})
-			bobTag := listETagOf(t, other, "bob's event page")
-			requireEventAskBacklinkCount(t, other, ask.ID, 1)
-			if aliceTag == bobTag {
-				t.Fatalf("different author-only counts share ETag %s", aliceTag)
-			}
-			requireEventAskBacklinkCount(t, listRead(t, handler, path, listReadOptions{login: "bob", etag: aliceTag}), ask.ID, 1)
-			requireEventAskBacklinkCount(t, listRead(t, handler, path, listReadOptions{login: "alice", etag: bobTag}), ask.ID, 2)
-			requireNotModified(t, listRead(t, handler, path, listReadOptions{login: "alice", etag: aliceTag}), aliceTag, "alice's own validator")
-			requireNotModified(t, listRead(t, handler, path, listReadOptions{login: "bob", etag: bobTag}), bobTag, "bob's own validator")
-		})
-	}
-}
-
 func TestAnEventPagesAskCountsLeaveOutAHiddenProjectsReferences(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
@@ -778,6 +728,11 @@ func TestAnEventPagesAskCountsLeaveOutAHiddenProjectsReferences(t *testing.T) {
 	tags := make([]string, len(paths))
 	for index, path := range paths {
 		alice := listRead(t, rig.handler, path, listReadOptions{login: "alice"})
+		answered := rig.served.listAnswers.answered()
+		requireEventAskBacklinkCount(t, listRead(t, rig.handler, path, listReadOptions{login: "alice"}), ask.ID, 2)
+		if rig.served.listAnswers.answered() != answered+1 {
+			t.Fatal("alice's second read of the all-public page was not answered from the kept page")
+		}
 		bob := listRead(t, rig.handler, path, listReadOptions{login: "bob"})
 		requireEventAskBacklinkCount(t, alice, ask.ID, 2)
 		requireEventAskBacklinkCount(t, bob, ask.ID, 2)

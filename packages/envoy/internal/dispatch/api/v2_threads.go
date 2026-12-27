@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -639,7 +640,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireMessageV2(w, r, id) {
+	if !receivedOnly(r.Context()) && !s.requireMessageV2(w, r, id) {
 		return
 	}
 	attempt, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt"))
@@ -652,7 +653,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn {
-		message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", id)
+		message, err := loadReceivedMessage(r.Context(), s.deps.Store.Pool, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -678,9 +679,13 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := scanMessageDelivery(s.deps.Store.Pool.QueryRow(r.Context(), `
+	var read model.MessageDelivery
+	err = readReceived(r.Context(), s.deps.Store.Pool, func(q store.Queryer) (err error) {
+		read, err = scanMessageDelivery(q.QueryRow(r.Context(), `
 		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
 	`, messageID, attempt))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
@@ -695,7 +700,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
 		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
-		!s.requireMessageV2(w, r, r.PathValue("id")) {
+		!receivedOnly(r.Context()) && !s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.answerMessageDelivery(w, r, v2Body[messageReplyInput](r), v2Query[messageRepliesV2Query](r).FollowUp, nil)

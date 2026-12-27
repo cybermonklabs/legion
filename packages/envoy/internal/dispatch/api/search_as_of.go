@@ -40,8 +40,10 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	return "text_versions as not materialized " + versions.SQL() + ",\n" + projection +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
-		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + onlyKinds + ordinary + "\n" +
+		"    from (select " + columns + "v.search from text_versions v\n" +
+		"            join " + searchKeysOf("dispatch_text_version_search_keys", searchAsOfQueryWords, "null") + "\n" +
+		"              on matched.kind = v.kind and matched.id = v.id and matched.event_seq = v.event_seq\n" +
+		"           where " + searchAsOfQueryTree + " <> 'T'" + onlyKinds + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
@@ -69,54 +71,57 @@ const searchAsOfQueryTree = `(select querytree(q.tsq) from q)`
 
 const searchAsOfQueryWords = `regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery`
 
+var searchAsOfMatchedItems = `text_matched v cross join lateral (select ` + store.CanonicalUUID(`v.id`) + ` as id offset 0) item`
+
 var searchAsOfPosts = `text_posts as materialized (
   select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
-    from text_matched v join public.comments c on c.id = ` + store.CanonicalUUID(`v.id`) + `
+    from ` + searchAsOfMatchedItems + ` join public.comments c on c.id = item.id
    where v.kind = 'comment' and c.deleted_at is null
   union all
   select 'ask', k.id, k.issue_key, k.artifact_id, k.author, k.created_at, v.r
-    from text_matched v join public.asks k on k.id = ` + store.CanonicalUUID(`v.id`) + `
+    from ` + searchAsOfMatchedItems + ` join public.asks k on k.id = item.id
    where v.kind = 'ask'
   union all
   select 'message', m.id, m.issue_key, null::uuid, m.author, m.created_at, v.r
-    from text_matched v join public.messages m on m.id = ` + store.CanonicalUUID(`v.id`) + `
+    from ` + searchAsOfMatchedItems + ` join public.messages m on m.id = item.id
    where v.kind = 'message' and m.deleted_at is null
 ),
 `
 
 func searchAsOfBoundedPosts(seen int) string {
-	matched := store.CanonicalUUID(`v.id`)
 	readable := func(kind string) string {
 		project := searchOneProject.ofReadable("v.project_key")
 		if kind == "message" {
 			return project
 		}
-		table, artifact := "comments", "owned_post.artifact_id"
+		table, file := "comments", "owned_post.artifact_id"
 		if kind == "ask" {
-			table, artifact = "asks", "coalesce(owned_post.artifact_id, owned_post.block_artifact_id)"
+			table, file = "asks", store.FallbackKey("owned_post.artifact_id", "owned_post.block_artifact_id")
 		}
-		const owner = "coalesce(owned_issue.project_key, owned_file.project_key)"
 		return `(case when v.issue_key is not null then ` + project + `
        else exists (
          select from public.` + table + ` owned_post
          left join public.issues owned_issue on owned_issue.key = owned_post.issue_key
-         left join public.artifacts owned_file on owned_file.id = ` + artifact + `
-          where owned_post.id = ` + matched + `
-            and ` + searchOneProject.of(owner) + ` and ` +
-			searchAsOfOwnedReadable("("+owner+" is not null)", owner, searchStoredReadable(table, "owned_post")) + `
+         left join public.artifacts owned_file on owned_file.id = ` + file + `
+          where owned_post.id = item.id
+            and ` + searchOneProject.of("coalesce(owned_issue.project_key, owned_file.project_key)") + `
+            and ` + searchStoredReadable(table, "owned_post") + `
           offset 0) end)`
 	}
-	standing := func(kind, deleted string) string {
-		arm := `  select v.kind, v.id, v.r
-    from text_matched v
+	standing := func(kind, shown string) string {
+		return `  select v.kind, v.id, v.r
+    from ` + searchAsOfMatchedItems + `
    where v.kind = '` + kind + `' and ` + readable(kind) + `
-     and ` + matched + ` is not null`
-		if deleted != "" {
-			arm += `
-     and not exists (select from public.` + deleted + ` d where d.id = ` + matched + ` and d.deleted_at is not null)`
-		}
-		return arm
+     and item.id is not null
+     and ` + shown
 	}
+	undeleted := func(table string) string {
+		return `exists (select from public.` + table + ` d where d.id = item.id and d.deleted_at is null and ` + searchStoredReadable(table, "d") + `)`
+	}
+	// An ask on an issue of a readable project is hidden only where it is kept for one reader. Without such an ask,
+	// a private project or a limited member, no ask needs a read of its row.
+	shownAsk := `(case when (select public.dispatch_every_search_item_readable()) then true
+       else ` + searchAsOfSourceReadable("asks", "item") + ` end)`
 	bound := func(kind string) string {
 		return `  select '` + kind + `' as kind, (
            select min(top.r) from (
@@ -131,11 +136,11 @@ func searchAsOfBoundedPosts(seen int) string {
    where w.kind = '` + kind + `'`
 	}
 	return `text_standing as materialized (
-` + standing("comment", "comments") + `
+` + standing("comment", undeleted("comments")) + `
   union all
-` + standing("ask", "") + `
+` + standing("ask", shownAsk) + `
   union all
-` + standing("message", "messages") + `
+` + standing("message", undeleted("messages")) + `
 ),
 text_bounds as materialized (
 ` + bound("comment") + `
@@ -268,8 +273,8 @@ func searchAsOfPostRowFilters(status, post, edited string) string {
 var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentProject + `)`
 
 const searchAsOfAskDocumentProject = `(
-           select p.key from artifacts a join projects p on p.key = a.project_key
-            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
+           select p.key from (select coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)) as id offset 0) document_key
+             join artifacts a on a.id = document_key.id join projects p on p.key = a.project_key)`
 
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
@@ -278,12 +283,13 @@ func searchAsOfDocumentLegs(cut string) string {
          coalesce(i.updated_at, v.created_at),
          false, ` + searchKeywordRank("v.search")
 	return columns + `
-    from document_search v
+    from ` + searchKeysOf("dispatch_document_search_keys", "q.tsq", "null") + `
+    join document_search v on v.artifact_id = matched.artifact_id
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
+     and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
@@ -305,8 +311,8 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
   left join lateral (
     select case r.kind
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
-      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
-      when 'comment' then (select ` + searchStatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
+      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = hit_key.id)
+      when 'comment' then (select ` + searchStatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("hit_key.id"), searchViewer) + `
         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
@@ -332,16 +338,21 @@ page as (
              coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `) as artifact_id,
              ` + askBlockNodeSQL + ` as block_id,
              p.key as owner_project, a.slug as owner_slug, a.name as owner_name
-        from asks k
-        left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+        from (
+          select k.* from (select ` + store.CanonicalUUID(`r.id`) + ` as id offset 0) item
+            join asks k on k.id = item.id
+           where r.kind = 'ask'
+          offset 0
+        ) k
+        left join artifacts a on a.id = ` + store.FallbackKey("k.artifact_id", "k.block_artifact_id") + `
         left join projects p on p.key = a.project_key
-       where r.kind = 'ask' and k.id = ` + store.CanonicalUUID(`r.id`) + `
       offset 0
     ) shown_ask on true
     left join lateral (
       select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) as artifact_id
-        from comments c
-       where r.kind = 'comment' and c.id = ` + store.CanonicalUUID(`r.id`) + `
+        from (select ` + store.CanonicalUUID(`r.id`) + ` as id offset 0) item
+        join comments c on c.id = item.id
+       where r.kind = 'comment'
       offset 0
     ) shown_comment on true
 )`
@@ -400,17 +411,17 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
 		searchAsOfPostWindows("ask_part", cut, "k.id", scope,
-			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen),
+			searchAsOfHiddenNode("ask", seen),
 			`jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)`, `
                 from public.asks k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
-               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchStoredReadable("asks", "k"))+searchAuthorFilter("k.author"),
+               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(v.project_key is not null)", "v.project_key", searchStoredReadable("asks", "k"))+searchAuthorFilter("k.author"),
 			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, "m.id", scope,
-			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen),
+			searchAsOfHiddenNode("message", seen),
 			`jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)`, `
                 from public.messages m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
@@ -463,20 +474,34 @@ func searchAsOfHiddenNode(kind string, seen int) string {
                       and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
 }
 
-func searchAsOfPostWindows(kind, cut, key string, scope meaningProjectScope, windowFilter, kept, check, held, limit string) string {
+// searchAsOfWindowShown tests a window's post against the hidden posts that searchAsOfPostWindows
+// holds in a step of their own. Read inside the walk, their cost is part of every index path of the
+// windows and hides the difference between them, so the planner may walk every window of the model.
+func searchAsOfWindowShown(kind string) string {
+	return windowItemUUIDOf("x") + `::text not in (select hidden.id from hidden_` + kind + ` hidden)`
+}
+
+func searchAsOfPostWindows(kind, cut, key string, scope meaningProjectScope, hidden, kept, check, held, limit string) string {
 	return `(
-      with item_tests as materialized (
+      with hidden_` + kind + ` as materialized (
+        select item_node.id from graph_nodes item_node
+         where ` + hidden + `
+      ),
+      item_tests as materialized (
         select jsonb_object_agg(` + key + `::text, ` + kept + `) as kept` + check + `
       )
       select w.window_id, w.covers, w.item, w.distance, w.kept
-        from ` + searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
-                  from (select (select t.kept from item_tests t) -> (`+windowItemUUID+`)::text as kept offset 0) entry, q
+        from ` + searchAsOfWindows(kind, cut, windowItemUUID, scope, searchAsOfWindowShown(kind), "true", "entry.kept", `
+                  from (select found.id, found.kept, found.kept->>'issue_key' as issue_key
+                          from (select `+windowItemUUID+` as id, (select t.kept from item_tests t) -> (`+windowItemUUID+`)::text as kept offset 0) found
+                        offset 0) entry, q
                  where case when entry.kept is null then false else `+held+` end`, limit) + `
     ) w`
 }
 
 const (
-	searchAsOfEntryIssue     = `(entry.kept->>'issue_key')`
+	searchAsOfEntryItem      = `entry.id`
+	searchAsOfEntryIssue     = `entry.issue_key`
 	searchAsOfEntryCreatedAt = `(entry.kept->>'created_at')::timestamptz`
 )
 
@@ -491,12 +516,12 @@ func searchAsOfAskWindowProject(cut string, scope meaningProjectScope) string {
 	}
 	return `(case when ` + searchAsOfEntryIssue + ` is null or $2 = '' then true
                        when ` + searchAsOfEntryIssueAtCut(cut) + ` then ` + issueProject + `
-                       else (select ` + searchAsOfAskDocumentProject + ` = $2 from public.asks k where k.id = ` + windowItemUUID + `)
+                       else (select ` + searchAsOfAskDocumentProject + ` = $2 from public.asks k where k.id = ` + searchAsOfEntryItem + `)
                   end)`
 }
 
 func searchAsOfIssueProject(key string) string {
-	return "(select present_issue.project_key from public.issues present_issue where present_issue.key = " + key + ")"
+	return "(select present_issue.project_key from " + asof.PresentIssueOf(key) + ")"
 }
 
 var searchSeesEveryProject = `(select ` + access.ViewerFlag(searchViewer, "all") + ` or
@@ -515,9 +540,6 @@ func searchAsOfSourceReadable(table, post string) string {
 	return `exists (select from public.` + table + ` present_post where present_post.id = ` + post + `.id and ` +
 		searchStoredReadable(table, "present_post") + `)`
 }
-
-const searchAsOfAskSessionNow = `(select owned_document.session_id from public.artifacts owned_document
-                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))`
 
 const searchAsOfProjectIssues = `(select present_issue.key from public.issues present_issue where present_issue.project_key = $2)`
 
@@ -539,12 +561,12 @@ func searchAsOfIssueStatus(present, cut string) string {
 
 func searchAsOfIssueStatusOf(key, cut string) string {
 	return "(select " + searchAsOfIssueStatus("present_issue", cut) +
-		" from public.issues present_issue where present_issue.key = " + key + ")"
+		" from " + asof.PresentIssueOf(key) + ")"
 }
 
 func searchAsOfPostFilters(table, cut string) string {
 	return searchStatusFilter(searchAsOfIssueStatusOf(searchAsOfEntryIssue, cut)) +
-		searchAsOfWrittenSince(searchAsOfEditedAt(table, windowItemUUID), searchAsOfEntryCreatedAt)
+		searchAsOfWrittenSince(searchAsOfEditedAt(table, searchAsOfEntryItem), searchAsOfEntryCreatedAt)
 }
 
 func searchAsOfKeptIssues(arm, cut, columns, walk string) string {
@@ -593,14 +615,19 @@ func searchAsOfVersionThen(kind, post, cut string) string {
 
 func searchAsOfVersionAt(kind, id, columns, cut string) string {
 	return `lateral (
-                  select ` + columns + ` from public.search_text_versions n
-                   where n.kind = '` + kind + `' and n.id = ` + id + ` and n.started_at <= ` + cut + `
-                   order by n.event_seq desc limit 1
+                  select newest.* from (select ` + id + ` as id offset 0) item
+                   cross join lateral (
+                     select ` + columns + ` from public.search_text_versions n
+                      where n.kind = '` + kind + `' and n.id = item.id and n.started_at <= ` + cut + `
+                      order by n.event_seq desc limit 1
+                   ) newest
                 ) v`
 }
 
-const searchAskBlocksMovedStatement = `select k.id::text from asks k
-	where k.id = any($1::uuid[]) and k.block_artifact_id is not null and k.block_id is not null
+const searchAskBlocksMovedStatement = `select k.id::text from (
+		select k.id, k.block_artifact_id, k.block_id from asks k where k.id = any($1::uuid[]) offset 0
+	) k
+	where k.block_artifact_id is not null and k.block_id is not null
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 

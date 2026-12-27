@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -23,12 +24,14 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	seedPeople(t, database, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
+	createTestProject(t, handler, "OPEN")
+	seedExec(t, database, "a visible project that holds the repository", `update projects set default_repo='acme/widgets' where key='OPEN'`)
 	seedExec(t, database, "private member snapshot", `update projects set owner='alice', visibility='private' where key='PRIV'`)
 	seedMember(t, database, deps, "limited-aggregates@example.com", "restricted", "PRIV")
 	seedRelationshipHead(t, database, "acme/widgets", 7007, "hidden-member-head", "PRIV-7007")
 	seedRelationshipHead(t, database, "acme/widgets", 7010, "hidden-left-head", "PRIV-7010")
-	seedRelationshipHead(t, database, "acme/widgets", 8, "visible-member-head", "")
-	seedRelationshipHead(t, database, "acme/widgets", 9, "visible-left-head", "")
+	seedReadPullRequest(t, database, "acme/widgets", 8, "visible-member-head")
+	seedReadPullRequest(t, database, "acme/widgets", 9, "visible-left-head")
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	group := mergebot.Group{
 		Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), PassAt: day.Add(time.Hour),
@@ -45,8 +48,22 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 				Rank: mergewindow.DeliveryRank{Known: true}},
 		},
 	}
-	if recorded, err := mergebotstore.New(database.Pool).RecordGroup(t.Context(), group); err != nil || !recorded {
-		t.Fatalf("record snapshot: %t, %v", recorded, err)
+	readable := mergebot.Group{
+		Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), PassAt: day.Add(2 * time.Hour),
+		Judgement: storetest.Judgement(t, database.Pool, day.Add(2*time.Hour)),
+		BaseSHA:   "base", Size: 2, Mode: mergebot.ModePrint,
+		Members: []mergebot.Member{
+			{Number: 8, Head: "visible-member-head", Rank: mergewindow.DeliveryRank{Known: true, Unread: "waiting on dispatch://PRIV-7007/spec"}},
+		},
+		LeftOut: []mergebot.LeftOut{
+			{Number: 9, Head: "visible-left-head", Check: "visible check citing PRIV-7010", Reason: mergebot.LeftOutCheckNotPassed,
+				Rank: mergewindow.DeliveryRank{Known: true}},
+		},
+	}
+	for _, snapshot := range []mergebot.Group{group, readable} {
+		if recorded, err := mergebotstore.New(database.Pool).RecordGroup(t.Context(), snapshot); err != nil || !recorded {
+			t.Fatalf("record snapshot: %t, %v", recorded, err)
+		}
 	}
 	mounted := httptest.NewServer(handler)
 	t.Cleanup(mounted.Close)
@@ -82,9 +99,9 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 	if err := json.Unmarshal(body, &answer); err != nil {
 		t.Fatal(err)
 	}
-	if len(answer.Groups) != 1 || answer.Groups[0].Size != 4 || len(answer.Groups[0].Members) != 1 || answer.Groups[0].Members[0].Number != 8 ||
-		len(answer.Groups[0].LeftOut) != 1 || answer.Groups[0].LeftOut[0].Number != 9 || answer.Groups[0].LeftOut[0].Behind != 0 {
-		t.Fatalf("visible members, blanked behind and retained count: %s", body)
+	if len(answer.Groups) != 1 || answer.Groups[0].Size != 2 || len(answer.Groups[0].Members) != 1 || answer.Groups[0].Members[0].Number != 8 ||
+		len(answer.Groups[0].LeftOut) != 1 || answer.Groups[0].LeftOut[0].Number != 9 {
+		t.Fatalf("an outsider reads the batch of readable pull requests alone, whole: %s", body)
 	}
 	if body := read("alice", query, http.StatusOK); !strings.Contains(string(body), "7007") || !strings.Contains(string(body), "hidden-check-title") || !strings.Contains(string(body), "PRIV-7010") {
 		t.Fatalf("authorized reader lost snapshot members or nested text: %s", body)
@@ -109,6 +126,20 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 			assertRankRouteRefusal(t, response, http.StatusForbidden, "RESTRICTED_MEMBER")
 		})
 	}
+}
+
+// Every input of the delivery row is set and names nothing, so the pull request counts as read and claims no issue.
+func seedReadPullRequest(t *testing.T, database *store.Store, repo string, number int, head string) {
+	t.Helper()
+	seedExec(t, database, "the head of a pull request read whole", `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, url, state, merged_at,
+			attribution_source, commit_keys_head, commit_keys_base, commit_keys, commit_trailer_keys, commit_keys_version)
+		values ($1::text, $2::integer, $3::text, 'work', 'main', 'https://github.com/' || $1::text || '/pull/' || ($2::integer)::text, 'merged', now(),
+			'none', $3::text, 'main', '{}', '{}', $4)`, repo, number, head, attributiontext.Version)
+	seedExec(t, database, "its delivery row", `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, attribution_head_repo,
+			attribution_title_keys, attribution_title_only_keys, attribution_body_trailer_keys, attribution_commit_keys, attribution_commit_trailer_keys,
+			attribution_branch_keys, attribution_cited_issues)
+		values ($1::text, $2::integer, 'Merged', 'https://github.com/' || $1::text || '/pull/' || ($2::integer)::text, 'alice', now(), $1::text,
+			'{}', '{}', '{}', '{}', '{}', '{}', '{}')`, repo, number)
 }
 
 func seedRelationshipHead(t *testing.T, database *store.Store, repo string, number int, head, issue string) {

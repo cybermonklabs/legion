@@ -52,41 +52,16 @@ set search_path = pg_catalog, public, pg_temp
 as $source$
 begin
   if tg_table_name in ('refs', 'graph_tuples', 'block_refs', 'ask_block_refs', 'comment_block_refs', 'message_block_refs') then
-    if tg_op <> 'INSERT' and old.to_kind in ('ask', 'ask_block') and old.kind not in ('part_of', 'replies_to', 'in_document') then
+    if old.to_kind in ('ask', 'ask_block') and old.kind not in ('part_of', 'replies_to', 'in_document') then
       perform public.backlink_mark_links(array[old.to_kind], array[old.to_id]);
     end if;
-    if tg_op <> 'DELETE' and new.to_kind in ('ask', 'ask_block') and new.kind not in ('part_of', 'replies_to', 'in_document') then
+    if new.to_kind in ('ask', 'ask_block') and new.kind not in ('part_of', 'replies_to', 'in_document') then
       perform public.backlink_mark_links(array[new.to_kind], array[new.to_id]);
     end if;
-  elsif tg_table_name = 'asks' then
-    if tg_op <> 'INSERT' then
-      perform public.backlink_mark_pending('graph_node', array['ask:' || old.id::text]);
-    end if;
-    if tg_op <> 'DELETE' then
-      perform public.backlink_mark_pending('graph_node', array['ask:' || new.id::text]);
-    end if;
-  elsif tg_table_name = 'comments' then
-    if tg_op <> 'INSERT' then
-      perform public.backlink_mark_pending('graph_node', array['comment:' || old.id::text]);
-    end if;
-    if tg_op <> 'DELETE' then
-      perform public.backlink_mark_pending('graph_node', array['comment:' || new.id::text]);
-    end if;
   elsif tg_table_name = 'messages' then
-    if tg_op <> 'INSERT' then
-      perform public.backlink_mark_pending('graph_node', array['message:' || old.id::text]);
-    end if;
-    if tg_op <> 'DELETE' then
-      perform public.backlink_mark_pending('graph_node', array['message:' || new.id::text]);
-    end if;
-  elsif tg_table_name in ('ask_blocks', 'comment_blocks', 'message_blocks') then
-    perform public.backlink_mark_pending('graph_node', array[
-      case tg_table_name when 'ask_blocks' then 'ask_block' when 'comment_blocks' then 'comment_block' else 'message_block' end || ':' || old.node_id,
-      case tg_table_name when 'ask_blocks' then 'ask_block' when 'comment_blocks' then 'comment_block' else 'message_block' end || ':' || new.node_id
-    ]);
-    if tg_table_name = 'ask_blocks' then
-      perform public.backlink_mark_links(array['ask_block', 'ask_block'], array[old.node_id, new.node_id]);
-    end if;
+    perform public.backlink_mark_pending('graph_node', array['message:' || new.id::text]);
+  elsif tg_table_name = 'message_blocks' then
+    perform public.backlink_mark_pending('graph_node', array['message_block:' || old.node_id, 'message_block:' || new.node_id]);
   elsif tg_table_name = 'graph_nodes' then
     if tg_op <> 'INSERT' then
       perform public.backlink_mark_pending('graph_node', array[old.kind || ':' || old.id]);
@@ -94,70 +69,44 @@ begin
         perform public.backlink_mark_links(array[old.kind], array[old.id]);
       end if;
     end if;
-    if tg_op <> 'DELETE' then
-      perform public.backlink_mark_pending('graph_node', array[new.kind || ':' || new.id]);
-      if new.kind in ('ask', 'ask_block') then
-        perform public.backlink_mark_links(array[new.kind], array[new.id]);
-      end if;
+    perform public.backlink_mark_pending('graph_node', array[new.kind || ':' || new.id]);
+    if new.kind in ('ask', 'ask_block') then
+      perform public.backlink_mark_links(array[new.kind], array[new.id]);
     end if;
   end if;
   return null;
 end
 $source$;
 revoke all on function public.dispatch_kept_count_source_changed() from public, dispatch_app, dispatch_row_limited;
-create trigger dispatch_kept_source_asks_update after update on public.asks
-  for each row when (old.reader_person is distinct from new.reader_person) execute function public.dispatch_kept_count_source_changed();
-alter table public.asks enable always trigger dispatch_kept_source_asks_update;
-create trigger dispatch_kept_source_asks_delete after delete on public.asks
-  for each row execute function public.dispatch_kept_count_source_changed();
-alter table public.asks enable always trigger dispatch_kept_source_asks_delete;
-create trigger dispatch_kept_source_comments_update after update on public.comments
-  for each row when (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required) execute function public.dispatch_kept_count_source_changed();
-alter table public.comments enable always trigger dispatch_kept_source_comments_update;
-create trigger dispatch_kept_source_comments_delete after delete on public.comments
-  for each row execute function public.dispatch_kept_count_source_changed();
-alter table public.comments enable always trigger dispatch_kept_source_comments_delete;
 create trigger dispatch_kept_source_messages_update after update on public.messages
   for each row when (old.copied_owner_required is distinct from new.copied_owner_required) execute function public.dispatch_kept_count_source_changed();
 alter table public.messages enable always trigger dispatch_kept_source_messages_update;
-create trigger dispatch_kept_source_messages_delete after delete on public.messages
-  for each row execute function public.dispatch_kept_count_source_changed();
-alter table public.messages enable always trigger dispatch_kept_source_messages_delete;
-create trigger dispatch_kept_source_ask_blocks_update after update on public.ask_blocks
-  for each row when (old.reader_person is distinct from new.reader_person) execute function public.dispatch_kept_count_source_changed();
-alter table public.ask_blocks enable always trigger dispatch_kept_source_ask_blocks_update;
-create trigger dispatch_kept_source_comment_blocks_update after update on public.comment_blocks
-  for each row when (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required) execute function public.dispatch_kept_count_source_changed();
-alter table public.comment_blocks enable always trigger dispatch_kept_source_comment_blocks_update;
 create trigger dispatch_kept_source_message_blocks_update after update on public.message_blocks
   for each row when (old.copied_owner_required is distinct from new.copied_owner_required) execute function public.dispatch_kept_count_source_changed();
 alter table public.message_blocks enable always trigger dispatch_kept_source_message_blocks_update;
 create trigger dispatch_kept_source_graph_nodes_insert after insert on public.graph_nodes
-  for each row when ((new.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (new.reader_person is not null or coalesce(new.copied_owner_required, false) or coalesce(cardinality(new.target_project_keys), 0) > 0 or (new.kind in ('ask', 'ask_block') and new.visibility = 'author')))) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((new.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (coalesce(new.copied_owner_required, false) or coalesce(cardinality(new.target_project_keys), 0) > 0))) execute function public.dispatch_kept_count_source_changed();
 alter table public.graph_nodes enable always trigger dispatch_kept_source_graph_nodes_insert;
 create trigger dispatch_kept_source_graph_nodes_update after update on public.graph_nodes
-  for each row when ((old.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') or new.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block')) and (old.reader_person is distinct from new.reader_person or coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false) or coalesce(old.target_project_keys, '{}') is distinct from coalesce(new.target_project_keys, '{}') or ((old.kind is distinct from new.kind or old.id is distinct from new.id) and ((old.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (old.reader_person is not null or coalesce(old.copied_owner_required, false) or coalesce(cardinality(old.target_project_keys), 0) > 0 or (old.kind in ('ask', 'ask_block') and old.visibility = 'author'))) or (new.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (new.reader_person is not null or coalesce(new.copied_owner_required, false) or coalesce(cardinality(new.target_project_keys), 0) > 0 or (new.kind in ('ask', 'ask_block') and new.visibility = 'author'))))) or ((old.kind in ('ask', 'ask_block') or new.kind in ('ask', 'ask_block')) and (old.visibility = 'author' or new.visibility = 'author') and (old.visibility is distinct from new.visibility or old.made_by is distinct from new.made_by)))) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') or new.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block')) and (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false) or coalesce(old.target_project_keys, '{}') is distinct from coalesce(new.target_project_keys, '{}') or ((old.kind is distinct from new.kind or old.id is distinct from new.id) and ((old.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (coalesce(old.copied_owner_required, false) or coalesce(cardinality(old.target_project_keys), 0) > 0)) or (new.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (coalesce(new.copied_owner_required, false) or coalesce(cardinality(new.target_project_keys), 0) > 0)))))) execute function public.dispatch_kept_count_source_changed();
 alter table public.graph_nodes enable always trigger dispatch_kept_source_graph_nodes_update;
-create trigger dispatch_kept_source_graph_nodes_delete after delete on public.graph_nodes
-  for each row when ((old.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (old.reader_person is not null or coalesce(old.copied_owner_required, false) or coalesce(cardinality(old.target_project_keys), 0) > 0 or (old.kind in ('ask', 'ask_block') and old.visibility = 'author')))) execute function public.dispatch_kept_count_source_changed();
-alter table public.graph_nodes enable always trigger dispatch_kept_source_graph_nodes_delete;
 create trigger dispatch_kept_source_refs_update after update on public.refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
 alter table public.refs enable always trigger dispatch_kept_source_refs_update;
 create trigger dispatch_kept_source_graph_tuples_update after update on public.graph_tuples
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
 alter table public.graph_tuples enable always trigger dispatch_kept_source_graph_tuples_update;
 create trigger dispatch_kept_source_block_refs_update after update on public.block_refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
 alter table public.block_refs enable always trigger dispatch_kept_source_block_refs_update;
 create trigger dispatch_kept_source_ask_block_refs_update after update on public.ask_block_refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
 alter table public.ask_block_refs enable always trigger dispatch_kept_source_ask_block_refs_update;
 create trigger dispatch_kept_source_comment_block_refs_update after update on public.comment_block_refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
 alter table public.comment_block_refs enable always trigger dispatch_kept_source_comment_block_refs_update;
 create trigger dispatch_kept_source_message_block_refs_update after update on public.message_block_refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
 alter table public.message_block_refs enable always trigger dispatch_kept_source_message_block_refs_update;
 
 create or replace function public.dispatch_kept_ask_counts_v1(text[], text, jsonb)

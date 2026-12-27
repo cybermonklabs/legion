@@ -13,6 +13,7 @@
 package sessionanswers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,10 +37,10 @@ const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclin
 
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
 // owns that ask: it wrote the ask (asks.author) or follows it, read through ask_followers' primary
-// key (ask_id, session_id, 0029). It is false, never null, where a is null: a comment outside an
-// ask's thread.
+// key (ask_id, session_id, 0029): without the offset the planner may instead hash every ask the
+// session follows. It is false, never null, where a is null: a comment outside an ask's thread.
 const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1))`
+	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1 offset 0))`
 
 // destinationColumns are the columns that the destination arm of query and cutQuery reads of each
 // event: its type, the id its payload names, and the resolution an ask.resolved carries.
@@ -58,12 +59,14 @@ func destinationTest(since, topic string) string {
 		  and e.published_destinations @> array[` + topic + `::text]`
 }
 
-// destinationPredicate holds that arm to the events of query's S1 (destinationTest). query and
-// cutQuery name since and topic $2 and $3; cutPublicationQuery, which takes no session, $1 and $2.
+// destinationPredicate holds that arm to the events of query's S1 (destinationTest), by the ids
+// dispatch_person_words_event_keys finds. query and cutQuery name since and topic $2 and $3;
+// cutPublicationQuery, which takes no session, $1 and $2.
 func destinationPredicate(since, topic string) string {
 	return `
 		from events e
-		where ` + destinationTest(since, topic)
+		where e.id = any(array(select found.id
+			from public.dispatch_person_words_event_keys(` + topic + `::text, ` + since + `, ` + asof.Through + `) found))`
 }
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session
@@ -82,8 +85,10 @@ func destinationPredicate(since, topic string) string {
 //     topic and the window's start, and the read reads only the session's events in the window.
 //     Where the window holds far fewer of a person's events, the planner can instead read all of
 //     them through events_person_words_with_declines, by time alone, and keep the session's: that
-//     read costs fewer buffers there, and it too reads no event before the window. The test is
-//     published_destinations @> array[$3], because GIN's array_ops serves @> and not = any.
+//     read costs fewer buffers there, and it too reads no event before the window. A policy keeps
+//     a request's own @> out of the first index, so dispatch_person_words_event_keys makes the
+//     test as the tables' owner and gives the ids of the events that the caller may read. The test is
+//     published_destinations @> array[topic], because GIN's array_ops serves @> and not = any.
 //     published_destinations is not null (0020_outbox_retry), and for an array that is not null
 //     the two tests hold for the same rows. events_person_words_with_declines stays for two
 //     reasons: this read takes it on such a window, as above, and a pod of the release before,
@@ -101,7 +106,8 @@ func destinationPredicate(since, topic string) string {
 //     plan chooses it over message_deliveries_session (0051, session_id alone) too.
 //     Readers that declare commandOutcomes also list failed accepted commands with an explicit
 //     outcome or the exact stopped receipt. Their failed_receipt_ids arm reads session-authored
-//     failures through events_session_failed_message_deliveries. Other readers omit this source.
+//     failures through events_session_failed_message_deliveries, which
+//     dispatch_session_failed_delivery_event_keys searches. Other readers omit this source.
 //   - S3 (mentioned): the session's comment deliveries the listener took, a mention's
 //     (comment_deliveries_session, 0146), by the same two states.
 //
@@ -126,8 +132,8 @@ func destinationPredicate(since, topic string) string {
 // fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
 // published_destinations hold the session's topic. The asks row supplies the question, owner and
 // whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
-// text through the asks_id_text, comments_id_text and messages_id_text indexes, so an event with a
-// non-UUID payload ID cannot fail the read.
+// uuids through each table's primary key, an id that is no canonical uuid read as null (itemJoin),
+// so an event with a non-UUID payload ID cannot fail the read.
 //
 // owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
 // answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
@@ -138,8 +144,8 @@ func destinationPredicate(since, topic string) string {
 // replaced counts an ask's real answers as api's answerEventsQuery does: the ask.answered events
 // whose actor is the user the answer names, one per answer time (a settlement that restores an
 // answered block writes the same answer again under its editor). answer_events reads the listed
-// asks' ask.answered events by their payload id alone (presentAnswerEvents, through
-// events_ask_payload_id; cutAnswerEvents at a cut) and is materialized, so the actor check runs on
+// asks' ask.answered events by their event ids alone (presentAnswerEvents, through
+// dispatch_ask_event_keys; cutAnswerEvents at a cut) and is materialized, so the actor check runs on
 // those few rows: with it inside the scan, the planner ANDs in events_person_words_with_declines,
 // whose predicate the check implies, and reads every entry of that index for each ask. row_answer
 // is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
@@ -164,13 +170,11 @@ func currentQuery(commandOutcomes bool) string {
 	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$4", false) + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$4") + itemOrder
 }
 
 // A delivery of a readable item can leave the list unknown at a cut: once the outbox adds a
 // destination, it cannot say whether it reached that destination before it settled the event.
-// Keep the destination scan materialized so even when no row qualifies PostgreSQL uses the
-// destination index rather than walking the window by time and looking for an early match.
 var cutPublicationQuery = `
 	with destination_events as materialized (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
@@ -182,16 +186,16 @@ var cutPublicationQuery = `
 		  and (published_at <= $3::timestamptz) is not true
 		  and (` + access.ViewerFlag("$4", "all") + ` or case
 		    when x.type in ('ask.answered', 'ask.resolved') then exists (
-		      select 1 from asks a` + postOwnerJoins("a", true) + `
-		      where a.id::text = x.id and ` + readablePost("$4", true) + `
+		      select 1 from ` + itemOf("asks", "a", "x.id") + `
+		      where ` + readablePost("$4") + `
 		    )
 		    when x.type = 'comment.created' then exists (
-		      select 1 from comments c` + postOwnerJoins("c", true) + `
-		      where c.id::text = x.id and ` + readableComment("$4", true) + `
+		      select 1 from ` + itemOf("comments", "c", "x.id") + `
+		      where ` + readableComment("$4") + `
 		    )
 		    when x.type in ('message.created', 'message.answered') then exists (
-		      select 1 from messages m` + issueOwnerJoin("m", true) + `
-		      where m.id::text = x.id and ` + readableMessage("$4", true) + `
+		      select 1 from ` + itemOf("messages", "m", "x.id") + `
+		      where ` + readableMessage("$4") + `
 		    )
 		    else false end)
 	)`
@@ -211,14 +215,15 @@ func queryAtCut(commandOutcomes bool) string {
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5", true) + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5") + itemOrder
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
-// ask.answered events of the asks answer_ids lists, read by their type and their payload id
-// through events_ask_payload_id.
+// ask.answered events of the asks answer_ids lists, by the event ids dispatch_ask_event_keys finds
+// for all of them through events_ask_payload_id.
 const presentAnswerEvents = `events e
-		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)`
+		where e.type = 'ask.answered'
+		  and e.id = any(array(select found.id from public.dispatch_ask_event_keys(array(select id from answer_ids)) found))`
 
 // cutAnswerEvents is the from item and the where clause of answer_events at the cut $4 (cutQuery):
 // the events of the asks answer_ids lists from asof.AskEventsAtCut, the type tested outside it.
@@ -236,9 +241,8 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 	if commandOutcomes {
 		failedReceipts = `select distinct e.payload->>'message_id' as id
 		from events e
-		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
-		  and e.created_at >= $2 - interval '1 hour'
-		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'` + filter.failedReceipts
+		where e.id = any(array(select found.id
+			from public.dispatch_session_failed_delivery_event_keys($1::text, $2 - interval '1 hour', ` + asof.Through + `) found))` + filter.failedReceipts
 	}
 	return `mentioned as (
 		select cd.comment_id::text as id
@@ -273,19 +277,19 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 		select id from reached_by_destination where type in ('message.created', 'message.answered')
 		union
 		select md.message_id::text
-		from message_deliveries md
+		from ` + cmp.Or(filter.deliveries, "message_deliveries") + ` md
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
-		  and md.created_at >= $2 - interval '1 hour'` + filter.deliveries + `
+		  and md.created_at >= $2 - interval '1 hour'
 	), failed_receipt_ids as (
 		` + failedReceipts + `
 	)`
 }
 
-// sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
-// clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message arm's
-// message_deliveries md, and failedReceipts to the failed receipts' events e. The zero value
-// narrows nothing, which every statement of List takes; an after read narrows each to the items it
-// touched (touchedFilter).
+// sourceFilter narrows the delivery arms of itemSources: mentions and failedReceipts are each a
+// condition appended to its arm's where clause, over the mention arm's comment_deliveries cd and the
+// failed receipts' events e, and deliveries is the relation the message arm reads in place of
+// message_deliveries. The zero value narrows nothing, which every statement of List takes; an after
+// read narrows each to the items it touched (touchedFilter).
 type sourceFilter struct {
 	mentions, deliveries, failedReceipts string
 }
@@ -304,30 +308,37 @@ const directCommandThread = `exists (
 		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
 	)`
 
-func issueOwnerJoin(post string, atCut bool) string {
-	key := post + ".issue_key"
-	join := "\n\tleft join issues i on i.key = " + key
-	if atCut {
-		// The issue's project does not change. If no state event supplies an issue at the cut,
-		// read only its project from the current row, not the issue's present title.
-		join += `
-	left join lateral (
-		select project_key from public.issues where i.key is null and key = ` + key + ` offset 0
-	) current_issue on true`
-	}
-	return join
+// itemOf is the from item of the row of table, as alias, that the text id names. The offset keeps
+// the uuid a plain column: row security keeps a condition that casts out of an index search.
+func itemOf(table, alias, id string) string {
+	key := alias + "_key"
+	return `(select ` + store.CanonicalUUID(id) + ` as id offset 0) ` + key + ` join ` + table + ` ` + alias + ` on ` + alias + `.id = ` + key + `.id`
 }
 
-func postOwnerJoins(post string, atCut bool) string {
-	id := post + ".artifact_id"
-	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
-	if atCut {
-		join += `
+// itemJoin joins itemOf's row to the relation that holds id. Its offset holds each lookup to that
+// one id: the planner may otherwise read the table by its other conditions and test the id after.
+func itemJoin(table, alias, id string) string {
+	return `
+	cross join lateral (select ` + alias + `.* from ` + itemOf(table, alias, id) + ` offset 0) ` + alias
+}
+
+// issueOwnerJoin reads each post's issue by its key. Its offset holds the read to that key: a plain
+// join lets the planner walk every issue in key order beside the posts.
+func issueOwnerJoin(post string) string {
+	return `
 	left join lateral (
-		select project_key, session_id from public.artifacts where ar.id is null and id = ` + id + ` offset 0
-	) current_artifact on true`
-	}
-	return join
+		select i.key, i.title from issues i where i.key = ` + post + `.issue_key offset 0
+	) i on true`
+}
+
+func postOwnerJoins(post string) string {
+	return issueOwnerJoin(post) + `
+	left join lateral (
+		select ar.project_key, ar.slug, ar.name
+		from artifacts ar
+		where ar.id = ` + post + `.artifact_id
+		offset 0
+	) ar on true`
 }
 
 func rowReadable(table, alias, viewer string) string {
@@ -342,22 +353,22 @@ func rowReadable(table, alias, viewer string) string {
 	return "(" + access.ViewerFlag(viewer, "all") + " or (" + predicate + "))"
 }
 
-func readablePost(viewer string, atCut bool) string {
+func readablePost(viewer string) string {
 	return rowReadable("asks", "a", viewer)
 }
 
-func readableComment(viewer string, atCut bool) string {
+func readableComment(viewer string) string {
 	return rowReadable("comments", "c", viewer)
 }
 
-func readableMessage(viewer string, atCut bool) string {
+func readableMessage(viewer string) string {
 	return rowReadable("messages", "m", viewer)
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
 // the answer that the ask's newest state event at the cut carries.
-func itemRows(viewer string, atCut bool) string {
+func itemRows(viewer string) string {
 	return `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -371,11 +382,10 @@ func itemRows(viewer string, atCut bool) string {
 	       ` + ownsAsk + ` as owns,
 	       ''::text as command_outcome,
 	       false as targeted
-	from answer_ids x
-	join asks a on a.id::text = x.id
-	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n` + postOwnerJoins("a", atCut) + `
+	from answer_ids x` + itemJoin("asks", "a", "x.id") + `
+	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n` + postOwnerJoins("a") + `
 	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
-	  and ` + readablePost(viewer, atCut) + `
+	  and ` + readablePost(viewer) + `
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
@@ -387,11 +397,10 @@ func itemRows(viewer string, atCut bool) string {
 	       ` + ownsAsk + `,
 	       '',
 	       false
-	from comment_ids x
-	join comments c on c.id::text = x.id
-	left join asks a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
+	from comment_ids x` + itemJoin("comments", "c", "x.id") + `
+	left join asks a on a.id = c.ask_id` + postOwnerJoins("c") + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
-	  and ` + readableComment(viewer, atCut) + `
+	  and ` + readableComment(viewer) + `
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
@@ -409,8 +418,7 @@ func itemRows(viewer string, atCut bool) string {
 		    then ` + notKnown + ` else '' end,
 	       m.target is not null
 	from message_ids x
-	full join failed_receipt_ids s on s.id = x.id
-	join messages m on m.id::text = coalesce(x.id, s.id)` + issueOwnerJoin("m", atCut) + `
+	full join failed_receipt_ids s on s.id = x.id` + itemJoin("messages", "m", "coalesce(x.id, s.id)") + issueOwnerJoin("m") + `
 	cross join lateral (
 		select case when m.issue_key is null and m.broadcast_id is null
 			and m.target = 'session:' || $1 and not (m.author ? 'act')
@@ -466,7 +474,7 @@ func itemRows(viewer string, atCut bool) string {
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
-	  and ` + readableMessage(viewer, atCut) + `
+	  and ` + readableMessage(viewer) + `
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -481,10 +489,9 @@ func itemRows(viewer string, atCut bool) string {
 	       ` + ownsAsk + `,
 	       '',
 	       false
-	from decline_ids x
-	join asks a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
+	from decline_ids x` + itemJoin("asks", "a", "x.id") + postOwnerJoins("a") + `
 	where (x.resolution->>'at')::timestamptz >= $2
-	  and ` + readablePost(viewer, atCut)
+	  and ` + readablePost(viewer)
 }
 
 const itemOrder = ` order by at desc, id desc`

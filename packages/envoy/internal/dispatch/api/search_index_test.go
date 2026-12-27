@@ -385,8 +385,9 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	createInteractionIssue(t, handler, "IDX1", title, spec)
+	issue := createInteractionIssue(t, handler, "IDX1", title, spec)
 	processAllPending(t, database, embedder)
+	seedCommentsOverTime(t, database, issue.Key)
 
 	root, planJSON := meaningQueryPlan(t, database, embedder)
 
@@ -426,6 +427,17 @@ var searchMeaningArmIndexes = map[string]string{
 	"issue":   "embeddings_cosine_issue",
 	"ask":     "embeddings_cosine_ask_part",
 	"message": "embeddings_cosine_message_block",
+}
+
+// seedCommentsOverTime gives search_items enough rows for a lookup by kind and id to cost least in its primary key. Over
+// one item, search_items_kind_written_at costs the same.
+func seedCommentsOverTime(t *testing.T, database *store.Store, issue string) {
+	t.Helper()
+	seedExec(t, database, "comments a minute apart", `
+		insert into comments (issue_key, author, body, created_at)
+		select $1, '{"kind":"user","id":"alice"}', 'Remark ' || n, now() - n * interval '1 minute'
+		  from generate_series(1, 40) n`, issue)
+	drainThenAnalyze(t, t.Context(), database, "analyze search_items")
 }
 
 func meaningQueryPlan(t *testing.T, database *store.Store, embedder embed.Embedder) (planNode, []byte) {
@@ -585,6 +597,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "Another project's message."}, "alice")
 	crowdOneItemsWindows(t, database, embedder, "message", "message/"+crowd.ID, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
+	seedCommentsOverTime(t, database, issue.Key)
 	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
@@ -664,8 +677,9 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	createInteractionIssue(t, handler, "IARM", title, spec)
+	issue := createInteractionIssue(t, handler, "IARM", title, spec)
 	processAllPending(t, database, embedder)
+	seedCommentsOverTime(t, database, issue.Key)
 	recordEmbeddingProjectKeyFill(t, database, true)
 	index := searchMeaningArmIndexes["issue"]
 
@@ -837,32 +851,20 @@ func planString(t *testing.T, planJSON []byte) string {
 	return string(pretty)
 }
 
-const issuesSearchIndex = "issues_search"
+const issueSearchFunction = "dispatch_issue_search_keys"
 
-// The issue arm's vector match is an index condition of its own, which is what lets the planner
-// read issues_search for it. Before INFRA-1042 the arm made one predicate do two jobs -
-// `(i.search @@ q.tsq or i.key = any(q.own_keys))` - and the plan carried that OR whole, as a
-// join filter over a sequential scan of issues or at best as the recheck of a BitmapOr, which
-// re-tested every candidate row's vector on the heap. Split, the match stands alone and the
-// index answers it; the issues the query names by key are a second arm, read through the
-// primary key.
+// The related-item check's keyword statement (relatedKeywordQuery) finds its issues through
+// dispatch_issue_search_keys, which searches issues_search as the tables' owner: under the policy on
+// issues, no condition of a request's own statement can. The store package's
+// TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone holds what the function reads.
+// The search of the present matches no issue through issues_search: it reads search_items through its
+// bm25 read's ordered scans and its statement's count alone (requirePresentSearchReads). In neither
+// plan does a condition test the vector and the key together, which no index serves.
 //
-// A search of the present matches no issue through issues_search: its
-// bm25 read ranks search_items, and its issue arm joins the read's answer to issues, beside the
-// second arm of the issues the query names by key. The arm buildSearchKeywordLegs writes, split as
-// above, is the related-item check's keyword statement's (relatedKeywordQuery). So three things
-// are held. That statement's vector match is read from issues_search under a condition naming
-// nothing but the match. The search of the present reads search_items through its bm25 read's
-// ordered scans and its statement's count alone (requirePresentSearchReads). And in neither plan
-// does a condition test the vector and the key together, which is the shape that cost the arm its
-// index.
-//
-// Sequential scans are off for the plan, as every plan test in this package runs: a fixture of a
-// handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
-// permits the index scan, which is the claim under test. What a corpus of production's size
-// makes the planner choose is scripts/search-measure's to measure.
+// Sequential scans are off for the plan, since a fixture of a handful of rows is read fastest whole
+// whatever indexes exist: the test holds what the statement's shape permits.
 // If this test fails because it is brittle, delete it.
-func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
+func TestTheIssueKeywordArmFindsItsIssuesThroughTheSearchFunction(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
@@ -874,18 +876,14 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	}, documentSearchSeen()...)
 	related := planWithoutSeqScans(t, database, relatedKeywordQuery, relatedArguments...)
 	matched := false
-	for _, scan := range explaintest.IndexScans(t, related) {
-		if scan.Index != issuesSearchIndex {
-			continue
-		}
-		matched = true
-		if !strings.Contains(scan.Cond, "@@") {
-			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", issuesSearchIndex, scan.Cond, related)
+	for _, node := range explaintest.Nodes(t, related) {
+		matched = matched || node.FunctionName == issueSearchFunction
+		if node.Relation == "issues" && strings.Contains(node.Filter+node.IndexCond+node.RecheckCond, "@@") {
+			t.Errorf("a scan of issues tests the text match itself, which no index serves for a request:\n%s", related)
 		}
 	}
 	if !matched {
-		t.Fatalf("no scan of the related-item check's keyword plan reads %s, so the issue arm's vector match is no index condition:\n%s",
-			issuesSearchIndex, related)
+		t.Fatalf("the related-item check's keyword plan does not find its issues through %s:\n%s", issueSearchFunction, related)
 	}
 
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}
@@ -1177,6 +1175,23 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // issue arm taken out of the union: the check must find the issue arm missing, so it reads the
 // union the statement ranks by and not the own-window reads beside it.
 //
+// A meaning statement tests each meaning candidate against the conditions the query writes, one
+// search_items row by the candidate's kind and id (searchBM25MeaningPage), and only for a query
+// that writes an operator: for documentSearchWord the conditions are empty, and the plan with
+// values folds the test away. Every meaning search runs its plan with values (searchMeaningScan
+// sets force_custom_plan), so each meaning statement this test reads (meaningEvery, meaningScoped
+// and meaningJoined) is also planned with its values bound, as a custom plan, for a query of each
+// operator (searchOperatorQueries), and so is its BM25 read. These plans are read under
+// searchPlanSettings, as the test's other plans are, not under searchMeaningScan's settings, and
+// held to the checks of each read's index (requireKeyed, requireSearchItemsReadThroughTheCount,
+// requireBM25ReadThroughItsIndexes).
+// meaningScoped and meaningJoined search one project and bind the same BM25 read and answer for a
+// query, so a set's read for a project and query is checked and run once. Their control is set
+// 0's meaningEvery for each of searchOperatorQueries, with the candidates' ids taken out of the
+// protected read that gives the test its rows: for each query the check must find search_items
+// read without its key, so a query that stops writing its operator fails here rather than passing
+// as a plain word does.
+//
 // Each read is planned and checked once. Every statement of a set for one project binds the same
 // BM25 read for documentSearchWord, so that read is checked once for the project, as each operator
 // query's is. The generic plan of a text is one plan whatever values it is executed with, so the
@@ -1209,6 +1224,15 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			}
 			switch {
 			case relation == "projects", relation == "session_projects_filled", relation == "embeddings_project_key_backfill":
+			case relation == "comments" && node.Index == "comments_generated_status" &&
+				(node.Type == "Index Scan" || node.Type == "Index Only Scan"):
+				normalize := func(predicate string) string {
+					return strings.NewReplacer("(", "", ")", "", " ", "", "\n", "", "\t", "", "::text", "").Replace(predicate)
+				}
+				if predicate := catalog.predicate(t, node.Index); normalize(predicate) != normalize(`((author->>'kind' = 'system' AND author->>'id' = 'parent-status-rule') IS TRUE)`) {
+					t.Errorf("%s, %s plan: %s has predicate %q, want only generated status comments",
+						name, mode, node.Index, predicate)
+				}
 			case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 			case node.Type == "Bitmap Index Scan" && method == "gin":
 			case bm25 && node.Type == "Index Scan" && method == "bm25" && strings.Contains(node.OrderBy, "<@>"):
@@ -1244,6 +1268,24 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					if missing, arms := missingArms(t, catalog, tree, []string{"issue", "ask_part", "message_block"}); len(missing) > 0 {
 						tb.Errorf("found the meaning arms %v and none of %v", slices.Sorted(maps.Keys(arms)), missing)
 					}
+				})
+		}
+	}
+	{
+		const candidateIDs = "array(select id from kinds where list = 'meaning')"
+		text := searchKinds(0).statements().meaningEvery
+		if planted := strings.Count(text, candidateIDs); planted != 1 {
+			t.Fatalf("set 0's meaningEvery reads the meaning candidates' rows by their ids %d times, want once for the control to plant", planted)
+		}
+		control := strings.Replace(text, candidateIDs, "null::text[]", 1)
+		for _, query := range searchOperatorQueries {
+			parameters := searchParameters{text: query, limit: searchDefaultLimit, viewer: everyProjectViewer}
+			plan := searchStatementPlanWithValues(t, connection, control, presentSearchArguments(t, ctx, fixture.database, parameters,
+				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
+			tree := newSearchPlanTree(t, plan)
+			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its candidates' ids taken out, with values plan", query),
+				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
+					requireSearchItemsReadByKeyOrWord(tb, "the control", tree)
 				})
 		}
 	}

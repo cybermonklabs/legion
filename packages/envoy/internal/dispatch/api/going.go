@@ -380,14 +380,7 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.ExecLockWait(ctx, tx, `
-		select public.dispatch_lock_going_inputs($1::uuid, $2::text[], $3::text[], $4::uuid[], $5::uuid[])
-	`, requestID, kinds, ids, comments, messages); err != nil {
-		return err
-	}
-	if err := store.ExecLockWait(ctx, tx, `
-		select 1 from going_requests where id = $1::uuid for no key update
-	`, requestID); err != nil {
+	if err := lockGoingSources(ctx, tx, requestID, kinds, ids, comments, messages); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `
@@ -405,6 +398,19 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// lockGoingSources takes the sources before their request: a change of a source's keys holds the
+// source and then takes the requests that name it.
+func lockGoingSources(ctx context.Context, tx pgx.Tx, requestID string, kinds, ids, comments, messages []string) error {
+	if err := store.ExecLockWait(ctx, tx, `
+		select public.dispatch_lock_going_inputs($1::uuid, $2::text[], $3::text[], $4::uuid[], $5::uuid[])
+	`, requestID, kinds, ids, comments, messages); err != nil {
+		return err
+	}
+	return store.ExecLockWait(ctx, tx, `
+		select 1 from going_requests where id = $1::uuid for no key update
+	`, requestID)
 }
 
 func scanGoingRequest(row pgx.Row) (goingRequest, error) {

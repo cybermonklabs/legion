@@ -52,12 +52,7 @@ func TestGraphRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, migration := range migrations {
-		path := "migrations/" + migration.Name + ".up.sql"
-		held, err := migrationFiles.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		requireStageMigration(t, path, string(held), migration.Up)
+		matchContentMigration(t, "migrations/"+migration.Name+".up.sql", migration.Up)
 	}
 }
 

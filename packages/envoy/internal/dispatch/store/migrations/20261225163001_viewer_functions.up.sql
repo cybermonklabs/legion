@@ -59,4 +59,4 @@ as $$ select array_remove(array['person:' || public.dispatch_viewer_person()], n
 
 create function public.dispatch_request_role() returns boolean
 language sql stable parallel safe
-as $$ select current_user = 'dispatch_app' or current_setting('role', true) = 'dispatch_app' $$;
+as $$ select 'dispatch_app' in (current_user, session_user, current_setting('role', true)) $$;

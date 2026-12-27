@@ -661,9 +661,9 @@ func keyedReplayVisibleAnswer(t *testing.T, tour *routeTour, route apiRoute, req
 			{"definitions", "id"}, {"check_results", "id"}, {"spec_check_results", "id"},
 			{"handoffs", "id"}, {"going_requests", "id"}, {"going_runs", "id"}, {"search_records", "id"},
 		} {
-			statement := `select ` + pgx.Identifier{source.column}.Sanitize() + `::text from ` +
-				pgx.Identifier{source.table}.Sanitize() + ` where ` + pgx.Identifier{source.column}.Sanitize() + `::text = any($1::text[])`
-			rows, err := tour.database.Pool.Query(t.Context(), statement, identities)
+			column := pgx.Identifier{source.column}.Sanitize()
+			read := `select ` + column + `::text from ` + pgx.Identifier{source.table}.Sanitize() + ` where ` + column
+			rows, err := tour.database.Pool.Query(t.Context(), read+`::text = any($1::text[])`, identities)
 			if err != nil {
 				t.Fatalf("read %s identities for the authorization oracle: %v", source.table, err)
 			}
@@ -674,7 +674,7 @@ func keyedReplayVisibleAnswer(t *testing.T, tour *routeTour, route apiRoute, req
 			if len(stored) == 0 {
 				continue
 			}
-			rows, err = tour.served.deps.Store.Pool.Query(ctx, statement, stored)
+			rows, err = tour.served.deps.Store.Pool.Query(ctx, read+` = any($1)`, stored)
 			if err != nil {
 				t.Fatalf("authorize %s under the revoked request role: %v", source.table, err)
 			}

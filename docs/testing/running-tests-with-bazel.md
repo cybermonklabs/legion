@@ -76,6 +76,7 @@ Each security-definer function of schema `public` executable by `dispatch_app` t
 At process end, a listed owner-run function still fails on any whole read or execution error, defers only `found no row`, `also reads the table itself` and dynamic SQL to its catalogue proof (counted as `N proved by the function catalogue`), and an unlisted owner-run function fails by name.
 A call finds a row when an index scan fetches a live row (`idx_tup_fetch`), with index-only scans off for the calls: the entries that an index returns (`idx_tup_read`) include those of rows that an earlier proof rolled back.
 A name that stands only in a string literal counts as a reached table or function only where a reached function builds SQL.
+A body of language `sql` is parsed, so a parameter that has the name of a table is no reached table.
 A whole read that `indexExceptions` names by its table and its function, with a reason and the bound of the table's size, is no fault at process end or in the catalogue proof.
 The report names the paths it cannot observe, including triggers, policy-only calls and separate server processes.
 

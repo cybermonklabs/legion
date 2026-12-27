@@ -205,26 +205,22 @@ func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 			on conflict(repo,id) do update set sha=excluded.sha`, repo, stagingID)
 		checkPrefixes()
 	}
-	exec(`delete from merge_bot_stagings where repo=$1 and id=$2`, repo, stagingID)
-	if err := database.Pool.QueryRow(ctx, `select (select count(*) from merge_bot_stagings where repo=$1 and id=$2) +
-		(select count(*) from merge_bot_staging_prefixes where repo=$1 and staging=$2)`, repo, stagingID).Scan(&visible); err != nil || visible != 0 {
-		t.Fatalf("staging/prefix rows after delete = %d, %v; want none", visible, err)
-	}
+	const unbuiltID = "00000000-0000-4000-8000-000000000080"
 	exec(`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits)
-		values($1,$2,'00000000-0000-4000-8000-000000000079','base','[{"number":10,"head":"inserted"}]','[]')`, repo, stagingID)
+		values($1,$2,'00000000-0000-4000-8000-000000000079','base','[{"number":10,"head":"inserted"}]','[]')`, repo, unbuiltID)
 	var count int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, stagingID).Scan(&count); err != nil || count != 0 {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, unbuiltID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("unbuilt retained prefixes = %d, %v; want none", count, err)
 	}
 	if err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_stagings where repo=$1 and id=$2
-		and sha is not null and merge_bot_member_keys(members) @> array['[[10, "inserted"]]']::text[]`, repo, stagingID).Scan(&count); err != nil || count != 0 {
+		and sha is not null and merge_bot_member_keys(members) @> array['[[10, "inserted"]]']::text[]`, repo, unbuiltID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("unbuilt current prefix matches = %d, %v; want none", count, err)
 	}
-	exec(`update merge_bot_stagings set sha='new-build',commits='["new-build"]' where repo=$1 and id=$2`, repo, stagingID)
+	exec(`update merge_bot_stagings set sha='new-build',commits='["new-build"]' where repo=$1 and id=$2`, repo, unbuiltID)
 	var retainedKey, currentKey string
 	if err := database.Pool.QueryRow(ctx, `select p.prefix_key,(merge_bot_member_keys(s.members))[1]
 		from merge_bot_stagings s join merge_bot_staging_prefixes p on p.repo=s.repo and p.staging=s.id
-		where s.repo=$1 and s.id=$2`, repo, stagingID).Scan(&retainedKey, &currentKey); err != nil || retainedKey != currentKey {
+		where s.repo=$1 and s.id=$2`, repo, unbuiltID).Scan(&retainedKey, &currentKey); err != nil || retainedKey != currentKey {
 		t.Fatalf("new build prefix retained=%q current=%q error=%v", retainedKey, currentKey, err)
 	}
 	const singlePrefix = `[[10, "inserted"]]`

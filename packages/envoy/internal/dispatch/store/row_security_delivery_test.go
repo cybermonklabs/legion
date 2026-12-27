@@ -1,7 +1,6 @@
 package store
 
 import (
-	"io/fs"
 	"maps"
 	"slices"
 	"testing"
@@ -33,11 +32,7 @@ func TestDeliveryRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			held, err := fs.ReadFile(Migrations(), stage.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			requireStageMigration(t, stage.path, string(held), rendered)
+			matchContentMigration(t, stage.path, rendered)
 		})
 	}
 }

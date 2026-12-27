@@ -604,6 +604,9 @@ func seedHistory(t *testing.T) (*rig, history) {
 	ask := r.call(t, http.MethodPost, "/api/v1/issues/"+askIssue+"/asks", "", "s-asker", map[string]any{
 		"question": "Which region?",
 	}, http.StatusCreated)["id"].(string)
+	if _, err := r.database.Pool.Exec(context.Background(), `insert into agent_sessions (id) values ('s-stay'), ('s-gone'), ('s-late')`); err != nil {
+		t.Fatalf("store the sessions that alice adds as followers: %v", err)
+	}
 	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-stay", "alice", "", nil, http.StatusNoContent)
 	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)
 	r.call(t, http.MethodDelete, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)

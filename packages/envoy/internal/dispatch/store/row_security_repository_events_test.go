@@ -292,7 +292,7 @@ func TestAnAnonymousViewerReadsACopiedEventOnlyWithBothKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	viewer := RowSecurityViewer{Projects: "'{VISA}'::text[]", Open: "false", Parties: "'{}'::text[]", Anonymous: true}
-	const rows = `(select name, type, '{"repo":"acme/free"}'::jsonb as payload, 'VISA' as subject_project, null::text as owner, null::text[] as parties, null::text as reader_person,
+	const rows = `(select name, type, '{"repo":"acme/free"}'::jsonb as payload, 'VISA' as subject_project, null::text as owner, null::text[] as parties,
 			targets::text[] as target_project_keys, false as target_owner_required, '{}'::text[] as target_parties, required as source_rule_required, unread as words_unread
 		from (values
 			('claimed', 'deploy.written', '{VISA}', false, false),
@@ -556,23 +556,32 @@ func TestTheFillOfCopiedEventsTakesThemAloneAndResumes(t *testing.T) {
 	}
 }
 
-func TestOnlyTheNoteOfAnUndeliveredEventTakesAnEventsTargets(t *testing.T) {
+func TestTheRowsThatTakeAnEventsTargetsKeepNoMarkerOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	marked := RowSecurityClasses.everyProjectTables()
 	if !marked["events"] {
 		t.Error("an event that copies a pull request with unread claims does not keep its '*'")
 	}
+	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "outbox_role_undelivered_notes": {"artifacts"}}
 	for name, table := range RowSecurityClasses {
-		for _, edge := range table.edges() {
-			if edge.Table != "events" || !edge.Second || name == "events" {
-				continue
-			}
-			if name != "outbox_role_undelivered_notes" {
-				t.Errorf("%s takes the targets of an event too, which the EveryProjectStops of events denies", name)
-			}
-			if marked[name] {
-				t.Errorf("%s keeps a '*' although events stop it", name)
+		if name == "events" || !slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return edge.Table == "events" && edge.Second }) {
+			continue
+		}
+		var others []string
+		for _, edge := range table.Targets {
+			if edge.Table != "events" && !slices.Contains(others, edge.Table) {
+				others = append(others, edge.Table)
 			}
 		}
+		if want, known := otherSources[name]; !known || !slices.Equal(others, want) {
+			t.Errorf("%s takes targets from an event and from %v, which the EveryProjectStops of events does not say", name, others)
+		}
+		if marked[name] {
+			t.Errorf("%s keeps a '*' although events stop it", name)
+		}
+		delete(otherSources, name)
+	}
+	for name := range otherSources {
+		t.Errorf("%s takes no event's targets, which the EveryProjectStops of events says", name)
 	}
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const (
@@ -898,6 +900,10 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		"/api/v2/projects/PRIV/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK, apicode.Code{})
 
 	f.makePrivate(t, "PRIV")
+	undeclared := store.WithOwnerRules(t.Context(), "GET /api/v2/access/person", everyRouteOwnerRules)
+	if _, err := access.Answer(undeclared, f.deps.Store.Pool, "PRIV", accessRestricted); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("membership answer without its route's owner rule: %v, want ErrOwnerRuleNotDeclared", err)
+	}
 	account := issuer.mint(t, serviceTokenAudience)
 	owners := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "the owner's", "scopes": []string{model.ScopePerson}, "projects": []string{"PRIV"}}, accessOwner)
@@ -966,4 +972,26 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		wantAccess(t, version+" OPEN's membership on a server that lists no access account", agentRequest(t, unlisted.handler,
 			http.MethodGet, version+"/projects/OPEN/membership?person="+accessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
 	}
+	t.Run("the_subject_must_match_its_issuer", func(t *testing.T) {
+		other := newServiceTokenIssuer(t)
+		named := newAccessFixture(t, testServerOptions{
+			oidc: oidc.NewVerifierSet([]oidc.NamedIssuer{
+				{Name: "broker", URL: issuer.URL()}, {Name: "other", URL: other.URL()},
+			}, serviceTokenAudience),
+			accessAccounts: []ServiceSubject{{Issuer: "broker", Subject: serviceTokenSubject}},
+		})
+		named.project(t, "PRIV")
+		named.makePrivate(t, "PRIV")
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			target := version + "/projects/PRIV/membership?person=" + accessOwner
+			allowed := agentRequest(t, named.handler, http.MethodGet, target, nil, account)
+			wantAccess(t, version+" the listed subject and issuer", allowed, http.StatusOK, apicode.Code{})
+			if got := decodeBody[model.AccessAnswer](t, allowed); !got.Visible || got.Project != "PRIV" ||
+				got.Person != accessOwner || got.Owner != accessOwner || got.Visibility != model.ProjectPrivate {
+				t.Errorf("%s: the listed account's membership answer = %+v, want the private project's visible owner", version, got)
+			}
+			wantAccess(t, version+" the same subject from another trusted issuer", agentRequest(t, named.handler,
+				http.MethodGet, target, nil, other.mint(t, serviceTokenAudience)), http.StatusUnauthorized, apicode.Unauthorized)
+		}
+	})
 }

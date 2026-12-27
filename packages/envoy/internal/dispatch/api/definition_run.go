@@ -43,8 +43,9 @@ type definitionDraft struct {
 }
 
 func definitionDocumentLive(id string) string {
-	return `not exists (select 1 from artifact_deletions tombstone
-		where tombstone.artifact_id = ` + id + ` and tombstone.deleted_at is not null)`
+	return `not exists (select 1 from (select ` + id + ` as id offset 0) document
+		join artifact_deletions tombstone on tombstone.artifact_id = document.id
+		where tombstone.deleted_at is not null)`
 }
 
 // The saved project also has to remain readable: a moved subject can still have an old draft.
@@ -52,7 +53,7 @@ func definitionVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (
 			select 1 from asks a where a.id = ` + alias + `.ask_id and ` +
-		access.OwnedRowClause("a.project_key", "a.parties", viewer) + ` and ` +
+		access.StoredProjectClause("a.project_key", viewer) + ` and ` +
 		definitionDocumentLive(reviewer.AskDocumentIDSQL+"::uuid") + `)
 		else exists (
 			select 1 from artifacts a where a.id = ` + alias + `.artifact_id and ` +
@@ -153,14 +154,13 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 }
 
 func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun) (*reviewer.Record, error) {
-	// The committed definition names the reader, not an HTTP credential.
-	// Check the reader's current access before sending the record again.
 	person := model.Actor{Kind: "user", ID: run.person}
-	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, person)
+	viewer, err := access.RecordedViewer(ctx, s.deps.System.Pool, person)
 	if err != nil {
 		return nil, err
 	}
-	where, err := s.defineSubject(withHeldViewer(ctx, viewer), run.input, run.person, run.words)
+	requester := s.requestContext(withHeldViewer(ctx, viewer))
+	where, err := s.defineSubject(requester, run.input, run.person, run.words)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun)
 		return nil, errors.New("the definition's subject moved to another project")
 	}
 	where.subject.At = run.started
-	record, err := reviewer.BuildRecord(ctx, s.deps.Store, where.subject)
+	record, err := s.backgroundModelRecord(ctx, where.subject)
 	return &record, err
 }
 

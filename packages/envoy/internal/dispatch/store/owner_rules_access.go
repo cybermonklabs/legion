@@ -8,9 +8,10 @@ const OwnerCreatesProject OwnerRule = "create a project before its viewer sees i
 // changes authorized access records. An administrator may manage a private project without seeing its content.
 const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its owner or administrator"
 
-// OwnerReadsSearchRecords applies the search records' reader rule to every project.
-// A hidden project must still refuse a record whose filters or omitted projects require it.
-const OwnerReadsSearchRecords OwnerRule = "judge search records against every project"
+// OwnerReadsSearchCandidates ranks the BM25 candidates of a search. pg_textsearch scores a text only for a role that
+// may read the column its index covers, and no request may read search_items. Each candidate comes from a function that
+// applies the caller's policy, and the statement answers no score and no weight of a word.
+const OwnerReadsSearchCandidates OwnerRule = "rank the keyword candidates that a search's caller may read"
 
 // OwnerAnswersProjectMembership reads the membership answer for a verified access account.
 // The broker must learn whether a person sees a private project that the account itself cannot see.
@@ -47,6 +48,11 @@ const OwnerReadsGoingRunGrant OwnerRule = "validate an admitted command-bar run'
 // Hidden events must preserve later changes without disclosing their bodies or actors.
 const OwnerReadsGoingLaterWrites OwnerRule = "detect later writes before reversing an authorized command-bar change"
 
+// OwnerReversesOwnRun reads the effects of the caller's own finished run and keeps the receipt of each one undone. One
+// hidden item hides a whole plan, and the caller may still undo the changes that they see, so the route judges each
+// effect by its own item before it acts on it or answers it.
+const OwnerReversesOwnRun OwnerRule = "undo the visible effects of the caller's own command-bar run"
+
 // OwnerReadsGoingReplayEvidence enumerates the retained inputs of an otherwise admitted run.
 // Caller-role item checks need denied identities too, but no identity or payload leaves that decision.
 const OwnerReadsGoingReplayEvidence OwnerRule = "enumerate an admitted Going run's retained replay evidence"
@@ -65,3 +71,8 @@ const OwnerRecordsConfiguredDeploy OwnerRule = "record a deploy of the configure
 // that uses its repository. The writer may not see one of them, and that project's readers must
 // learn of the deploy all the same. The writer's answer names none of these projects.
 const OwnerAppendsDeployWritten OwnerRule = "append a recorded deploy's event on each project that uses its repository"
+
+// OwnerFillsCopiedSources writes the keys of a row that a Going run copies words from, and of the rows that it takes
+// them from, before the key fill has reached them. A copy kept without them would stay readable after the project of
+// its source became private.
+const OwnerFillsCopiedSources OwnerRule = "give the sources of a run's copies their keys"

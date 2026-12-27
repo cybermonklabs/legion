@@ -412,7 +412,8 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 
 func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
+	seedStoredSessions(t, database, "s3")
 	issue := createInteractionIssue(t, handler, "TEST", "Human follow", "A spec")
 	askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
 	replyToAskAs(t, handler, issue.Key, askID, "s2", "Hold.")
@@ -483,6 +484,7 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "FOLV", "Followed", "# Spec\n\nA passage.")
 	askID := openAskAs(t, handler, issue.Key, "session-asker", "Which way?")
 	target := "/api/v2/asks/" + askID + "/followers/session-follower"
+	seedStoredSessions(t, database, "session-follower")
 	alter := func(t *testing.T, statement string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {

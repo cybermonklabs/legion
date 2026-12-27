@@ -71,7 +71,7 @@ func TestAHiddenExternalLinkCollisionKeepsThePatchedIssuesPreviousLinks(t *testi
 			"external_links": []map[string]string{{"url": taken}},
 		}, reader)
 		requireTaken(t, "hidden external URL collision", response, http.StatusConflict)
-		if responseCode(t, response) != "EXTERNAL_LINK_TAKEN" || !strings.Contains(response.Body.String(), taken+" is already linked from another issue") {
+		if responseCode(t, response) != "EXTERNAL_LINK_TAKEN" || !strings.Contains(response.Body.String(), taken+" is already linked from an issue of another project") {
 			t.Fatalf("collision body=%s, want generic EXTERNAL_LINK_TAKEN", response.Body.String())
 		}
 		if strings.Contains(response.Body.String(), hidden) || strings.Contains(response.Body.String(), "Hidden URL owner") {

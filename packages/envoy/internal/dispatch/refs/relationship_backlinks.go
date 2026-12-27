@@ -4,14 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-var keptSourceReaderTriggers = []store.StorageTrigger{
-	{Table: "asks", Name: "dispatch_backlink_ask_source_reader_changed"},
-	{Table: "comments", Name: "dispatch_backlink_comment_source_reader_changed"},
-}
 
 type keptSourceTriggerSpec struct {
 	table  string
@@ -19,13 +13,9 @@ type keptSourceTriggerSpec struct {
 }
 
 var keptSourceTriggerSpecs = []keptSourceTriggerSpec{
-	{table: "asks", events: []string{"update", "delete"}},
-	{table: "comments", events: []string{"update", "delete"}},
-	{table: "messages", events: []string{"update", "delete"}},
-	{table: "ask_blocks", events: []string{"update"}},
-	{table: "comment_blocks", events: []string{"update"}},
+	{table: "messages", events: []string{"update"}},
 	{table: "message_blocks", events: []string{"update"}},
-	{table: "graph_nodes", events: []string{"insert", "update", "delete"}},
+	{table: "graph_nodes", events: []string{"insert", "update"}},
 	{table: "refs", events: []string{"update"}},
 	{table: "graph_tuples", events: []string{"update"}},
 	{table: "block_refs", events: []string{"update"}},
@@ -44,7 +34,7 @@ var keptTrackedSourceKinds = []string{
 }
 
 func keptStorageTriggers() []store.StorageTrigger {
-	triggers := append(keptCountTriggers(), keptSourceReaderTriggers...)
+	triggers := keptCountTriggers()
 	for _, spec := range keptSourceTriggerSpecs {
 		for _, event := range spec.events {
 			triggers = append(triggers, store.StorageTrigger{
@@ -64,19 +54,11 @@ func keptSourceCalled() []string {
 	}
 }
 
-func keptRepresentedParties(kind, id string) string {
-	author := graphstore.AuthorKeySQL("represented.made_by")
-	return `coalesce((select case when (` + author + `)->>'kind' = 'person'
-		then array['person:' || ((` + author + `)->>'id')] end
-		from graph_nodes represented where represented.kind = ` + kind + ` and represented.id = ` + id + `
-			and represented.visibility = 'author'), '{}'::text[])`
-}
-
-func keptSourcePolicy(table, alias, parties string) string {
+func keptSourcePolicy(table, alias string) string {
 	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
 		Projects: `array(select project.key from projects project)`,
 		Open:     "true",
-		Parties:  parties,
+		Parties:  "'{}'::text[]",
 	})
 	if err != nil {
 		panic(err)
@@ -87,12 +69,12 @@ func keptSourcePolicy(table, alias, parties string) string {
 	return `coalesce((` + predicate + `), false)`
 }
 
-func keptSourceVisibility(kind, id, parties string) string {
+func keptSourceVisibility(kind, id string) string {
 	visible := sourceVisibility(kind, id)
 	for _, table := range slices.Concat(keptSourceTables, keptUntrackedSourceTables,
 		[]string{"artifacts", "ask_blocks", "comment_blocks", "message_blocks"}) {
 		for _, alias := range []string{"source_row", "source_parent"} {
-			visible = strings.ReplaceAll(visible, rowSecurity(table, alias), keptSourcePolicy(table, alias, parties))
+			visible = strings.ReplaceAll(visible, rowSecurity(table, alias), keptSourcePolicy(table, alias))
 		}
 	}
 	// The flag is stored for every reader, so it reads neither the role nor the viewer of the transaction that writes it.
@@ -116,25 +98,18 @@ var keptSourceRestrictedSQL = func() string {
 	}
 	var sources []string
 	for _, link := range links {
-		sources = append(sources, `select `+link.kind+`, `+link.id+`, reader.parties,
-			not (`+keptSourcePolicy(link.table, "r", "reader.parties")+`)
+		sources = append(sources, `select `+link.kind+`, `+link.id+`, not (`+keptSourcePolicy(link.table, "r")+`)
 			from targets t join `+link.table+` r on r.to_kind = t.kind and r.to_id = t.id`+link.join+`
-				and r.kind not in (`+store.QuoteLiterals(AskBacklinkExclusions)+`)
-			cross join lateral (select `+keptRepresentedParties(link.kind, link.id)+` as parties) reader`)
+				and r.kind not in (`+store.QuoteLiterals(AskBacklinkExclusions)+`)`)
 	}
 	return `with targets(kind, id) as (
 		select 'ask', $1::text union all select 'ask_block', b.node_id from ask_blocks b where b.ask_id::text = $1
-	), sources(kind, id, parties, restricted) as (` + strings.Join(sources, ` union all `) + `)
+	), sources(kind, id, restricted) as (` + strings.Join(sources, ` union all `) + `)
 	select exists (select 1 from sources s where s.restricted
 		or s.id is null
 		or not (s.kind in (` + store.QuoteLiterals(keptTrackedSourceKinds) + `))
-		or not (` + keptSourceVisibility("s.kind", "s.id", "s.parties") + `)
+		or not (` + keptSourceVisibility("s.kind", "s.id") + `)
 		or exists (select 1 from graph_nodes n where n.kind = s.kind and n.id = s.id
-			and not (` + keptSourcePolicy("graph_nodes", "n", "s.parties") + `))
-		or (not ` + projectionKind("s.kind") + ` and not exists (select 1 from graph_nodes n where n.kind = s.kind and n.id = s.id)))
-		or exists (select 1 from ask_blocks target_part where target_part.ask_id::text = $1
-			and not (` + keptSourcePolicy("ask_blocks", "target_part", "'{}'::text[]") + `))
-		or exists (select 1 from targets t join graph_nodes target_node on target_node.kind = t.kind and target_node.id = t.id
-			where target_node.visibility = '` + graphstore.VisibilityAuthor + `'
-				or not (` + keptSourcePolicy("graph_nodes", "target_node", "'{}'::text[]") + `))`
+			and not (` + keptSourcePolicy("graph_nodes", "n") + `))
+		or (not ` + projectionKind("s.kind") + ` and not exists (select 1 from graph_nodes n where n.kind = s.kind and n.id = s.id)))`
 }()

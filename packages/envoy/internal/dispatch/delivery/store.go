@@ -1156,15 +1156,16 @@ func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, ki
 
 const maxPullRequestsPerWindow = 50_000
 
-func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
+var pullRequestsInWindowQuery = `
+		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
+		from delivery_pull_requests ` + pullRequestShipJoin("delivery_pull_requests") + `
 		where merged_at >= $1 and merged_at < $2
-			and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number")+`)
+			and (` + pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number") + `)
 		order by merged_at, (repo || '#' || number) collate "C"
-		limit $3
-	`, from, to, maxPullRequestsPerWindow)
+		limit $3`
+
+func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
+	rows, err := q.Query(ctx, pullRequestsInWindowQuery, from, to, maxPullRequestsPerWindow)
 	return scanPullRequests(rows, err)
 }
 

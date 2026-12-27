@@ -279,7 +279,8 @@ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) 
 
 // currentBlockOfItem is the view's rule for a current block of the item, written over its blocks
 // table aliased part: counted is the address an arm over those blocks counts, the item's id as
-// text, and keyed the predicate that keys the arm on the addresses bound as $1 and keeps a block
+// text, and keyed the predicate that keys the arm on the uuids of the addresses bound as $1, since
+// row security keeps a condition on the id's text out of an index search, and keeps a block
 // only while it has a position, which a block its item removed has not (itemBlockCurrent). read
 // and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
 // under the same item. keyed also tests the block itself, since a reader of the item can be refused

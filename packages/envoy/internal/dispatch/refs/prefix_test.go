@@ -671,10 +671,6 @@ func TestBlockPrefixesUseCanonicalDocumentAddresses(t *testing.T) {
 	}
 	defer seed.Rollback(ctx)
 	createReferenceProject(t, seed, "BPUBLIC")
-	createReferenceProject(t, seed, "BPRIVATE")
-	if _, err := seed.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'BPRIVATE'`); err != nil {
-		t.Fatal(err)
-	}
 	document, refKey := createReferenceArtifact(t, seed, "", "BPUBLIC", "prefixes")
 	_, other := createReferenceArtifact(t, seed, "", "BPUBLIC", "other")
 	for _, block := range []string{"ab12cd34ef", "ab12cd34ff"} {
@@ -706,37 +702,9 @@ func TestBlockPrefixesUseCanonicalDocumentAddresses(t *testing.T) {
 	}
 	check(Scope{Document: refKey}, 2)
 	check(Scope{Document: other}, 0)
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into graph_nodes (
-			kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-			subject_project, target_project_keys, target_owner_required, target_parties,
-			copied_project_keys, copied_owner_required, copied_parties)
-			values ('block', $1, 'block', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
-				'BPRIVATE', '{}', false, '{}', '{}', false, '{}')`, refKey+"#ab12cd34ef")
-		return err
-	}); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'BPUBLIC'`); err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := ResolvePrefix(visibility, request.Pool, who, "block", Scope{Document: refKey}, "ab12cd34", viewer)
-	if err != nil || resolved.ID != "ab12cd34ff" {
-		t.Fatalf("the prefix with one hidden projection = %+v, %v, want ab12cd34ff", resolved, err)
-	}
-	short := ShortID{Kind: "block", Scope: Scope{Document: refKey}, Prefix: "ab12cd34"}
-	whole, many, err := ResolvePrefixes(visibility, request.Pool, &who, viewer, []ShortID{short})
-	if err != nil || len(whole) != 1 || whole[short].ID != "ab12cd34ff" || len(many) != 0 {
-		t.Fatalf("the batched prefix with one hidden projection = %v, %v, %v", whole, many, err)
-	}
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update artifacts set subject_project = 'BPRIVATE' where id = $1::uuid`, document)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	visibility = store.WithViewer(ctx, store.Viewer{Person: "alice", Open: true})
 	check(Scope{Document: refKey}, 0)
 }

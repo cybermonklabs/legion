@@ -3,6 +3,8 @@ package docs
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,12 +36,15 @@ func TestAnAuthorizedDocumentWriteKeepsItsWorkMarkersServerOwned(t *testing.T) {
 	}).write(ctx, tx); err != nil {
 		t.Fatalf("record compaction work: %v", err)
 	}
-	var hidden int
-	if err := tx.QueryRow(ctx, `select count(*) from doc_settlements_pending where artifact_id = $1`, artifactID).Scan(&hidden); err != nil || hidden != 0 {
-		t.Fatalf("ordinary request SQL reads %d settlement markers: %v", hidden, err)
-	}
-	if err := tx.QueryRow(ctx, `select count(*) from doc_compaction_owed where artifact_id = $1`, artifactID).Scan(&hidden); err != nil || hidden != 0 {
-		t.Fatalf("ordinary request SQL reads %d compaction markers: %v", hidden, err)
+	probe, _ := storetest.WithOwnRequestStatements(ctx)
+	for _, table := range []string{"doc_settlements_pending", "doc_compaction_owed"} {
+		err := pgx.BeginFunc(probe, tx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(probe, `select from `+table)
+			return err
+		})
+		if !store.ReadSQLState(err).Is("42501") {
+			t.Fatalf("ordinary request SQL reads %s: %v, want it refused with SQLSTATE 42501", table, err)
+		}
 	}
 	owed, last, err := readOwedSettlement(ctx, tx, artifactID)
 	if err != nil || !owed || last == nil || !last.SameAs(actor) {

@@ -19,6 +19,8 @@ func init() {
 	activateGraphRowSecurity(RowSecurityClasses)
 }
 
+const graphRowSecurity = "20261225204500_graph_row_security"
+
 func activateGraphRowSecurity(classes RowSecurityList) {
 	for _, name := range graphRowSecurityRelations {
 		table, found := classes[name]
@@ -42,6 +44,34 @@ func graphStageRegistry() (RowSecurityList, []string) {
 		}
 	}
 	return classes, tables
+}
+
+// contentStagesAbove are the content stages that follow the first graph stage in version order.
+var contentStagesAbove = []string{
+	"20261226000502_retained_document_revisions", "20261226000503_retained_search_maintenance",
+	"20261226000504_issue_sessions_parent", "20261227043000_session_tuple_marks",
+}
+
+// leftToContentStages leaves out of the SQL of stage each function and trigger that a content stage above it creates
+// again. A database that took the content stages first would otherwise keep other functions than one that took them in
+// version order, and the rollback of a content stage could not restore what stood before it. The joined stage installs
+// these functions with the sources of every surface.
+func leftToContentStages(stage, sql string) (string, error) {
+	_, _, texts := createdObjects(sql)
+	for _, above := range contentStagesAbove {
+		if above < stage {
+			continue
+		}
+		content, err := migrationFiles.ReadFile("migrations/" + above + ".up.sql")
+		if err != nil {
+			return "", err
+		}
+		_, names, _ := createdObjects(string(content))
+		for _, name := range names {
+			sql = strings.Replace(sql, texts[name], "", 1)
+		}
+	}
+	return sql, nil
 }
 
 // RowSecurityGraphSQL renders every graph stage in migration order.
@@ -99,7 +129,11 @@ func RowSecurityGraphMigrations() ([]RowSecurityMigration, error) {
 		remaining.WriteString(statements.Columns[table])
 	}
 	add("20261225204440_graph_columns_other", "Nullable graph protection and repository target columns precede every dependent stamper.", "", remaining.String())
-	add("20261225204500_graph_row_security", "Graph, workflow, priority and backlink rows retain their endpoint protection, and repository rows their targets.", "", statements.Stamps)
+	stamps, err := leftToContentStages(graphRowSecurity, statements.Stamps)
+	if err != nil {
+		return nil, err
+	}
+	add(graphRowSecurity, "Graph, workflow, priority and backlink rows retain their endpoint protection, and repository rows their targets.", "", stamps)
 	isolate(statements.Policies, false)
 	remaining.Reset()
 	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {
@@ -160,4 +194,38 @@ func RowSecurityGraphKeyMigrations() ([]RowSecurityMigration, error) {
 		Up: strings.Replace(remainder, "\n", "\nset local lock_timeout = '500ms';\n", 1)})
 	slices.SortFunc(migrations, func(left, right RowSecurityMigration) int { return strings.Compare(left.Name, right.Name) })
 	return migrations, nil
+}
+
+// RowSecurityReaderGrantsSQL grants the stored protection columns to an existing read role without changing row policies.
+func RowSecurityReaderGrantsSQL(classes RowSecurityList, tables []string) (string, error) {
+	names := slices.Clone(tables)
+	slices.Sort(names)
+	names = slices.Compact(names)
+	var grants strings.Builder
+	for _, name := range names {
+		table, found := classes[name]
+		if !found {
+			return "", fmt.Errorf("row security: unknown table %q", name)
+		}
+		if len(table.CustomKeyColumns) != 0 {
+			return "", fmt.Errorf("row security: %s has a specialized stamper", name)
+		}
+		if table.View || !table.Keyed() || table.PartitionOf != "" {
+			continue
+		}
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		grants.WriteString("    grant select (")
+		for index, column := range rowSecurityStoredColumns(classes, name) {
+			if index != 0 {
+				grants.WriteString(", ")
+			}
+			grants.WriteString(pgx.Identifier{column.Name}.Sanitize())
+		}
+		fmt.Fprintf(&grants, ") on %s to dispatch_reader;\n", relation)
+	}
+	if grants.Len() == 0 {
+		return "", nil
+	}
+	return "do $$\nbegin\n  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then\n" +
+		grants.String() + "  end if;\nend\n$$;\n", nil
 }

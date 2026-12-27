@@ -17,7 +17,7 @@ create table public.session_tuple_marks (
   after_at timestamptz,
   after_seq bigint,
   done bigint not null default 0,
-  changed_at timestamptz not null default now()
+  made_at timestamptz not null default now()
 );
 revoke all on public.session_tuple_marks from public, dispatch_app;
 alter table public.session_tuple_marks enable row level security;
@@ -25,11 +25,22 @@ create policy dispatch_row_security on public.session_tuple_marks to dispatch_ap
 create policy dispatch_other_roles on public.session_tuple_marks using (not (select public.dispatch_request_role()));
 `
 
+// beforeSessionTuples copies classes for a stage that runs before session_tuple_marks exists. A function of such a stage
+// that named the table would refuse every new session until the stage that creates it.
+func beforeSessionTuples(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	for name, table := range classes {
+		table.sessionTuplesBefore = true
+		classes[name] = table
+	}
+	return classes
+}
+
 func sessionTupleStampers(classes RowSecurityList) []string {
 	var names []string
 	for name, table := range classes {
 		if table.installed() && slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool {
-			return edge.Table == "agent_sessions" && !edge.Second && !edge.Copy && edge.Column == ""
+			return edge.Table == "agent_sessions" && !edge.Second && !edge.Copy
 		}) {
 			names = append(names, name)
 		}
@@ -71,31 +82,20 @@ func RowSecuritySessionTuplesSQL(classes RowSecurityList) (string, error) {
 	return sql.String(), nil
 }
 
-// beforeSessionTuples copies classes for a stage that runs before session_tuple_marks and the columns of a recipient's
-// decision exist. A function of such a stage that named the table would refuse every new session until the stage that
-// creates it.
-func beforeSessionTuples(classes RowSecurityList) RowSecurityList {
-	stage := cloneRowSecurityClasses(classes)
-	for name, table := range stage {
-		table.sessionTuplesBefore, table.recipientDecisionsBefore = true, true
-		stage[name] = table
-	}
-	return stage
-}
-
 // RowSecuritySessionTuplesDownSQL restores exact preceding function definitions before dropping the marks.
 func RowSecuritySessionTuplesDownSQL() (string, error) {
 	return rowSecuritySessionTuplesDownSQL(migrationFiles)
 }
 
 func rowSecuritySessionTuplesDownSQL(files fs.FS) (string, error) {
-	names := sessionTupleStampers(RowSecurityClasses)
+	classes := contentFinalRegistry()
+	names := sessionTupleStampers(classes)
 	functions := make([]string, 0, len(names)+2)
 	for _, name := range names {
 		functions = append(functions, name+"_row_security_stamp")
 	}
 	for _, name := range []string{"agent_sessions", "graph_nodes"} {
-		if RowSecurityClasses[name].passesKeys() {
+		if classes[name].passesKeys() {
 			functions = append(functions, name+"_row_security_propagate")
 		}
 	}

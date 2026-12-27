@@ -652,7 +652,7 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range append(searchScanSettings(searchKeywordScan, searchStatementBound), searchGenericPlanSetting) {
+	for _, setting := range append(searchScanSettings(searchKeywordScan, searchStatementBound), searchGenericPlanSetting, everyProjectSettings) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
@@ -703,8 +703,9 @@ func r3RankOnStored(statement string) (string, error) {
 	if strings.Count(statement, carried) != 2 || strings.Count(statement, ranked) != 2 {
 		return "", fmt.Errorf("the keyword statement does not hold %q twice and %q twice, which %s rewrites (searchAsOfVersions)", carried, ranked, r3StoredRankSwitch)
 	}
-	statement = strings.ReplaceAll(statement, carried, "v.search, v.match_search from text_versions v")
-	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.match_search")+" as r\n"), nil
+	statement = strings.ReplaceAll(statement, carried, `v.search, (select s.search from public.search_text_versions s
+		where s.kind = v.kind and s.id = v.id and s.event_seq = v.event_seq) as stored_search from text_versions v`)
+	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.stored_search")+" as r\n"), nil
 }
 
 func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, latest map[string]bool) {

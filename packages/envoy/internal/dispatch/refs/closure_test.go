@@ -455,14 +455,14 @@ func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 	nodeAddress := `(?:` + nodeAddressColumn + `|CASE WHEN \([^()]+\) THEN ` + nodeAddressColumn + ` ELSE ` + nodeAddressColumn + ` END)`
 	// Postgres prints a key that a derived table makes in brackets of its own.
 	nodeEquality := regexp.MustCompile(`^\((?:[a-z_][a-z0-9_]*\.)?node_id = (?:` + nodeAddress + `|\(` + nodeAddress + `\))\)$`)
-	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
+	check := func(tb testing.TB, mode string, nodes []explaintest.Node, everyScan bool) {
 		tb.Helper()
 		read, enumerated := map[string]int{}, map[string]int{}
 		children := explaintest.Children(nodes)
 		var faults []string
 		for at, node := range nodes {
 			column, held := itemColumns[node.Relation]
-			if !held {
+			if !held || !everyScan && (node.Loops == 0 || sourceProbe.MatchString(node.Alias)) {
 				continue
 			}
 			read[node.Relation]++
@@ -502,11 +502,22 @@ func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 		}
 	}
 	control := explaintest.Statement{SQL: explaintest.Spliced(t, in.SQL, before...), Args: in.Args}
+	// A plain join may read item by item too, where the planner finds that cheaper. With nested loops off, only the
+	// statement's own form still does; its other joins of these tables find no link in this fixture and never run.
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local enable_nestloop = off`); err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range explaintest.PlanCacheModes {
-		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, in, mode, "json")))
-		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
+		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, in, mode, "json")), true)
+		check(t, mode+" with nested loops off", explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, tx, in, mode, "json")), false)
+		plan := explaintest.ExplainBuffered(t, ctx, tx, control, mode, "json")
 		explaintest.RequireControlFails(t, "the in statement with each item's blocks joined plainly under "+mode, "the control",
-			"a read item by item from a read of the whole table", plan, func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
+			"a read item by item from a read of the whole table", plan, func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan), false) })
 	}
 }
 

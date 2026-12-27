@@ -126,7 +126,12 @@ func TestAWholeProjectPassDeletesAStaleRowNoFeedNamed(t *testing.T) {
 	}
 
 	stale := run.fixture.NoPhaseWork[0]
-	unknown := run.fixture.Project + "-9001"
+	const unknown = "OUTSIDE-9001"
+	run.exec(t, "write a project beside the run's", `insert into projects (key, name, default_assignee) values ('OUTSIDE', 'Outside', 'alice')`)
+	run.exec(t, "write an issue outside the project", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, 'OUTSIDE', 9001, 'An issue of another project', '{"kind":"user","id":"alice"}', 'a')
+	`, unknown)
 	issues := projectLinks(t, run.database.Pool, run.fixture.Project)
 	if _, is := issues[unknown]; is {
 		t.Fatalf("%s is an issue of the project, so a row of it is inside the set a whole-project pass states", unknown)

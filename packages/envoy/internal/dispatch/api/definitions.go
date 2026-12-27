@@ -236,6 +236,10 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) requireDefinitionSource(ctx context.Context, input defineInput) error {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
+	}
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
 		return nil
@@ -254,7 +258,7 @@ func (s *server) requireDefinitionSource(ctx context.Context, input defineInput)
 	if _, err := uuid.Parse(document); err != nil {
 		return nil
 	}
-	err := s.deps.Store.Pool.QueryRow(ctx, `select true from artifacts where id = $1::uuid`, document).Scan(&held)
+	err = s.deps.Store.Pool.QueryRow(ctx, `select true from artifacts where id = $1::uuid`, document).Scan(&held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
@@ -975,30 +979,19 @@ func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 	if _, err := uuid.Parse(id); err != nil {
 		return false
 	}
-	actor, ok := s.actingReader(w, r)
-	if !ok {
-		return true
-	}
-	var writer, question, answer string
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, '')
-		from definitions where id = $1::uuid
-	`, id).Scan(&writer, &question, &answer)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false
-	}
-	if err != nil {
+	var defined bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select from definitions where id = $1::uuid)`, id).Scan(&defined); err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
-	if question == "" || writer != actor.ID {
-		writeError(w, r, apicode.ReplyForbidden, "only the session a definition's side question went to answers it")
+	if !defined {
+		return false
+	}
+	var kept definitionAnswerRead
+	if err := json.Unmarshal(stored, &kept); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
 		return true
 	}
-	state := definitionAgentWaiting
-	if answer != "" {
-		state = definitionAgentAnswered
-	}
-	WriteJSON(w, status, definitionAnswerRead{ID: id, State: state, Body: answer})
+	WriteJSON(w, status, kept)
 	return true
 }

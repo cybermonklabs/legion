@@ -69,10 +69,22 @@ func countIdleInTransaction(t *testing.T, pool *store.Pool) int {
 	return n
 }
 
+// acquiredConns is how many connections the server holds of database's own pool and of the pool its
+// requests run on.
+func acquiredConns(database *store.Store) int32 {
+	var acquired int32
+	for _, pool := range database.Pool.Stats() {
+		if pool.Name == "system" || pool.Name == "requests" {
+			acquired += pool.Stat.AcquiredConns()
+		}
+	}
+	return acquired
+}
+
 func requireStreamPoolClean(t *testing.T, database *store.Store, baseAcquired int32) {
 	t.Helper()
 	testwait.Until(t, "pool acquired connections to return to baseline", func() (struct{}, bool) {
-		return struct{}{}, database.Pool.Stat().AcquiredConns() <= baseAcquired
+		return struct{}{}, acquiredConns(database) <= baseAcquired
 	})
 	testwait.Until(t, "no backend idle in transaction", func() (struct{}, bool) {
 		return struct{}{}, countIdleInTransaction(t, database.Pool) == 0
@@ -1804,7 +1816,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		`insert into issue_components (issue_key, mode, reason) values ($1, 'none', $2)`, keys[2], reason); err != nil {
 		t.Fatalf("seed the final issue's component reason: %v", err)
 	}
-	baseAcquired := database.Pool.Stat().AcquiredConns()
+	baseAcquired := acquiredConns(database)
 	lockTx, err := rawDB.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin the text_trees lock transaction: %v", err)
@@ -1823,7 +1835,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		if _, err := lockTx.Exec(ctx, "lock table public.text_trees in access exclusive mode"); err != nil {
 			return fmt.Errorf("lock text_trees before the final fetch: %w", err)
 		}
-		if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired+1 {
+		if got := acquiredConns(database); got != baseAcquired+1 {
 			return fmt.Errorf("before the final fetch: acquired=%d, want %d", got, baseAcquired+1)
 		}
 		return nil
@@ -1906,7 +1918,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	if got := treeText(t, json.RawMessage(final.ComponentsReasonTree)); got != reason {
 		t.Errorf("final reason tree text=%q, want %q", got, reason)
 	}
-	if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired {
+	if got := acquiredConns(database); got != baseAcquired {
 		t.Errorf("completed stream acquired=%d while text_trees stayed locked, want %d", got, baseAcquired)
 	}
 	lines := accesslogtest.Lines(logged.String())
@@ -2294,7 +2306,7 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	setIssueStreamBlockSize(served, 2)
 	logged := captureLog(t)
 
-	baseAcquired := database.Pool.Stat().AcquiredConns()
+	baseAcquired := acquiredConns(database)
 	w1, w2 := newPausingWriter(), newPausingWriter()
 	done1, done2 := make(chan struct{}), make(chan struct{})
 
@@ -2312,7 +2324,7 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	testwait.Receive(t, "first stream to make its first body write", w1.wrote)
 	testwait.Receive(t, "second stream to make its first body write", w2.wrote)
 
-	if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired+2 {
+	if got := acquiredConns(database); got != baseAcquired+2 {
 		close(w1.release)
 		close(w2.release)
 		t.Fatalf("while two streams are paused mid-body: AcquiredConns=%d, want %d (base %d + 2)", got, baseAcquired+2, baseAcquired)
@@ -2492,7 +2504,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 			if row.servedPage {
 				fillPriorityMembers(t, rawDB)
 				testwait.Until(t, "the server to send a priority's page its own statement", func() (struct{}, bool) {
-					_, served := served.priorityPageSource(ctx)
+					_, served := served.priorityPageSource(asRequest(served))
 					return struct{}{}, served
 				})
 			}

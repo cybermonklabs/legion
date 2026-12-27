@@ -46,6 +46,8 @@ type storedRowsRequest struct {
 	method, target string
 	body           any
 	etag           string
+	// project is the one whose issues the body names. A reader who does not see it gets no row.
+	project string
 }
 
 func newStoredRowsFixture(t *testing.T) *storedRowsFixture {
@@ -219,9 +221,13 @@ func storedRowsDrives() []storedRowsDrive {
 		deploys.gets = currentDeploysOf
 		issue := storedRowsReads(version+"/issues/{key}", each(version+"/issues/$", storedRowsIssues)...)
 		issue.member = "pull_request"
-		rank := storedRowsDrive{route: "POST " + version + "/delivery-rank", requests: []storedRowsRequest{{
-			method: http.MethodPost, target: version + "/delivery-rank", body: deliveryRankOrderRequest{Issues: []string{"OPEN-1", "OPEN-2", "OPEN-3", "OPEN-4"}},
-		}}}
+		rank := storedRowsDrive{route: "POST " + version + "/delivery-rank"}
+		for _, project := range []string{storedrowstest.Open, storedrowstest.Hidden} {
+			rank.requests = append(rank.requests, storedRowsRequest{
+				method: http.MethodPost, target: version + "/delivery-rank", project: project,
+				body: deliveryRankOrderRequest{Issues: []string{project + "-1", project + "-2", project + "-3", project + "-4"}},
+			})
+		}
 		log := storedRowsReads(version+"/issues/{key}/events", version+"/issues/"+storedrowstest.OpenIssue+"/events?limit=200")
 		log.gets, log.read = copiedEventsOfIssue, copiedEventNumbers
 		drives = append(drives, deploys, issue, rank, log)
@@ -242,6 +248,12 @@ var storedRowsReports = []string{
 	"GET /api/v2/merge-bot/groups", "GET /api/v2/merge-bot/journal", "GET /api/v2/merge-bot/shadow", "GET /api/v2/merge-bot/staging",
 	"GET /api/v2/merge-bot/tree-checks", "GET /api/v2/merge-window/labels", "GET /api/v2/merge-window/decisions",
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail", "GET /api/v2/repositories/{owner}/{repo}/forward-merge",
+}
+
+// storedRowsDrivenApart are the routes that testStoredRowsEvents and testStoredRowsDryRuns drive.
+var storedRowsDrivenApart = []string{
+	"GET /api/v1/events/log", "GET /api/v2/events",
+	"POST /api/v1/issues/{key}/results/dry-run", "POST /api/v2/issues/{key}/results/dry-run",
 }
 
 // storedRowsOtherComputations are the requests, beside the driven ones, that compute an answer and store nothing. None reads a
@@ -376,6 +388,10 @@ func (f *storedRowsFixture) problems(
 ) (problems []string) {
 	t.Helper()
 	where := fmt.Sprintf("%s %s as %s (%d)", sent.method, sent.target, reader, answer.status)
+	if sent.project != "" {
+		where = "for issues of " + sent.project + ", " + where
+	}
+	unseen := sent.project != "" && !f.sees(reader, sent.project)
 	part := storedRowsPart(t, drive, answer)
 	named := storedRowsNumbers(part)
 	for _, number := range named {
@@ -383,14 +399,14 @@ func (f *storedRowsFixture) problems(
 			problems = append(problems, where+" names "+storedRowsName(world, number))
 		}
 	}
-	if !f.sees(reader, storedrowstest.Hidden) && !strings.Contains(sent.target, storedrowstest.Hidden) && strings.Contains(part, storedrowstest.Hidden) {
+	if !f.sees(reader, storedrowstest.Hidden) && !strings.Contains(sent.target+sent.project, storedrowstest.Hidden) && strings.Contains(part, storedrowstest.Hidden) {
 		problems = append(problems, where+" names HUSH: "+part)
 	}
 	var want []int
 	switch {
 	case drive.gets != nil:
 		want = drive.gets(f, world, reader, sent)
-	case drive.empty || answer.status != http.StatusOK:
+	case drive.empty || unseen || answer.status != http.StatusOK:
 	default:
 		for _, number := range storedRowsNumbers(storedRowsPart(t, drive, ofMember)) {
 			if subject := world.Subject(number); subject != nil && world.Reads(reader, subject, f.public) {
@@ -407,7 +423,7 @@ func (f *storedRowsFixture) problems(
 			problems = append(problems, where+" leaves out "+name(number))
 		}
 	}
-	if drive.gets != nil {
+	if drive.gets != nil || unseen {
 		for _, number := range named {
 			if !slices.Contains(want, number) {
 				problems = append(problems, where+" holds "+name(number))
@@ -504,7 +520,7 @@ var storedRowsRelationRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s
 // requireEveryReadHasItsDrive sends every declared read that storedRowsDrives does not hold, and fails on one that reads a
 // relation of the world, and on a computation that nothing here names.
 func requireEveryReadHasItsDrive(t *testing.T, f *storedRowsFixture) {
-	driven := append(slices.Clone(storedRowsReports), "POST /api/v1/issues/{key}/results/dry-run", "POST /api/v2/issues/{key}/results/dry-run")
+	driven := append(slices.Clone(storedRowsReports), storedRowsDrivenApart...)
 	for _, drive := range storedRowsDrives() {
 		driven = append(driven, drive.route)
 	}
@@ -835,8 +851,8 @@ func storedRowsTouched(sent storedRowsRequest, repo string) bool {
 }
 
 type storedRowsKept struct {
-	reader storedrowstest.Reader
-	target string
+	reader          storedrowstest.Reader
+	target, project string
 }
 
 // testStoredRowsAreFollowed reads again after each change of a link, an attribution and the visibility of HUSH. Each read
@@ -888,7 +904,7 @@ func (f *storedRowsFixture) follows(
 		if reader == storedrowstest.NoViewer {
 			continue
 		}
-		at := storedRowsKept{reader, sent.target}
+		at := storedRowsKept{reader, sent.target, sent.project}
 		before, found := kept[at]
 		again := sent
 		again.etag = before.etag

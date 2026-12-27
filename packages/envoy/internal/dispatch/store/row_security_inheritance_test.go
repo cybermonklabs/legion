@@ -8,58 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func TestDerivedContentKeepsTheAuthorRestrictionForFullMembers(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	ctx := context.Background()
-	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
-	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	const comment = "77777777-7777-4777-8777-777777777777"
-	const ask = "88888888-8888-4888-8888-888888888888"
-	changeRow(t, database, `insert into comments (id, issue_key, author, body, reader_person)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'reserved comment', 'carol')`, comment)
-	changeRow(t, database, `insert into asks (id, issue_key, author, question, reader_person)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'reserved question', 'carol')`, ask)
-	changeRow(t, database, `insert into comment_block_state (comment_id) values ($1) on conflict do nothing`, comment)
-	changeRow(t, database, `insert into comment_block_texts (comment_id, block_id, revision, text)
-		values ($1, 'b1', 1, 'reserved comment block')`, comment)
-	changeRow(t, database, `insert into ask_block_state (ask_id) values ($1) on conflict do nothing`, ask)
-	changeRow(t, database, `insert into ask_block_texts (ask_id, block_id, revision, text)
-		values ($1, 'b1', 1, 'reserved question block')`, ask)
-	changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state)
-		values ($1, 'session:recipient', 1, 'btw', 'sent')`, comment)
-	changeRow(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
-		values ('ALPHA-1', 'comment.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text), false, 1)`, comment)
-	for _, person := range []string{"carol", "dave"} {
-		err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_sees', 'ALPHA', true),
-				set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_person', $1, true)`, person); err != nil {
-				return err
-			}
-			for _, table := range []string{"comment_block_state", "comment_block_texts", "ask_block_state", "ask_block_texts", "comment_deliveries", "events"} {
-				var count int
-				if err := tx.QueryRow(ctx, "select count(*) from public."+table).Scan(&count); err != nil {
-					return err
-				}
-				want := 0
-				if person == "carol" {
-					want = 1
-				}
-				if count != want {
-					t.Errorf("full member %s reads %d rows from %s, want %d", person, count, table, want)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -71,6 +19,7 @@ func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	const result = "99999999-9999-4999-8999-999999999999"
 	plant(t, database, "check_results", map[string]any{
 		"id": result, "issue_key": "BETA-1", "check_issue_key": "ALPHA-1", "project_key": nil,
+		"commit_sha": "1111111111111111111111111111111111111111", "verdict": "pass",
 		"target_project_keys": nil, "target_owner_required": nil, "target_parties": nil,
 	})
 	changeRow(t, database, `insert into check_result_retractions (result_id, session, reason, actor)
@@ -79,7 +28,7 @@ func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select target_project_keys is null from check_result_retractions where result_id = $1`, result).Scan(&pending); err != nil || !pending {
 		t.Fatalf("unfilled source became an empty live target: pending=%t (%v)", pending, err)
 	}
-	changeRow(t, database, `update check_results set project_key = project_key where id = $1`, result)
+	keyRows(t, database, RowSecurityClasses, "check_results", "check_result_retractions")
 	var target []string
 	if err := database.Pool.QueryRow(ctx, `select target_project_keys from check_result_retractions where result_id = $1`, result).Scan(&target); err != nil || fmt.Sprint(target) != "[ALPHA]" {
 		t.Fatalf("filled source targets=%v (%v), want [ALPHA]", target, err)
@@ -264,5 +213,88 @@ func TestCommentScopeMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) 
 	if definer || !immutable || !strict || !reader || !request {
 		t.Errorf("quoted-item parser definer=%t immutable=%t strict=%t read login=%t request=%t, want false/true/true/true/true",
 			definer, immutable, strict, reader, request)
+	}
+}
+
+func TestSearchPoliciesNameOnlyParallelSafeFunctions(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	rows, err := database.Pool.Query(t.Context(), `select distinct policy.polname,
+		p.oid = 'public.dispatch_projects_cover_all(text[])'::regprocedure,
+		p.oid::regprocedure::text, p.proparallel::text
+		from pg_catalog.pg_policy policy
+		join pg_catalog.pg_depend dependency
+			on dependency.classid = 'pg_catalog.pg_policy'::regclass and dependency.objid = policy.oid
+		join pg_catalog.pg_proc p
+			on dependency.refclassid = 'pg_catalog.pg_proc'::regclass and dependency.refobjid = p.oid
+		where policy.polrelid in ('public.search_records'::regclass, 'public.search_opened_hits'::regclass)
+		order by 1, 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var policy, function, parallel string
+		var coverAll bool
+		if err := rows.Scan(&policy, &coverAll, &function, &parallel); err != nil {
+			t.Fatal(err)
+		}
+		if coverAll {
+			found = true
+		}
+		if parallel != "s" {
+			t.Errorf("policy %s calls %s with parallel safety %q, want safe", policy, function, parallel)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("search policies have no catalog dependency on dispatch_projects_cover_all(text[])")
+	}
+}
+
+func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, function := range []struct {
+		signature string
+		parallel  string
+	}{
+		{"public.dispatch_projects_cover_all(text[])", "s"},
+		{"public.dispatch_search_sees_every_project()", "s"},
+		{"public.dispatch_project_hidden_private(text,text[])", "s"},
+		{"public.session_title_readable(text,jsonb)", "s"},
+		{"public.dispatch_search_items_policy()", "s"},
+		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
+		{"public.dispatch_search_condition_words(tsquery,integer,interval,jsonb)", "s"},
+		{"public.dispatch_search_builtin_candidates(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,jsonb)", "s"},
+		{"public.dispatch_embedding_project_keys_filled()", "s"},
+		{"public.dispatch_search_project_share(text[])", "s"},
+		{"public.dispatch_search_coverage(text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,boolean,text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,boolean,text,text,text)", "s"},
+		{"public.dispatch_recipient_keys(text,boolean)", "s"},
+		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text)", "s"},
+		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
+		{"public.dispatch_session_reader_person(text,timestamptz,boolean)", "s"},
+		{"public.user_threads_login(text)", "u"},
+		{"public.dispatch_search_coverage_facts()", "u"},
+		{"public.dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,text,integer,tid[],text[],jsonb)", "u"},
+		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "u"},
+		{"public.dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])", "u"},
+	} {
+		var parallel string
+		if err := database.Pool.QueryRow(t.Context(),
+			`select proparallel::text from pg_catalog.pg_proc where oid = $1::regprocedure`,
+			function.signature).Scan(&parallel); err != nil {
+			t.Fatalf("%s: %v", function.signature, err)
+		}
+		if parallel != function.parallel {
+			t.Errorf("%s parallel safety=%q, want %q", function.signature, parallel, function.parallel)
+		}
 	}
 }

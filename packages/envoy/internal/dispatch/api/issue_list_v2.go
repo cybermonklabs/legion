@@ -59,6 +59,11 @@ func newChangedAfterPageV2(items []issueListItemV2, query pageQuery, through int
 }
 
 func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2) {
+	if copiesContent(r.Context()) {
+		for index := range page.Items {
+			collectIssueSummary(r.Context(), &page.Items[index].IssueSummary)
+		}
+	}
 	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
 		for index := range page.Items {
 			componentsReasonOf(reader, &page.Items[index].IssueSummary)
@@ -90,6 +95,9 @@ type v2IssueFilterSet struct {
 	Key          bool
 	ChangedAfter bool
 	ProjectScan  bool
+	// HidesRows marks the text of a reader who may not see every issue: an issue under a parent
+	// that reader cannot see keeps the priority it inherits.
+	HidesRows bool
 }
 
 func (f v2IssueFilterSet) hasFilter() bool {
@@ -104,7 +112,7 @@ func (f v2IssueFilterSet) prefix() string {
 	for _, part := range []struct {
 		set  bool
 		name string
-	}{{f.Ancestor, "ancestor"}, {f.Key, "key"}, {f.ChangedAfter, "changed_after"}, {f.ProjectScan, "project"}} {
+	}{{f.Ancestor, "ancestor"}, {f.Key, "key"}, {f.ChangedAfter, "changed_after"}, {f.ProjectScan, "project"}, {f.HidesRows, "hides_rows"}} {
 		if part.set {
 			parts = append(parts, part.name)
 		}
@@ -227,6 +235,13 @@ var issuePriorityFilterTermsV2 = refs.IssueInheritingLevelDescent("priority_desc
 		  and not exists (select 1 from priority_inherited p where p.key = i.key)
 	)`
 
+func issuePriorityFilterTermsV2Of(f v2IssueFilterSet) string {
+	if f.HidesRows {
+		return issuePriorityFilterTermsOver(issueListProjectFilterV2, true)
+	}
+	return issuePriorityFilterTermsV2
+}
+
 const issuePriorityDescentSeedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and c.priority is not null and (c.priority = any($7::smallint[]) or $8::boolean)`
 
 var (
@@ -335,7 +350,7 @@ func priorityStoredSideV2(drops bool) string {
 
 const priorityResolvedAskedV2 = `(r.priority = any($7::smallint[]) or ($8::boolean and r.priority is null))`
 
-var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsJoining(advancesLiveNow, issueSeenV2("$19"))
+var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsWalking(advancesLiveNow, false, issueSeenV2("$19"), false)
 
 var issueListParentFilterV2 = `($3 = '' or i.parent_key = (select named_parent.key from issues named_parent where named_parent.key = $3 and ` +
 	issueSeenV2("$19")("named_parent") + `))`
@@ -426,7 +441,7 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	if k.pinned {
 		from = issuePlainPinnedFromV2(param(), k.filters.ProjectScan)
 	}
-	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2
+	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2Of(k.filters)
 	if k.stored {
 		terms = issueChainFilterTermsV2Stored(k.drops)
 		from = `issues i
@@ -475,7 +490,7 @@ func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
 	case k.filters.ProjectScan:
 		arm = issuePlainOneProjectFilterV2
 	}
-	last, with := issueListFiltersV2WithAccessParameters, `with recursive `+issueAdvancesFilterTermsV2+`, `+issuePriorityFilterTermsV2+`, `
+	last, with := issueListFiltersV2WithAccessParameters, `with recursive `+issueAdvancesFilterTermsV2+`, `+issuePriorityFilterTermsV2Of(k.filters)+`, `
 	arms := issuePlainFilterArmsV2
 	switch {
 	case k.index:
@@ -567,7 +582,13 @@ var issueBoardIndexArmsV2 = `
 
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
-	add := func(key v2IssueListTextKey) { texts[key] = issuePlainListingV2Query(key) }
+	add := func(key v2IssueListTextKey) {
+		texts[key] = issuePlainListingV2Query(key)
+		if !key.index && !key.stored {
+			key.filters.HidesRows = true
+			texts[key] = issuePlainListingV2Query(key)
+		}
+	}
 	for _, plain := range []v2IssueFilterSet{{}, {ProjectScan: true}} {
 		for _, key := range []v2IssueListTextKey{
 			{}, {count: true}, {routes: true},
@@ -616,8 +637,12 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			}
 		}
 	}
+	for _, set := range slices.Clone(sets) {
+		set.HidesRows = true
+		sets = append(sets, set)
+	}
 	for _, set := range sets {
-		if set.ChangedAfter {
+		if set.ChangedAfter && !set.HidesRows {
 			texts[v2IssueListTextKey{filters: set, examined: true}] = issueChangedAfterExaminedV2Query(set)
 		}
 		for _, pinned := range []bool{false, true} {
@@ -642,23 +667,6 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 
 var v2IssueListBuiltByKey = buildV2IssueListTexts()
 
-// v2ListingViewerTerms changes the terms that resolve a priority to terms that keep the level a visible issue
-// inherits past an issue its reader may not see: read under row security, a climb or a descent ends at that issue.
-// They cost more, so only a reader from whom issues are hidden is sent them.
-var v2ListingViewerTerms = strings.NewReplacer(
-	issuePriorityFilterTermsV2, issuePriorityFilterTermsResolving(issueListProjectFilterV2, issuePriorityFilterWalkViewer),
-	issueFilterPriorityTermsV2, refs.IssuePriorityReadTermsOnto(context.Background(), "filter_chain", "filter_priority"),
-	refs.IssuePriorityTermsOn("subjects_chain"), refs.IssuePriorityReadTermsOn(context.Background(), "subjects_chain"),
-)
-
-var v2IssueListViewerByKey = func() map[v2IssueListTextKey]string {
-	texts := make(map[v2IssueListTextKey]string, len(v2IssueListBuiltByKey))
-	for key, text := range v2IssueListBuiltByKey {
-		texts[key] = v2ListingViewerTerms.Replace(text)
-	}
-	return texts
-}()
-
 func v2IssueListText(key v2IssueListTextKey) (string, error) {
 	text, ok := v2IssueListBuiltByKey[key]
 	if !ok {
@@ -667,12 +675,11 @@ func v2IssueListText(key v2IssueListTextKey) (string, error) {
 	return text, nil
 }
 
+// v2IssueListTextFor is the text of key for the viewer that ctx holds, which a read takes in its own snapshot. An
+// index, stored or examined text climbs to no parent, so it has one form for every reader.
 func v2IssueListTextFor(ctx context.Context, key v2IssueListTextKey) (string, error) {
-	text, err := v2IssueListText(key)
-	if err != nil || !viewerHidesIssues(ctx) {
-		return text, err
-	}
-	return v2IssueListViewerByKey[key], nil
+	key.filters.HidesRows = viewerHidesIssues(ctx) && !key.index && !key.stored && !key.examined
+	return v2IssueListText(key)
 }
 
 // V2IssueListTexts returns every statement text the /api/v2 issue-list builder wrote, keyed by its
@@ -765,18 +772,7 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerPa
 	return "", byKey
 }
 
-const issueFilterPriorityTermsV2 = `filter_priority_chain as (
-		select c.start, c.key, c.parent_key, c.priority, c.depth
-		from filter_chain c
-		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
-	), filter_priority as (
-		select c.start as key, max(c.priority) as priority
-		from filter_priority_chain c
-		where c.priority is not null
-		group by c.start
-	)`
-
-func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from string) string, routes bool, filteredColumns, cursorOrder string) string {
+func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from string) string, routes, hidesRows bool, filteredColumns, cursorOrder string) string {
 	materialized, ordered := " materialized", ""
 	if cursorOrder != "" {
 		materialized, ordered = "", "\n\t\torder by "+cursorOrder
@@ -788,7 +784,24 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 	)`
 
 	filterChainSeed := `base_matched i where (` + issueFilterChainGate + `)`
-	filterChainTerms := chainTerm("filter_chain", filterChainSeed) + `, ` + issueFilterPriorityTermsV2 + `, filter_advances_chain as not materialized (
+	filterPriorityTerms := `filter_priority_chain as (
+		select c.start, c.key, c.parent_key, c.priority, c.depth
+		from filter_chain c
+		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
+	), filter_priority as (
+		select c.start as key, max(c.priority) as priority
+		from filter_priority_chain c
+		where c.priority is not null
+		group by c.start
+	)`
+	if hidesRows {
+		filterPriorityTerms = `filter_priority_asked as (
+		select c.start, c.key, c.parent_key, c.priority, c.depth, c.priority_open
+		from filter_chain c
+		where cardinality($7::smallint[]) > 0 or $8::boolean
+	), ` + refs.IssuePriorityReadTermsOn("filter_priority_asked", "filter_priority")
+	}
+	filterChainTerms := chainTerm("filter_chain", filterChainSeed) + `, ` + filterPriorityTerms + `, filter_advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth
 		from filter_chain c
 		where c.seen_open and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
@@ -847,7 +860,11 @@ func issueFilteredRowFilter(routes bool) string {
 		  and ` + issueListClosedFilter + issueBoardFilterArmsV2 + movedTypeGuard
 }
 
-func issueKeyedSummaryTerms(chain string) string {
+func issueKeyedSummaryTerms(chain string, hidesRows bool) string {
+	priorityTerms := refs.IssuePriorityTermsOn(chain)
+	if hidesRows {
+		priorityTerms = refs.IssuePriorityReadTermsOn(chain, "priority_resolved")
+	}
 	return prioritystore.AdvancesChainSeenOf(chain) + `, advances as materialized (
 		select c.start as issue_key,
 		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
@@ -877,7 +894,7 @@ func issueKeyedSummaryTerms(chain string) string {
 			` + issueComponentsModelJoin + `
 			where m.issue_key = o.owner_key
 		) cm
-	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
+	), ` + refs.IssueRepoTermsOn(chain) + `, ` + priorityTerms + `, parent_seen as (
 		select c.start as key, c.key as parent_key
 		from ` + chain + ` c
 		where c.depth = 1 and c.seen_open
@@ -950,7 +967,7 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order 
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from page
-	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
+	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain, f.HidesRows) + `
 	select ` + columns + `
 	from page join issues i on i.key = page.key
 	` + issueKeyedSummaryJoins + `
@@ -980,7 +997,7 @@ func issueFilteredTermsV2(f v2IssueFilterSet, pinned, routes bool) (string, func
 	}
 	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19")
 	terms := startTerms + `, ` +
-		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, "i.key, i.status, i.rank, i.created_at, i.route", "")
+		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, f.HidesRows, "i.key, i.status, i.rank, i.created_at, i.route", "")
 	return terms, chainTerm, param
 }
 
@@ -1067,7 +1084,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19")
 	order := changedAfterOrderOf("i")
 	terms := issueChangedCandidatesTerm(f, "$1", "$19", cursorParam, horizonParam, passes, goOn, true) + `, ` +
-		issueFilteredMatchTerms("changed_candidates i", pinnedJoin, chainTerm, routes, "i.key, i.route, i.last_event_id", order)
+		issueFilteredMatchTerms("changed_candidates i", pinnedJoin, chainTerm, routes, f.HidesRows, "i.key, i.route, i.last_event_id", order)
 	if startTerms != "" {
 		terms = startTerms + `, ` + terms
 	}
@@ -1087,7 +1104,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 		limit ` + limitParam + `
 	), subjects as (
 		select key from page
-	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
+	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain, f.HidesRows) + `
 	select ` + issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key

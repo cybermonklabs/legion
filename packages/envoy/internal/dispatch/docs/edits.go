@@ -1819,7 +1819,7 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	if len(markIDs) == 0 {
 		return nil
 	}
-	rows, err := s.queryFrom(ctx).Query(ctx, tableAnchorRecordsQuery, artifactID, markIDs)
+	rows, err := queryAnchoredRows(ctx, s.queryFrom(ctx), tableAnchorRecordsQuery, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("list table anchor records: %w", err)
 	}
@@ -1927,7 +1927,7 @@ func (s *Service) rejectLiveTableAnchors(ctx context.Context, artifactID, axis s
 	if len(markIDs) == 0 {
 		return nil
 	}
-	rows, err := s.queryFrom(ctx).Query(ctx, activeTableAnchorsQuery, artifactID, markIDs)
+	rows, err := queryAnchoredRows(ctx, s.queryFrom(ctx), activeTableAnchorsQuery, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("list active table anchors: %w", err)
 	}

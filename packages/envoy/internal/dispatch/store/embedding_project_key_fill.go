@@ -18,6 +18,8 @@ var embeddingProjectKeyProgressEvery = 30 * time.Second
 
 const fillEmbeddingProjectKeysCursorQuery = `select kind, id from embeddings_project_key_backfill for update`
 
+// The fill locks the rows it labels in the order in which a change of their owner's keys takes them
+// (RowSecurityClasses), or the two can deadlock.
 const fillEmbeddingProjectKeysBatchQuery = `
 	with batch as materialized (
 		select e.kind, e.id,
@@ -28,12 +30,17 @@ const fillEmbeddingProjectKeysBatchQuery = `
 		 limit $3
 	), last as (
 		select b.kind, b.id from batch b order by b.kind desc, b.id desc limit 1
+	), locked as materialized (
+		select e.kind, e.id, b.owner_project_key
+		  from batch b join embeddings e on e.kind = b.kind and e.id = b.id
+		 where e.project_key is null and b.owner_project_key is not null
+		 order by e.kind, e.id
+		   for no key update of e
 	), labelled as (
 		update embeddings e
-		   set project_key = b.owner_project_key
-		  from batch b
-		 where e.kind = b.kind and e.id = b.id and e.project_key is null
-		   and b.owner_project_key is not null
+		   set project_key = l.owner_project_key
+		  from locked l
+		 where e.kind = l.kind and e.id = l.id
 		returning e.project_key
 	), moved as (
 		update embeddings_project_key_backfill

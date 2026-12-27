@@ -2,6 +2,8 @@ package store
 
 import "fmt"
 
+const deliveryRowSecurity = "20261226065701_delivery_operational_row_security"
+
 // RowSecuritySettledDeliverySQL installs every settled delivery policy, including both server-only session-group tables.
 func RowSecuritySettledDeliverySQL(installed RowSecurityList) (string, error) {
 	classes := beforeSessionTuples(installed)
@@ -16,6 +18,9 @@ func RowSecuritySettledDeliverySQL(installed RowSecurityList) (string, error) {
 		names = append(names, name)
 	}
 	sql, err := RowSecuritySQL(classes, names)
+	if err == nil {
+		sql, err = leftToContentStages(deliveryRowSecurity, sql)
+	}
 	if err != nil {
 		return "", err
 	}

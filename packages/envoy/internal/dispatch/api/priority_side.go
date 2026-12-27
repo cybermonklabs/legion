@@ -76,12 +76,13 @@ func (s *server) prioritySideDrops(ctx context.Context, levels []int16, none boo
 	return kept > 0.5
 }
 
+// readPriorityShares reads as the server: pg_stats answers no row of a table whose row security is
+// active for the role that asks. One read serves every caller, since the shares only choose between
+// two texts that answer alike, and no answer holds them.
 func (s *server) readPriorityShares(ctx context.Context) (*priorityShares, error) {
 	var none float32
 	var values []int16
 	var freqs []float32
-	// pg_stats answers no row of a table whose row security applies to the role that asks, and one read serves every
-	// caller: the shares choose between two texts that answer alike, and no answer holds them.
 	err := s.deps.System.Pool.QueryRow(ctx, `
 		select null_frac, coalesce(most_common_vals::text::smallint[], '{}'), coalesce(most_common_freqs, '{}')
 		from pg_stats

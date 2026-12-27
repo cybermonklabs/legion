@@ -641,6 +641,7 @@ func (b BlockIndexing) appendReferenceSourceLocks(inputs *store.GraphSourceLockI
 	return nil
 }
 
+// queueBlockRefs proposes to its insert only the links that do not stand with the same types (unheldReference says why).
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	var inputs store.GraphSourceLockInputs
 	if err := b.appendReferenceSourceLocks(&inputs); err != nil {
@@ -702,6 +703,11 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $7::timestamptz[], $8::bigint[])
 		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, created_at, source_seq)
 		cross join (select ref_key from artifacts where id = $1::uuid) a
+		where not exists (
+			select 1 from block_refs held
+			where held.artifact_id = $1::uuid and held.block_id = p.block_id and held.kind = p.kind
+			  and held.to_kind = p.to_kind and held.to_id = p.to_id
+			  and held.to_types is not distinct from string_to_array(p.to_types, ' '))
 		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
 		where block_refs.to_types is distinct from excluded.to_types
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,

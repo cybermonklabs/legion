@@ -317,10 +317,14 @@ func TestAClaimRefusalNamesItsHolderOnlyToWhoMayKnowIt(t *testing.T) {
 		}
 	}
 	readers := []struct {
-		login  string
-		inside bool
-		holder string
-	}{{brokerTestPerson, true, "session " + hiddenWriterSession}, {outsider, false, "another session"}}
+		login      string
+		inside     bool
+		holder     string
+		unanswered string
+	}{
+		{brokerTestPerson, true, "session " + hiddenWriterSession, envoy.ErrUnavailable.Error()},
+		{outsider, false, "another session", "Envoy did not answer, so Dispatch cannot tell whether another session is still working"},
+	}
 	for _, reader := range readers {
 		t.Run("claimed/"+reader.login, func(t *testing.T) {
 			first := claim(reader.login, "claim-the-held-issue")
@@ -346,7 +350,7 @@ func TestAClaimRefusalNamesItsHolderOnlyToWhoMayKnowIt(t *testing.T) {
 	silent.Store(true)
 	for _, reader := range readers {
 		t.Run("the listener does not answer/"+reader.login, func(t *testing.T) {
-			check(t, claim(reader.login, ""), http.StatusServiceUnavailable, envoy.ErrUnavailable.Error(), reader.inside)
+			check(t, claim(reader.login, ""), http.StatusServiceUnavailable, reader.unanswered, reader.inside)
 		})
 	}
 }
@@ -365,9 +369,7 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 	}}
 	claimed := func(state string, lastSeen time.Time) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			served.writeClaimError(w, r, &claimConflict{
-				claim: holder, liveTitle: hiddenWriterTitle, state: state, lastSeen: lastSeen,
-			})
+			served.writeClaimError(w, r, &claimConflict{claim: holder, state: state, lastSeen: lastSeen})
 		}
 	}
 	outsider := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}}
@@ -429,6 +431,10 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 	if _, err := served.fetchHolderLiveness(hiddenCtx, holder); err == nil || namesHiddenWriter(err.Error()) != "" {
 		t.Errorf("the refusal without a listener names the hidden holder: %v", err)
 	}
+	refusal, err := served.namedClaimConflict(hiddenCtx, claimConflict{claim: holder, liveTitle: hiddenWriterTitle, state: envoy.StateLive})
+	if err != nil || namesHiddenWriter(refusal.Error()) != "" {
+		t.Errorf("the refusal of a claim names the live title of its hidden holder: %q (%v)", refusal.Error(), err)
+	}
 	first := send(outsider, "", raw("ETag", tagged, body))
 	tag := first.Header().Get("ETag")
 	if tag == "" || tag == tagged || !strings.Contains(first.Body.String(), system) {
@@ -439,6 +445,32 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 	}
 	if inside := send(model.Viewer{Open: true}, "", raw("ETag", tagged, body)); inside.Header().Get("ETag") != tagged {
 		t.Errorf("a reader of every row lost the handler's tag: %q", inside.Header().Get("ETag"))
+	}
+}
+
+// TestARefusalStandsWhereItsReaderCannotBeResolved holds that finishing an answer turns no refusal into
+// a server error, as where a stalled body has ended the request's context. A session that the
+// refusal names is hidden, since nothing shows that the reader may see it.
+func TestARefusalStandsWhereItsReaderCannotBeResolved(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	ended, end := context.WithCancel(t.Context())
+	end()
+	for name, body := range map[string]any{
+		"a refusal that names nobody": issueClaimedError{Code: "ISSUE_CLAIMED"},
+		"a refusal that names a session": issueClaimedError{Claim: &model.IssueClaim{
+			Actor: model.Actor{Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject)}, At: time.Unix(0, 0).UTC(),
+		}, Code: "ISSUE_CLAIMED"},
+	} {
+		request := requestWithViewer(httptest.NewRequestWithContext(ended, http.MethodPost, "/api/v1/issues/TEST-1/claim", nil), model.BrowserActor(brokerTestPerson))
+		response := httptest.NewRecorder()
+		rig.served.hideSessionActors(func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusConflict, body) })(response, request)
+		if secret := namesHiddenWriter(response.Body.String()); response.Code != http.StatusConflict || responseCode(t, response) != "ISSUE_CLAIMED" || secret != "" {
+			t.Errorf("%s: %d %s, which names %q; want its own 409 with the session hidden", name, response.Code, response.Body, secret)
+		}
+		if _, err := rig.served.requestViewer(request.Context()); err == nil {
+			t.Fatalf("%s: the reader was resolved after the request ended, so the test shows nothing", name)
+		}
 	}
 }
 
@@ -633,6 +665,8 @@ type projectEventRow struct {
 
 type projectEventFixture struct{ accessFixture }
 
+// newProjectEventFixture is a public project whose items name its owner alone, a limited member on
+// its access list, and a private project that only the owner sees.
 func newProjectEventFixture(t *testing.T, tracer pgx.QueryTracer) (projectEventFixture, string) {
 	t.Helper()
 	const project = "SHOWN"

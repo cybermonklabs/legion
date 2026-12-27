@@ -38,9 +38,9 @@ var goingItemTextQuery = `with wanted as (
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
        null::text, null::text, null::int, null::text, null::text, null::text,
-       v.project_key, v.owner, v.parties, '{}'::text[], false, '{}'::text[]
+       v.project_key, v.owner, v.parties, '{}'::text[], false, '{}'::text[], v.id::text
   from wanted w
-  join lateral (select ` + versions.TextOf("a") + ` as markdown, a.project_key, a.owner, a.parties
+  join lateral (select ` + versions.TextOf("a") + ` as markdown, a.id, a.project_key, a.owner, a.parties
        from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
   join lateral (select b.text from document_block_texts b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
  where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0
@@ -57,7 +57,7 @@ select 'issue', i.key, null, i.status, i.assignee,
                          where $7::boolean or exists (
                            select from unnest($5::text[], $6::int[]) admitted(repo, number)
                             where lower(admitted.repo) = lower(candidate.repo) and admitted.number = candidate.number)) q) p),
-       i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
+       i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], i.key
   from wanted w
   join issues i on i.key = w.id
  where w.kind = 'issue'`
@@ -93,10 +93,14 @@ func goingItemTextProtected(ctx context.Context, pool store.Queryer, hits []goin
 		var openChildren *int32
 		var source displaymodel.SearchProtection
 		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimKind, &claimID, &pulls,
-			&source.Project, &source.Owner, &source.Parties, &source.TargetProjectKeys, &source.TargetOwnerRequired, &source.TargetParties); err != nil {
+			&source.Project, &source.Owner, &source.Parties, &source.TargetProjectKeys, &source.TargetOwnerRequired, &source.TargetParties, &source.ID); err != nil {
 			return nil, goingCopyProtection{}, err
 		}
-		protection.add(source)
+		table := "issues"
+		if kind == "document" {
+			table = "artifact_versions"
+		}
+		protection.add(store.SourceOf(table, source.ID, source))
 		key := going.Hit{Kind: kind, ID: id}.Key()
 		switch {
 		case kind == "issue":

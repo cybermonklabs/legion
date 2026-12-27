@@ -760,7 +760,7 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 
 func assertAgentClaimEnded(t *testing.T, listener *AgentListener, run, instance, state string) {
 	t.Helper()
-	ctx := t.Context()
+	ctx := store.WithSystemWork(t.Context())
 	var persisted string
 	var finished, released bool
 	var frames int

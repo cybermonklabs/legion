@@ -40,7 +40,7 @@ func joinedSourceGains(classes RowSecurityList) map[string][]RowSecurityParent {
 				continue
 			}
 			held := first.gives(edge) && slices.ContainsFunc(first[name].edges(), func(prior RowSecurityParent) bool {
-				return prior.Table == edge.Table && prior.On == edge.On && prior.Second == edge.Second && prior.Copy == edge.Copy && prior.Column == edge.Column
+				return prior.Table == edge.Table && prior.On == edge.On && prior.Second == edge.Second && prior.Copy == edge.Copy
 			})
 			if !held {
 				gains[name] = append(gains[name], edge)
@@ -51,8 +51,8 @@ func joinedSourceGains(classes RowSecurityList) map[string][]RowSecurityParent {
 }
 
 func repairsJoinedSources(name string, table RowSecurityTable) bool {
-	return table.installed() && !table.TargetOnly && (table.HasTargets() || table.Reader) && len(table.CustomKeyColumns) == 0 &&
-		!table.RetainedComment && name != "search_term_queue" && !slices.Contains(retainedDocumentRevisionTables, name)
+	return table.installed() && !table.TargetOnly && table.HasTargets() && len(table.CustomKeyColumns) == 0 &&
+		!slices.Contains(retainedDocumentRevisionTables, name)
 }
 
 func reachesJoinedSource(name string) bool {
@@ -137,38 +137,29 @@ func (l RowSecurityList) joinedRepair(name string) (copies []accumulatedCopy, la
 		lacks = append(lacks, "t."+column.name+" is distinct from "+column.accumulated)
 	}
 	fromExpected := func(expression string) string { return "(select " + expression + " from (" + keys + ") expected)" }
-	if table.HasTargets() {
-		key, target := table.KeyColumn(), table.TargetColumn()
-		// A null target opens the row to every full member, so a source that has no keys yet leaves the row as it is.
-		filled += " and expected.key_" + target + " is not null and array_position(" + copies[0].accumulated + ", null) is null"
-		projects := "select t." + target + " as project where t." + target + " is distinct from expected.key_" + target
-		wider := "expected.key_" + target + " <> '' and t." + target + " is distinct from expected.key_" + target
-		if table.EachTarget {
-			projects = "select held.project from unnest(t." + target + ") held(project) where not (held.project = any(expected.key_" + target + "))"
-			wider = "not (expected.key_" + target + " <@ t." + target + ")"
-		}
-		projects = "select project from (" + projects + " union all select t." + key + " where t." + key + " is distinct from expected.key_" + key +
-			") dropped where project not in ('', '" + EveryProjectTarget + "')"
-		owners := "select t.target_parties as parties where t.target_owner_required and not (expected.key_target_owner_required and expected.key_target_parties <@ t.target_parties)"
-		if l.HoldsOwner(name) {
-			owners += " union all select t." + table.PartiesColumn() + " where t." + key + " is null and t.owner is distinct from expected.key_owner"
-		}
-		lacks = append(lacks, wider, "expected.key_target_owner_required and not (t.target_owner_required and t.target_parties <@ expected.key_target_parties)")
-		loses = append(loses,
-			"exists (select from ("+projects+") kept where not (kept.project = any(coalesce(t.copied_project_keys, '{}'))))",
-			"exists (select from ("+owners+") kept where not (coalesce(t.copied_owner_required, false) and t.copied_parties <@ kept.parties))")
-		required := owners + " union all select " + copies[2].accumulated + " where " + copies[1].accumulated
-		copies[0].accumulated = fromExpected("array(select distinct project from (select unnest(" + copies[0].accumulated + ") as project union all " + projects + ") kept order by project)")
-		copies[1].accumulated = fromExpected("exists (select from (" + required + ") required)")
-		copies[2].accumulated = fromExpected(ownerIntersection(required))
+	key, target := table.KeyColumn(), table.TargetColumn()
+	// A null target opens the row to every full member, so a source that has no keys yet leaves the row as it is.
+	filled += " and expected.key_" + target + " is not null and array_position(" + copies[0].accumulated + ", null) is null"
+	projects := "select t." + target + " as project where t." + target + " is distinct from expected.key_" + target
+	wider := "expected.key_" + target + " <> '' and t." + target + " is distinct from expected.key_" + target
+	if table.EachTarget {
+		projects = "select held.project from unnest(t." + target + ") held(project) where not (held.project = any(expected.key_" + target + "))"
+		wider = "not (expected.key_" + target + " <@ t." + target + ")"
 	}
-	if table.Reader {
-		readers := len(copies) - 1
-		copies[readers].accumulated = fromExpected("array(select distinct person from (select unnest(" + copies[readers].accumulated + ") as person union all " +
-			"select t.reader_person where t.reader_person is distinct from expected.key_reader_person) kept where person is not null order by person)")
-		lacks = append(lacks, "expected.key_reader_person is not null and t.reader_person is distinct from expected.key_reader_person and t.reader_person is distinct from ''")
-		loses = append(loses, "t.reader_person is not null and t.reader_person is distinct from expected.key_reader_person and not (t.reader_person = any(coalesce(t.copied_reader_people, '{}')))")
+	projects = "select project from (" + projects + " union all select t." + key + " where t." + key + " is distinct from expected.key_" + key +
+		") dropped where project not in ('', '" + EveryProjectTarget + "')"
+	owners := "select t.target_parties as parties where t.target_owner_required and not (expected.key_target_owner_required and expected.key_target_parties <@ t.target_parties)"
+	if l.HoldsOwner(name) {
+		owners += " union all select t." + table.PartiesColumn() + " where t." + key + " is null and t.owner is distinct from expected.key_owner"
 	}
+	lacks = append(lacks, wider, "expected.key_target_owner_required and not (t.target_owner_required and t.target_parties <@ expected.key_target_parties)")
+	loses = append(loses,
+		"exists (select from ("+projects+") kept where not (kept.project = any(coalesce(t.copied_project_keys, '{}'))))",
+		"exists (select from ("+owners+") kept where not (coalesce(t.copied_owner_required, false) and t.copied_parties <@ kept.parties))")
+	required := owners + " union all select " + copies[2].accumulated + " where " + copies[1].accumulated
+	copies[0].accumulated = fromExpected("array(select distinct project from (select unnest(" + copies[0].accumulated + ") as project union all " + projects + ") kept order by project)")
+	copies[1].accumulated = fromExpected("exists (select from (" + required + ") required)")
+	copies[2].accumulated = fromExpected(ownerIntersection(required))
 	when := func(conditions []string) string {
 		return "exists (select from (" + keys + ") expected where " + filled + " and ((" + strings.Join(conditions, ") or (") + ")))"
 	}

@@ -442,7 +442,7 @@ func TestPriorityWritesRefuseLimitedMembersBeforeTargetLookup(t *testing.T) {
 							if method == http.MethodDelete {
 								body = nil
 							}
-							for _, server := range []*rlsServer{pair.baseline, pair.request} {
+							for _, server := range []*rlsServer{pair.owner, pair.request} {
 								answer := server.serve(t, newDispatchRequest(t, method, path, body, limited))
 								server.awaitWork(t)
 								assertRankRouteRefusal(t, answer, http.StatusForbidden, "RESTRICTED_MEMBER")

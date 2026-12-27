@@ -91,12 +91,25 @@ func myAgentUnreadReplyTest(reply, mark string) string {
 
 // MyAgentRootFilter identifies a person's direct message to a session, excluding a command the
 // session took as a turn: its receipt is already shown in the live conversation. row names the
-// relation read by each Inbox state and its recipient snapshot.
+// relation read by each Inbox state and its recipient snapshot. It tests a row that the read already
+// holds; a read that has to find the person's roots takes myAgentRootsOf.
 func MyAgentRootFilter(row string) string {
 	return row + `.issue_key is null and ` + row + `.in_reply_to is null
 		  and ` + row + `.target like 'session:%'
 		  and ` + row + `.author->>'kind' = 'user' and lower(` + row + `.author->>'id') = $1
-		  and ($3::text is null or ` + row + `.target = 'session:' || $3::text)
+		  and ` + myAgentRootShown(row)
+}
+
+// myAgentRootsOf holds row to the roots MyAgentRootFilter names, found by their ids. The person's own
+// messages are indexed by a function of their author that is not leakproof, so a request's condition
+// on the author would leave that index for a read of every root there is.
+func myAgentRootsOf(row string) string {
+	return row + `.id = any(array(select found.id from public.dispatch_direct_message_keys($1) found))
+		  and ` + myAgentRootShown(row)
+}
+
+func myAgentRootShown(row string) string {
+	return `($3::text is null or ` + row + `.target = 'session:' || $3::text)
 		  and not (left(` + row + `.body, 1) in ('/', '!') and exists (
 			select 1 from message_deliveries delivered
 			where delivered.message_id = ` + row + `.id and delivered.accepted_as = 'user_turn'
@@ -181,7 +194,7 @@ var (
 		select m.id as root_id, null::timestamptz as dismissed_at
 		from messages m
 		cross join lateral (select ` + agentMarkOf(agentSessionOf("m.target")) + ` as at) mark
-		where ` + MyAgentRootFilter("m") + `
+		where ` + myAgentRootsOf("m") + `
 		  and not ` + MyAgentDismissedRoot("m.id") + `
 		  and exists (` + agentThreadCTE("m.id") + `
 			select 1 from thread t
@@ -193,7 +206,7 @@ var (
 	roots as (
 		select m.id as root_id, null::timestamptz as dismissed_at
 		from messages m
-		where ` + MyAgentRootFilter("m") + `
+		where ` + myAgentRootsOf("m") + `
 		  and not ` + MyAgentDismissedRoot("m.id") + `
 	)`
 )

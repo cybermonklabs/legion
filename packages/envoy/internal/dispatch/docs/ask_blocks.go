@@ -1207,7 +1207,8 @@ func stateBeforeRetraction(ctx context.Context, tx pgx.Tx, askID string) (model.
 	var payload []byte
 	if err := tx.QueryRow(ctx, `
 		select payload from events
-		where type in ('ask.opened', 'ask.edited', 'ask.answered') and payload->>'id' = $1
+		where type in ('ask.opened', 'ask.edited', 'ask.answered')
+		  and id = any(array(select found.id from public.dispatch_ask_event_keys(array[$1::text]) found))
 		order by id desc limit 1
 	`, askID).Scan(&payload); err != nil {
 		return model.Ask{}, fmt.Errorf("load ask state before retraction: %w", err)

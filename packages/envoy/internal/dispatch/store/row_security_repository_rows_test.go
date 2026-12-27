@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -459,6 +460,47 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 	}
 }
 
+func TestARowStoredBeforeItsPullRequestFollowsEachRecordOfIt(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	dropRowConstraints(t, database)
+	const repo, number = "acme/free", 12
+	first, second := fmt.Sprintf("%040x", 12), fmt.Sprintf("%040x", 13)
+	listed := []map[string]any{{"number": number}}
+	rows := map[string]map[string]any{
+		"branch_commits":             {"sha": first},
+		"ci_check_suites":            {"head_sha": first},
+		"delivery_changes":           {"kind": "pull_request", "ref": fmt.Sprint(number)},
+		"merge_bot_groups":           {"members": listed, "left_out": []any{}},
+		"merge_bot_stagings":         {"members": []any{}, "commits": []any{}, "sha": first},
+		"merge_window_stack_lending": {"lower_pr": number, "lender_pr": number},
+		"pull_request_reviews":       {"number": number},
+	}
+	tables := slices.Sorted(maps.Keys(rows))
+	for _, table := range tables {
+		rows[table]["repo"] = repo
+		plant(t, database, table, rows[table])
+		changeRow(t, database, "update public."+table+" set repo = repo")
+	}
+	for _, record := range []struct{ name, stored string }{
+		{"its head", `insert into pull_request_heads (repo, number, head_sha, head_ref, state) values ('acme/free', 12, '` + first + `', 'work', 'open')`},
+		{"its delivery row", `insert into delivery_pull_requests (repo, number, title, url, author) values ('acme/free', 12, 'Work', 'https://github.com/acme/free/pull/12', 'carol')`},
+		{"its words", `update delivery_pull_requests set ` + strings.Replace(wordsNamingNothing, "attribution_title_keys = '{}'", "attribution_title_keys = '{HIDE-1}'", 1)},
+		{"another head", `update pull_request_heads set head_sha = '` + second + `'`},
+		{"its former head", `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/free', 12, '` + first + `')`},
+	} {
+		changeRow(t, database, record.stored)
+		settleItems(t, database)
+		requireRowSecurityExpectedKeys(t, database, tables)
+		if t.Failed() {
+			t.Fatalf("a row stored before %s does not follow it", record.name)
+		}
+	}
+	for _, table := range tables {
+		contentWant(t, database, "select target_project_keys::text from public."+table+" where repo = 'acme/free'", "{HIDE}")
+	}
+}
+
 func TestAnUnfilledRepositoryRowAdmitsAnOpenViewerAlone(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
@@ -625,7 +667,7 @@ func TestAReceiverWithoutItsRepositoryListsIsRefused(t *testing.T) {
 	}
 
 	const unfilled = `(select 'acme/free' as repo, 'deploy.written' as type, '{"repo":"acme/free"}'::jsonb as payload, 'VISA' as subject_project, null::text as owner,
-			null::text[] as parties, null::text as reader_person, '{VISA}'::text[] as target_project_keys, false as target_owner_required, '{}'::text[] as target_parties,
+			null::text[] as parties, '{VISA}'::text[] as target_project_keys, false as target_owner_required, '{}'::text[] as target_parties,
 			flags.source_rule_required, flags.words_unread
 		from (values (false, null::boolean), (null, false), (null, null)) flags(source_rule_required, words_unread)) t`
 	readOnlyLogin := RowSecurityViewer{Projects: outside, Open: "false", Parties: "'{}'::text[]", Anonymous: true}

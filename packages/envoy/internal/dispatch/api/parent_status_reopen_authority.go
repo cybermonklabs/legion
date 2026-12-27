@@ -55,7 +55,11 @@ const (
 )
 
 func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, call issueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
-	if !rule.childReopenNeedsController(call.writer, before, chain) {
+	needsController, err := rule.childReopenNeedsController(ctx, tx, call.writer, before, chain)
+	if err != nil {
+		return reopenNoCheck, err
+	}
+	if !needsController {
 		return reopenNoCheck, nil
 	}
 	if fields == closedStatus && call.step == nil && call.writeID == "" && call.fields.ExpectedSeq != nil && call.writer.provesProjectDaemon(before.Project) {
@@ -114,17 +118,26 @@ func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer
 	return undo, kept, nil
 }
 
-func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issue model.Issue, ancestors []string) bool {
+func (rule ParentStatusRule) childReopenNeedsController(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, ancestors []string) (bool, error) {
 	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.IsPerson() {
-		return false
+		return false, nil
 	}
-	return rule.holds(issue.Project) || slices.ContainsFunc(ancestors, func(key string) bool {
-		return rule.holds(legionProjectOf(key))
-	})
+	if rule.holds(issue.Project) {
+		return true, nil
+	}
+	projects, err := readIssueProjects(ctx, q, ancestors)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(ancestors, func(key string) bool { return rule.holds(projects[key]) }), nil
 }
 
 func (rule ParentStatusRule) requireChildReopenAuthority(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, above []string) error {
-	if !rule.childReopenNeedsController(writer, issue, above) {
+	needsController, err := rule.childReopenNeedsController(ctx, q, writer, issue, above)
+	if err != nil {
+		return err
+	}
+	if !needsController {
 		return nil
 	}
 	return requireChildReopenController(projectStatusControllerMatches(ctx, q, writer, issue.Project))

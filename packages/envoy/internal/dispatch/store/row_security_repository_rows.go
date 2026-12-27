@@ -114,7 +114,7 @@ func listedTargetsOf(numbers, lookup string) from {
 func arrayLists(numbers string) string { return "(" + numbers + ") @> jsonb_build_array(p.number)" }
 
 func stagingOf(on string) RowSecurityParent {
-	return secondProjectOf(rowOf("merge_bot_stagings", "p.repo = t.repo and "+on))
+	return secondProjectOf(lateRowOf("merge_bot_stagings", "p.repo = t.repo and "+on))
 }
 
 // configureRepositoryRows gives each relation of a repository's rows the source rule, and the pull requests that its
@@ -158,7 +158,7 @@ func configureRepositoryRows(classes RowSecurityList) {
 			headTargetsOf("t.group_sha", ""), runHeadTargets()),
 		"merge_bot_staging_cancels": append(from{inStaging}, runTargets...),
 		"merge_bot_staging_pushes":  append(from{inStaging}, runTargets...),
-		"merge_bot_stagings": slices.Concat(from{secondProjectOf(rowOf("merge_bot_groups", "p.repo = t.repo and p.id = t.group_id"))},
+		"merge_bot_stagings": slices.Concat(from{secondProjectOf(lateRowOf("merge_bot_groups", "p.repo = t.repo and p.id = t.group_id"))},
 			listedTargetsOf(stagingPullRequests, arrayLists(stagingPullRequests)), headTargetsOf("t.sha", "")),
 		"merge_window_merge_groups": append(listedTargetsOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"),
 			headTargetsOf("t.head_sha", "")...),
@@ -217,19 +217,11 @@ func configureRepositoryRows(classes RowSecurityList) {
 		table.KeyOrder, table.LockOrder = taken.key, 2510+10*index
 		classes[taken.name] = table
 	}
-	// A row can be stored before the group, the staging or the run that it names.
-	const (
-		ofRun     = "p.run = t.run_id and lower(p.repo) = lower(t.repo) and "
-		ofStaging = "p.repo = t.repo and p.staging = t.id"
-	)
+	// The pull requests of these rows are read through a run or a group that can be stored after them, and that no edge names.
+	const ofRun = "p.run = t.run_id and lower(p.repo) = lower(t.repo) and "
 	for name, changes := range map[string]from{
-		"ci_workflow_runs": rowsOfNamedRun(ofRun + "t.head_sha <> ''"),
-		"delivery_runs":    rowsOfNamedRun(ofRun + "coalesce(t.pr_number::text, t.head_sha) <> ''"),
-		"merge_bot_groups": {rowOf("merge_bot_stagings", "p.repo = t.repo and p.group_id = t.id")},
-		"merge_bot_stagings": {
-			rowOf("merge_bot_merges", ofStaging), rowOf("merge_bot_run_causes", "p.repo = t.repo and p.group_sha = t.sha"),
-			rowOf("merge_bot_staging_cancels", ofStaging), rowOf("merge_bot_staging_pushes", ofStaging),
-		},
+		"ci_workflow_runs":          rowsOfNamedRun(ofRun + "t.head_sha <> ''"),
+		"delivery_runs":             rowsOfNamedRun(ofRun + "coalesce(t.pr_number::text, t.head_sha) <> ''"),
 		"merge_window_merge_groups": {rowOf("merge_bot_run_causes", "p.repo = t.repo and p.group_sha = t.head_sha and t.head_ref <> ''")},
 	} {
 		table := classes[name]

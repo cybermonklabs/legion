@@ -45,6 +45,10 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"create trigger x after truncate on public.t for each statement execute function f();":                                      {"t"},
 		"create trigger y after truncate or insert on t for each statement execute function f();":                                   {"t"},
 		"truncate orders, o, on_hold;":                                                                                              {"o", "on_hold", "orders"},
+		"do $$ begin if true then execute $q$alter table only things enable row level security;$q$; end if; end $$;":                {"things"},
+		"do $$ begin execute format($q$alter table only %I enable row level security;$q$, 'things'); end $$;":                       nil,
+		"do $$ begin perform $q$drop table things$q$; end $$;":                                                                      nil,
+		"do $$ begin execute $q$create function f() returns void language sql as $fn$ update things set id = 1 $fn$;$q$; end $$;":   nil,
 	} {
 		if got := TouchedTables(sql); !slices.Equal(got, want) {
 			t.Errorf("TouchedTables(%q) = %v, want %v", sql, got, want)
@@ -78,6 +82,7 @@ func TestFirstLockNamesRestrictsOnlyToEnablingRowLevelSecurity(t *testing.T) {
 		{enable + recursive, "parent", false},
 		{recursive + enable, "parent", false},
 		{`DO $$ BEGIN IF true THEN ALTER TABLE parent ADD COLUMN note text; END IF; END $$;`, "parent", false},
+		{`DO $$ BEGIN IF true THEN EXECUTE $q$ALTER TABLE ONLY parent ENABLE ROW LEVEL SECURITY;$q$; END IF; END $$;`, "parent", true},
 	} {
 		code, touches := matchedTouches(row.sql)
 		got, err := firstLockNames(context.Background(), nil, code, touches, nil)

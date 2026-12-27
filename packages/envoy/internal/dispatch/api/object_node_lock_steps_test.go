@@ -37,15 +37,15 @@ import (
 // What each create is held to is the store's lock order for its object's node: its owner lock
 // first, then the object's node, written before the row that holds the object, the event,
 // appended after that row, and the facts the node write stated, appended after the event that
-// causes them. The id of each object is drawn inside its own transaction, so no other transaction
-// can hold its node or its row before they exist: those steps are held as the tables they are
-// written to.
+// causes them. A message's row goes before its node (messageSteps). The id of each object is drawn
+// inside its own transaction, so no other transaction can hold its node or its row before they
+// exist: those steps are held as the tables they are written to.
 //
 // Its controls are the ask create's node write skipped (api/asks.go): held at the ask's node, the
 // path then waits at the author follow's node write rather than its own, or at none; the session
-// reply's node write moved after its row (api/message_delivery.go insertSessionReply): held at the
-// reply's node, the path then already holds the lock its row takes, and held at its row, it holds
-// no lock of its node; the removal's gone statement moved after the row's delete
+// reply's node write moved before its row (api/message_delivery.go insertSessionReply): held at
+// the reply's row, the path then already holds the lock its node takes, and held at its node, it
+// holds no lock of its row; the removal's gone statement moved after the row's delete
 // (api/artifact_removal.go), which fails the same two ways; the removal's lens cascade moved
 // before the row's delete, where it reads no stale lens and writes nothing, so held at the
 // finding's node row the path never waits there; and the cascade run in a transaction of its own
@@ -58,11 +58,11 @@ func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
 	for _, writer := range []storeWriter{
-		rig.objectCreate("createAskFor on an issue", "the ask", "asks", "insert into asks (",
-			[]storeStep{ownerLockStep(store.IssueOwner(rig.issue))},
+		rig.objectCreate("createAskFor on an issue",
+			append([]storeStep{ownerLockStep(store.IssueOwner(rig.issue))}, objectNodeSteps("the ask", "asks", "insert into asks (")...),
 			"/api/v1/issues/"+rig.issue+"/asks", map[string]any{"question": "Does the lock order hold?"}),
-		rig.objectCreate("createStoredMessage on an issue", "the message", "messages", "insert into messages (",
-			[]storeStep{ownerLockStep(store.IssueOwner(rig.issue))},
+		rig.objectCreate("createStoredMessage on an issue",
+			append([]storeStep{ownerLockStep(store.IssueOwner(rig.issue))}, messageSteps("the message")...),
 			"/api/v1/issues/"+rig.issue+"/messages", map[string]any{"body": "A message the lock steps hold."}),
 		rig.approvalRequest(),
 		rig.askBlockSettle(t),
@@ -96,10 +96,25 @@ func objectNodeSteps(object, table, insert string) []storeStep {
 	}
 }
 
-func (r *storeWriterRig) objectCreate(name, object, table, insert string, owner []storeStep, route string, body map[string]any) storeWriter {
+// messageSteps takes the message's row before its node. No column of messages names the node, so the row can stand
+// first and give the node its keys.
+func messageSteps(object string) []storeStep {
+	steps := objectNodeSteps(object, "messages", "insert into messages (")
+	node, row := steps[0], steps[1]
+	row.names = ""
+	return append([]storeStep{row, node}, steps[2:]...)
+}
+
+func documentRemovalSteps() []storeStep {
+	steps := objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")
+	steps[1].stamped = true
+	return steps
+}
+
+func (r *storeWriterRig) objectCreate(name string, steps []storeStep, route string, body map[string]any) storeWriter {
 	return storeWriter{
 		name:  name,
-		steps: append(append([]storeStep(nil), owner...), objectNodeSteps(object, table, insert)...),
+		steps: steps,
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			return storeWriterRun{write: func() error {
 				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, route, body, "alice"), http.StatusCreated)
@@ -167,7 +182,7 @@ func (r *storeWriterRig) broadcastCopy() storeWriter {
 			name: "the broadcast's row", order: ownerStep,
 			hold: holdTableWrites("broadcasts"), at: "insert into broadcasts (",
 			takes: []tableLock{{"broadcasts", rowExclusiveMode}},
-		}}, objectNodeSteps("the copy", "messages", "insert into messages (")...),
+		}}, messageSteps("the copy")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			return storeWriterRun{write: func() error {
@@ -195,7 +210,7 @@ func (r *storeWriterRig) sessionReply() storeWriter {
 				at:    attemptRowStatement,
 				takes: []tableLock{{"message_deliveries", rowShareMode}},
 			},
-		}, objectNodeSteps("the reply", "messages", "insert into messages (")...),
+		}, messageSteps("the reply")...),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			parent = createIssueMessage(t, r.handler, r.issue, map[string]any{
 				"body": "Does the reply take the lock order?", "target": "session:s1", "delivery": "steer",
@@ -213,9 +228,8 @@ func (r *storeWriterRig) sessionReply() storeWriter {
 
 func (r *storeWriterRig) documentRemoval() storeWriter {
 	return storeWriter{
-		name: "removeArtifact",
-		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")...),
+		name:  "removeArtifact",
+		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))}, documentRemovalSteps()...),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			document := emptyDocument(t, r.handler, r.issue, r.fresh("Lock steps removal")+".md")
 			return storeWriterRun{write: func() error {
@@ -230,7 +244,7 @@ const keptCauseMoveStatement = "with incoming as ("
 
 func (r *storeWriterRig) lensedDocumentRemoval() storeWriter {
 	var refKey, lens, finding string
-	removal := objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")
+	removal := documentRemovalSteps()
 	node, row, event, gone := removal[0], removal[1], removal[2], removal[3]
 	gone.hold = holdGoneTupleUnderTheNextEvents(&refKey)
 	return storeWriter{

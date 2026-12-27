@@ -123,6 +123,8 @@ var Anchors = []Anchor{
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func readParentApprovalBasis("},
 	{"G24", "envoy/internal/dispatch/docs/approval_review.go", "func (l *Ledger) PlanParentReview("},
 	{"G25", "envoy/internal/dispatch/store/row_security_classes.go", "var RowSecurityClasses ="},
+	{"G25", "envoy/internal/dispatch/store/row_security_content.go", "var contentRelations ="},
+	{"G25", "envoy/internal/dispatch/store/row_security_foreign_keys.go", "var rowSecurityOriginalForeignKeys ="},
 	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},
 	{"T12", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
 }

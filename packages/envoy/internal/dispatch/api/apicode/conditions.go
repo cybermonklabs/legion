@@ -110,6 +110,13 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+// The conditions of an upload to an agent's conversation.
+var (
+	// ConversationOutOfReach is an upload by a limited member to a session that they may not see. It
+	// is refused as one to a session that does not exist, 404 NOT_FOUND, before the body is read.
+	ConversationOutOfReach = Condition{"conversation of a session that a limited member may not see"}
+)
+
 var (
 	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
@@ -645,6 +652,7 @@ var (
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
+	FollowerSessionUnseen   = Condition{"follower session is not visible to the caller and is not the credential's own session"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 

@@ -242,26 +242,31 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 type workerAdmissionKey struct{}
 
 // WithWorkerAdmission checks the worker's current source authority under the live lease's row
-// lock before storing a step, frame batch or terminal result.
+// lock before storing a step, frame batch or terminal result. It does not run while nothing can be
+// hidden from the run's owner: no project is private or on its way there, and the owner is no
+// restricted member.
 func WithWorkerAdmission(ctx context.Context, admit func(context.Context, pgx.Tx) error) context.Context {
 	return context.WithValue(ctx, workerAdmissionKey{}, admit)
 }
 
 // Acquire the row before checking the deadline so lock waits do not let an expired worker write.
 func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
-	var held int
+	var hidesRows bool
 	err := tx.QueryRow(ctx, `
 		with lease as materialized (
 			select lease_ends_at from going_runs
 			where id = $1::uuid and lease_token = $2::uuid and state = 'working'
 			for no key update
 		)
-		select 1 from lease where lease_ends_at > clock_timestamp()
-	`, id, token).Scan(&held)
+		select public.dispatch_privacy_active()
+		  or exists (select from going_runs r join people p on p.email = r.author_login
+		    where r.id = $1::uuid and p.member_kind = 'restricted')
+		from lease where lease_ends_at > clock_timestamp()
+	`, id, token).Scan(&hidesRows)
 	if err != nil {
 		return err
 	}
-	if admit, ok := ctx.Value(workerAdmissionKey{}).(func(context.Context, pgx.Tx) error); ok {
+	if admit, ok := ctx.Value(workerAdmissionKey{}).(func(context.Context, pgx.Tx) error); ok && hidesRows {
 		return admit(ctx, tx)
 	}
 	return nil

@@ -157,9 +157,9 @@ func TestRequestPodMetricsRequireDeclaredOwnerOperation(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select bool_and(asked_at > now() - interval '1 minute') from podview_metric_cache`).Scan(&fresh); err != nil || !fresh {
 		t.Fatalf("declared operation recorded demand = %t (%v), want true", fresh, err)
 	}
-	var count int
-	if err := requests.Pool.QueryRow(viewer, `select count(*) from podview_metric_cache`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("request role reads %d raw cache rows (%v), want none", count, err)
+	probe, _ := storetest.WithOwnRequestStatements(viewer)
+	if _, err := requests.Pool.Exec(probe, `select from podview_metric_cache`); !store.ReadSQLState(err).Is("42501") {
+		t.Fatalf("a request's read of the raw cache returned %v, want it refused with SQLSTATE 42501", err)
 	}
 }
 

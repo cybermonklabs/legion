@@ -166,7 +166,7 @@ func (s *Store) decideSearchRanking(ctx context.Context, in transaction) (Search
 	if err != nil {
 		return SearchRanking{}, err
 	}
-	s.ranking.Store(&ranking)
+	s.decidedRanking().Store(&ranking)
 	return ranking, nil
 }
 
@@ -181,7 +181,7 @@ func (s *Store) DecideSearchRanking(ctx context.Context) (SearchRanking, error) 
 }
 
 func (s *Store) searchRanking(ctx context.Context, q Queryer) (SearchRanking, error) {
-	if decided := s.ranking.Load(); decided != nil {
+	if decided := s.decidedRanking().Load(); decided != nil {
 		return *decided, nil
 	}
 	return readSearchRanking(ctx, q, nil)
@@ -220,7 +220,7 @@ func (s *Store) SettleSearchRanking(ctx context.Context) (SearchRanking, error) 
 			return SearchRanking{}, err
 		}
 	}
-	s.ranking.Store(&ranking)
+	s.decidedRanking().Store(&ranking)
 	return ranking, nil
 }
 
@@ -235,7 +235,7 @@ func (s *Store) forgetBuiltinRanking(ctx context.Context) error {
 // ended the one time it does. A failed removal of the record changes nothing: searches rank with
 // BM25 all the same, and the next boot ends the move.
 func (s *Store) EndSearchMove(ctx context.Context) (ranking SearchRanking, ended bool, err error) {
-	moving := s.ranking.Load()
+	moving := s.decidedRanking().Load()
 	if moving == nil {
 		return SearchRanking{}, false, nil
 	}
@@ -250,8 +250,8 @@ func (s *Store) EndSearchMove(ctx context.Context) (ranking SearchRanking, ended
 		return *moving, false, err
 	}
 	ranked := ranksWithBM25(moving.version)
-	if !s.ranking.CompareAndSwap(moving, &ranked) {
-		return *s.ranking.Load(), false, nil
+	if !s.decidedRanking().CompareAndSwap(moving, &ranked) {
+		return *s.decidedRanking().Load(), false, nil
 	}
 	return ranked, true, nil
 }

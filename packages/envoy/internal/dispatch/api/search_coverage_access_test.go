@@ -4,9 +4,8 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -19,18 +18,30 @@ func TestTheSearchCoverageRouteRefusesAViewerWhoMayNotReadEveryProject(t *testin
 	f.project(t, "COVEROPEN")
 	f.project(t, "COVERHIDE")
 	f.makePrivate(t, "COVERHIDE")
-	fillCoverageCounts(t, f.database)
-	for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-		wantAccess(t, "a complete viewer's report", f.send(t, http.MethodGet, path, nil, accessOwner), http.StatusOK, apicode.Code{})
-		wantAccess(t, "an incomplete viewer's report", f.send(t, http.MethodGet, path, nil, accessFull), http.StatusNotFound, apicode.NotFound)
+	for _, stage := range []string{"before the first fill", "after the first fill"} {
+		if stage == "after the first fill" {
+			fillCoverageCounts(t, f.database)
+		}
+		for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
+			response := f.send(t, http.MethodGet, path, nil, accessFull)
+			wantAccess(t, stage+", an incomplete viewer's report", response, http.StatusNotFound, apicode.NotFound)
+			if !strings.Contains(response.Body.String(),
+				"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project") {
+				t.Errorf("%s: the refusal changed main's message: %s", stage, response.Body.String())
+			}
+			if stage == "after the first fill" {
+				wantAccess(t, "a complete viewer's report", f.send(t, http.MethodGet, path, nil, accessOwner), http.StatusOK, apicode.Code{})
+			}
+		}
 	}
 	requests, err := store.OpenRequestStore(t.Context(), f.database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := store.WithViewer(context.Background(), store.Viewer{Sees: []string{"COVEROPEN"}, Person: accessFull, Open: true})
-	if _, err := embedqueue.Coverage(ctx, requests, ""); err != embedqueue.ErrCoverageOutOfReach {
-		t.Fatalf("direct protected report: %v, want incomplete-viewer refusal", err)
+	report, err := embedqueue.Coverage(ctx, requests, "")
+	if err != nil || report.Kinds.Issue.Items != 1 {
+		t.Fatalf("direct protected report: %+v (%v), want the one visible project's issue", report.Kinds.Issue, err)
 	}
 }
 
@@ -104,12 +115,7 @@ func TestCoverageCountersPassOnlyTheProjectsTheViewerSees(t *testing.T) {
 	if err := tx.QueryRow(ctx, `select current_user`).Scan(&role); err != nil || role != store.RequestRole {
 		t.Fatalf("counter reader role %q: %v, want %q", role, err, store.RequestRole)
 	}
-	rows, err := tx.Query(ctx, `select items from search_coverage_counts union all select items from search_coverage_deltas`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	global, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil || len(global) != 0 {
-		t.Fatalf("unguarded global counters %v: %v, want no rows even for a complete viewer", global, err)
+	for _, table := range []string{"search_coverage_counts", "search_coverage_deltas"} {
+		requireClosedToRequest(t, ctx, tx, table)
 	}
 }

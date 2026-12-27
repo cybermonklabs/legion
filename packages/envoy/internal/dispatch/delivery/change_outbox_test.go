@@ -582,7 +582,7 @@ func TestAFactsAndAFilingsWriteTakeNoChangeLogLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
-		values ('OUT-1', 'OUT', 1, 'Outbox work', '{"kind":"system","id":"test"}', 'a')`); err != nil {
+		values ('OUT-1', 'OUT', 1, 'The issue the rows name', '{"kind":"user","id":"alice"}', 'a')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ kind, sql string }{

@@ -395,7 +395,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into messages (author, body, target)
@@ -413,7 +413,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 		t.Fatalf("seed the queued attempt: %v", err)
 	}
 
-	if err := served.settleOwedDeliveries(ctx); err != nil {
+	if err := served.background().SettleDeliveries(ctx); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	attempts := messageAttempts(t, database, messageID)
@@ -793,7 +793,7 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 
 func (rig switchRuleRig) sweep(t *testing.T) {
 	t.Helper()
-	if err := rig.served.settleOwedDeliveries(context.Background()); err != nil {
+	if err := rig.served.background().SettleDeliveries(context.Background()); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 }

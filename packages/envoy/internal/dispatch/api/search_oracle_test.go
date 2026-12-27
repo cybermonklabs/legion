@@ -2494,9 +2494,9 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 }
 
 type statementAnswer struct {
-	rows, uncapped   []string
-	total, reachable int64
-	items            []string
+	rows, mainRows, uncapped []string
+	total, reachable         int64
+	items                    []string
 }
 
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
@@ -2512,7 +2512,15 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 		return err
 	}
 	a.rows = append(a.rows, fmt.Sprint(values...))
-	a.uncapped = append(a.uncapped, fmt.Sprint(values[:len(values)-1]...))
+	mainValues := values
+	if fields := row.FieldDescriptions(); len(fields) == 35 && fields[29].Name == "source_project" &&
+		fields[30].Name == "source_owner" && fields[31].Name == "source_parties" &&
+		fields[32].Name == "source_targets" && fields[33].Name == "source_owner_required" &&
+		fields[34].Name == "source_target_parties" {
+		mainValues = values[:29]
+	}
+	a.mainRows = append(a.mainRows, fmt.Sprint(mainValues...))
+	a.uncapped = append(a.uncapped, fmt.Sprint(mainValues[:len(mainValues)-1]...))
 	var kind, id *string
 	columns := make([]any, len(values))
 	columns[0], columns[1], columns[2], columns[14] = &a.total, &a.reachable, &kind, &id
@@ -3061,9 +3069,9 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	for _, c := range cases {
 		if passed := t.Run(c.name, func(t *testing.T) {
 			got := read(t, c.live, c.arguments, c.settings)
-			if !slices.Equal(got.rows, c.main.rows) {
+			if !slices.Equal(got.mainRows, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
-					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
+					strings.Join(got.mainRows, "\n"), strings.Join(c.main.rows, "\n"))
 			}
 			if c.unfiltered && (!slices.Contains(got.items, "comment/"+edited) || slices.Contains(got.items, "comment/"+late)) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the comment %s edited after the cut and not "+

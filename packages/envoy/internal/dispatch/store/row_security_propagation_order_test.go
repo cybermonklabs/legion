@@ -13,132 +13,84 @@ import (
 
 const (
 	orderedFile        = "95000000-0000-4000-8000-000000000001"
-	orderedComment     = "95000000-0000-4000-8000-000000000002"
-	orderedFirstReply  = "95000000-0000-4000-8000-000000000012"
-	orderedSecondReply = "95000000-0000-4000-8000-000000000011"
-	orderedFirstBlock  = "comment/" + orderedComment + "#b1"
-	orderedSecondBlock = "comment/" + orderedComment + "#b2"
+	orderedFirstBlock  = "agent/conversation/file#b1"
+	orderedSecondBlock = "agent/conversation/file#b2"
 )
 
-func seedConversationComment(t *testing.T, database *Store, inKeyOrder bool) {
+func seedConversationBlocks(t *testing.T, database *Store, inKeyOrder bool) {
 	t.Helper()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
 	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
-		values ($1, 'conversation', 'file', 'File', 'file', '{"kind":"user","id":"carol"}')`, orderedFile)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'first block')`, orderedComment, orderedFile)
+		values ($1, 'conversation', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"ALPHA"}')`, orderedFile)
 	blocks := []string{orderedFirstBlock, orderedSecondBlock}
-	replies := []string{orderedFirstReply, orderedSecondReply}
 	if !inKeyOrder {
 		slices.Reverse(blocks)
-		slices.Reverse(replies)
 	}
 	for _, block := range blocks {
 		changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('comment_block', $1, 'comment_block', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`, block)
+			values ('block', $1, 'block', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`, block)
 	}
-	for _, reply := range replies {
-		changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to, created_at)
-			values ($1, $2, '{"kind":"user","id":"dave"}', 'a reply', $3, now() + case when $4 then interval '1 hour' else interval '2 hours' end)`,
-			reply, orderedFile, orderedComment, reply == orderedFirstReply)
-	}
-	requireConversationComment(t, database, `{"project_key":"ALPHA", "owner":null, "parties":null}`,
-		`{"subject_project":"ALPHA", "owner":null, "subject_parties":null}`,
-		`{"project_key":null, "owner":"person:dave", "parties":["person:dave"]}`)
+	requireConversationBlocks(t, database, "ALPHA")
 	if t.Failed() {
 		t.FailNow()
 	}
 }
 
-func requireConversationComment(t *testing.T, database *Store, comment, block, reply string) {
+func requireConversationBlocks(t *testing.T, database *Store, project string) {
 	t.Helper()
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where id = $1`, orderedComment), comment)
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from artifacts t where id = $1`, orderedFile),
+		`{"subject_project":"`+project+`", "owner":null, "parties":null}`)
 	for _, id := range []string{orderedFirstBlock, orderedSecondBlock} {
-		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from graph_nodes t where kind = 'comment_block' and id = $1`, id), block)
-	}
-	for _, id := range []string{orderedFirstReply, orderedSecondReply} {
-		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where id = $1`, id), reply)
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from graph_nodes t where kind = 'block' and id = $1`, id),
+			`{"subject_project":"`+project+`", "owner":null, "subject_parties":null}`)
 	}
 }
 
 func TestAnEditUnderAnotherCredentialTakesTheRowsBelowItInTheirKeyOrder(t *testing.T) {
 	t.Parallel()
 	const statesAFact = `insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ($1, 'comment_block', $2, 'state', 'value', 'live', now(), '{"kind":"user","id":"dave"}', 0)`
-	const follows = `insert into comment_thread_follows (comment_id, session_id, follows) values ($1, 'watcher', true)`
-	type write struct {
-		statement string
-		args      []any
-	}
-	for _, other := range []struct {
-		name                  string
-		first, second         write
-		heldTo                string
-		comment, block, reply string
-	}{
-		{
-			name:    "blocks",
-			first:   write{statesAFact, []any{900000001, orderedFirstBlock}},
-			second:  write{statesAFact, []any{900000002, orderedSecondBlock}},
-			heldTo:  "BETA",
-			comment: `{"project_key":"BETA", "owner":null, "parties":null}`,
-			block:   `{"subject_project":"BETA", "owner":null, "subject_parties":null}`,
-			reply:   `{"project_key":null, "owner":"person:dave", "parties":["person:dave"]}`,
-		},
-		{
-			name:    "replies",
-			first:   write{follows, []any{orderedFirstReply}},
-			second:  write{follows, []any{orderedSecondReply}},
-			comment: `{"project_key":null, "owner":"person:carol", "parties":["person:carol"]}`,
-			block:   `{"subject_project":null, "owner":"person:carol", "subject_parties":["person:carol"]}`,
-			reply:   `{"project_key":null, "owner":"person:dave", "parties":["person:carol","person:dave"]}`,
-		},
-	} {
-		for _, inKeyOrder := range []bool{true, false} {
-			t.Run(other.name+map[bool]string{true: "/stored in key order", false: "/stored against key order"}[inKeyOrder], func(t *testing.T) {
-				t.Parallel()
-				ctx := testwait.Context(t)
-				database := openTestStore(t)
-				installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
-				seedConversationComment(t, database, inKeyOrder)
+		values ($1, 'block', $2, 'state', 'value', 'live', now(), '{"kind":"user","id":"dave"}', 0)`
+	for _, inKeyOrder := range []bool{true, false} {
+		t.Run(map[bool]string{true: "stored in key order", false: "stored against key order"}[inKeyOrder], func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openTestStore(t)
+			installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
+			seedConversationBlocks(t, database, inKeyOrder)
 
-				holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-				if _, err := holder.Exec(ctx, other.first.statement, other.first.args...); err != nil {
+			holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			if _, err := holder.Exec(ctx, statesAFact, 900000001, orderedFirstBlock); err != nil {
+				t.Fatal(err)
+			}
+			editor, editorPID := beginCredentialTransaction(t, ctx, database, "carol", "BETA")
+			for _, setting := range append([]string{"set local enable_indexscan = off", "set local enable_indexonlyscan = off",
+				"set local enable_bitmapscan = off"}, explaintest.NestedLoopsOnly...) {
+				if _, err := editor.Exec(ctx, setting); err != nil {
 					t.Fatal(err)
 				}
-				editor, editorPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-				if err := SetViewer(ctx, editor, Viewer{Sees: []string{"ALPHA", "BETA"}, Person: "carol", HeldTo: other.heldTo, Open: true}); err != nil {
-					t.Fatal(err)
-				}
-				for _, setting := range append([]string{"set local enable_indexscan = off", "set local enable_indexonlyscan = off",
-					"set local enable_bitmapscan = off"}, explaintest.NestedLoopsOnly...) {
-					if _, err := editor.Exec(ctx, setting); err != nil {
-						t.Fatal(err)
-					}
-				}
-				edited := startRowSecurityStatement(t, ctx, editor, `update comments set body = 'edited block', edited_at = now() where id = $1`, orderedComment)
-				if err, early := awaitBlockedBy(t, database, holderPID, editorPID, edited); early {
-					t.Fatalf("the edit did not wait for a row that the other request holds: %v", err)
-				}
-				_, holderErr := holder.Exec(ctx, other.second.statement, other.second.args...)
-				if holderErr == nil {
-					holderErr = holder.Commit(ctx)
-				} else if err := holder.Rollback(ctx); err != nil {
-					t.Fatal(err)
-				}
-				editErr := testwait.Receive(t, "the edit after the other request ends", edited)
-				if editErr == nil {
-					editErr = editor.Commit(ctx)
-				}
-				if holderErr != nil || editErr != nil {
-					t.Fatalf("two requests that take the same two rows cannot both commit: the other request %v, the edit %v", holderErr, editErr)
-				}
-
-				requireConversationComment(t, database, other.comment, other.block, other.reply)
-			})
-		}
+			}
+			edited := startRowSecurityStatement(t, ctx, editor, `insert into artifact_versions (artifact_id, number, authors)
+				values ($1, 1, '[{"kind":"user","id":"carol"}]')`, orderedFile)
+			if err, early := awaitBlockedBy(t, database, holderPID, editorPID, edited); early {
+				t.Fatalf("the edit did not wait for a row that the other request holds: %v", err)
+			}
+			_, holderErr := holder.Exec(ctx, statesAFact, 900000002, orderedSecondBlock)
+			if holderErr == nil {
+				holderErr = holder.Commit(ctx)
+			} else if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			editErr := testwait.Receive(t, "the edit after the other request ends", edited)
+			if editErr == nil {
+				editErr = editor.Commit(ctx)
+			}
+			if holderErr != nil || editErr != nil {
+				t.Fatalf("two requests that take the same two rows cannot both commit: the other request %v, the edit %v", holderErr, editErr)
+			}
+			requireConversationBlocks(t, database, "BETA")
+		})
 	}
 }
 

@@ -30,8 +30,8 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 	}
 	started := clock.Now()
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select i.key, i.project_key, coalesce(i.assignee, p.default_assignee, '') as person from issues i
-		join projects p on p.key = i.project_key
+		select i.key from issues i
+		join projects p on p.key = i.project_key and p.visibility = 'public'
 		cross join lateral (select count(*) as comments from comments c where c.issue_key = i.key) counted
 		where i.last_event_at > $1 and counted.comments >= $2
 		order by counted.comments desc, i.key
@@ -41,36 +41,28 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 		slog.Warn("dispatch: the comment lists to warm were not read", "error", err)
 		return
 	}
-	type candidate struct{ Key, Project, Person string }
-	keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[candidate])
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		slog.Warn("dispatch: the comment lists to warm were not read", "error", err)
 		return
 	}
 	warmed := 0
-	for _, candidate := range keys {
+	for _, key := range keys {
 		if s.commentLists.nearlyFull() {
 			break
 		}
-		if candidate.Person == "" {
-			continue
-		}
-		reader := s.requestContext(withRequestViewer(ctx, model.BrowserActor(candidate.Person)))
-		viewer, err := s.requestViewer(reader)
-		if err != nil || viewer.Person == "" || !viewerReads(viewer, candidate.Project) {
-			continue
-		}
 		built := clock.Now()
-		owner := issueOwner(candidate.Key)
+		reader := s.commentListWarmReader(ctx)
+		owner := issueOwner(key)
 		basis, err := s.readCommentListBasis(reader, owner)
 		if err == nil {
-			_, err = s.commentListAnswer(reader, model.BrowserActor(candidate.Person), owner, "", candidate.Key, true, basis)
+			_, err = s.commentListAnswer(reader, everyReader, owner, "", key, true, basis)
 		}
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			slog.Warn("dispatch: a comment list was not warmed", "issue", candidate.Key, "error", err)
+			slog.Warn("dispatch: a comment list was not warmed", "issue", key, "error", err)
 			continue
 		}
 		warmed++
@@ -79,4 +71,10 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 		}
 	}
 	slog.Info("dispatch: warmed comment lists", "lists", warmed, "counted", len(keys), "elapsed_ms", clock.Now().Sub(started).Milliseconds())
+}
+
+// commentListWarmReader reads as a credential that names no person. It sees every public project,
+// so while none is private it builds the list that every full member reads.
+func (s *server) commentListWarmReader(ctx context.Context) context.Context {
+	return s.requestContext(withRequestViewer(ctx, model.Actor{Credential: &model.Credential{}}))
 }

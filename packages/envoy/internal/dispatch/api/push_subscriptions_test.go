@@ -280,9 +280,11 @@ func TestStalePushRegistrationDoesNotReplaceNewerSession(t *testing.T) {
 	pushSQL(t, database, `update user_sessions set generation = 8 where login = 'alice'`)
 	register("alice")
 	requireGeneration("alice", 8)
-	if err := pushstore.Put(t.Context(), database.Pool, pushstore.Subscription{
-		Endpoint: pushTestEndpoint, Login: "alice", SessionGeneration: 7, Origin: testServerURL,
-	}, testServerURL, nil, pushWaitingIDs); err != nil {
+	if err := pgx.BeginTxFunc(t.Context(), database.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		return pushstore.Put(t.Context(), tx, pushstore.Subscription{
+			Endpoint: pushTestEndpoint, Login: "alice", SessionGeneration: 7, Origin: testServerURL,
+		}, testServerURL, nil, pushWaitingIDs)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	requireGeneration("alice", 8)
@@ -304,7 +306,9 @@ func TestPushSubscriptionStorageErrorsDoNotDiscloseDeviceCredentials(t *testing.
 		Endpoint: "https://fcm.googleapis.com/push/error-test", Login: "alice",
 		P256dh: "test-public-key", Auth: "test-auth-secret", Origin: testServerURL,
 	}
-	err := pushstore.Put(t.Context(), database.Pool, subscription, testServerURL, nil, pushWaitingIDs)
+	err := pgx.BeginTxFunc(t.Context(), database.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		return pushstore.Put(t.Context(), tx, subscription, testServerURL, nil, pushWaitingIDs)
+	})
 	if err == nil || !store.ReadSQLState(err).Is("P0001") {
 		t.Fatal("expected the test trigger's error with SQLSTATE P0001")
 	}

@@ -7,7 +7,6 @@ import (
 	"os"
 	"sync"
 	"testing"
-	"testing/fstest"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -50,79 +49,6 @@ func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) 
 }
 
 func TestRetainedDocumentRevisionsFollowLiveScopeAndActualRemoval(t *testing.T) {
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	ctx := t.Context()
-	const document = "a1000000-0000-4000-8000-000000000001"
-	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'KEYCASE-1', 'SEEDA', 'empty-revision-document', 'Empty revision document', 'doc', '{"kind":"user","id":"carol"}')`, document)
-	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
-	contentExec(t, database, `select question_owner_bump(null, $1::uuid)`, document)
-	retainedRevisionKeys(t, database, document, "SEEDA", "")
-	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, true)
-	retainedRevisionRead(t, database, document, Viewer{Person: "dave", Sees: []string{"SEEDB"}}, false)
-	before := retainedRevisionSums(t, database, document)
-	contentExec(t, database, `update artifacts set issue_key = 'KEYCASE-2', project_key = 'SEEDB' where id = $1`, document)
-	moved := retainedRevisionSums(t, database, document)
-	if moved != [3]int64{before[0] + 1, before[1], before[2]} {
-		t.Fatalf("scope move changed revision sums from %v to %v", before, moved)
-	}
-	retainedRevisionKeys(t, database, document, "SEEDB", "")
-	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, false)
-	retainedRevisionRead(t, database, document, Viewer{Person: "dave", Sees: []string{"SEEDB"}}, true)
-	for range 3 {
-		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
-	}
-	folded := retainedRevisionSums(t, database, document)
-	if folded != [3]int64{moved[0] + 3, moved[1] + 3, moved[2] + 3} {
-		t.Fatalf("live identity-and-weight folds changed %v to %v", moved, folded)
-	}
-	retainedRevisionKeys(t, database, document, "SEEDB", "")
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from artifact_versions where artifact_id = $1`, document); err != nil {
-			return err
-		}
-		var premature int
-		if err := tx.QueryRow(ctx, `select count(*) from question_document_removals where artifact_id = $1`, document).Scan(&premature); err != nil {
-			return err
-		}
-		if premature != 0 {
-			return fmt.Errorf("deleting a version recorded %d document removals", premature)
-		}
-		for _, table := range retainedDocumentRevisionTables {
-			var misplaced int
-			if err := tx.QueryRow(ctx, `select count(*) from public.`+table+` where artifact_id = $1 and (project_key is distinct from 'SEEDB' or owner is not null)`, document).Scan(&misplaced); err != nil {
-				return err
-			}
-			if misplaced != 0 {
-				return fmt.Errorf("%s lost live-document placement before the artifact delete", table)
-			}
-		}
-		_, err := tx.Exec(ctx, `delete from artifacts where id = $1`, document)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	removed := retainedRevisionSums(t, database, document)
-	if removed != [3]int64{folded[0] + 1, folded[1] + 1, folded[2]} {
-		t.Fatalf("versions-then-artifact removal changed %v to %v", folded, removed)
-	}
-	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")
-	retainedRevisionKeys(t, database, document, "", "deployment")
-	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}}, false)
-	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Open: true}, true)
-	for range 3 {
-		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
-	}
-	if got := retainedRevisionSums(t, database, document); got != [3]int64{removed[0] + 3, removed[1] + 3, removed[2] + 3} {
-		t.Fatalf("removed identity-and-weight folds changed %v to %v", removed, got)
-	}
-	retainedRevisionKeys(t, database, document, "", "deployment")
-	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Open: true}, true)
-	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}}, false)
-}
-
-func TestRetainedDocumentRevisionsFollowNewConversationVersionAndActualRemoval(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	ctx := t.Context()
@@ -197,192 +123,6 @@ func TestRetainedDocumentRevisionsFollowNewConversationVersionAndActualRemoval(t
 	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}}, false)
 }
 
-func TestCombinedContentRemovalOnlyBumpsASurvivingIssue(t *testing.T) {
-	for _, scenario := range []struct {
-		name           string
-		removeIssue    bool
-		bumpFirst      bool
-		legacyMessages bool
-	}{
-		{name: "live-issue"},
-		{name: "combined-delete", removeIssue: true},
-		{name: "same-transaction-bump-and-combined-delete", removeIssue: true, bumpFirst: true},
-		{name: "legacy-message-live-issue", legacyMessages: true},
-		{name: "legacy-message-combined-delete", removeIssue: true, legacyMessages: true},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			ctx := t.Context()
-			var database *Store
-			if scenario.legacyMessages {
-				database = openMigratedTestStore(t, migrationBefore(t, questionMapRevisionsVersion))
-				first, err := os.ReadFile(questionMapRevisionsFirstTextFile)
-				if err != nil {
-					t.Fatal(err)
-				}
-				set := migrationsThrough(t, questionMapRevisionsVersion)
-				set["migrations/"+questionMapUpFile(t, questionMapRevisionsVersion)] = &fstest.MapFile{Data: first}
-				if err := database.MigrateSet(ctx, set); err != nil {
-					t.Fatal(err)
-				}
-				if err := database.Migrate(ctx); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				database = openTestStore(t)
-			}
-			seedContentProjects(t, database)
-			const document = "a1000000-0000-4000-8000-000000000007"
-			contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
-				values ($1, 'KEYCASE-1', 'SEEDA', 'primary-removal', 'Primary removal', 'doc', true, '{"kind":"user","id":"carol"}')`, document)
-			contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
-			contentExec(t, database, `select question_owner_bump(null, $1::uuid)`, document)
-			contentExec(t, database, `insert into asks (issue_key, author, question)
-				values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'Removed ask?')`)
-			contentExec(t, database, `insert into asks (artifact_id, author, question)
-				values ($1, '{"kind":"user","id":"carol"}', 'Removed document ask?')`, document)
-			contentExec(t, database, `insert into comments (issue_key, author, body)
-				values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'Removed comment')`)
-			contentExec(t, database, `insert into comments (artifact_id, author, body)
-				values ($1, '{"kind":"user","id":"carol"}', 'Removed document comment')`, document)
-			contentExec(t, database, `insert into messages (issue_key, author, body)
-				values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'Removed message')`)
-			before := retainedRevisionSums(t, database, document)
-			var ownerBefore int64
-			if err := database.Pool.QueryRow(ctx, `select coalesce(sum(weight), 0)::bigint from question_owner_revisions where issue_key = 'KEYCASE-1'`).Scan(&ownerBefore); err != nil {
-				t.Fatal(err)
-			}
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(context.WithoutCancel(ctx))
-			if scenario.bumpFirst {
-				if _, err := tx.Exec(ctx, `select question_owner_bump('KEYCASE-1', null)`); err != nil {
-					t.Fatal(err)
-				}
-			}
-			statement := `with removed_versions as (delete from artifact_versions where artifact_id = $1),
-				removed_artifacts as (delete from artifacts where id = $1),
-				removed_asks as (delete from asks where issue_key = 'KEYCASE-1' or artifact_id = $1),
-				removed_comments as (delete from comments where issue_key = 'KEYCASE-1' or artifact_id = $1)`
-			if scenario.removeIssue {
-				statement += `, removed_issues as (delete from issues where key = 'KEYCASE-1')`
-			}
-			statement += `, removed_messages as (delete from messages where issue_key = 'KEYCASE-1') select 1`
-			if _, err := tx.Exec(ctx, statement, document); err != nil {
-				t.Fatal(err)
-			}
-			var proof int
-			if err := tx.QueryRow(ctx, `select count(*) from question_document_removals where artifact_id = $1 and removed_xid = pg_current_xact_id()`, document).Scan(&proof); err != nil || proof != 1 {
-				t.Fatalf("actual removal proof in the deleting transaction = %d (%v), want one", proof, err)
-			}
-			if _, err := tx.Exec(ctx, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1)`, document); err != nil {
-				t.Fatal(err)
-			}
-			if scenario.removeIssue {
-				child, err := tx.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, bumpErr := child.Exec(ctx, `select question_owner_bump('KEYCASE-1', null)`)
-				if err := child.Rollback(ctx); err != nil {
-					t.Fatal(err)
-				}
-				var postgres *pgconn.PgError
-				if !errors.As(bumpErr, &postgres) || postgres.Code != pgerrcode.ForeignKeyViolation {
-					t.Fatalf("direct bump of the removed issue returned %v, want missing-parent refusal", bumpErr)
-				}
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if got := retainedRevisionSums(t, database, document); got != [3]int64{before[0] + 1, before[1] + 1, before[2] + 1} {
-				t.Fatalf("combined removal changed document/version/artifact-owner sums from %v to %v", before, got)
-			}
-			retainedRevisionKeys(t, database, document, "", "deployment")
-			contentWant(t, database, `select count(*)::text from artifacts where id = '`+document+`'`, "0")
-			contentWant(t, database, `select count(*)::text from artifact_versions where artifact_id = '`+document+`'`, "0")
-			contentWant(t, database, `select count(*)::text from asks where artifact_id = '`+document+`'`, "0")
-			contentWant(t, database, `select count(*)::text from comments where artifact_id = '`+document+`'`, "0")
-			for _, table := range []string{"asks", "comments", "messages"} {
-				contentWant(t, database, `select count(*)::text from public.`+table+` where issue_key = 'KEYCASE-1'`, "0")
-			}
-			wantOwner := ownerBefore
-			if !scenario.removeIssue || scenario.bumpFirst {
-				wantOwner++
-			}
-			var ownerAfter int64
-			if err := database.Pool.QueryRow(ctx, `select coalesce(sum(weight), 0)::bigint from question_owner_revisions where issue_key = 'KEYCASE-1'`).Scan(&ownerAfter); err != nil || ownerAfter != wantOwner {
-				t.Fatalf("issue-owner sum = %d (%v), want %d from %d", ownerAfter, err, wantOwner, ownerBefore)
-			}
-			metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "question_owner_revisions")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var rows, incomplete, deployment int
-			if err := database.Pool.QueryRow(ctx, `select count(*), count(*) filter (where (`+metadata.Complete+`) is not true),
-				count(*) filter (where t.owner = 'deployment' or expected.key_owner = 'deployment')
-				from question_owner_revisions t left join lateral (`+metadata.ExpectedKeys+`) expected on true
-				where t.issue_key = 'KEYCASE-1'`).Scan(&rows, &incomplete, &deployment); err != nil {
-				t.Fatal(err)
-			}
-			wantIncomplete := 0
-			if scenario.removeIssue {
-				wantIncomplete = rows
-			}
-			if rows == 0 || incomplete != wantIncomplete || deployment != 0 {
-				t.Fatalf("retained issue revisions rows/incomplete/deployment = %d/%d/%d, want nonempty/%d/0", rows, incomplete, deployment, wantIncomplete)
-			}
-			if scenario.removeIssue {
-				contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by)
-					values ('KEYCASE-1', 'SEEDB', 1, 'Reused issue identity', '00000000000000000001', '{"kind":"user","id":"dave"}')`)
-				contentExec(t, database, `select question_owner_bump('KEYCASE-1', null)`)
-				contentWant(t, database, `select sum(weight)::text from question_owner_revisions where issue_key = 'KEYCASE-1'`, fmt.Sprint(wantOwner+1))
-				contentWant(t, database, `select count(*)::text from question_owner_revisions where issue_key = 'KEYCASE-1' and (project_key is distinct from 'SEEDB' or owner is not null or parties is not null)`, "0")
-			}
-		})
-	}
-}
-
-func TestEachContentRemovalBumpsItsSurvivingIssue(t *testing.T) {
-	for _, table := range []string{"asks", "comments", "messages"} {
-		t.Run(table, func(t *testing.T) {
-			database := openTestStore(t)
-			seedContentProjects(t, database)
-			contentExec(t, database, `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-				values ('KEYCASE-1', 'SEEDA', 'surviving-primary', 'Surviving primary', 'doc', true, '{"kind":"user","id":"carol"}')`)
-			contentExec(t, database, `select question_owner_bump('KEYCASE-1', null)`)
-			column := "body"
-			if table == "asks" {
-				column = "question"
-			}
-			contentExec(t, database, `insert into public.`+table+` (issue_key, author, `+column+`)
-				values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'Removed content')`)
-			var before int64
-			if err := database.Pool.QueryRow(t.Context(), `select sum(weight)::bigint from question_owner_revisions where issue_key = 'KEYCASE-1'`).Scan(&before); err != nil {
-				t.Fatal(err)
-			}
-			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(t.Context(), `set local role dispatch_app`); err != nil {
-					return err
-				}
-				if err := SetViewer(t.Context(), tx, Viewer{Person: "carol", Open: true, Sees: []string{"SEEDA"}}); err != nil {
-					return err
-				}
-				tag, err := tx.Exec(t.Context(), `delete from public.`+table+` where issue_key = 'KEYCASE-1'`)
-				if err == nil && tag.RowsAffected() != 1 {
-					return fmt.Errorf("authorized request removed %d %s rows, want one", tag.RowsAffected(), table)
-				}
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-			contentWant(t, database, `select sum(weight)::text from question_owner_revisions where issue_key = 'KEYCASE-1'`, fmt.Sprint(before+1))
-			contentWant(t, database, `select count(*)::text from question_owner_revisions where issue_key = 'KEYCASE-1' and (project_key is distinct from 'SEEDA' or owner is not null or parties is not null)`, "0")
-		})
-	}
-}
-
 func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
@@ -430,23 +170,6 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	}
 	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "0")
 	retainedRevisionKeys(t, database, document, "SEEDA", "")
-	before := retainedRevisionSums(t, database, document)
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `with removed_artifacts as (delete from artifacts where id = $1),
-			removed_comments as (delete from comments where artifact_id = $1)
-			delete from artifact_versions where artifact_id = $1`, document)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := retainedRevisionSums(t, database, document); got != [3]int64{before[0] + 1, before[1] + 1, before[2] + 1} {
-		t.Fatalf("actual combined removal changed %v to %v", before, got)
-	}
-	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")
-	retainedRevisionKeys(t, database, document, "", "deployment")
 }
 
 func TestUnknownDocumentRevisionCannotClaimRemoval(t *testing.T) {
@@ -520,9 +243,40 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 	}
 	for _, table := range retainedDocumentRevisionTables {
 		contentExec(t, database, `update public.`+table+` set weight = weight + 1 where artifact_id = '`+unknown+`'`)
-		contentWant(t, database, `select count(*)::text from public.`+table+` where weight = 8 and project_key is null and owner is null`, "1")
+		contentWant(t, database, `select count(*)::text from public.`+table+` where weight = 8`, "1")
+		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contentWant(t, database, `select count(*)::text from public.`+table+` t where weight = 8 and (`+metadata.Complete+`) is not true`, "1")
 	}
 	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
+}
+
+// A deletion before the release has left its event alone, and the payload of an event can hold any word.
+func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
+	t.Parallel()
+	const release = 20261225192310
+	const document = "a1000000-0000-4000-8000-000000000006"
+	database := openMigratedTestStore(t, release)
+	seedContentProjects(t, database)
+	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'KEYCASE-1', 'SEEDA', 'removed-document', 'Removed document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
+	contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	contentExec(t, database, `delete from artifact_versions where artifact_id = $1`, document)
+	contentExec(t, database, `delete from artifacts where id = $1`, document)
+	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'KEYCASE-1', 100 + place, 'artifact.removed', '{"kind":"user","id":"carol"}', payload, false
+		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
+			with ordinality removed(payload, place)`, document)
+
+	migrateAbove(t, database, release, latestVersion)
+	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
+	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
+	}
+	retainedRevisionKeys(t, database, document, "", "deployment")
 }
 
 func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
@@ -546,13 +300,7 @@ func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
 		if tag.RowsAffected() != 1 {
 			return fmt.Errorf("authorized request deleted %d artifacts, want one", tag.RowsAffected())
 		}
-		var visible int
-		if err := tx.QueryRow(ctx, `select count(*) from question_document_removals`).Scan(&visible); err != nil {
-			return err
-		}
-		if visible != 0 {
-			return fmt.Errorf("full-member request can read %d authoritative removal records", visible)
-		}
+		requireClosedToRequest(t, tx, "question_document_removals")
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -684,18 +432,15 @@ func TestRetainedDocumentRevisionExpectedKeysIgnoreForgedOutputs(t *testing.T) {
 
 func TestDocumentRemovalAndInFlightRevisionFoldsBothFinish(t *testing.T) {
 	for _, scenario := range []struct {
-		first       string
-		removeIssue bool
-		primary     bool
+		first   string
+		primary bool
 	}{
 		{first: "fold"},
 		{first: "delete"},
 		{first: "fold", primary: true},
 		{first: "delete", primary: true},
-		{first: "fold", removeIssue: true, primary: true},
-		{first: "delete", removeIssue: true, primary: true},
 	} {
-		t.Run(fmt.Sprintf("%s-first/remove-issue=%t/primary=%t", scenario.first, scenario.removeIssue, scenario.primary), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s-first/primary=%t", scenario.first, scenario.primary), func(t *testing.T) {
 			database := openTestStore(t)
 			seedContentProjects(t, database)
 			ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -730,12 +475,10 @@ func TestDocumentRemovalAndInFlightRevisionFoldsBothFinish(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			const fold = `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`
-			remove := `delete from artifacts where id = $1`
-			if scenario.removeIssue {
-				remove = `with removed_issues as (delete from issues where key = 'KEYCASE-1' returning key)
-					delete from artifacts where id = $1 and (select count(*) from removed_issues) = 1`
-			}
+			const (
+				fold   = `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`
+				remove = `delete from artifacts where id = $1`
+			)
 			holderSQL, followerSQL := fold, remove
 			if scenario.first == "delete" {
 				holderSQL, followerSQL = remove, fold
@@ -784,7 +527,7 @@ func TestDocumentRemovalAndInFlightRevisionFoldsBothFinish(t *testing.T) {
 			}
 			retainedRevisionKeys(t, database, document, "", "deployment")
 			wantOwner := ownerBefore
-			if scenario.primary && !scenario.removeIssue {
+			if scenario.primary {
 				wantOwner++
 			}
 			contentWant(t, database, `select coalesce(sum(weight), 0)::text from question_owner_revisions where issue_key = 'KEYCASE-1'`, fmt.Sprint(wantOwner))
@@ -792,4 +535,79 @@ func TestDocumentRemovalAndInFlightRevisionFoldsBothFinish(t *testing.T) {
 			contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")
 		})
 	}
+}
+
+func TestRetainedDocumentRevisionsFollowNewConversationVersionAndActualRemoval(t *testing.T) {
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	ctx := t.Context()
+	const document = "a1000000-0000-4000-8000-000000000001"
+	contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, 'conversation', 'empty-revision-document', 'Empty revision document', 'doc', '{"kind":"user","id":"carol","project":"SEEDA"}')`, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 1, '', '[{"kind":"user","id":"carol","project":"SEEDA"}]')`, document)
+	contentExec(t, database, `select question_owner_bump(null, $1::uuid)`, document)
+	retainedRevisionKeys(t, database, document, "SEEDA", "")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, true)
+	retainedRevisionRead(t, database, document, Viewer{Person: "dave", Sees: []string{"SEEDB"}}, false)
+	before := retainedRevisionSums(t, database, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 2, '', '[{"kind":"user","id":"dave","project":"SEEDB"}]')`, document)
+	moved := retainedRevisionSums(t, database, document)
+	if moved != [3]int64{before[0] + 1, before[1] + 1, before[2]} {
+		t.Fatalf("a second version changed revision sums from %v to %v", before, moved)
+	}
+	retainedRevisionKeys(t, database, document, "SEEDB", "")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, false)
+	retainedRevisionRead(t, database, document, Viewer{Person: "dave", Sees: []string{"SEEDB"}}, true)
+	for range 3 {
+		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	}
+	folded := retainedRevisionSums(t, database, document)
+	if folded != [3]int64{moved[0] + 3, moved[1] + 3, moved[2] + 3} {
+		t.Fatalf("live identity-and-weight folds changed %v to %v", moved, folded)
+	}
+	retainedRevisionKeys(t, database, document, "SEEDB", "")
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `delete from artifact_versions where artifact_id = $1`, document); err != nil {
+			return err
+		}
+		var premature int
+		if err := tx.QueryRow(ctx, `select count(*) from question_document_removals where artifact_id = $1`, document).Scan(&premature); err != nil {
+			return err
+		}
+		if premature != 0 {
+			return fmt.Errorf("deleting a version recorded %d document removals", premature)
+		}
+		for _, table := range retainedDocumentRevisionTables {
+			var misplaced int
+			if err := tx.QueryRow(ctx, `select count(*) from public.`+table+` where artifact_id = $1 and (project_key is distinct from 'SEEDB' or owner is not null)`, document).Scan(&misplaced); err != nil {
+				return err
+			}
+			if misplaced != 0 {
+				return fmt.Errorf("%s lost live-document placement before the artifact delete", table)
+			}
+		}
+		_, err := tx.Exec(ctx, `delete from artifacts where id = $1`, document)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	removed := retainedRevisionSums(t, database, document)
+	if removed != [3]int64{folded[0] + 1, folded[1] + 2, folded[2]} {
+		t.Fatalf("versions-then-artifact removal changed %v to %v", folded, removed)
+	}
+	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")
+	retainedRevisionKeys(t, database, document, "", "deployment")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}}, false)
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Open: true}, true)
+	for range 3 {
+		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	}
+	if got := retainedRevisionSums(t, database, document); got != [3]int64{removed[0] + 3, removed[1] + 3, removed[2] + 3} {
+		t.Fatalf("removed identity-and-weight folds changed %v to %v", removed, got)
+	}
+	retainedRevisionKeys(t, database, document, "", "deployment")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Open: true}, true)
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}}, false)
 }

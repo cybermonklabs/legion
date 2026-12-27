@@ -57,7 +57,7 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	if !ok {
 		return false
 	}
-	project, _, err := resolve(r.Context(), s.deps.Store.Pool, r)
+	project, _, _, err := resolve(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
@@ -76,7 +76,7 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 		s.writeAuthenticationError(w, r, err)
 		return r, false
 	}
-	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
+	project, _, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return r, false
@@ -245,6 +245,17 @@ func withRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 
 func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 	return withReadViewer(ctx, &lazyViewer{viewer: viewer, held: true})
+}
+
+// withWriteViewer gives ctx the viewer that a write's own transaction runs under (prepareForStore),
+// for what the write reads before that transaction and compares inside it.
+func withWriteViewer(ctx context.Context) context.Context {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		if hold := lazy.hold.Load(); hold != nil {
+			return withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: *hold, held: true})
+		}
+	}
+	return ctx
 }
 
 func withReadViewer(ctx context.Context, held *lazyViewer) context.Context {

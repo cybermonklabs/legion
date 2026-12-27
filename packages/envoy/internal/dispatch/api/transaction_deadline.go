@@ -41,7 +41,16 @@ func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
 	}
 	left := max(time.Until(deadline), time.Millisecond)
 	limit := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10) + "ms"
-	_, err := tx.Exec(ctx, `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, limit)
+	_, err := tx.Exec(ctx, `with reset as materialized (
+		select set_config('transaction_timeout', '0', true)
+		where current_setting('transaction_timeout')::interval > $1::text::interval
+	), ready as materialized (select count(*) from reset)
+	select case when current_setting('transaction_timeout') = '0' then set_config('transaction_timeout', $1::text, true) end,
+		case when current_setting('statement_timeout') = '0' or current_setting('statement_timeout')::interval > $1::text::interval
+			then set_config('statement_timeout', $1::text, true) end,
+		case when current_setting('lock_timeout') = '0' or current_setting('lock_timeout')::interval > $1::text::interval
+			then set_config('lock_timeout', $1::text, true) end
+	from ready`, limit)
 	return err
 }
 

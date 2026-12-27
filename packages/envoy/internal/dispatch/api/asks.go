@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -321,19 +320,14 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, places.Fit())
-	project, parties, err := newItemScope(r.Context(), tx, "asks", owner.IssueKey, owner.ArtifactID, author, nil, nil)
+	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	if askedOf != nil && project != "" {
-		recipient, err := access.Resolve(r.Context(), tx, model.BrowserActor(*askedOf))
-		if err != nil {
+	if askedOf != nil {
+		if err := s.requireAskRecipientReadsProject(r.Context(), tx, *input.AskedOf, *askedOf, project); err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-		if !viewerReads(recipient, project) {
-			s.writeHandlerError(w, r, errorf(apicode.AssigneeNotAllowed, "%q cannot read this project", *askedOf))
 			return model.Ask{}, nil, nil, false
 		}
 	}
@@ -693,11 +687,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	var askNode graphstore.Uncaused
 	if askWordsChanged(previous, ask) {
 		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
-			var project string
-			var parties []string
-			err := tx.QueryRow(ctx, `
-				select coalesce(project_key, ''), coalesce(parties, '{}'::text[]) from asks where id = $1
-			`, ask.ID).Scan(&project, &parties)
+			project, parties, err := graphstore.ScopeOf(ctx, tx, ask.IssueKey, ask.ArtifactID)
 			if err != nil {
 				return graphstore.Node{}, err
 			}
@@ -843,27 +833,44 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		since = &value
 	}
 
-	clock, args := `statement_timestamp()`, []any{sessionID, since, project}
+	author, err := s.sessionToRead(r.Context(), sessionID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	clock, args := `statement_timestamp()`, []any{author, since, project}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
 		clock, args = `$4::timestamptz`, append(args, cut.Time())
 	}
+	ctx := r.Context()
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `
+	err = tx.QueryRow(ctx, priorityStatement(ctx, `
 		with recursive mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
+			-- An ask's own project_key stays empty until the key fill reaches it, so its owner names the project.
+			where (($1 <> '' and a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found)))
 				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
 			select distinct a.issue_key as key from mine a
 			where `+inboxsql.AskOpenOf("a")+` and a.issue_key is not null
-		), `+refs.IssuePriorityReadTerms(r.Context(), "subjects", "priority_resolved")+`, active as (
+		), `+refs.IssuePriorityTerms+`, active as (
 			select
 				a.id::text,
 				`+inboxsql.AskItemRefExpression+` as ref,
@@ -900,8 +907,12 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			`+clock+`,
 			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
 			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
-	`, args...).Scan(&asOf, &openedSince, &rawAsks)
+	`), args...).Scan(&asOf, &openedSince, &rawAsks)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -929,8 +940,11 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response.Count = len(response.Asks)
-	openAsksAtTheCut(r.Context(), asks)
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	if err := s.openAsksAtTheCut(ctx, asks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range asks {
 		reader.text(&asks[index].QuestionTree, asks[index].Question)
 	}
@@ -1145,7 +1159,10 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}
-	projectApprovalThread(r.Context(), ask, &read.askThread)
+	if err := s.projectAskThreads(r.Context(), projectionViewer(r.Context()), []model.Ask{ask}, []*askThread{&read.askThread}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	read.Ask.Ask = ask
 	read.Ask.shape(r.Context(), reader)
 	reader.resolve()

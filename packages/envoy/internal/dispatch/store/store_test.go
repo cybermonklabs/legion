@@ -1492,15 +1492,6 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	return name
 }
 
-// The migrations leave this table empty, so without its row no test could store a session's person as a reader.
-const completeSessionHistory = `do $$
-begin
-  if to_regclass('public.session_history_complete') is not null then
-    insert into public.session_history_complete (complete_from) values ('-infinity') on conflict do nothing;
-  end if;
-end
-$$`
-
 // build makes rung's template: once base's build has ended, a file copy of base's template (of an
 // empty database when base is nil), moved forward by the set's migrations above base's version up
 // to rung's, then closed to connections and published. A failure ends t (t.Fatalf), and the
@@ -1556,9 +1547,6 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		}
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
-	}
-	if _, err := database.Pool.Exec(ctx, completeSessionHistory); err != nil {
-		t.Fatalf("complete the session history of the template through version %d: %v", rung.version, err)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.

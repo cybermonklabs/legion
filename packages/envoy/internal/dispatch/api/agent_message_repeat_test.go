@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -374,10 +376,17 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 // held clock also keeps the listener client's window on the one send open however late the
 // stand-in's answer is read: the stand-in answers every call at once and nothing in the send tries
 // again, so no step of the run waits on a timer of the server's.
+//
+// The store opens a connection for every sender: a test's request pool holds no more than its
+// system pool, whose production size is too small for all the inserts to wait at once.
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
+	const senders = 16
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), relay: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		store:    storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = senders }),
+		envoyURL: listener.URL, clock: clocktest.Held(), relay: true,
+	})
 	served.requestKeyLease = pastTheRun
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -389,7 +398,6 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 		t.Fatalf("lock the key table: %v", err)
 	}
 
-	const senders = 16
 	responses := make(chan *httptest.ResponseRecorder, senders)
 	for range senders {
 		go func() {

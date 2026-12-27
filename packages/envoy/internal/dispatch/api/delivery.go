@@ -183,7 +183,6 @@ type deliveryPopulation struct {
 	unownedP0     []delivery.UnownedIssue
 	groups        []delivery.SessionGroup
 	titles        map[string]string
-	hiddenParent  map[delivery.PullRequestKey]bool
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
@@ -342,7 +341,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	}
 	for _, pr := range p.prs {
 		nameIssue(pr)
-		if len(pr.Sessions) == 0 || p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
+		if len(pr.Sessions) == 0 {
 			continue
 		}
 		first := pr.Sessions[0]
@@ -383,7 +382,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 				}
 			}
 		}
-		if len(pr.Sessions) > 0 && !p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
+		if len(pr.Sessions) > 0 {
 			agent := parentAgents.Value(pr.Sessions[0])
 			view.ParentAgent = &agent
 		}
@@ -537,7 +536,7 @@ type deliveryIssue struct {
 var deliveryIssueFactsQuery = `
 		with recursive subjects as (select i.key from issues i where i.key = any($1)),
 		` + issueComponentsTerms + `,
-		` + refs.IssuePriorityReadTerms(context.Background(), "subjects", "priority_resolved") + `
+		` + refs.IssuePriorityTerms + `
 		select i.key, i.project_key, i.title, ` + refs.IssuePriorityColumns + `, coalesce(comp.ids, '{}'::text[])
 		from issues i
 		` + issueComponentsJoin + `
@@ -554,7 +553,7 @@ func (s *server) deliveryIssueFactsOn(ctx context.Context, q store.Queryer, keys
 	if len(keys) == 0 {
 		return issues, nil
 	}
-	rows, err := q.Query(ctx, deliveryIssueFactsQuery, keys)
+	rows, err := q.Query(ctx, priorityStatement(ctx, deliveryIssueFactsQuery), keys)
 	if err != nil {
 		return nil, err
 	}

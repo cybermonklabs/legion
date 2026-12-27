@@ -62,8 +62,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] })
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
-		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''),
-		       case when `+VisibleKind("artifact", "a.ref_key", "$3")+` then coalesce(a.name, '') else '' end, `+maker+`,
+		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
 		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`, `+scope+`
 		from `+tables.blocks+` b
 		join `+tables.items+` t on t.id = b.`+tables.item+`
@@ -71,7 +70,6 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)
-		and (t.issue_key is null or i.project_key is not null)
 		and `+seen, ids, includeRemoved, VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)
@@ -137,7 +135,6 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 		left join issues i on i.key = m.issue_key
 		`+storedJoin+`
 		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
-		and i.project_key is not null
 		and `+seen, ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load message block nodes: %w", err)
@@ -293,8 +290,8 @@ func ItemBlockTextsAt(ctx context.Context, q store.Queryer, kind ItemKind, revis
 		versions = append(versions, int64(revision))
 	}
 	rows, err := q.Query(ctx, `
-		select requested.node_id, `+itemBlockTextAtSQL(tables, "requested.item_id::uuid", "requested.block_id", "requested.revision")+`
-		from unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) requested(node_id, item_id, block_id, revision)
+		select requested.node_id, `+itemBlockTextAtSQL(tables, "requested.item_id", "requested.block_id", "requested.revision")+`
+		from unnest($1::text[], $2::uuid[], $3::text[], $4::bigint[]) requested(node_id, item_id, block_id, revision)
 	`, nodes, items, blocks, versions)
 	if err != nil {
 		return nil, fmt.Errorf("read %s block texts at revisions: %w", kind, err)

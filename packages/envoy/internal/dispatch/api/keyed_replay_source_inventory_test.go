@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,14 +13,10 @@ import (
 
 type keyedReplayInventoryException struct {
 	sight    sightClass
-	also     sightClass
 	reason   string
 	knownGap bool
 }
 
-func (e keyedReplayInventoryException) allows(sight sightClass) bool {
-	return sight == e.sight || e.also != 0 && sight == e.also
-}
 func keyedReplayInventoryExceptions() map[string]keyedReplayInventoryException {
 	return map[string]keyedReplayInventoryException{
 		"POST /api/v1/me/agent-tokens":                          {sight: sightOwn, reason: "A minted credential is not kept; the key belongs to its authenticated login."},
@@ -142,6 +139,61 @@ func keyedReplayInventorySource(t *testing.T, route apiRoute, request *http.Requ
 	return "stored-answer:" + strings.Join(sources, ",")
 }
 
+const keyedReplaySourceMissing = "KEYED_REPLAY_SOURCE_MISSING "
+
+type keyedReplayJudgement struct {
+	note, problem      string
+	excepted, knownGap bool
+}
+
+func judgeKeyedReplay(t *testing.T, route apiRoute, exceptions map[string]keyedReplayInventoryException) keyedReplayJudgement {
+	t.Helper()
+	name := route.Method + " " + route.Pattern
+	path := routeProbePath(route.Pattern)
+	for _, wildcard := range patternWildcards(route.Pattern) {
+		path = strings.ReplaceAll(path, "{"+wildcard+"}", "inventory")
+	}
+	var judged keyedReplayJudgement
+	checked := false
+	mux := http.NewServeMux()
+	mux.HandleFunc(name, withMountedRoute(route, loneCRWarner{}, func(_ http.ResponseWriter, request *http.Request) {
+		checked = true
+		source := keyedReplayInventorySource(t, route, request)
+		exception, excepted := exceptions[name]
+		judged.excepted = excepted
+		switch {
+		case source != "" && excepted:
+			judged.problem = fmt.Sprintf("stale keyed replay exception %s: the route now has %s; remove its exception", name, source)
+		case source != "":
+			judged.note = source
+		case excepted && (exception.reason == "" || exception.sight != route.Sight):
+			judged.problem = fmt.Sprintf("%s: exception needs %s and a reason; current admission is %s", name, exception.sight, route.Sight)
+		case excepted && exception.knownGap:
+			judged.knownGap = true
+			judged.note = fmt.Sprintf("KEYED_REPLAY_KNOWN_GAP (%s): %s", route.Sight, exception.reason)
+		case excepted:
+			judged.note = exception.reason
+		default:
+			missing, err := json.Marshal(struct {
+				Method   string `json:"method"`
+				Pattern  string `json:"pattern"`
+				Sight    string `json:"sight"`
+				Resource string `json:"resource"`
+				Response string `json:"response"`
+			}{route.Method, route.Pattern, route.Sight.String(), route.Resource, fmt.Sprintf("%T", route.Shape.Response)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			judged.problem = keyedReplaySourceMissing + string(missing)
+		}
+	}))
+	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(route.Method, path, nil))
+	if !checked {
+		t.Fatalf("the declared keyed route %s was not exercised through its mounted method and pattern", name)
+	}
+	return judged
+}
+
 func TestEveryMountedKeyedRouteHasAReplaySecuritySource(t *testing.T) {
 	t.Parallel()
 	exceptions := keyedReplayInventoryExceptions()
@@ -155,52 +207,16 @@ func TestEveryMountedKeyedRouteHasAReplaySecuritySource(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		versions[route.Version]++
 		t.Run(name, func(t *testing.T) {
-			path := routeProbePath(route.Pattern)
-			for _, wildcard := range patternWildcards(route.Pattern) {
-				path = strings.ReplaceAll(path, "{"+wildcard+"}", "inventory")
+			judged := judgeKeyedReplay(t, route, exceptions)
+			used[name] = judged.excepted
+			if judged.knownGap {
+				knownGaps = append(knownGaps, name)
 			}
-			checked := false
-			mux := http.NewServeMux()
-			mux.HandleFunc(name, withMountedRoute(route, loneCRWarner{}, func(w http.ResponseWriter, request *http.Request) {
-				checked = true
-				if source := keyedReplayInventorySource(t, route, request); source != "" {
-					if _, stale := exceptions[name]; stale {
-						used[name] = true
-						t.Errorf("stale keyed replay exception %s: the route now has %s; remove its exception", name, source)
-					}
-					t.Logf("%s: %s", name, source)
-					w.WriteHeader(http.StatusNoContent)
-					return
-				}
-				if exception, known := exceptions[name]; known {
-					used[name] = true
-					if exception.reason == "" || !exception.allows(route.Sight) {
-						t.Errorf("%s: exception needs %s and a reason; current admission is %s", name, exception.sight, route.Sight)
-					} else if exception.knownGap {
-						knownGaps = append(knownGaps, name)
-						t.Logf("KEYED_REPLAY_KNOWN_GAP %s (%s): %s", name, route.Sight, exception.reason)
-					} else {
-						t.Logf("%s: %s", name, exception.reason)
-					}
-					return
-				}
-				missing, err := json.Marshal(struct {
-					Method   string `json:"method"`
-					Pattern  string `json:"pattern"`
-					Sight    string `json:"sight"`
-					Resource string `json:"resource"`
-					Response string `json:"response"`
-				}{route.Method, route.Pattern, route.Sight.String(), route.Resource, fmt.Sprintf("%T", route.Shape.Response)})
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Errorf("KEYED_REPLAY_SOURCE_MISSING %s", missing)
-				w.WriteHeader(http.StatusNoContent)
-			}))
-			mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(route.Method, path, nil))
-			if !checked {
-				t.Fatal("the declared keyed route was not exercised through its mounted method and pattern")
+			if judged.problem != "" {
+				t.Error(judged.problem)
+				return
 			}
+			t.Logf("%s: %s", name, judged.note)
 		})
 	}
 	for _, version := range []apiVersion{apiV1, apiV2} {
@@ -213,6 +229,32 @@ func TestEveryMountedKeyedRouteHasAReplaySecuritySource(t *testing.T) {
 	for name := range exceptions {
 		if !used[name] {
 			t.Errorf("unused keyed replay exception %s: remove it or classify its mounted source", name)
+		}
+	}
+}
+
+// TestTheKeyedReplayInventoryReportsARouteLeftOut is the control of the inventory: it reports a made-up
+// route that has no source and no exception, and each excepted route once its exception is gone.
+func TestTheKeyedReplayInventoryReportsARouteLeftOut(t *testing.T) {
+	t.Parallel()
+	exceptions := keyedReplayInventoryExceptions()
+	row := madeUpRow()
+	row.Method = http.MethodPost
+	left := []apiRoute{madeUpV2Route(row)}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		if _, excepted := exceptions[route.Method+" "+route.Pattern]; excepted && keyedMethod(route) {
+			left = append(left, route)
+		}
+	}
+	if len(left) != len(exceptions)+1 {
+		t.Fatalf("%d excepted routes are mounted, want each of the %d exceptions", len(left)-1, len(exceptions))
+	}
+	for _, route := range left {
+		name := route.Method + " " + route.Pattern
+		without := maps.Clone(exceptions)
+		delete(without, name)
+		if judged := judgeKeyedReplay(t, route, without); !strings.HasPrefix(judged.problem, keyedReplaySourceMissing) || !strings.Contains(judged.problem, `"`+route.Pattern+`"`) {
+			t.Errorf("the inventory passes %s, which no exception names: %+v", name, judged)
 		}
 	}
 }

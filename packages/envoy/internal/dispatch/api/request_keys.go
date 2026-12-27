@@ -60,16 +60,19 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay                keyedReplay
-	resumes               bool
-	refuse                func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread                keyedReread
+	replay  keyedReplay
+	resumes bool
+	refuse  func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread  keyedReread
+	// authorizeStoredAnswer reports whether a repeat may be given the kept answer of this status and
+	// body. Where it reports false, it has answered the repeat itself.
 	authorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {
 	upload := replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 	return map[string]keyedRoute{
+		http.MethodPost + " /api/v1/issues":                        {authorizeStoredAnswer: s.authorizeStoredIssueCreate},
 		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
 		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
 		http.MethodPost + " /api/v1/issues/{key}/messages":         {replay: replayRecovered(s, s.replayIssueMessage)},
@@ -80,7 +83,6 @@ func (s *server) keyedReplays() map[string]keyedRoute {
 		http.MethodPost + " /api/v1/projects/{key}/artifacts": {replay: upload},
 		statusChangeRoute: s.statusChangeKeyedRoute(),
 
-		http.MethodPost + " /api/v1/issues":                                          {authorizeStoredAnswer: s.authorizeStoredIssueCreate},
 		http.MethodPost + " /api/v1/deploys":                                         {authorizeStoredAnswer: s.authorizeStoredDeploy},
 		http.MethodPost + " /api/v1/issues/{key}/lenses":                             {authorizeStoredAnswer: s.authorizeStoredLensInvocation},
 		http.MethodPost + " /api/v1/issues/{key}/nodes/{id}/findings":                {authorizeStoredAnswer: s.authorizeStoredLensFinding},
@@ -1097,6 +1099,9 @@ func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request, route keyedRoute, login, key string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
+	// net/http ends the request's context when a read of its body fails, as it does at the drain's
+	// deadline, and what follows still has to read who the caller is and what it may see.
+	r = r.WithContext(ctx)
 	held, found, err := s.readHeldRequestKey(ctx, login, key)
 	if err != nil {
 		s.refuseKeyed(w, r, route, err, nil)
@@ -1122,7 +1127,13 @@ func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route
 }
 
 func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey) {
-	if held.status != nil && *held.status >= 200 && *held.status <= 299 {
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	hidesRows := resolved && !viewerSeesEveryRow(viewer)
+	if hidesRows && held.status != nil && *held.status >= 200 && *held.status <= 299 {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		if s.replayGoingRunState(w, r, held) {
 			return
@@ -1134,7 +1145,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 			fresh := &keyedAnswer{w: w, request: r}
 			route.reread(s, fresh, r, id, *held.status, held.response)
-			if fresh.finalStatus() < http.StatusBadRequest && !fresh.passed {
+			if !fresh.passed && (!hidesRows || fresh.finalStatus() < http.StatusBadRequest) {
 				recordStoredSuccessorValues(r, held.linkValues)
 				headers := held.headers.Clone()
 				headers.Del("Content-Length")
@@ -1161,7 +1172,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		if route.authorizeStoredAnswer != nil && !route.authorizeStoredAnswer(w, r, *held.status, held.response) {
 			return
 		}
-		readable, err := s.readsRefusalItems(r.Context(), held.refusalItems)
+		readable, err := s.readsKeptRefusal(r.Context(), held)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1188,7 +1199,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers = headers.Clone()
 			headers.Del("Content-Length")
 		}
-		if projected && *held.status < http.StatusBadRequest {
+		if projected {
 			headers.Del("Location")
 			headers.Del("Link")
 			headers.Del("ETag")

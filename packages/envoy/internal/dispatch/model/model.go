@@ -277,12 +277,13 @@ type Member struct {
 // false grants nothing. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
 // credential lists, since a list decides only which private projects a full member's credential
-// sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project at
-// all. Lists is the credential's own list of projects (Credential.Projects) as its caller is told
-// it - every credential's but a broker token's, whose list is answered only while some project is
+// sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project,
+// or one whose change to private has begun. Lists is the credential's own list of projects
+// (Credential.Projects) as its caller is told it - every credential's but a broker token's, whose list is answered only while some project is
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -293,9 +294,14 @@ type Viewer struct {
 	AnyPrivate      bool
 	Lists           []string
 	// HeldTo is the credential's single project scope, empty when it has none.
-	HeldTo string
-	// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity.
+	HeldTo              string
 	SessionTuplesMarked bool `json:"-"`
+}
+
+// SeesEveryRow reports whether no rule of who sees a project can hide a row from v: the server itself, or a full member
+// while every project is public.
+func (v Viewer) SeesEveryRow() bool {
+	return v.All || v.Open && !v.AnyPrivate
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its

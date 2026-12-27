@@ -20,53 +20,56 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 	seedExec(t, rig.database, "explicit members", `
 		insert into people (email, member_kind) values
 			('owner@example.org', 'full'), ('group@example.org', 'full'), ('restricted@example.org', 'restricted');
-		update projects set name = 'Acme Work', owner = 'owner@example.org', visibility = 'private' where key = 'ACME';
+		update projects set name = 'Acme Work', owner = 'owner@example.org' where key = 'ACME';
 		update projects set name = 'Outside scope' where key = 'OTHER';
 		insert into access_groups (name, owner) values ('acme-crew', 'owner@example.org');
 		insert into access_group_members (group_name, person) values ('acme-crew', 'group@example.org'), ('acme-crew', 'restricted@example.org');
 		insert into project_access (project_key, principal_kind, principal, added_by) values
 			('ACME', 'person', 'guest@example.org', '{"kind":"user","id":"owner@example.org"}'),
 			('ACME', 'group', 'acme-crew', '{"kind":"user","id":"owner@example.org"}');`)
-	for _, tc := range []struct {
-		name, path, service, session string
-		want                         int
-		code                         apicode.Code
-	}{
-		{"listed reader", target, service, service, http.StatusOK, apicode.Code{}},
-		{"missing project", "/api/v2/projects/MISSING/exclusion-roster", service, service, http.StatusNotFound, apicode.ProjectNotFound},
-		{"other project", "/api/v2/projects/OTHER/exclusion-roster", service, service, http.StatusForbidden, apicode.ServiceCallerRequired},
-		{"other service", target, "other-worker", service, http.StatusForbidden, apicode.ServiceCallerRequired},
-		{"other session", target, service, "other-session", http.StatusForbidden, apicode.ServiceCallerRequired},
-		{"wrong requested session", target + "?session=other-session", service, service, http.StatusForbidden, apicode.ActorSessionMismatch},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			caller := newBrokerCaller(t)
-			answer := readOnlyToken(caller.jkt)
-			answer.Service, answer.Session = tc.service, tc.session
-			token := "return-roster-" + strings.ReplaceAll(tc.name, " ", "-")
-			rig.broker.Says(token, answer)
-			got := rig.serve(caller.presenting(t, http.MethodGet, tc.path, token, nil))
-			if got.Code != tc.want {
-				t.Fatalf("status %d: %s; want %d", got.Code, got.Body, tc.want)
-			}
-			if tc.want == http.StatusOK {
-				body := decodeBody[struct {
-					Project, Name string
-					Emails        []string
-				}](t, got)
-				if body.Project != "ACME" || body.Name != "Acme Work" || !slices.Equal(body.Emails, []string{"group@example.org", "guest@example.org", "owner@example.org"}) {
-					t.Fatalf("wrong roster: %+v", body)
+	for _, visibility := range []string{"public", "private"} {
+		seedExec(t, rig.database, "make ACME "+visibility, `update projects set visibility = $1 where key = 'ACME'`, visibility)
+		for _, tc := range []struct {
+			name, path, service, session string
+			want                         int
+			code                         apicode.Code
+		}{
+			{"listed reader", target, service, service, http.StatusOK, apicode.Code{}},
+			{"missing project", "/api/v2/projects/MISSING/exclusion-roster", service, service, http.StatusNotFound, apicode.ProjectNotFound},
+			{"other project", "/api/v2/projects/OTHER/exclusion-roster", service, service, http.StatusForbidden, apicode.ServiceCallerRequired},
+			{"other service", target, "other-worker", service, http.StatusForbidden, apicode.ServiceCallerRequired},
+			{"other session", target, service, "other-session", http.StatusForbidden, apicode.ServiceCallerRequired},
+			{"wrong requested session", target + "?session=other-session", service, service, http.StatusForbidden, apicode.ActorSessionMismatch},
+		} {
+			t.Run(visibility+" project, "+tc.name, func(t *testing.T) {
+				caller := newBrokerCaller(t)
+				answer := readOnlyToken(caller.jkt)
+				answer.Service, answer.Session = tc.service, tc.session
+				token := "return-roster-" + visibility + "-" + strings.ReplaceAll(tc.name, " ", "-")
+				rig.broker.Says(token, answer)
+				got := rig.serve(caller.presenting(t, http.MethodGet, tc.path, token, nil))
+				if got.Code != tc.want {
+					t.Fatalf("status %d: %s; want %d", got.Code, got.Body, tc.want)
 				}
-			} else if code, _ := refusalOf(t, got); code != tc.code.Name() || strings.Contains(got.Body.String(), "@example.org") || strings.Contains(got.Body.String(), "Outside scope") {
-				t.Fatalf("refusal names protected data or has wrong code: %s", got.Body)
+				if tc.want == http.StatusOK {
+					body := decodeBody[struct {
+						Project, Name string
+						Emails        []string
+					}](t, got)
+					if body.Project != "ACME" || body.Name != "Acme Work" || !slices.Equal(body.Emails, []string{"group@example.org", "guest@example.org", "owner@example.org"}) {
+						t.Fatalf("wrong roster: %+v", body)
+					}
+				} else if code, _ := refusalOf(t, got); code != tc.code.Name() || strings.Contains(got.Body.String(), "@example.org") || strings.Contains(got.Body.String(), "Outside scope") {
+					t.Fatalf("refusal names protected data or has wrong code: %s", got.Body)
+				}
+			})
+		}
+		for _, key := range []string{"ACME", "MISSING"} {
+			response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/projects/"+key+"/exclusion-roster", nil, "alice")
+			wantAccess(t, visibility+" project, ordinary caller has no roster capability", response, http.StatusForbidden, apicode.ServiceCallerRequired)
+			if strings.Contains(response.Body.String(), "@example.org") || strings.Contains(response.Body.String(), "Acme Work") {
+				t.Fatalf("ordinary caller received roster data: %s", response.Body)
 			}
-		})
-	}
-	for _, key := range []string{"ACME", "MISSING"} {
-		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/projects/"+key+"/exclusion-roster", nil, "alice")
-		wantAccess(t, "ordinary caller has no roster capability", response, http.StatusForbidden, apicode.ServiceCallerRequired)
-		if strings.Contains(response.Body.String(), "@example.org") || strings.Contains(response.Body.String(), "Acme Work") {
-			t.Fatalf("ordinary caller received roster data: %s", response.Body)
 		}
 	}
 }

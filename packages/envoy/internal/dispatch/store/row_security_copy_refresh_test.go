@@ -83,7 +83,7 @@ func TestRefreshCopiedRowSecurityLocksMessageBeforeEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `update messages
-		set copied_project_keys = '{BETA}', copied_reader_people = '{carol}' where id = $1`, message)
+		set copied_project_keys = '{BETA}' where id = $1`, message)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -134,16 +134,16 @@ func TestRefreshCopiedRowSecurityLocksMessageBeforeEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	done = nil
-	var projects, parties, readers []string
+	var projects, parties []string
 	var required bool
-	if err := database.Pool.QueryRow(ctx, `select copied_project_keys, copied_owner_required, copied_parties, copied_reader_people
-		from events where id = $1`, event).Scan(&projects, &required, &parties, &readers); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select copied_project_keys, copied_owner_required, copied_parties
+		from events where id = $1`, event).Scan(&projects, &required, &parties); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(projects, "ALPHA") || !slices.Contains(projects, "BETA") || !required ||
-		!slices.Equal(parties, []string{"person:carol"}) || !slices.Equal(readers, []string{"carol"}) {
-		t.Fatalf("refreshed event projects=%v owner_required=%t parties=%v readers=%v, want ALPHA and BETA, true, [person:carol], [carol]",
-			projects, required, parties, readers)
+		!slices.Equal(parties, []string{"person:carol"}) {
+		t.Fatalf("refreshed event projects=%v owner_required=%t parties=%v, want ALPHA and BETA, true, [person:carol]",
+			projects, required, parties)
 	}
 }
 

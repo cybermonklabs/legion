@@ -227,7 +227,7 @@ func TestDocumentReferenceWritesLockEveryTargetBeforeTheyWrite(t *testing.T) {
 		}},
 	}
 	for number, writer := range writers {
-		for _, pair := range []string{"dropped", "retained", "moved"} {
+		for _, pair := range []string{"added", "dropped", "retained", "moved"} {
 			t.Run(writer.name+" "+pair, func(t *testing.T) {
 				var f fixture
 				project := fmt.Sprintf("TIE%d%s", number, strings.ToUpper(pair[:1]))
@@ -253,6 +253,9 @@ func TestDocumentReferenceWritesLockEveryTargetBeforeTheyWrite(t *testing.T) {
 					}
 					if _, err := tx.Exec(ctx, `insert into document_block_versions (artifact_id, version) values ($1::uuid, 1)`, f.artifact); err != nil {
 						return err
+					}
+					if pair == "added" {
+						return nil
 					}
 					_, err := tx.Exec(ctx, `
 						insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
@@ -292,15 +295,17 @@ func TestDocumentReferenceWritesLockEveryTargetBeforeTheyWrite(t *testing.T) {
 				if _, err := control.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
 					t.Fatal(err)
 				}
-				if err := store.RunWrite(unlocked, control, queue); pair == "dropped" {
-					if err != nil {
-						t.Fatalf("the write with its lock step taken out, while the target's comment is held: %v, want it to delete the row without the lock", err)
+				if err := store.RunWrite(unlocked, control, queue); pair == "added" {
+					if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !strings.HasPrefix(err.Error(), "record the block mentions of version 2") {
+						t.Fatalf("the write with its lock step taken out, while the target's comment is held: %v, want it to wait only at the insert, past the delete", err)
 					}
-					if after := read(control); after != "none" {
+				} else {
+					if err != nil {
+						t.Fatalf("the write with its lock step taken out, while the target's comment is held: %v, want it to end without the lock, since it inserts no row", err)
+					}
+					if after := read(control); (after == "none") != (pair == "dropped") || (after == before) != (pair == "retained") {
 						t.Fatalf("the write with its lock step taken out left %q of %q", after, before)
 					}
-				} else if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !strings.HasPrefix(err.Error(), "record the block mentions of version 2") {
-					t.Fatalf("the write with its lock step taken out, while the target's comment is held: %v, want it to wait only at the insert, past the delete", err)
 				}
 				if err := control.Rollback(ctx); err != nil {
 					t.Fatal(err)
@@ -331,9 +336,13 @@ func TestDocumentReferenceWritesLockEveryTargetBeforeTheyWrite(t *testing.T) {
 				if waiting := causedStatement(t, database, pid); !strings.Contains(waiting, "dispatch_lock_graph_inputs(") {
 					t.Errorf("the write waits at %q, want the source-lock function", waiting)
 				}
-				for _, table := range []string{"block_refs", "document_block_versions"} {
-					if tag, err := database.Pool.Exec(ctx, `select 1 from `+table+` where artifact_id = $1::uuid for update nowait`, f.artifact); err != nil || tag.RowsAffected() != 1 {
-						t.Errorf("before it has its targets' locks, the write leaves %d rows of %s free: %v, want the document's one", tag.RowsAffected(), table, err)
+				free := map[string]int64{"block_refs": 1, "document_block_versions": 1}
+				if pair == "added" {
+					free["block_refs"] = 0
+				}
+				for table, want := range free {
+					if tag, err := database.Pool.Exec(ctx, `select 1 from `+table+` where artifact_id = $1::uuid for update nowait`, f.artifact); err != nil || tag.RowsAffected() != want {
+						t.Errorf("before it has its targets' locks, the write leaves %d rows of %s free: %v, want the document's %d", tag.RowsAffected(), table, err, want)
 					}
 				}
 				release()

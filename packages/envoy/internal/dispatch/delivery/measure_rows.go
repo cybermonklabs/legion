@@ -223,7 +223,7 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 
 func earlierPullRequests(repo, runIDs, before string) string {
 	return `from (
-			select deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
+			select deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at, deploy.repo as ship_repo
 			from unnest(` + runIDs + `::bigint[]) as window_run(run_id)
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
 		) ship

@@ -1595,6 +1595,10 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
+	// The row-security trigger costs each event a good part of a millisecond. So it stamps one
+	// backed-off event of each issue and one command, and the rest of the backlog is copies of them,
+	// written with the triggers off. The limit in stamped gives the ids out in the order of n.
+	//
 	// Postgres takes several statements in one round trip only over the simple protocol, so the
 	// backlog's size goes into the SQL pgx writes rather than into a bound parameter.
 	if _, err := database.Pool.Exec(ctx, `
@@ -1604,11 +1608,25 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		insert into events (issue_key, seq, type, actor, payload, notify, attempt_count, next_attempt_at)
 		select 'O-' || (n % 50 + 1), n, 'message.created', '{"kind":"user","id":"alice"}', '{"body":"backed off"}', true,
 		       1, now() + interval '1 hour'
-		from generate_series(1, $1) as n;
+		from generate_series(1, 50) as n;
+		set local session_replication_role = replica;
+		insert into events
+		select copied.* from generate_series(51, $1) as n
+		cross join lateral (select e as event from events e
+			where e.issue_key = 'O-' || (n % 50 + 1) and e.seq = (n - 1) % 50 + 1 limit 1) stamped
+		cross join lateral jsonb_populate_record(stamped.event,
+			jsonb_build_object('id', nextval('events_id_seq'), 'seq', n)) copied;
+		set local session_replication_role = origin;
 		insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'T-1', 100000 + n, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
-		       '{"session_id":"gone","pending":true}', true
-		from generate_series(1, $1) as n;
+		values ('T-1', 100001, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
+		        '{"session_id":"gone","pending":true}', true);
+		set local session_replication_role = replica;
+		insert into events
+		select copied.* from generate_series(2, $1) as n
+		cross join lateral (select e as event from events e
+			where e.issue_key = 'T-1' and e.seq = 100001 limit 1) stamped
+		cross join lateral jsonb_populate_record(stamped.event,
+			jsonb_build_object('id', nextval('events_id_seq'), 'seq', 100000 + n)) copied;
 	`, pgx.QueryExecModeSimpleProtocol, backlog); err != nil {
 		t.Fatalf("seed the backed-off events and the pending commands: %v", err)
 	}

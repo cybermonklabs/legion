@@ -26,9 +26,12 @@ type UndoLine struct {
 	Fields []UndoField `json:"fields"`
 }
 
+// Undo is the answer of a reversal. Unavailable counts the changes that it neither reversed nor shows,
+// because their targets do not exist or are not available to the person who asked.
 type Undo struct {
-	Run   string     `json:"run"`
-	Lines []UndoLine `json:"lines"`
+	Run         string     `json:"run"`
+	Lines       []UndoLine `json:"lines"`
+	Unavailable int        `json:"unavailable,omitempty"`
 }
 
 // UndoOf reports whether the durable record holds any as-yet-unreversed effect.

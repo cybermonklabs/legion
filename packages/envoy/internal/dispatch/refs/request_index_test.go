@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 var heldParentsBuildingTheKeyInTheStatement = `
@@ -324,16 +325,84 @@ func TestReadsOfANodesRowKeepTheKeyThatACastMakes(t *testing.T) {
 		t.Errorf("the reads of a node's row: %v", faults)
 	}
 
-	for name, control := range map[string]string{
-		"visibility": `(select visible_node.visibility from graph_nodes visible_node
-			where visible_node.kind = 'comment' and visible_node.id = ` + address + `)`,
-		"hidden": `not exists (select 1 from graph_nodes hidden_node
-			where hidden_node.kind = 'comment' and hidden_node.id = ` + address + ` and hidden_node.visibility <> 'project')`,
+	control := `(select visible_node.visibility from graph_nodes visible_node
+		where visible_node.kind = 'comment' and visible_node.id = ` + address + `)`
+	if faults := lost([]string{control}); !slices.ContainsFunc(faults, func(fault storetest.IndexFault) bool {
+		return fault.Refused == nil && slices.Contains(fault.Without, "id")
+	}) {
+		t.Errorf("the check answered %v of the control, want graph_nodes searched without id", faults)
+	}
+}
+
+// The index check cannot judge these two tests, since over an empty partial index the owner's plan leaves out the id too.
+func TestARequestSearchesAPrivateNodeByItsID(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tx, err := storetest.Open(t).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	insert := `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'interaction', gen_random_uuid()::text, 'interaction', $1, 'live', now(), '{"kind":"user","id":"bob"}', 0 from generate_series(1, 3000)`
+	if _, err := tx.Exec(ctx, insert, graphstore.VisibilityProject); err != nil {
+		t.Fatal(err)
+	}
+	// Analyzed before the private nodes exist, so that Postgres takes their partial index for empty.
+	if _, err := tx.Exec(ctx, `analyze graph_nodes`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, insert, graphstore.VisibilityAuthor); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetViewer(ctx, tx, store.Viewer{Person: "alice", Open: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `set local enable_bitmapscan = off; set local role dispatch_app`); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := make([]string, 60)
+	for index := range ids {
+		ids[index] = uuid.NewString()
+	}
+	const address = `asked.id::text`
+	for _, test := range []struct{ name, alias, expression, control string }{
+		{"hidden", "hidden_node", unhiddenKind(graphstore.KindInteraction, address, "$2"),
+			`not exists (select 1 from graph_nodes hidden_node
+				where hidden_node.kind = 'interaction' and hidden_node.id = ` + address + ` and hidden_node.visibility <> 'project')`},
+		{"reserved", "visible_node", reservedNode(graphstore.KindInteraction, address),
+			`exists (select 1 from (select (` + address + `)::text as id offset 0) reserved_key
+				join graph_nodes visible_node on visible_node.kind = 'interaction' and visible_node.id = reserved_key.id and visible_node.visibility = 'author')`},
 	} {
-		if faults := lost([]string{control}); !slices.ContainsFunc(faults, func(fault storetest.IndexFault) bool {
-			return fault.Refused == nil && slices.Contains(fault.Without, "id")
-		}) {
-			t.Errorf("the check answered %v of the %s control, want graph_nodes searched without id", faults, name)
+		searchedByID := func(expression string) bool {
+			t.Helper()
+			var raw []byte
+			if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) select count(`+expression+`) from unnest($1::uuid[], array[$2::text]) asked(id, reader)`,
+				ids, VisibilityArg(model.BrowserActor("alice"))).Scan(&raw); err != nil {
+				t.Fatalf("explain %s: %v", expression, err)
+			}
+			nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
+			scans, byID := 0, 0
+			for _, node := range nodes {
+				if node.Relation == "graph_nodes" && node.Alias == test.alias {
+					scans++
+					if strings.Contains(node.IndexCond, "(id = ") {
+						byID++
+					}
+				}
+			}
+			if scans == 0 {
+				t.Fatalf("the plan of the %s test scans no %s:\n%s", test.name, test.alias, raw)
+			}
+			t.Logf("%s test of %d agent runs: %d of %d scans by id, %.0f shared buffers", test.name, len(ids), byID, scans, nodes[0].SharedHitBlocks+nodes[0].SharedReadBlocks)
+			return byID == scans
+		}
+		if !searchedByID(test.expression) {
+			t.Errorf("a request searches the node of the %s test without its id", test.name)
+		}
+		if searchedByID(test.control) {
+			t.Errorf("the control of the %s test searches by the id too, so it controls nothing", test.name)
 		}
 	}
 }

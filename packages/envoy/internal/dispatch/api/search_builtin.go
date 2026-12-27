@@ -22,14 +22,14 @@ func searchBuiltinMatched(projects searchProjectScope, kinds searchKinds, p sear
 		searchCandidateFilters(projects, kinds, p) + `, ` + searchCandidateCredential(p) + `) c)`
 }
 
-func searchBuiltinProjectedComments(projects searchProjectScope, p searchBM25Params) string {
+func searchBuiltinProjectedComments(p searchBM25Params) string {
 	return fmt.Sprintf(`(select %[1]s as list, 'comment' as kind, candidate.id, candidate.written_at,
           %[2]s
    %[3]s
   where projected.search @@ %[4]s%[5]s
   %[6]s
   limit %[7]d)`, store.QuoteLiteral(searchListKeyword), store.BuiltinSearchScore("projected.search"),
-		searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`),
+		searchBM25ProjectedComments(searchBM25StatusCommentsWhere(`numnode(plainto_tsquery('english', $1)) > 0`), p),
 		searchBM25AnyWord("$1"), searchBM25ProjectedCondition(p), searchBuiltinOrder, contracts.SearchKindDepth)
 }
 
@@ -60,8 +60,8 @@ func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kind
 	}
 	ctes := []string{searchBuiltinMatched(projects, kinds, p, nameWords)}
 	if kinds&(1<<searchCommentKind) == 0 {
-		ctes = append(ctes, store.BuiltinSearchWords)
-		lists = append(lists, searchBuiltinProjectedComments(projects, p))
+		ctes = append(ctes, store.BuiltinSearchWords, searchBM25StatusComments(projects, p))
+		lists = append(lists, searchBuiltinProjectedComments(p))
 	}
 	if !missing.Has(searchBM25NewestIndex) {
 		lists = append(lists, searchBM25NewestSQLFor(projects, p, kinds))

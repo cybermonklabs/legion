@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -855,7 +857,7 @@ func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
 	}
 }
 
-func TestCountedChangesRecordsDocumentAskPlacementAndKeepsRestrictedItemsUnplaced(t *testing.T) {
+func TestCountedChangesRecordsADocumentAsksPlacement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -866,20 +868,16 @@ func TestCountedChangesRecordsDocumentAskPlacementAndKeepsRestrictedItemsUnplace
 	defer tx.Rollback(ctx)
 	createReferenceProject(t, tx, "CORE")
 	document, _ := createReferenceArtifact(t, tx, "", "CORE", "questions")
-	visible, reserved := uuid.NewString(), uuid.NewString()
-	if _, err := tx.Exec(ctx, `insert into asks (id, artifact_id, author, question, reader_person)
-		values ($1::uuid, $3::uuid, '{"kind":"user","id":"alice"}', 'Public?', null),
-		       ($2::uuid, $3::uuid, '{"kind":"user","id":"alice"}', 'Reserved?', 'alice')`, visible, reserved, document); err != nil {
+	ask := uuid.NewString()
+	if _, err := tx.Exec(ctx, `insert into asks (id, artifact_id, author, question)
+		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Public?')`, ask, document); err != nil {
 		t.Fatal(err)
 	}
-	changes, err := CountedChanges(ctx, tx, []Target{{Kind: "ask", ID: visible}, {Kind: "ask", ID: reserved}})
+	changes, err := CountedChanges(ctx, tx, []Target{{Kind: "ask", ID: ask}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []model.ChangedReference{
-		{Kind: "ask", ID: visible, ArtifactID: &document, Project: new("CORE")},
-		{Kind: "ask", ID: reserved, ArtifactID: &document, Project: new("")},
-	}
+	want := []model.ChangedReference{{Kind: "ask", ID: ask, ArtifactID: &document, Project: new("CORE")}}
 	if !reflect.DeepEqual(changes.Targets, want) {
 		t.Fatalf("document ask changes = %#v, want %#v", changes.Targets, want)
 	}
@@ -921,7 +919,7 @@ func TestCountedChangesOfUnfilledRowsNameTheProjectThatTheirKeysWould(t *testing
 	}
 	for _, statement := range []string{
 		`set local session_replication_role = replica`,
-		`update asks set project_key = null, owner = null, parties = null`,
+		`update asks set project_key = null`,
 		`update artifacts set subject_project = null, owner = null, parties = null`,
 		`set local session_replication_role = origin`,
 	} {
@@ -948,5 +946,247 @@ func TestCountedChangesOfUnfilledRowsNameTheProjectThatTheirKeysWould(t *testing
 		spec: "CORE", specKey + "#b1": "CORE", runbook: "CORE", file: "", onIssue: "CORE", onDocument: "CORE", "CORE-1": "CORE",
 	}; !maps.Equal(named, want) {
 		t.Errorf("the projects named without keys = %v, want %v", named, want)
+	}
+}
+
+func TestCountedChangesRecordsTheProjectOfADocumentsAsk(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	document, _ := createReferenceArtifact(t, tx, "", "CORE", "questions")
+	ask := uuid.NewString()
+	if _, err := tx.Exec(ctx, `insert into asks (id, artifact_id, author, question)
+		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Public?')`, ask, document); err != nil {
+		t.Fatal(err)
+	}
+	changes, err := CountedChanges(ctx, tx, []Target{{Kind: "ask", ID: ask}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.ChangedReference{{Kind: "ask", ID: ask, ArtifactID: &document, Project: new("CORE")}}
+	if !reflect.DeepEqual(changes.Targets, want) {
+		t.Fatalf("document ask changes = %#v, want %#v", changes.Targets, want)
+	}
+}
+
+// TestCountedChangesRecordsTheProjectOfARowWithoutKeys: an event keeps for good what it is written with, so a target
+// that the key fill has not reached is stored with the project of its issue or document, never with an empty one.
+func TestCountedChangesRecordsTheProjectOfARowWithoutKeys(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	spec, specKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
+	runbook, runbookKey := createReferenceArtifact(t, tx, "", "CORE", "runbook")
+	onIssue, onDocument := uuid.NewString(), uuid.NewString()
+	issueKey := "CORE-1"
+	if _, err := tx.Exec(ctx, `insert into asks (id, issue_key, artifact_id, author, question)
+		values ($1::uuid, $3, null, '{"kind":"user","id":"alice"}', 'On the issue?'),
+		       ($2::uuid, null, $4::uuid, '{"kind":"user","id":"alice"}', 'On the runbook?')`, onIssue, onDocument, issueKey, runbook); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`set local session_replication_role = replica`,
+		`update asks set project_key = null`,
+		`update artifacts set subject_project = null`,
+		`set local session_replication_role = origin`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var keyless int
+	if err := tx.QueryRow(ctx, `select (select count(*) from asks where coalesce(project_key, '') = '')
+		+ (select count(*) from artifacts where coalesce(subject_project, '') = '')`).Scan(&keyless); err != nil || keyless != 4 {
+		t.Fatalf("the stored key alone gives %d of the 4 targets an empty project (%v), so this test proves nothing", keyless, err)
+	}
+	changes, err := CountedChanges(ctx, tx, []Target{
+		{Kind: "ask", ID: onIssue}, {Kind: "ask", ID: onDocument}, {Kind: "artifact", ID: specKey}, {Kind: "artifact", ID: runbookKey},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]string{}
+	for _, target := range changes.Targets {
+		if target.Project != nil {
+			named[target.ID] = *target.Project
+		}
+	}
+	for name, id := range map[string]string{
+		"the question on the issue": onIssue, "the question on the document": onDocument, "the issue's spec": spec, "the project's document": runbook,
+	} {
+		if named[id] != "CORE" {
+			t.Errorf("%s is stored with the project %q, want CORE", name, named[id])
+		}
+	}
+}
+
+var standingLinksLeftOut = regexp.MustCompile(`(?s)where not exists \(\s*select 1 from \w*refs held\b.*?\)\s*on conflict`)
+
+// proposingEveryLink sends each insert of links with the links that stand already.
+type proposingEveryLink struct{ pgx.Tx }
+
+func (t proposingEveryLink) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	for _, queued := range b.QueuedQueries {
+		queued.SQL = standingLinksLeftOut.ReplaceAllString(queued.SQL, "on conflict")
+	}
+	return t.Tx.SendBatch(ctx, b)
+}
+
+func TestAnEditProposesOnlyTheLinksItWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	const cited = 40
+	const documentLinks, documentReferences, commentLinks, commentReferences = "the document's links", "the document's references", "the comment's links", "the comment's references"
+	origins := text.NewOrigins("https://dispatch.example")
+
+	edit := func(wrap func(pgx.Tx) pgx.Tx) (proposed map[string]map[string]int, standing []string) {
+		t.Helper()
+		begun, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer begun.Rollback(ctx)
+		tx := wrap(begun)
+		exec := func(statement string, args ...any) {
+			t.Helper()
+			if _, err := tx.Exec(ctx, statement, args...); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		createReferenceProject(t, tx, "CORE")
+		exec(`insert into issues (key, project_key, number, title, created_by, rank)
+			select 'CORE-' || n, 'CORE', n, 'Issue', '{"kind":"user","id":"alice"}', lpad(n::text, 6, '0') from generate_series(1, $1::int) n`, cited+1)
+		document, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "notes")
+		comment := createReferenceComment(t, tx, "CORE-1")
+		exec(`create temp table proposed (relation text)`)
+		exec(`create function public.count_proposed() returns trigger language plpgsql as
+			$$ begin insert into pg_temp.proposed values (tg_table_name); return new; end $$`)
+		for _, table := range []string{"block_refs", "refs", "comment_block_refs", "document_blocks", "document_block_texts",
+			"comment_blocks", "comment_block_texts", "graph_nodes", "graph_tuples"} {
+			exec(`create trigger a_count_proposed before insert on ` + table + ` for each row execute function public.count_proposed()`)
+		}
+
+		proposed = map[string]map[string]int{}
+		write := func(name string, queue func() error) {
+			t.Helper()
+			exec(`delete from pg_temp.proposed`)
+			if err := queue(); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+			rows, err := tx.Query(ctx, `select relation, count(*)::int from pg_temp.proposed group by relation`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts := map[string]int{}
+			var relation string
+			var count int
+			if _, err := pgx.ForEachRow(rows, []any{&relation, &count}, func() error {
+				counts[relation] = count
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			proposed[name] = counts
+		}
+		save := func(version int, target func(block int) int) {
+			t.Helper()
+			parts := make([]part, cited)
+			for index := range parts {
+				parts[index] = part{"b" + strconv.Itoa(index+1), "paragraph", "Here dispatch://CORE-" + strconv.Itoa(target(index+1)) + " is cited."}
+			}
+			body, blocks := documentOf(parts)
+			located := text.ExtractAt(body, origins)
+			write(documentLinks, func() error {
+				_, _, stated, err := IndexBlocks(ctx, tx, versions.HeadForm, document, version, time.Now(), body, blocks, located, nil, origins, TypedFacts{})
+				if err != nil {
+					return err
+				}
+				return graphstore.Caused(ctx, tx, stated, graphstore.NoEvent)
+			})
+			write(documentReferences, func() error {
+				replacement, err := PlanReplace(ctx, tx, "artifact", document, text.Refs(located), nil)
+				if err != nil {
+					return err
+				}
+				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+					replacement.QueueWithExcerpts(b, version, map[Target]model.GraphExcerpt{{Kind: "issue", ID: "CORE-1"}: {BlockID: "b1", Text: "Here."}})
+					return nil
+				})
+			})
+			write(commentLinks, func() error {
+				_, err := IndexItem(ctx, tx, ItemComment, comment, body, origins, time.Now(), located, nil)
+				return err
+			})
+			write(commentReferences, func() error {
+				_, err := replaceRefs(ctx, tx, "comment", comment, text.Refs(located), nil, true)
+				return err
+			})
+		}
+
+		save(1, func(block int) int { return block })
+		exec(`update block_refs set to_types = array['risk'] where block_id = 'b3'`)
+		save(2, func(block int) int {
+			if block == 7 {
+				return cited + 1
+			}
+			return block
+		})
+		rows, err := tx.Query(ctx, `
+			select concat_ws(' ', 'document', block_id, kind, to_kind, to_id, to_types::text) from block_refs
+			union all select concat_ws(' ', 'comment', block_id, kind, to_kind, to_id) from comment_block_refs
+			union all select concat_ws(' ', from_kind, kind, to_kind, to_id, excerpt_block_id, excerpt_text) from refs
+			order by 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if standing, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatal(err)
+		}
+		return proposed, standing
+	}
+
+	proposed, standing := edit(func(tx pgx.Tx) pgx.Tx { return tx })
+	every, standingAfterEvery := edit(func(tx pgx.Tx) pgx.Tx { return proposingEveryLink{tx} })
+	t.Logf("rows proposed by an edit of one of %d links: %v; with every link proposed: %v", cited, proposed, every)
+	for name, want := range map[string]struct {
+		table string
+		rows  int
+	}{
+		documentLinks:      {"block_refs", 2},
+		documentReferences: {"refs", 1},
+		commentLinks:       {"comment_block_refs", 1},
+		commentReferences:  {"refs", 1},
+	} {
+		if got := proposed[name][want.table]; got != want.rows {
+			t.Errorf("%s: the edit proposed %d rows to %s, want %d", name, got, want.table, want.rows)
+		}
+		for table, rows := range proposed[name] {
+			if rows >= cited {
+				t.Errorf("%s: the edit proposed %d rows to %s, which grows with the text", name, rows, table)
+			}
+		}
+		if got := every[name][want.table]; got != cited {
+			t.Errorf("%s: with every link proposed, %s got %d rows, want %d, so the count proves nothing", name, want.table, got, cited)
+		}
+	}
+	if len(standing) != 4*cited || !slices.Contains(standing, "document b7 mentions issue CORE-41") || !slices.Contains(standing, "document b3 mentions issue CORE-3") {
+		t.Errorf("the edit left %d links, want %d with b7's new target and b3 without its old types: %q", len(standing), 4*cited, standing)
+	}
+	if !slices.Equal(standing, standingAfterEvery) {
+		t.Errorf("the edit left\n%q\nand with every link proposed\n%q", standing, standingAfterEvery)
 	}
 }

@@ -105,17 +105,24 @@ func IssueUnchangedAfter(issue, cut string) string {
 func IssueAtCut(key, cut string) string {
 	return `(exists (select 1 from events state_event
                             where state_event.issue_key = ` + key + ` and state_event.type in ` + issueStateList + `)
-                    or exists (select 1 from public.issues present_issue
-                                where present_issue.key = ` + key + ` and ` + IssueUnchangedAfter("present_issue", cut) + `))`
+                    or exists (select 1 from ` + PresentIssueOf(key) + `
+                                where ` + IssueUnchangedAfter("present_issue", cut) + `))`
+}
+
+// PresentIssueOf joins the present row of the issue that key names, as present_issue. It computes key
+// before the join: under the policy on issues, a comparison with an expression may search no index.
+func PresentIssueOf(key string) string {
+	return `(select ` + key + ` as key offset 0) asked_issue join public.issues present_issue on present_issue.key = asked_issue.key`
 }
 
 func IssuesNamingParent(parent string) string {
-	return `select e.issue_key from events e where e.type in ` + issueStateList + ` and e.payload->>'parent' = ` + parent
+	return `select e.issue_key from events e where e.id = any(array(select found.id
+			from public.dispatch_issue_parent_event_keys(array[(` + parent + `)::text], ` + Through + `) found))`
 }
 
 func IssuesNamingBlocker(target string) string {
-	return `select e.issue_key from events e where e.type in ` + issueStateList +
-		` and e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text)`
+	return `select e.issue_key from events e where e.id = any(array(select found.id
+			from public.dispatch_issue_blocker_event_keys((` + target + `)::text, ` + Through + `) found))`
 }
 
 func issueLinksShadow(cut string) string {

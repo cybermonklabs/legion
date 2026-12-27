@@ -93,17 +93,35 @@ Each item below names a status and code, then its meaning.
   The stored headers leave out those of the first answer's connection (RFC 9110 section 7.6.1, [`hopheader`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/hopheader/hopheader.go)): `Connection`, each header it names, `Keep-Alive` and the other hop-by-hop headers, so the `Connection: close` of a first answer on a connection past its age (`maxConnAge`) does not close the connection that asks again, and a row that holds them is replayed without them.
   They leave out `Dispatch-Token-Expires` too: a key is its person's whichever of their credentials sends it, so a repeat's answer names the expiry of the personal token that sent the repeat, and none where the repeat presents no personal token.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
+  Before replaying a saved issue create, Dispatch checks that the caller can still read the issue it made, or every issue a `409 POSSIBLE_DUPLICATE` lists, and otherwise answers `404 NOT_FOUND`.
+  Once any project is private or is being made private, a saved refusal is replayed unchanged only where every issue key in it is an issue the caller can read now.
+  Otherwise the repeat keeps the status, the headers and the `code`, and says in `error` that the saved refusal cannot be shown.
+  It carries no other member, except that a status change still lists in `changed` each issue it had changed that the caller can read.
+  An empty `changed` there does not say that nothing changed: an issue it leaves out may be hidden or could not be checked.
+  A hidden issue, a missing one and other text shaped like an issue key, such as `SHA-256`, all answer this way, so a repeat does not tell them apart.
+  The same request under a new key is judged again and says why it is refused.
+  The issue lists of `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` first leave out each hidden issue.
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
-  The first reversal receipt includes only rows whose issue and changed parent or blocker links the signed-in owner can see.
-  Omitting a row from the receipt does not change how reversal runs.
+  The reversal receipt lists only the changes whose issue, changed parent and changed blocker links the signed-in owner can see.
+  Reversal does not undo the other changes, and `unavailable` counts them.
+  If every change of the run is such a change, reversal is refused `409 GOING_PLAN_CHANGED`.
   Before replaying a successful reversal, Dispatch checks that the person still owns the run and can see those targets for each row in the saved receipt.
   If all rows still pass, Dispatch replays the receipt unchanged, including an empty receipt.
   If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
+  Before replaying a successful follow of an ask, Dispatch checks that the caller could still add that session, and otherwise answers as a new follow does: `400 FOLLOWER_INPUT`, or `503` while the Envoy listener does not answer for a session that only its list could show.
   The replay checks leave the key and the original write unchanged.
   Before replaying a successful deploy write, Dispatch checks that the caller can still see the saved deploy and its associated runs and shipped pull requests, answering `404 NOT_FOUND` when hidden without changing the key or the stored deploy.
   Before replaying a successful issue-scoped graph write, Dispatch checks current protection for the saved primary node and its endpoints, answering `404 NOT_FOUND` when any endpoint has become hidden while continuing to replay a visible node whose state moved to gone.
   A handler whose refusal can quote a row outside its path, such as another project's session, document or issue, records that row once with `noteRefusalItem` ([`refusal_items.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/refusal_items.go)), where it has resolved the row and the caller may see it, so that a repeat does not give the refusal's text to a caller who can no longer read the row.
+
+  A caller who sees every row gets the stored answer by the rules above.
+  For any other caller, Dispatch checks the answer against what the caller can see now:
+  where the caller cannot see the row that the write made or changed, it answers `404`, as for a row that does not exist, or `403 PROJECT_SCOPE` to a credential that names one project;
+  in any other answer it leaves out or replaces what the caller cannot see, and then sends no `Location`, `Link` or `ETag`;
+  and a stored refusal that quotes a hidden row keeps its status, headers and `code`, with an `error` that says the saved refusal cannot be shown.
+  So such a `404` or `403` does not say that the first request wrote nothing.
+
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
 
 - The first status with `ANSWER_NOT_KEPT`

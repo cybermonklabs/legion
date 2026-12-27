@@ -32,12 +32,12 @@ const (
 //go:embed testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql
 var questionMapRevisionsFirstText []byte
 
-// OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
-// 20261203165018 and the nine migrations above it that create its triggers, 20261203165019 to
-// 20261203165027, as a database where those versions are pending holds them. Each call clones a
-// template made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
-// (migrateWith). A later Migrate applies the pending versions as the next release's boot does. It
-// skips t when DISPATCH_TEST_DATABASE_URL is unset.
+// OpenAtQuestionMapRevisionsPending returns a store carrying the embedded migrations before
+// rowSecurityMigrationFirst except 20261203165018 and the nine migrations above it that create its
+// triggers, 20261203165019 to 20261203165027. Each call clones a template made once (OpenFrom),
+// with autovacuum off for embeddings and search_items as in Open (migrateWith). A later Migrate
+// applies the pending versions before the row policies, as the next release's boot does.
+// It skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, questionMapRevisionsPendingKey, func(databaseURL string) error {

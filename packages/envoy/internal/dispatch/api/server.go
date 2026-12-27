@@ -542,10 +542,9 @@ const defaultStreamHeartbeat = 15 * time.Second
 // broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
 // which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
-// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
-// the live socket's sight gate holds in its viewer read is checked so too, since its checks run
-// from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
-// either figure.
+// the revoke when the broker answers at once, and at most about nine seconds after it. A live
+// socket's upgrade that waits on its viewer read is checked so too, since its checks run from its
+// resolution on, beside that read (liveSocketViewer): that wait adds nothing to either figure.
 const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
@@ -1794,6 +1793,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// A scoped credential's missing-target answer belongs to the project check; other
 		// callers must be refused before the decoder reads a hidden path's body.
 		handler = s.holdToSight(route, handler)
+		handler = s.withinConversationUpload(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
@@ -1820,6 +1820,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// prefix into is the value the project check resolves and the value the handler
 	// addresses its row by, one value for both (resolveIDPrefixes, project_scope.go).
 	handler = s.resolveIDPrefixes(route, handler)
+	if route.Auth != authPublic {
+		handler = s.viewRequest(s.hideSessionActors(handler))
+	}
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		// Just inside the route's scope gate, so a query key the route does not declare is
@@ -1861,7 +1864,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
-	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, s.viewRequest(s.hideSessionActors(handler)))
+	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, handler)
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
 	// trees an answer written for a reader without them. It is outside the scope gate and the
@@ -2103,9 +2106,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // this context, the parent of the upgrade's own, so it would refuse the upgrade it was there to
 // keep. That verification waits for the broker as long as the introspection's own bound allows
 // (ciphertoken's introspectTimeout). A live socket's first check is armed CredentialCheck after
-// that resolution has returned (liveUpgradeResolvedKey). The resolution is the sight gate's
-// (liveSocketViewer), which returns before the gate reads the caller's viewer, so the checks run
-// beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it.
+// that resolution has returned (liveUpgradeResolvedKey). liveSocketViewer makes that resolution
+// before it reads the caller's viewer, so the checks run beside that read, and beside
+// serveLiveSocket's read of the page's build (retiredBuild) after it.
 // A document socket's checks start once decideDocumentSocketCaller has resolved its caller and
 // decided what admits it, before the gate reads its viewer (documentSocketViewer) and its room's
 // project (seenDocumentSocket), so they run beside those reads. A check that closes the socket
@@ -2301,7 +2304,7 @@ type socketCheckEndKey struct{}
 
 // socketCheckEnd is the error of the check that closed a socket (whileCallerResolves' closeFor),
 // held only where the socket's context was still live, so a close the client caused holds none.
-// The live socket's sight gate reads it once its viewer read has failed (liveSocketViewer), and
+// The live socket's upgrade reads it once its viewer read has failed (liveSocketViewer), and
 // serveLiveSocket once its read of the page's build has returned (retiredBuild), before it
 // upgrades; the document socket's gate reads it once its viewer read has failed
 // (documentSocketViewer), and seenDocumentSocket once its room's reads have returned, before it

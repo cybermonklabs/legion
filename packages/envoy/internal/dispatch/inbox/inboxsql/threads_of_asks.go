@@ -98,7 +98,8 @@ func EventsOfAsks(ids string) string {
 
 // AskRewrites reads, $1 the ask ids and $2 askRewriteBound, each ask's newest ask.edited
 // and its ask_rewrites row, for the asks that have a rewrite's edit or a row. The edits are read
-// in a materialized step of their own, as the other present ask reads do.
+// in a materialized step of their own, as the other present ask reads do, by the event ids of the
+// whole page (EventsOfAsks).
 var AskRewrites = `
 	with edits as materialized (
 		select e.id, e.created_at, e.payload

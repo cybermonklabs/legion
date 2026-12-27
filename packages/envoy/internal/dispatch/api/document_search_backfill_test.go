@@ -19,6 +19,7 @@ import (
 const (
 	documentSearchTableMigration   = "20261101182447_document_search.up.sql"
 	documentSearchTriggerMigration = "20261101182454_artifact_versions_document_search_trigger.up.sql"
+	documentSearchKeysMigration    = "20261225192412_content_columns_document_search.up.sql"
 )
 
 func applyStoreMigration(t *testing.T, database *store.Store, name string) {
@@ -88,6 +89,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 
 	applyStoreMigration(t, database, documentSearchTableMigration)
 	applyStoreMigration(t, database, documentSearchTriggerMigration)
+	applyStoreMigration(t, database, documentSearchKeysMigration)
 	if _, found := readDocumentSearchRow(t, database, notes.ID); found {
 		t.Fatal("document_search holds the field notes before the fill ran")
 	}

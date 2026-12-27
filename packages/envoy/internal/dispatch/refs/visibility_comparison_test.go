@@ -6,11 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -349,7 +348,8 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 	alice := "alice"
 	owner := model.BrowserActor(alice)
 	withScope := model.Actor{Kind: "session", Owner: &alice, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}
-	withoutScope := owner.Recorded()
+	withoutScope := owner
+	withoutScope.Credential = &model.Credential{}
 	other := model.BrowserActor("bob")
 
 	nodes, tuples := graphstore.AgentInteractionFacts(graphstore.AgentInteraction{
@@ -364,6 +364,10 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		t.Fatal(err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requests := storetest.Request(t, database)
 	for _, tc := range []struct {
 		name       string
 		reader     model.Actor
@@ -373,14 +377,17 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 		{"owner's personal token", withScope, true, false},
 		{"owner without person scope", withoutScope, false, true},
 		{"other person", other, false, false},
-		{"anonymous", model.Actor{}, false, false},
+		{"anonymous", model.Actor{Credential: &model.Credential{}}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, test := range []struct {
 				id   string
 				want bool
 			}{{run, tc.run}, {short, tc.short}} {
-				_, found, err := Node(ctx, tx, tc.reader, graphstore.KindInteraction, test.id, true)
+				reader := replayReader(t, ctx, database.Pool, tc.reader)
+				readCtx := store.WithViewer(ctx, store.Viewer{Person: reader.Viewer.Person,
+					Sees: reader.Viewer.Sees, Open: reader.Viewer.Open})
+				_, found, err := Node(readCtx, requests.Pool, reader, graphstore.KindInteraction, test.id, true)
 				if err != nil || found != test.want {
 					t.Errorf("load %s: found %t (%v), want %t", test.id, found, err, test.want)
 				}
@@ -389,7 +396,7 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 					VisibleNode("$3::text", "$1", "$2"),
 					VisibleRow("n", "$2"),
 				} {
-					got := predicateHolds(t, ctx, tx, `select `+predicate+` from graph_nodes n where n.id = $1 and n.kind = $3`,
+					got := predicateHolds(t, ctx, database.Pool, `select `+predicate+` from graph_nodes n where n.id = $1 and n.kind = $3`,
 						test.id, VisibilityArg(tc.reader), graphstore.KindInteraction)
 					if got != test.want {
 						t.Errorf("visibility of %s is %t, want %t (predicate: %s)", test.id, got, test.want, predicate)
@@ -400,8 +407,7 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 	}
 }
 
-// predicateHolds runs one statement that answers whether a rendered predicate holds.
-func predicateHolds(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, args ...any) bool {
+func predicateHolds(t *testing.T, ctx context.Context, tx store.Queryer, statement string, args ...any) bool {
 	t.Helper()
 	var holds bool
 	if err := tx.QueryRow(ctx, statement, args...).Scan(&holds); err != nil {

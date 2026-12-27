@@ -357,7 +357,7 @@ func TestGraphStoredAnswersHiddenAndMissingAreEqual(t *testing.T) {
 	}
 }
 
-func TestGraphStoredAnswersKeepCanonicalSourceProtection(t *testing.T) {
+func TestAStoredGraphAnswerIsWithheldWhileItsProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
 	lens := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", nil)
@@ -369,26 +369,20 @@ func TestGraphStoredAnswersKeepCanonicalSourceProtection(t *testing.T) {
 	}
 	first := send()
 	requireTaken(t, "write the cross-issue risk", first, http.StatusCreated)
+	saved := decodeBody[riskWritten](t, first)
 	kept := graphStoredKey(t, rig.database, key)
 	counts := graphStoredMutationCounts(t, rig.database)
-	var originalProject string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select project_key from artifacts where id = $1`, rig.otherIssueDocumentID).Scan(&originalProject); err != nil {
-		t.Fatal(err)
+	project, _, _ := strings.Cut(rig.issue, "-")
+	seedExec(t, rig.database, "the project becomes private", `update projects set visibility = 'private', owner = 'bob' where key = $1`, project)
+	withheld := send()
+	requireTaken(t, "withhold a private project's saved risk", withheld, http.StatusNotFound)
+	if body := withheld.Body.String(); replayed(withheld) || strings.Contains(body, saved.ID) || strings.Contains(body, "Retained risk") {
+		t.Fatalf("the withheld answer discloses the saved risk: headers=%v body=%s", withheld.Header(), body)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility) values ('KEYHIDDEN', 'Hidden source project', 'bob', 'private') on conflict do nothing`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `update artifacts set project_key = 'KEYHIDDEN' where id = $1`, rig.otherIssueDocumentID); err != nil {
-		t.Fatal(err)
-	}
-	graphStoredRequireWithheld(t, send())
-	requireTaken(t, "the issue stays visible with a hidden prevention document", dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issue, nil, "alice"), http.StatusOK)
-	if _, err := rig.database.Pool.Exec(t.Context(), `update artifacts set project_key = $1 where id = $2`, originalProject, rig.otherIssueDocumentID); err != nil {
-		t.Fatal(err)
-	}
+	seedExec(t, rig.database, "the project is public again", `update projects set visibility = 'public' where key = $1`, project)
 	keyedReplaySameAnswer(t, first, send(), nil)
 	if graphStoredKey(t, rig.database, key) != kept || graphStoredMutationCounts(t, rig.database) != counts {
-		t.Fatal("source visibility checks changed the saved answer or repeated a graph write")
+		t.Fatal("the withheld repeat changed the saved answer or repeated a graph write")
 	}
 }
 

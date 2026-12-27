@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following an ask the session already follows answers the same and writes nothing. 404 ASK_NOT_FOUND.",
+    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following a visible session that already follows answers the same and writes nothing. The caller names a session that they can see: one that GET /agents lists for them, or one that has used Dispatch and that they may see. Every other id answers 400 FOLLOWER_INPUT in one fixed text, with no change, whether it is hidden or unknown and whether or not it already follows. While the Envoy listener does not answer, an id that only its session list could show answers 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING. After an upgrade, until Dispatch has recorded the sessions that ended before it kept a record of each, a caller from whom nothing is hidden can add an id that has no record. A session follows itself: always where the credential proves it, and where only the request's actor names it, unless Dispatch holds that session and the caller cannot see it, which answers the same 400. An id that Dispatch has never seen is then a new agent and is taken. A repeat under its Idempotency-Key answers the first follower only while the caller could add that session anew, and otherwise as a new follow does. 404 ASK_NOT_FOUND.",
     "operationId": "putApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -108,6 +108,8 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "ENVOY_REFILLING": 503,
+      "ENVOY_UNAVAILABLE": 503,
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "GOING_REQUEST_NOT_FOUND": 404,
@@ -143,7 +145,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND.",
+    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND, with no change, for a session that does not follow it. A session the caller cannot see answers 404 FOLLOWER_NOT_FOUND and stays following, also where only the request's actor names it. For a caller who does not see every project, that includes a session whose use Dispatch has not recorded, unless GET /agents lists it for them: while the Envoy listener does not answer, nothing lists it. A credential's proven session always unfollows itself. 404 ASK_NOT_FOUND.",
     "operationId": "deleteApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {

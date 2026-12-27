@@ -14,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// redactHiddenActors replaces each session actor of a project that ctx's viewer does not see with
+// the system actor that names nothing. The answer's own rows need no exception: a row the viewer
+// reads belongs to a project the viewer sees. A viewer who sees every row keeps encoded itself.
 func redactHiddenActors(ctx context.Context, encoded []byte) ([]byte, bool, error) {
 	if !viewerHidesRows(ctx) {
 		return encoded, false, nil
@@ -21,8 +24,13 @@ func redactHiddenActors(ctx context.Context, encoded []byte) ([]byte, bool, erro
 	return contracts.RedactDispatchActors(encoded, "", referenceSeen(ctx))
 }
 
+// hideSessionActors holds each JSON answer until next returns and hides the session actors and the
+// ids of messages that its reader may not see. Handlers write JSON through WriteJSON, through the
+// keyed layer and as raw bytes, so the rule stands on the writer, where a new field that carries an
+// actor is covered without a call of its own.
 func (s *server) hideSessionActors(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{}))
 		answer := &actorAnswer{ResponseWriter: w, server: s, request: r}
 		next(answer, r)
 		answer.finish()
@@ -39,6 +47,8 @@ type actorAnswer struct {
 	held      *bytes.Buffer
 }
 
+// decide holds a JSON body for finish. A file a person uploaded goes out as it is stored, even one
+// whose type is JSON, and so does an answer already compressed: both name themselves in a header.
 func (w *actorAnswer) decide(status int) {
 	w.decided = true
 	header := w.Header()
@@ -87,6 +97,7 @@ func (w *actorAnswer) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(writeOnly{w.ResponseWriter}, body)
 }
 
+// FlushError sends nothing while the body is held, since finish sends it whole.
 func (w *actorAnswer) FlushError() error {
 	if !w.decided {
 		w.WriteHeader(http.StatusOK)
@@ -119,10 +130,16 @@ func (w *actorAnswer) finish() {
 	}
 	ctx := w.request.Context()
 	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && !lazy.read.Load() &&
-		w.server.deps.System != nil && contracts.MayNameDispatchSession(w.held.Bytes()) {
+		w.server.deps.System != nil && (contracts.MayNameDispatchSession(w.held.Bytes()) || len(namedPosts(w.held.Bytes())) > 0) {
+		// A failed resolution leaves a viewer who sees no project, so the answer still hides.
 		_, _ = w.server.requestViewer(ctx)
 	}
 	redacted, changed, err := redactHiddenActors(ctx, w.held.Bytes())
+	if err == nil {
+		var blanked bool
+		redacted, blanked, err = w.server.hideNamedPosts(ctx, redacted)
+		changed = changed || blanked
+	}
 	header := w.Header()
 	switch {
 	case err != nil:
@@ -148,6 +165,8 @@ func (w *actorAnswer) finish() {
 	w.held = nil
 }
 
+// retagged replaces the tag that the handler took of the body before the actors were hidden, and
+// reports whether the reader already holds the body that remains.
 func (w *actorAnswer) retagged(redacted []byte) bool {
 	header := w.Header()
 	header.Del("Content-Length")
@@ -161,6 +180,8 @@ func (w *actorAnswer) retagged(redacted []byte) bool {
 	return false
 }
 
+// passProjectedAnswer tells the actorAnswer below w that the body to come has its actors hidden
+// already, so finish does not parse a kept list again.
 func passProjectedAnswer(w http.ResponseWriter) {
 	for {
 		if answer, ok := w.(*actorAnswer); ok {

@@ -271,7 +271,8 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 				when pinned_key.kind = '` + graphstore.KindArtifact + `'
 					or exists (select 1 from document_blocks held_block where held_block.node_id = pinned_key.id)
 				then case when exists (select 1 from artifact_retirements r where r.artifact_id = pinned_document.id) then ` + last + ` end
-				else ` + indexedBelowSQL("pinned_document.id", removedAtSQL("pinned_document.id", "pinned_block.block_id")) + `
+				else (select ` + indexedBelowSQL("pinned_document.id", "pinned_removed.version") + `
+					from (select ` + removedAtSQL("pinned_document.id", "pinned_block.block_id") + ` as version offset 0) pinned_removed)
 			end as version
 		) pinned_at
 		where pinned_key.kind in ('` + graphstore.KindArtifact + `', '` + BlockNodeKind + `')

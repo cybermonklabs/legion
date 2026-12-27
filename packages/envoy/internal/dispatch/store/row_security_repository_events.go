@@ -46,28 +46,25 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	deploys.KeyOrder, deploys.LockOrder = []string{"id"}, 2550
 	classes["deploys"] = deploys
 
-	written := secondProjectOf(rowOf("deploys", deployWritten+
-		" and p.id = case when t.payload ->> 'id' ~ '^[0-9]{1,18}$' then (t.payload ->> 'id')::bigint end"))
-	written.Awaited, written.Lookup = deployWritten, "t.payload ->> 'id' = p.id::text"
+	written := secondProjectOf(lateRowOf("deploys", deployWritten+" and "+numberNamed("id", "t.payload ->> 'id'")))
+	written.Awaited = deployWritten
 
 	// The event names no id. A run that ends again moves its deploy's time, and a deploy takes its keys from its repository
 	// and commit alone, so the time selects nothing here.
-	recorded := secondProjectOf(rowOf("deploys", deployRecorded+" and lower(p.repo) = lower("+eventRepository+
+	recorded := secondProjectOf(lateRowOf("deploys", deployRecorded+" and lower(p.repo) = lower("+eventRepository+
 		") and p.program = t.payload ->> 'program' and p.commit_sha = t.payload ->> 'commit'"))
 	recorded.Awaited = deployRecorded
 
-	group := secondProjectOf(rowOf("merge_bot_groups", groupRecorded+" and p.repo = "+eventRepository+
-		" and p.id = "+CastableUUID("t.payload ->> 'group'")))
-	group.Awaited, group.Lookup = groupRecorded, "t.payload ->> 'group' = p.id::text"
+	group := secondProjectOf(lateRowOf("merge_bot_groups", groupRecorded+" and p.repo = "+eventRepository+
+		" and "+uuidNamed("id", "t.payload ->> 'group'")))
+	group.Awaited = groupRecorded
 
 	// PostgreSQL takes a condition that the branches of an OR share out of it, and under a join it then searches no index of
 	// one branch for that condition. So each type has edges of its own.
 	var named from
 	for _, kind := range pullRequestEventTypes {
 		edge := secondProjectOf(rowOf("pull_request_heads", eventOfType(kind)+
-			" and p.number = case when t.payload ->> 'number' ~ '^[0-9]{1,9}$' then (t.payload ->> 'number')::integer end"+
-			" and lower(p.repo) = lower("+eventRepository+")"))
-		edge.Lookup = "t.payload ->> 'number' = p.number::text"
+			" and "+numberNamed("number", "t.payload ->> 'number'")+" and lower(p.repo) = lower("+eventRepository+")"))
 		named = append(named, pullRequestTargetsOf(edge)...)
 	}
 
@@ -83,8 +80,8 @@ func configureRepositoryEvents(classes RowSecurityList) {
 		"merge_window.stack_lending_changed"}, pullRequestEventTypes)...)
 	events.PullRequests = "case when " + eventOfType(pullRequestEventTypes...) + " then jsonb_build_array(t.payload -> 'number') when " +
 		lendingChanged + " then " + lendingPullRequests + " else '[]'::jsonb end"
-	events.EveryProjectStops = "only the note of an undelivered event copies an event's targets, and its one other source, a document, " +
-		"is filled before a project can turn private"
+	events.EveryProjectStops = "the expiry of a role's copy takes its targets from its event alone, and the note of an undelivered event has " +
+		"one other source, a document, which is filled before a project can turn private"
 	classes["events"] = events
 }
 
@@ -137,7 +134,7 @@ func rowSecurityRepositoryEventMigrations(files fs.FS) ([]RowSecurityMigration, 
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := joinedObjects(repositoryEventRegistry)
+	names, texts, err := joinedObjects(repositoryEventRegistry, RowSecurityKeyLookupSQL)
 	if err != nil {
 		return nil, err
 	}

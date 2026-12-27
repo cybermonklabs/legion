@@ -175,11 +175,24 @@ func TestSessionTuplesProof05SecondChangeBetweenSteps(t *testing.T) {
 	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "twice", Person: "carol"}); err != nil {
 		t.Fatal(err)
 	}
+	var madeAt time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select made_at from session_tuple_marks where session_id = 'twice'`).Scan(&madeAt); err != nil {
+		t.Fatal(err)
+	}
+	preservesMadeAt := func(when string) {
+		t.Helper()
+		var unchanged bool
+		if err := database.Pool.QueryRow(t.Context(), `select made_at = $1 from session_tuple_marks where session_id = 'twice'`, madeAt).Scan(&unchanged); err != nil || !unchanged {
+			t.Errorf("%s changed the mark's first made_at %s: %v", when, madeAt, err)
+		}
+	}
 	if _, err := database.StepSessionTuples(WithSessionStepRowsForTest(t.Context(), 100), "twice"); err != nil {
 		t.Fatal(err)
 	}
+	preservesMadeAt("a committed step")
 	sessionTupleSeed(t, database, "twice", 1, 0, 0)
 	sessionTupleUse(t, database, "twice", "BETA")
+	preservesMadeAt("a second session change")
 	drainSessionTupleTest(t, database, "twice", 53)
 	requireSessionTupleProject(t, database, "twice", "BETA")
 }

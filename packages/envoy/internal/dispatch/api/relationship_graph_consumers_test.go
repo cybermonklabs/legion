@@ -645,14 +645,24 @@ func relationshipCitationParent(t *testing.T, tour *routeTour, arm refstest.Grap
 
 func relationshipRunConsumerProbe(t *testing.T, tour *routeTour, consumer relationshipConsumer, probe relationshipConsumerProbe) {
 	t.Helper()
-	for _, end := range []string{"source", "target"} {
+	// A project hides an attached document together with its issue, so no reader misses the one and sees the other.
+	attached := probe.arm.Table == "artifacts"
+	ends := []string{"source", "target"}
+	if attached {
+		ends = []string{"target"}
+	}
+	hide := func(t *testing.T, node model.GraphNode) func() {
+		t.Helper()
+		return relationshipHideEndpoint(t, tour.database, relationshipStorageKind(node), node.ID)
+	}
+	for _, end := range ends {
 		t.Run(end+"/"+probe.target.ID, func(t *testing.T) {
-			node := probe.source
-			if end == "target" {
-				node = probe.target
+			if end == "source" || attached {
+				defer hide(t, probe.source)()
 			}
-			restore := relationshipHideEndpoint(t, tour.database, relationshipStorageKind(node), node.ID)
-			defer restore()
+			if end == "target" {
+				defer hide(t, probe.target)()
+			}
 			for _, reader := range []struct {
 				name             string
 				authorized, open bool

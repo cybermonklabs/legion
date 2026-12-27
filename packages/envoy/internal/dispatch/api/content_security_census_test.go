@@ -90,7 +90,7 @@ func contentRouteOwners(route apiRoute) []string {
 		switch parts[2] {
 		case "claim", "status-writes", "parent-approvals":
 			return []string{"sibling-issue-access"}
-		case "attestations", "pull-request-attestations", "constraints", "coverage", "lenses", "nodes", "plans", "proposed", "pull-requests", "references", "risks", "step-tasks", "steps":
+		case "attestations", "pull-request-attestations", "constraints", "coverage", "lenses", "nodes", "plans", "proposed", "pull-requests", "references", "risks", "runs", "step-tasks", "steps":
 			return []string{"sibling-repositories-graph-workflow"}
 		case "subscribers":
 			return []string{"live-transport"}
@@ -258,16 +258,7 @@ func contentAuthorizedControl(t *testing.T, tour *routeTour, f *sightFixture, ro
 func TestEveryContentRouteHasAnOwnerAndBehavioralCase(t *testing.T) {
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
-	var nearCopy string
-	if err := tour.database.Pool.QueryRow(t.Context(), `
-		select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`,
-		sightHidden).Scan(&nearCopy); err != nil {
-		t.Fatalf("read the hidden issue's near-copy check: %v", err)
-	}
-	f.walkMarkers = append(f.walkMarkers, nearCopy)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		f.walkValues["GET "+version+"/near-copy-checks/{id} {id}"] = nearCopy
-	}
+	nameHiddenNearCopy(t, f)
 	f.empty = seedEmptyProject(t, f.rig)
 	f.emptyValues = relationshipDeliveryEmptyValues(f)
 	relationshipSightGraphValues(t, f, f.empty, f.emptyValues)

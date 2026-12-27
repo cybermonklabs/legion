@@ -20,7 +20,7 @@ var readThroughHeadsOf = secondProjectOf(rowOf("pull_request_heads", `p.read_via
 	or p.number = any(array(select former.number from public.pull_request_former_heads former where former.head_sha = t.head_sha))
 		and p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.head_sha = t.head_sha)))`))
 
-var retainedHeadsOf = secondProjectOf(rowOf("pull_request_item_heads",
+var retainedHeadsOf = secondProjectOf(lateRowOf("pull_request_item_heads",
 	`p.head_sha = t.head_sha and (p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))`))
 
 func init() {
@@ -77,8 +77,9 @@ func pullRequestTargetsOf(edge RowSecurityParent) from {
 	}
 	head, delivered, retained := edge, edge, edge
 	head.Table, delivered.Table, retained.Table = "pull_request_heads", "delivery_pull_requests", "pull_request_items"
-	// An item holds its repository in lower case, so that its primary key serves the read.
-	retained.On = strings.Replace(edge.On, "lower(p.repo)", "p.repo", 1)
+	// An item holds its repository in lower case, so that its primary key serves the read. The settlement of claims can
+	// leave a new item as its insert wrote it, and it always changes the keys of a new head or delivery row.
+	retained.On, retained.Late = strings.Replace(edge.On, "lower(p.repo)", "p.repo", 1), true
 	return from{head, delivered, retained}
 }
 

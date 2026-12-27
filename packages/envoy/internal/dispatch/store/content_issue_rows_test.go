@@ -239,13 +239,7 @@ func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 	}
 	contentWant(t, database, `select count(*)::text from check_states_owed where issue_key = 'KEYCASE-1'`, "1")
 	if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
-		var count int
-		if err := tx.QueryRow(t.Context(), `select count(*) from check_states_owed`).Scan(&count); err != nil {
-			return err
-		}
-		if count != 0 {
-			t.Fatalf("request reads %d server check obligations, want none", count)
-		}
+		requireClosedToRequest(t, tx, "check_states_owed")
 		_, err := tx.Exec(t.Context(), `delete from issue_external_links where issue_key = 'KEYCASE-1'`)
 		return err
 	}); err != nil {

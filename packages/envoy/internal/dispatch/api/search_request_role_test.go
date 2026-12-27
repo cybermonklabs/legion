@@ -59,22 +59,17 @@ func TestKeywordSearchKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := store.WithViewer(ctx, store.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true})
-	for what, read := range map[string]struct {
-		sql  string
-		want []string
-	}{
-		"candidates": {`select id from dispatch_search_items('body', 'astrolabium', ''::tsquery, '{}'::text[], array['issue'], '', '', null, null, 'search_items_bm25_issue', 100, null, null, null)`, []string{visible}},
-		"the table":  {`select id from search_items`, []string{}},
-	} {
-		rows, err := requests.Pool.Query(reader, read.sql)
-		if err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !slices.Equal(ids, read.want) {
-			t.Fatalf("%s under the request role: %v (%v), want %v", what, ids, err, read.want)
-		}
+	reader, _ := storetest.WithOwnRequestStatements(store.WithViewer(ctx, store.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true}))
+	rows, err := requests.Pool.Query(reader, `select id from dispatch_search_items('body', 'astrolabium', ''::tsquery, '{}'::text[], array['issue'], '', '', null, null, 'search_items_bm25_issue', 100, null, null, null)`)
+	if err != nil {
+		t.Fatalf("read the candidates under the request role: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(ids, []string{visible}) {
+		t.Fatalf("candidates under the request role: %v (%v), want %s alone", ids, err, visible)
+	}
+	if _, err := requests.Pool.Exec(reader, `select from search_items`); !store.ReadSQLState(err).Is("42501") {
+		t.Fatalf("a request's read of search_items returned %v, want it refused with SQLSTATE 42501", err)
 	}
 
 	tx, err := f.database.Pool.Begin(ctx)
@@ -125,13 +120,23 @@ func requireKeywordProtectionRows(t *testing.T, requests *store.Store, viewer st
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var role string
-	var direct int
-	if err := tx.QueryRow(ctx, `select current_user, (select count(*) from search_items)`).Scan(&role, &direct); err != nil ||
-		role != store.RequestRole || direct != 0 {
-		t.Fatalf("keyword reader role %q, direct table rows %d: %v; want %s and no direct rows", role, direct, err, store.RequestRole)
+	if err := tx.QueryRow(ctx, `select current_user`).Scan(&role); err != nil || role != store.RequestRole {
+		t.Fatalf("keyword reader role %q: %v, want %s", role, err, store.RequestRole)
 	}
+	requireClosedToRequest(t, ctx, tx, "search_items")
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatal(err)
+	}
+	require := func(name, statement string, args ...any) {
+		t.Helper()
+		rows, err := tx.Query(ctx, statement, args...)
+		if err != nil {
+			t.Fatalf("%s candidates: %v", name, err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s candidates %v: %v; want %v", name, got, err, want)
+		}
 	}
 	for _, scan := range []struct {
 		mode, index string
@@ -160,15 +165,10 @@ func requireKeywordProtectionRows(t *testing.T, requests *store.Store, viewer st
 				null::text[], null::jsonb) s order by s.id`
 			args = []any{keywordProtectionWord, kind}
 		}
-		rows, err := tx.Query(ctx, statement, args...)
-		if err != nil {
-			t.Fatalf("%s %s candidates: %v", scan.mode, scan.index, err)
-		}
-		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("%s %s candidates %v: %v; want %v", scan.mode, scan.index, got, err, want)
-		}
+		require(scan.mode+" "+scan.index, statement, args...)
 	}
+	require("built-in", `select c.id from public.dispatch_search_builtin_candidates($1, $1, ''::tsquery, '{}'::text[], array[$2]::text[],
+		'', '', null, null, null::jsonb) c order by c.id`, keywordProtectionWord, kind)
 	kinds, ok := parseSearchKinds([]string{kind})
 	if !ok {
 		t.Fatalf("invalid keyword fixture kind %q", kind)
@@ -204,6 +204,7 @@ func requireKeywordProtectionIndexes(t *testing.T, database *store.Store, viewer
 		{"body", searchBM25Index},
 		{"title", searchBM25KindNameIndex(kind)},
 		{"condition_words", searchBM25CountIndex},
+		{"condition", searchBM25CountIndex},
 	} {
 		if scan.mode == "title" && !searchBM25Named(kind) {
 			continue
@@ -212,7 +213,7 @@ func requireKeywordProtectionIndexes(t *testing.T, database *store.Store, viewer
 			t.Fatal(err)
 		}
 		index := scan.index
-		if scan.mode == "condition_words" {
+		if scan.index == searchBM25CountIndex {
 			index = ""
 			if _, err := tx.Exec(ctx, `set local enable_bitmapscan = on; set local work_mem = '16MB'`); err != nil {
 				t.Fatal(err)
@@ -279,107 +280,21 @@ func requireKeywordProtectionSearch(t *testing.T, f accessFixture, login, kind s
 	}
 }
 
-func TestIndexedKeywordCandidatesKeepCanonicalPersonParties(t *testing.T) {
-	t.Parallel()
-	f := newAccessFixture(t, testServerOptions{})
-	const session, stranger = "keyword-owned-conversation", "keyword-stranger@example.com"
-	seedMember(t, f.database, f.deps, stranger, "restricted", "")
-	seedExec(t, f.database, "an unplaced conversation", `insert into agent_sessions (id) values ($1)`, session)
-	var file string
-	if err := f.database.Pool.QueryRow(t.Context(), `
-		insert into artifacts (session_id, slug, name, kind, created_by)
-		values ($1, 'keyword-notes', 'keyword-notes.txt', 'doc', jsonb_build_object('kind', 'user', 'id', $2::text)) returning id::text`, session, accessRestricted).Scan(&file); err != nil {
-		t.Fatal(err)
-	}
-	seedExec(t, f.database, "the person's conversation file version", `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		values ($1::uuid, 1, 'A personal field notebook.', jsonb_build_array(jsonb_build_object('kind', 'user', 'id', $2::text)))`, file, accessRestricted)
-	own, other := uuid.NewString(), uuid.NewString()
-	seedExec(t, f.database, "different credentials' matching words on one conversation file", `
-		insert into asks (id, artifact_id, author, question) values
-		($1::uuid, $3::uuid, jsonb_build_object('kind', 'user', 'id', $4::text), 'Where is the astrolabium survey kept?'),
-		($2::uuid, $3::uuid, jsonb_build_object('kind', 'session', 'id', $5::text), 'When does the astrolabium survey begin?')`, own, other, file, accessRestricted, session)
-	var project *string
-	var owner string
-	var parties []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, owner, parties from asks where id = $1::uuid`, own).Scan(&project, &owner, &parties); err != nil ||
-		project != nil || owner != "person:"+accessRestricted || !slices.Equal(parties, []string{"person:" + accessRestricted}) {
-		t.Fatalf("person's ask project %v, owner %q, parties %v: %v; want no project and the canonical person party", project, owner, parties, err)
-	}
-	drainSearchItems(t, t.Context(), f.database)
-	requests := storetest.Request(t, f.database)
-	all := []string{own, other}
-	slices.Sort(all)
-	for _, tc := range []struct {
-		name   string
-		viewer store.Viewer
-		want   []string
-	}{
-		{"person party", store.Viewer{Person: accessRestricted}, []string{own}},
-		{"unrelated person", store.Viewer{Person: stranger}, nil},
-		{"unrelated person naming the session", store.Viewer{Person: stranger, Session: session}, nil},
-		{"session name alone", store.Viewer{Session: session}, nil},
-		{"full member", store.Viewer{Person: accessFull, Open: true}, all},
-		{"no viewer", store.Viewer{}, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) { requireKeywordProtectionRows(t, requests, tc.viewer, "ask", tc.want) })
-	}
-	requireKeywordProtectionIndexes(t, f.database, model.Viewer{Person: accessRestricted}, "ask")
-	for _, tc := range []struct {
-		login string
-		want  []string
-	}{{accessRestricted, []string{own}}, {stranger, nil}, {accessFull, all}} {
-		t.Run("mounted as "+tc.login, func(t *testing.T) { requireKeywordProtectionSearch(t, f, tc.login, "ask", tc.want) })
-	}
-}
-
-func createSearchCopiedTargetMessage(t *testing.T, f accessFixture, issue, sourceProject, body string) string {
-	t.Helper()
-	ctx := store.WithSystemWork(t.Context())
-	document, message := uuid.NewString(), uuid.NewString()
-	seedExec(t, f.database, "the undelivered event's source document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
-		values ($1, $2, 'source', 'Source', 'doc', jsonb_build_object('kind', 'user', 'id', $3::text))`,
-		document, sourceProject, accessOwner)
-	tx, err := f.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	source := issueOwner(issue).event("artifact.created", model.BrowserActor(accessOwner), map[string]any{})
-	event, err := f.deps.Events.Append(ctx, tx, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	served := directServer(f.deps)
-	_, err = served.postSystemMessage(ctx, model.Actor{Kind: "system", ID: "dispatch-outbox"},
-		model.SystemMessage{ID: message, IssueKey: issue, Body: body})
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedExec(t, f.database, "the posted undelivered summary's source identity", `insert into outbox_role_undelivered_notes
-		(event_id, role, issue_key, artifact_id, event_type, keeps, reason, window_opened_at, message_id, posted_at)
-		values ($1, 'reviewer', $2, $3, 'artifact.created', 1, 'expired', now(), $4, now())`, event.ID, issue, document, message)
-	if taken, repaired, err := f.database.DrainUndeliveredMarks(ctx); err != nil || taken != 1 || repaired != 1 {
-		t.Fatalf("repair the copied search source took=%d repaired=%d error=%v, want one of each", taken, repaired, err)
-	}
-	return message
-}
-
 func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
-	homeIssue := f.project(t, "KEYHOME")
+	issue := f.project(t, "KEYHOME")
 	f.project(t, "KEYSOURCE")
-	source := createIssueMessage(t, f.handler, homeIssue, map[string]any{"body": "The astrolabium survey instrument is ready."}, accessOwner)
-	reply := createSearchCopiedTargetMessage(t, f, homeIssue, "KEYSOURCE", "The astrolabium survey passage was not delivered.")
+	source := createIssueMessage(t, f.handler, issue, map[string]any{"body": "The astrolabium survey instrument is ready."}, accessOwner).ID
+	reply := uuid.NewString()
+	seedExec(t, f.database, "a stored message that holds another project's words", `
+		insert into messages (id, issue_key, author, body, copied_project_keys)
+		values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'The astrolabium survey passage is acknowledged.', array['KEYSOURCE'])`,
+		reply, issue, accessOwner)
 	var home string
 	var targets []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply).Scan(&home, &targets); err != nil ||
-		home != "KEYHOME" || !slices.Equal(targets, []string{"KEYHOME", "KEYSOURCE"}) {
-		t.Fatalf("copied summary home %q, targets %v: %v; want KEYHOME and [KEYHOME KEYSOURCE]", home, targets, err)
+	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply).Scan(&home, &targets); err != nil || home != "KEYHOME" || !slices.Equal(targets, []string{"KEYSOURCE"}) {
+		t.Fatalf("stored-only copied reply home %q, targets %v: %v; want KEYHOME and KEYSOURCE, though no request writes this cross-project issue message", home, targets, err)
 	}
 	f.makePrivate(t, "KEYHOME")
 	f.makePrivate(t, "KEYSOURCE")
@@ -397,14 +312,14 @@ func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	})
 	drainSearchItems(t, t.Context(), f.database)
 	requests := storetest.Request(t, f.database)
-	all := []string{source.ID, reply}
+	all := []string{source, reply}
 	slices.Sort(all)
 	for _, tc := range []struct {
 		name   string
 		viewer store.Viewer
 		want   []string
 	}{
-		{"home alone", store.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, []string{source.ID}},
+		{"home alone", store.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, []string{source}},
 		{"source alone", store.Viewer{Person: sourceOnly, Sees: []string{"KEYSOURCE"}}, nil},
 		{"both projects", store.Viewer{Person: both, Sees: []string{"KEYHOME", "KEYSOURCE"}}, all},
 		{"full member missing both", store.Viewer{Person: accessFull, Open: true}, nil},
@@ -417,7 +332,7 @@ func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	for _, tc := range []struct {
 		login string
 		want  []string
-	}{{homeOnly, []string{source.ID}}, {sourceOnly, nil}, {both, all}, {accessFull, nil}, {accessOwner, all}} {
+	}{{homeOnly, []string{source}}, {sourceOnly, nil}, {both, all}, {accessFull, nil}, {accessOwner, all}} {
 		t.Run("mounted as "+tc.login, func(t *testing.T) { requireKeywordProtectionSearch(t, f, tc.login, "message", tc.want) })
 	}
 }

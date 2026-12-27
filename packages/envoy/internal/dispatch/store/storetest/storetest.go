@@ -432,22 +432,12 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// The migrations leave this table empty, so without its row no test could store a session's person as
-// a reader. A template of an earlier history does not have the table.
-const completeSessionHistory = `do $$
-begin
-  if to_regclass('public.session_history_complete') is not null then
-    insert into public.session_history_complete (complete_from) values ('-infinity') on conflict do nothing;
-  end if;
-end
-$$`
-
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
 // (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, completeSessionHistory}
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's

@@ -258,8 +258,5 @@ func (l RowSecurityList) accumulatedCopies(name string) ([]accumulatedCopy, erro
 			{"copied_parties", ownerIntersection(parties)},
 		}
 	}
-	if l[name].Reader {
-		copies = append(copies, accumulatedCopy{"copied_reader_people", "array(select distinct person from (select unnest(t.copied_reader_people) as person union all " + l.readerRows(name, true) + ") readers where person is not null order by person)"})
-	}
 	return copies, nil
 }
