@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
+@@ -27,7 +27,7 @@
+ 		select format('unfinished close in session %s at event %s (executor %s)', e.session_id, e.seq,
+ 			coalesce(s.workspace ->> 'executor_id', 'none recorded'))
+ 		from public.events e join public.sessions s on s.id = e.session_id
+-		where e.kind = 'close_requested' and not exists (select 1 from public.events ended
++		where false and e.kind = 'close_requested' and not exists (select 1 from public.events ended
+ 			where ended.session_id = e.session_id and ended.kind = 'session_ended' and ended.seq > e.seq)
+ 		union all
+ 		select format('open call %s in session %s (executor %s)', e.call_id, e.session_id,

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
+@@ -183,7 +183,7 @@
+ 			($1,$2+1,'stop_children','driver',null,null,0,jsonb_build_object('request_seq',$2,'children','[]'::jsonb)),
+ 			($1,$2+2,'stop_complete','driver',null,null,0,jsonb_build_object('request_seq',$2,'delivery_id',$5::text,
+ 				'settled_input_seqs',to_jsonb($8::bigint[]),'migrated',$9::boolean))`,
+-			c.id, head+1, c.actor, c.via, c.delivery, c.reason, c.cut, pending, migrated)); err != nil {
++			c.id, head+1, c.actor, c.via, c.delivery, c.reason, head, pending, migrated)); err != nil {
+ 			return fmt.Errorf("write replacement stop for %s at old close %d: %w", c.id, c.cut, err)
+ 		}
+ 		if _, err := tx.Exec(ctx, pg.Write(`update public.sessions set head_seq = $2, stop_last = $3,

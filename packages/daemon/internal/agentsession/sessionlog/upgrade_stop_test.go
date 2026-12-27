@@ -1,10 +1,21 @@
 package sessionlog
 
 import (
+	"bufio"
+	"context"
 	"encoding/binary"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestUpgradeTranscodesOldCheckpoint(t *testing.T) {
@@ -46,5 +57,181 @@ func TestUpgradeTranscodesOldCheckpoint(t *testing.T) {
 	}
 	if _, err := transcodeLegacyCore(2, old); err == nil {
 		t.Fatal("non-legacy layout was accepted")
+	}
+}
+
+func restoreLegacyFixture(t *testing.T, fixture string) (*PG, string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	dsn := testdb.PlainDatabase(t, "legion_upgrade_stop")
+	l, err := Open(ctx, dsn, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	migrations, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastCore := slices.IndexFunc(migrations, func(m migration) bool { return m.name == "20261223060122_append_step.up.sql" })
+	if lastCore < 0 {
+		t.Fatal("fixture schema does not match an embedded migration")
+	}
+	// The data dump includes the core's schema_version; restore through a
+	// different connection so its SET commands do not affect the log pool.
+	if _, err := l.migrate(ctx, migrations[:lastCore+1]); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open("testdata/pre-stop/" + fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 4096), 16<<20)
+	var sql strings.Builder
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, `\restrict `) || strings.HasPrefix(line, `\unrestrict `) || strings.HasPrefix(line, "INSERT INTO public.schema_version ") {
+			continue
+		}
+		sql.WriteString(line)
+		sql.WriteByte('\n')
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(ctx, sql.String(), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
+	return l, dsn
+}
+
+func TestUnfinishableCloseKeepsTheRefusal(t *testing.T) {
+	l, dsn := restoreLegacyFixture(t, "pre-stop-stuck.sql")
+	ctx := testwait.Context(t)
+	var sid uuid.UUID
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select id from sessions where create_key = 'i-forever-unfinished-close'`)).Scan(&sid)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		_, err := l.Migrate(ctx)
+		if err == nil {
+			t.Fatal("the upgrade ran with an unfinished close")
+		}
+		for _, part := range []string{"unfinished close", "open call", sid.String(), "legacy-split", "#12047"} {
+			if !strings.Contains(err.Error(), part) {
+				t.Fatalf("upgrade refusal omits %q: %v", part, err)
+			}
+		}
+		conn, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = conn.Exec(ctx, `delete from public.executors where id = 'legacy-split'`)
+		_ = conn.Close(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestUpgradePreservesOldReceiptsAndRewritesTheCheckpoint(t *testing.T) {
+	l, _ := restoreLegacyFixture(t, "pre-stop-ready.sql")
+	ctx := testwait.Context(t)
+	if _, err := l.Migrate(ctx); err != nil {
+		t.Fatalf("the upgrade refused a database that holds sessions: %v", err)
+	}
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var j, child uuid.UUID
+		if err := tx.QueryRow(ctx, pg.Read(`select p.id,c.id from sessions p join sessions c on c.parent_id=p.id
+			where p.create_key='j-two-executors'`)).Scan(&j, &child); err != nil {
+			return err
+		}
+		holds, err := HoldReport(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var both bool
+		for _, h := range holds {
+			if h.Session == j && h.DeliveryID == "j-two-close" {
+				both = slices.Equal(h.ExecutorIDs, []string{"legacy-other", "legacy-split"}) && len(h.Directories) == 2 && h.CompleteSeq > 0
+			}
+		}
+		if !both {
+			t.Errorf("the migrated parent does not hold both executors and their directories: %+v", holds)
+		}
+		var childStops, invalidCoreLayouts int
+		if err := tx.QueryRow(ctx, pg.Read(`select
+			(select count(*) from events where session_id=$1 and kind='stop_requested'),
+			(select count(*) from events where kind='checkpoint' and (body ->> 'core_state_version') is distinct from $2::text)`,
+			child, core.StateVersion)).Scan(&childStops, &invalidCoreLayouts); err != nil {
+			return err
+		}
+		if childStops != 0 || invalidCoreLayouts != 0 {
+			t.Errorf("the auto-ended child got a stop or a checkpoint kept a legacy layout: stop=%d layouts=%d", childStops, invalidCoreLayouts)
+		}
+		var cut, oldClose int64
+		var kept int
+		var migrated bool
+		if err := tx.QueryRow(ctx, pg.Read(`select (r.body->>'migrated_cut')::bigint, prior.seq, s.kept_inputs,
+			(c.body->>'migrated')::boolean from sessions s
+			join events r on r.session_id=s.id and r.kind='stop_requested'
+			join events prior on prior.session_id=s.id and prior.migrated_from_kind='close_requested'
+			join events c on c.session_id=s.id and c.kind='stop_complete'
+			where s.create_key='e-unfinished-close'`)).Scan(&cut, &oldClose, &kept, &migrated); err != nil {
+			return err
+		}
+		if cut != oldClose || kept == 0 || !migrated {
+			t.Errorf("an input that waited at the old close was not settled: cut=%d old=%d kept=%d migrated=%v", cut, oldClose, kept, migrated)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpgradeRefusesActiveHarnessLogin(t *testing.T) {
+	l, dsn := restoreLegacyFixture(t, "pre-stop.sql")
+	ctx := testwait.Context(t)
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	login := "ne4b_gateway_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	const fixturePassword = "fixture-only"
+	if _, err := admin.Exec(ctx, "create role "+login+" login password '"+fixturePassword+"' in role agentsession_gateway"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := admin.Exec(context.Background(), "drop role "+login); err != nil {
+			t.Error(err)
+		}
+	}()
+	gateway, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway.Config.User, gateway.Config.Password = login, fixturePassword
+	connected, err := pgx.ConnectConfig(ctx, gateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = l.Migrate(ctx)
+	_ = connected.Close(context.Background())
+	if err == nil || !strings.Contains(err.Error(), login) {
+		t.Fatalf("the upgrade ran while a gateway login was connected or did not name it: %v", err)
+	}
+	_, err = l.Migrate(ctx)
+	if err == nil || strings.Contains(err.Error(), login) || !strings.Contains(err.Error(), "unfinished close") || !strings.Contains(err.Error(), "open call") {
+		t.Fatalf("after the gateway disconnected the old close and tool must still refuse the migration: %v", err)
 	}
 }
