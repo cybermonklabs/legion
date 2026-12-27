@@ -3654,6 +3654,9 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	})
 }
 
+// A listener that is not the edge's stores one report on bus.LegionWakeTopic in the background once
+// it is ready, so the listeners are returned with those reports stored: a caller counts from there
+// only what it causes.
 func startWorkloadTestListeners(ctx context.Context, t *testing.T, run *workloadTestRun, runID string, programs ...RunProgram) (w *loadWorkload, commands []*exec.Cmd) {
 	t.Helper()
 	w = newLoadWorkload(&ObserverContext{
@@ -3681,7 +3684,11 @@ func startWorkloadTestListeners(ctx context.Context, t *testing.T, run *workload
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = server.Close() })
+	reports := uint64(0)
 	for _, program := range programs {
+		if !program.Edge {
+			reports++
+		}
 		instance := program.Generations[0].InstanceID
 		t.Cleanup(func() {
 			if child := w.children[instance]; child != nil {
@@ -3697,6 +3704,14 @@ func startWorkloadTestListeners(ctx context.Context, t *testing.T, run *workload
 			t.Fatalf("start listener %s: %v\n%s", instance, err, output)
 		}
 	}
+	testwait.Until(t, fmt.Sprintf("%d ready reports to be stored", reports), func() (string, bool) {
+		info, err := run.rig.js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: bus.LegionWakeTopic}, nats.Context(ctx))
+		if err != nil {
+			return err.Error(), false
+		}
+		stored := info.State.Subjects[bus.LegionWakeTopic]
+		return fmt.Sprintf("%d stored", stored), stored >= reports
+	})
 	return w, commands
 }
 
