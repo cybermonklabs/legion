@@ -150,8 +150,6 @@ func newsOfRun(run record.CheckRunDetail) runNews {
 		status: run.Status, conclusion: run.Conclusion, app: run.AppID, group: run.Group, disposition: run.Disposition}
 }
 
-// reportNews tells apart the workflow runs that both reports name (inBoth), so two of them that swap results are news and
-// a new workflow run with the results of the one it replaced is not.
 func reportNews(report *record.CheckRunReport, inBoth map[string]bool, omitSkipped bool) map[runNews]int {
 	news := make(map[runNews]int, len(report.Details))
 	for _, run := range report.Details {

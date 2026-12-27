@@ -50,8 +50,6 @@ type toldReport struct {
 	doubt  bool
 }
 
-// reportOrder is one record taken through one order of steps, beside what a reader must be told of it: the newest result
-// stored of each run since the record began, and whether an earlier build's write stands with no whole listing after it.
 type reportOrder struct {
 	t       *testing.T
 	r       *missedRig
@@ -87,7 +85,6 @@ func newReportOrder(t *testing.T, r *missedRig, number int, running bool) *repor
 	return o
 }
 
-// from starts another record as start began, in one write.
 func (start *reportOrder) from(st State, r *missedRig, number int, steps []orderStep) *reportOrder {
 	o := *start
 	o.r, o.steps, o.stored = r, steps, maps.Clone(start.stored)

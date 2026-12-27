@@ -804,8 +804,6 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 	return changed, w.recordOtherSpellings(ctx, head, listing)
 }
 
-// wholeListing marks the record's run list whole (State.RunsWhole). A run that the listing leaves out is not retired:
-// one that only a per-App row or a concluded run holds joins the list first (keepLoose).
 func (s *Store) wholeListing(listing HeadListing) func(*State) bool {
 	return func(st *State) bool {
 		changed := !st.RunsWhole
@@ -1944,9 +1942,6 @@ func (st *State) keepRun(key string, run Check) bool {
 	return true
 }
 
-// keepLoose moves into the run list each run of a check name that only a per-App row or a concluded run holds, as an
-// earlier build's write leaves it. It runs before an observation is applied, so that keepRun keeps the newer result of
-// a run and a newer run that takes the row does not end the older one's record.
 func (st *State) keepLoose(name string) bool {
 	changed := false
 	for _, run := range rowRuns(*st, name) {
