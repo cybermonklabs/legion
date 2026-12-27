@@ -2,6 +2,7 @@ package roleservice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -138,10 +139,13 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 			return mailSight{unreadable: untold}, errors.Join(expired, err)
 		}
 	}
-	mail, unreadable := e.unread(ctx, role, box)
-	sight := mailSight{unreadable: max(unreadable, untold)}
-	if len(mail) == 0 {
-		return sight, expired
+	sight := mailSight{unreadable: max(box.Unreadable, untold)}
+	if sight.unreadable > 0 {
+		e.logger.ErrorContext(ctx, "copies of a role cannot be read", "role", role.Key(), "copies", sight.unreadable)
+	}
+	mail, err := unread(box)
+	if err != nil || len(mail) == 0 {
+		return sight, errors.Join(expired, err)
 	}
 	sight.first = mail[0].First
 	for _, u := range mail {
@@ -167,20 +171,15 @@ func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbo
 }
 
 // unread gives the mail of a role in stored order, on which the id of a wake rests.
-func (e *Engine) unread(ctx context.Context, role rolelease.Role, box rolemailbox.Mailbox) (mail []rolelease.Unread, unreadable int) {
-	if unreadable = box.Unreadable; unreadable > 0 {
-		e.logger.ErrorContext(ctx, "the store cannot read some copies", "role", role.Key(), "copies", unreadable)
-	}
-	for _, c := range box.Copies {
-		record, err := copyRecord(c)
-		if err != nil {
-			e.logger.ErrorContext(ctx, "a copy cannot be read", "role", role.Key(), "error", err)
-			unreadable++
-			continue
+func unread(box rolemailbox.Mailbox) ([]rolelease.Unread, error) {
+	mail := make([]rolelease.Unread, len(box.Copies))
+	for i, c := range box.Copies {
+		mail[i] = rolelease.Unread{ID: string(c.ID), First: c.First}
+		if err := json.Unmarshal([]byte(c.Note), &mail[i].Mentions); err != nil {
+			return nil, fmt.Errorf("the note of copy %s: %w", c.ID, err)
 		}
-		mail = append(mail, rolelease.Unread{ID: string(c.ID), First: c.First, Mentions: record.Mentions})
 	}
-	return mail, unreadable
+	return mail, nil
 }
 
 func (e *Engine) serve(ctx context.Context, role rolelease.Role, do func(ctx context.Context, group Group) error) error {

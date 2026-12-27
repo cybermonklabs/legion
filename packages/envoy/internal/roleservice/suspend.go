@@ -146,9 +146,9 @@ func (e *Engine) noneWaits(ctx context.Context, mark rolelease.Mark, roles []rol
 			if err != nil {
 				return err
 			}
-			mail, unreadable := e.unread(ctx, role, box)
-			none = unreadable == 0 && rolelease.NoneWaits(mark, mail, e.public(ctx)) == rolelease.Yes
-			return nil
+			mail, err := unread(box)
+			none = err == nil && box.Unreadable == 0 && rolelease.NoneWaits(mark, mail, e.public(ctx)) == rolelease.Yes
+			return err
 		}); err != nil || !none {
 			return false, err
 		}

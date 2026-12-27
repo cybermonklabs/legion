@@ -36,6 +36,7 @@ func newFixture() *fixture {
 	f.Box = &rolemailbox.Box{
 		Store: f.store, Now: clock, MaxAge: maxAge, PageBytes: 1 << 20,
 		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
+		Note: func(c rolemailbox.Copy) (string, error) { return c.Meta["record"], nil },
 	}
 	return f
 }
@@ -266,8 +267,8 @@ func TestWaiting(t *testing.T) {
 		for _, box := range boxes {
 			text := strings.TrimPrefix(string(box.Name), "notifications.envoy.mailbox.role.ACME.") + ":"
 			for _, c := range box.Copies {
-				text += " " + c.Meta["record"]
-				if c.Meta["record"] != string(c.ID) || c.Body != nil || c.First.IsZero() {
+				text += " " + c.Note
+				if c.Note != string(c.ID) || c.First.IsZero() {
 					t.Errorf("%s: %+v is remembered", step, c)
 				}
 			}
@@ -361,33 +362,123 @@ func TestPutAndFind(t *testing.T) {
 	}
 }
 
-func TestEachGivesEveryCopyOnce(t *testing.T) {
+func (f *fixture) reads(t *testing.T, of rolemailbox.Name, after uint64) (texts string, page rolemailbox.Page) {
+	t.Helper()
+	page, err := f.Page(t.Context(), of, &owner{}, after)
+	if err != nil {
+		t.Fatalf("a page of %s after %d: %v", of, after, err)
+	}
+	var bodies []string
+	for _, c := range page.Copies {
+		bodies = append(bodies, string(c.Body))
+	}
+	return strings.Join(bodies, " "), page
+}
+
+func TestAPageOfAKnownMailboxReadsOnlyWhatItGives(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	reads := &counted{Store: f.store}
 	f.Store = reads
-	for _, id := range strings.Fields(numbered(1, 250)) {
-		f.put(t, inbox, rolemailbox.ID(id), "x")
-	}
-	f.breakCopy(inbox, "100")
-	var given []string
-	take := func(c rolemailbox.Copy, unreadable error) {
-		if unreadable != nil {
-			given = append(given, fmt.Sprintf("unreadable %t", errors.Is(unreadable, rolemailbox.ErrUnreadable)))
-			return
+	for i, id := range strings.Fields(numbered(1, 250)) {
+		f.put(t, inbox, rolemailbox.ID(id), id)
+		if i < 3 {
+			f.put(t, other, rolemailbox.ID(id), id)
 		}
-		given = append(given, string(c.ID))
 	}
-	err := f.Each(t.Context(), inbox, take)
-	slices.Sort(given)
-	want := numbered(1, 99) + " " + numbered(101, 250) + " unreadable true"
-	if got := strings.Join(given, " "); err != nil || got != want || len(reads.read) != 250 {
-		t.Errorf("%d reads gave %q, %v\nwant %q", len(reads.read), got, err, want)
+	for _, step := range []struct {
+		of    rolemailbox.Name
+		after uint64
+		gives string
+		reads int
+	}{
+		{inbox, 0, numbered(1, 100), 250 + 100},
+		{inbox, 103, numbered(101, 200), 100},
+		{other, 0, numbered(1, 3), 3 + 3},
+		{inbox, 203, numbered(201, 250), 50},
+	} {
+		reads.read = nil
+		if got, _ := f.reads(t, step.of, step.after); got != step.gives || len(reads.read) != step.reads {
+			t.Errorf("a page of %s after %d makes %d reads, want %d, and gives %q", step.of, step.after, len(reads.read), step.reads, got)
+		}
 	}
-	given = nil
-	f.store.StopLeader(true)
-	if err := f.Each(t.Context(), inbox, take); !errors.Is(err, rolemailbox.ErrTryAgain) || given != nil {
-		t.Errorf("without a leader: %q, %v", given, err)
+	reads.read = nil
+	if boxes, err := f.Waiting(t.Context(), ""); err != nil || len(boxes) != 2 || len(reads.read) != 0 {
+		t.Errorf("after the pages, a list of all makes %d reads: %v", len(reads.read), err)
+	}
+}
+
+// The box remembers a and b, and then a ends and is stored again: its old place is wrong, and only a read
+// of a shows that.
+func TestACopyThatWasStoredAgainComesAtItsNewPlace(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	a := f.put(t, inbox, "a", "old")
+	f.put(t, inbox, "b", "b")
+	f.reads(t, inbox, 0)
+	if ended, err := f.Confirm(t.Context(), inbox, &owner{}, a); !ended || err != nil {
+		t.Fatalf("a receipt: %t, %v", ended, err)
+	}
+	f.put(t, inbox, "a", "new")
+	if got, page := f.reads(t, inbox, 0); got != "b new" || page.Next != 3 {
+		t.Errorf("a read from the start gives %q up to %d", got, page.Next)
+	}
+	if got, _ := f.reads(t, inbox, 2); got != "new" {
+		t.Errorf("a read after b gives %q", got)
+	}
+}
+
+func TestCopiesThatGoWhileAPageReadsEndNoReader(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	for _, id := range strings.Fields(numbered(1, 150)) {
+		f.put(t, inbox, rolemailbox.ID(id), id)
+	}
+	f.reads(t, inbox, 0)
+	for _, id := range strings.Fields(numbered(1, 100)) {
+		f.breakCopy(inbox, rolemailbox.ID(id))
+	}
+	if got, page := f.reads(t, inbox, 0); got != "" || !page.More || page.Next != 100 {
+		t.Errorf("a page over copies that can no longer be read gives %q, next %d, more %t", got, page.Next, page.More)
+	}
+}
+
+// slow holds each read of one mailbox until it may go on.
+type slow struct {
+	rolemailbox.Store
+	of     rolemailbox.Name
+	begun  chan struct{}
+	goOn   chan struct{}
+	inWait sync.Once
+}
+
+func (s *slow) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
+	if strings.HasPrefix(subject, string(s.of)+".") {
+		s.inWait.Do(func() { close(s.begun) })
+		<-s.goOn
+	}
+	return s.Store.Read(ctx, subject)
+}
+
+func TestASlowMailboxHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	f.put(t, inbox, "a", "a")
+	f.put(t, other, "b", "b")
+	s := &slow{Store: f.store, of: other, begun: make(chan struct{}), goOn: make(chan struct{})}
+	f.Store = s
+	all := make(chan int)
+	go func() {
+		boxes, _ := f.Waiting(t.Context(), "")
+		all <- len(boxes)
+	}()
+	<-s.begun
+	if got, _ := f.reads(t, inbox, 0); got != "a" {
+		t.Errorf("a page beside a slow mailbox gives %q", got)
+	}
+	close(s.goOn)
+	if n := <-all; n != 2 {
+		t.Errorf("the slow list holds %d mailboxes, want 2", n)
 	}
 }
 

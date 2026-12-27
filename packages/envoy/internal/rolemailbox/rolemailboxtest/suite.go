@@ -90,6 +90,7 @@ func (r Rig) box() *rolemailbox.Box {
 	return &rolemailbox.Box{
 		Store: r.Store, Now: time.Now, MaxAge: 72 * time.Hour, PageBytes: Room,
 		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
+		Note: func(rolemailbox.Copy) (string, error) { return "", nil },
 	}
 }
 

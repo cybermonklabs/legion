@@ -2,6 +2,7 @@ package roleservice
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
@@ -17,6 +18,15 @@ func newMail(stores Stores, options Options) *rolemailbox.Box {
 	return &rolemailbox.Box{
 		Store: stores.Mail, Now: options.Now, MaxAge: rolelease.CopyAge,
 		PageBytes: stores.MaxAnswer - native.RolePageMetadataMaxBytes, Fits: pageBytes,
+		Note: func(c rolemailbox.Copy) (string, error) {
+			record, err := copyRecord(c)
+			if err != nil {
+				options.Logger.Error("a copy cannot be read", "error", err)
+				return "", err
+			}
+			note, err := json.Marshal(record.Mentions)
+			return string(note), err
+		},
 	}
 }
 
