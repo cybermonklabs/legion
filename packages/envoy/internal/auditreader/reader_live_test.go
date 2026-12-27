@@ -293,6 +293,7 @@ func TestEachStreamWriteGivesItsLinesWithTheMakersVerdict(t *testing.T) {
 		require.Zero(t, code)
 
 		var conn *nats.Conn
+		var members []*nats.Conn
 		var from, until time.Time
 		remote := false
 		check := func(verb, subject string) {
@@ -315,6 +316,7 @@ func TestEachStreamWriteGivesItsLinesWithTheMakersVerdict(t *testing.T) {
 			from = time.Now()
 			conn = h.connect(t, server, "envoy a release's commit, "+row.user+" via "+audithub.Name(server), h.as(t, row.kind))
 			until = time.Now()
+			members = append(members, conn)
 			code, _ = h.answer(t, conn, "$JS.API.STREAM.UPDATE."+row.stream, fmt.Sprintf(body, row.stream, "a body's other words"))
 			require.Zero(t, code)
 			check("update", "$JS.API.STREAM.UPDATE."+row.stream)
@@ -327,7 +329,7 @@ func TestEachStreamWriteGivesItsLinesWithTheMakersVerdict(t *testing.T) {
 		check("delete", "$JS.API.STREAM.DELETE."+row.stream)
 
 		require.NoError(t, h.AwaitDeleted(h.ctx, row.stream))
-		require.NoError(t, testnats.RestoreStream(h.ctx, conn, row.stream, snapshot))
+		require.NoError(t, testnats.RestoreStream(h.ctx, conn, row.stream, snapshot, members...))
 		check("restore", "")
 		check("restore", "$JS.API.STREAM.RESTORE."+row.stream)
 		require.True(t, remote, "%s's observed answers must include a responder on another server than its requester", row.user)

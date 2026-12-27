@@ -505,10 +505,19 @@ func (r *run) writes(ctx context.Context, of identity, server int) error {
 	if err := remove(ctx); err != nil {
 		return err
 	}
+	members := []*nats.Conn{conn}
+	for other := 1; other < audithub.Servers; other++ {
+		member, err := r.connect(of, (server+other)%audithub.Servers)
+		if err != nil {
+			return err
+		}
+		defer member.Close()
+		members = append(members, member)
+	}
 	var restored int
 	if err := r.transfer(ctx, conn, of, "restore", func(ctx context.Context) error {
 		restored = r.observer.Restored(of.stream)
-		return testnats.RestoreStream(ctx, conn, of.stream, snapshot)
+		return testnats.RestoreStream(ctx, conn, of.stream, snapshot, members...)
 	}, remove); err != nil {
 		return err
 	}

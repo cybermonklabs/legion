@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 )
@@ -70,12 +69,14 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 	}
 }
 
-// RestoreStream restores stream from snap. The server that takes the chunks subscribes their subject
-// before it answers the request, and a client on another server of a cluster can send the first one
-// before that server knows of the subscription. No server took a chunk that had no responder, so it is
-// sent again until ctx ends. If ctx ends during a retry, the error preserves both the no-responder
-// cause and the context error.
-func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap StreamSnapshot) error {
+// RestoreStream requires one caller-owned connection per cluster member in members,
+// opened in conn's account before this call. The restoring member knows the upload
+// subject, but routed interest may not have reached the other members.
+// Single-server callers can omit members.
+func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap StreamSnapshot, members ...*natsgo.Conn) error {
+	if cluster := conn.ConnectedClusterName(); cluster != "" && len(members) == 0 {
+		return fmt.Errorf("restore %s: cluster %s needs one open connection to each member", stream, cluster)
+	}
 	request, err := json.Marshal(map[string]any{"config": snap.config, "state": snap.state})
 	if err != nil {
 		return fmt.Errorf("restore %s: %w", stream, err)
@@ -94,23 +95,43 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 	if started.Error != nil {
 		return fmt.Errorf("restore %s: request: %w", stream, started.Error)
 	}
-	for i, chunk := range snap.chunks {
-		answer, err := requestOnceTaken(ctx, conn, started.DeliverSubject, chunk)
-		if err != nil {
-			return fmt.Errorf("restore %s: chunk %d: %w", stream, i, err)
+	sender := conn
+	if len(members) > 0 {
+		sender, members = members[0], members[1:]
+	}
+	var end *natsgo.Msg
+	for i := 0; i <= len(snap.chunks); i++ {
+		var chunk []byte
+		if i < len(snap.chunks) {
+			chunk = snap.chunks[i]
 		}
-		if len(answer.Data) != 0 {
-			var ack struct {
+		end, err = sender.RequestWithContext(ctx, started.DeliverSubject, chunk)
+		if i == 0 {
+			for errors.Is(err, natsgo.ErrNoResponders) && len(members) > 0 {
+				sender, members = members[0], members[1:]
+				end, err = sender.RequestWithContext(ctx, started.DeliverSubject, chunk)
+			}
+			if errors.Is(err, natsgo.ErrNoResponders) {
+				err = fmt.Errorf("none of the members accepted the first message: %w", err)
+			}
+		}
+		if err != nil {
+			if i < len(snap.chunks) {
+				return fmt.Errorf("restore %s: chunk %d: %w", stream, i, err)
+			}
+			return fmt.Errorf("restore %s: end of data: %w", stream, err)
+		}
+		if i < len(snap.chunks) && len(end.Data) > 0 {
+			var reply struct {
 				Error *natsgo.APIError `json:"error"`
 			}
-			if json.Unmarshal(answer.Data, &ack) == nil && ack.Error != nil {
-				return fmt.Errorf("restore %s: chunk %d: %w", stream, i, ack.Error)
+			if err := json.Unmarshal(end.Data, &reply); err != nil {
+				return fmt.Errorf("restore %s: chunk %d: read the server's answer, %s: %w", stream, i, end.Data, err)
+			}
+			if reply.Error != nil {
+				return fmt.Errorf("restore %s: chunk %d: %w", stream, i, reply.Error)
 			}
 		}
-	}
-	end, err := requestOnceTaken(ctx, conn, started.DeliverSubject, nil)
-	if err != nil {
-		return fmt.Errorf("restore %s: end of data: %w", stream, err)
 	}
 	var done struct {
 		Error *natsgo.APIError `json:"error"`
@@ -122,25 +143,4 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 		return fmt.Errorf("restore %s: the server did not restore the snapshot: %w", stream, done.Error)
 	}
 	return nil
-}
-
-func requestOnceTaken(ctx context.Context, conn *natsgo.Conn, subject string, data []byte) (*natsgo.Msg, error) {
-	again := time.NewTicker(10 * time.Millisecond)
-	defer again.Stop()
-	var untaken error
-	for {
-		answer, err := conn.RequestWithContext(ctx, subject, data)
-		if !errors.Is(err, natsgo.ErrNoResponders) {
-			if untaken != nil && err != nil && errors.Is(err, ctx.Err()) {
-				return nil, fmt.Errorf("%w until %w", untaken, err)
-			}
-			return answer, err
-		}
-		untaken = err
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("%w until %w", err, ctx.Err())
-		case <-again.C:
-		}
-	}
 }
