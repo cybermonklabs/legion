@@ -347,8 +347,10 @@ last held and `/healthz` answers 200 `degraded`; or, in the fixed consumer namin
 the cutover marker that keeps failing after the rebuild, which `/healthz` names as the `cutover
 marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start that
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
-refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
-`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription),
+refused its durable consumer for an idle heartbeat or an ack policy other than `explicit`, which
+NATS cannot change in place), `<N>-subscribe-exhausted` (a listener that could not decide delivery
+or receive from its durable for 135 seconds, a durable that the NATS grant refuses included; it
+logs the line again every 5 minutes, and at once if its self-health monitor ends it earlier),
 `<N>-interest-row-held` (a rebuild of a session consumer's filter that found the session's
 interest row missing while the session is not gone, so the consumer keeps the filter it had and
 skips no followed-topic message; the hold ends within two heartbeats, or when the session is

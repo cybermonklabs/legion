@@ -156,6 +156,7 @@ func (r *anotherTaskRow) next(t *testing.T, cause string, rewritten bool, settle
 		r.window.requireCounted(t, "the second listener's rewrites after "+cause, 0)
 	}
 	r.register(t, r.s, "A's heartbeat after "+cause, wantFullPath)
+	r.resumeRelayLoop()
 	requireOnNewestRow(t, r.causeCase, r.s, "after A's full registration that followed "+cause)
 	if settle != nil {
 		settle()
@@ -256,6 +257,8 @@ func anotherTaskAdminRefollow(t *testing.T) {
 		t.Fatalf("the plant did not take: after the administrative refollow the consumer of %s reads %v, want none", r.s.id, err)
 	}
 	answering.Store(true)
+	r.b.rewrites.await(testwait.Context(t))
+	awaitRegistrationMemory(t, r.a, 0, "A's relay, woken by the second listener's rewrite, found no consumer")
 	r.next(t, "an administrative refollow on the second listener that found no consumer", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
@@ -279,7 +282,7 @@ func anotherTaskRepairError(t *testing.T) {
 	if faulted.Load() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair made no consumer call for %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer call the server refused", true, nil)
+	r.next(t, "a second listener's repair whose consumer call the server refused", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
 func anotherTaskRepairUnanswered(t *testing.T) {
@@ -315,7 +318,7 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 	if relay.Sent() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair sent no create of the consumer of %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer create went unanswered", true, nil)
+	r.next(t, "a second listener's repair whose consumer create went unanswered", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {

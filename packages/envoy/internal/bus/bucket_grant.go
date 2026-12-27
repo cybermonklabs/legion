@@ -46,20 +46,28 @@ func (key bucketRequestKey) scheduled() bool {
 }
 
 func (c *Client) tracksBucket(bucket string) bool {
-	return slices.Contains(CopiedBuckets(), bucket) || slices.Contains(c.keptBuckets, bucket)
+	return tracksBucketIn(c.buckets(), bucket)
+}
+
+func tracksBucketIn(kept []string, bucket string) bool {
+	return slices.Contains(CopiedBuckets(), bucket) || slices.Contains(kept, bucket)
 }
 
 func (c *Client) bucketSubjectKey(subject string) (bucketRequestKey, bool) {
+	return bucketSubjectKeyIn(c.buckets(), subject)
+}
+
+func bucketSubjectKeyIn(kept []string, subject string) (bucketRequestKey, bool) {
 	if rest, ok := strings.CutPrefix(subject, "$KV."); ok {
 		bucket, key, _ := strings.Cut(rest, ".")
-		if key != "" && c.tracksBucket(bucket) {
+		if key != "" && tracksBucketIn(kept, bucket) {
 			return bucketRequestKey{bucket, "KV"}, true
 		}
 	} else if rest, ok := strings.CutPrefix(subject, "$JS.API."); ok {
 		for offset := 0; ; {
 			token, next, more := strings.Cut(rest[offset:], ".")
 			if bucket, ok := strings.CutPrefix(token, "KV_"); ok {
-				if offset > 0 && bucket != "" && c.tracksBucket(bucket) {
+				if offset > 0 && bucket != "" && tracksBucketIn(kept, bucket) {
 					key := bucketRequestKey{bucket, rest[:offset-1]}
 					if !key.scheduled() || !more {
 						return key, true
@@ -154,10 +162,11 @@ func (c *Client) setBucketBackoff(key bucketRequestKey, until time.Time) {
 }
 
 func (c *Client) clearBucketRefusals(subjects []string) {
+	kept := c.buckets()
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
 	for _, subject := range subjects {
-		if key, ok := c.bucketSubjectKey(subject); ok {
+		if key, ok := bucketSubjectKeyIn(kept, subject); ok {
 			delete(c.bucketRefusalLogged, key)
 			delete(c.bucketRefusedUntil, key)
 		}

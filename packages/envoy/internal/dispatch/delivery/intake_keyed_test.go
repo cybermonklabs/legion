@@ -748,7 +748,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the unsubscribe after the connection replacement: %v", err)
 	}
-	waitFor(t, func() bool { return natsClient.SubOK() && deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
+	waitFor(t, func() bool { return natsClient.SubOKForTest() && deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
 		return "the client never bound the intake's subscription again on its new connection"
 	})
 	intake.mu.Lock()

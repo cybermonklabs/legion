@@ -84,19 +84,19 @@ func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 	began := make(chan string, 1)
 	rig, srv, sessionID, ends := stopRig(t, "ses_stop_under_way_", func(relays *sessionRelays) {
 		relays.handOverBegins = func(sessionID string, reason relayCancelReason) {
-			if reason == relayCancelBindingLost {
+			if reason == relayCancelTermEnded {
 				began <- sessionID
 			}
 		}
 	})
 	t.Cleanup(srv.Freeze(t))
 	rig.relays.setOwned(false)
-	if got := testwait.Receive(t, "the hand-over the lost binding began", began); got != sessionID {
-		t.Fatalf("the lost binding began the hand-over of session %s, want %s", got, sessionID)
+	if got := testwait.Receive(t, "the hand-over the ended receive term began", began); got != sessionID {
+		t.Fatalf("the ended receive term began the hand-over of session %s, want %s", got, sessionID)
 	}
 	stopRelays(t, rig)
 	ends.require(t, bus.SessionPullFlushEndedByCaller)
-	requireStopEndedHandOver(t, rig, sessionID, relayCancelBindingLost)
+	requireStopEndedHandOver(t, rig, sessionID, relayCancelTermEnded)
 }
 
 func TestAStopOnALiveHubConfirmsItsHandOvers(t *testing.T) {
