@@ -31,8 +31,15 @@ const (
 	goingRenewWait      = 10 * time.Second
 	goingAgentFrameTime = 10 * time.Second
 	goingCallTime       = 60 * time.Second
+	goingSettleTime     = 5 * time.Second
 	goingCallSlots      = 16
 )
+
+// settlingCall is ctx for the reads that say what a call's write left. A write can commit as the call's own time ends, and
+// the worker then needs its answer and not that end.
+func settlingCall(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), goingSettleTime)
+}
 
 type AgentListener struct {
 	s          *server

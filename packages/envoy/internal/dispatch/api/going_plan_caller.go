@@ -269,7 +269,9 @@ func (a *AgentListener) callApprovedRowOn(ctx context.Context, request agentwire
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
-	landings, err = goingplan.Landings(ctx, pool, request.Run)
+	settling, stop := settlingCall(ctx)
+	defer stop()
+	landings, err = goingplan.Landings(settling, pool, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}

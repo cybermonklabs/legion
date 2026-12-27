@@ -68,7 +68,9 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	if refusal != nil && refusal.Code == agentwire.CodeRowWaits {
 		return agentwire.CallAnswer{}, refusal
 	}
-	if _, lost := a.authorizeCall(ctx, request); lost != nil {
+	settling, stop := settlingCall(ctx)
+	defer stop()
+	if _, lost := a.authorizeCall(settling, request); lost != nil {
 		return agentwire.CallAnswer{}, lost
 	}
 	if refusal != nil {
