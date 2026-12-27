@@ -130,6 +130,7 @@ go_test(
         "ci_publish_test.go",
         "ci_pull_test.go",
         "clickhouse_durable_test.go",
+        "client_inbox_test.go",
         "clock_options_test.go",
         "close_answer_test.go",
         "close_core_publish_test.go",

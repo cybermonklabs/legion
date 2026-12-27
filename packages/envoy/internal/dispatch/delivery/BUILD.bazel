@@ -232,6 +232,7 @@ go_test(
         "intake_handback_unconfirmed_test.go",
         "intake_head_write_test.go",
         "intake_hold_test.go",
+        "intake_inbox_test.go",
         "intake_keyed_test.go",
         "intake_lapse_timer_test.go",
         "intake_lost_durable_test.go",
@@ -431,6 +432,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
     ],
 )
 
