@@ -22,7 +22,7 @@ but the session consumers' and the merge-state purge is the base `HostPermission
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream
-  but the private record family, `private.*.notifications.dispatch.record.>`,
+  that begin with `notifications.`,
   the role lanes, every exception lane, and every other `notifications.` topic a caller may
   publish straight onto NATS (one the stream does not capture), but the three lanes and the two
   stream barriers its publish deny names (below);

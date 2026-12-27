@@ -291,7 +291,7 @@ The three share one module, which pins their dependency versions, and one image;
   Private routing is no `TopicForms` synonym: a session consumer's filter expands canonical record interests statically into their private physical forms, independent of current visibility or authorized projects, and the relay validates the wrapper, inner record subject and carried project, issue and type before enforcing the per-message private-project gate.
   A physical private record is authorized by its validated lane and the session's recorded credential scope, independently of whether the private-project listing names it.
   Unknown scope leaves the record pending; a known scope of another project drops it.
-  Aggregate listener durables preserve the narrow private record filter in place and acknowledge private-prefixed copies with no fan-out.
+  An aggregate listener durable filters on the narrow private record family because the declared stream subjects hold it, and acknowledges private-prefixed copies with no fan-out.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 

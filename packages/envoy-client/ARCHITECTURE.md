@@ -56,6 +56,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A canonical record interest remains stored in its public spelling when its project becomes private.
   The consumer validates the private wrapper and the record's carried project, issue and type before matching that spelling.
+  The one other frame it matches there is the listener's notice that this record was too large to relay, which it knows by its key, its reason and the subject it names.
   The shared renderer keeps quiet records out of ordinary conversations, while a controller's `skipNothing` option shows their payload through that same renderer.
 
 ## Build and deploy
