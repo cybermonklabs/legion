@@ -10,7 +10,7 @@ body: |-
   under the same byte bound, without overwriting a newer answer or restoring an evicted entry when
   validation finishes late. Readers that page by GitHub's `Link` header stay complete when a `304`
   carries no `Link`: comments, close events, commit listings and comparisons, pull-request files,
-  commit-pull listings, suite check runs, annotations and App installations check the page after
+  commit-pull listings, annotations and App installations check the page after
   a full replayed page, and keep their page caps. Other readers need no extra probe: growth changes
   each page's total count, or puts the new items on the first page of a newest-first list.
   An empty continuation probe preserves a commit list's

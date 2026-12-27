@@ -278,7 +278,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A record that lost the mark is read by the pass as a head the pass reads again (above), which costs reads and loses no CI.
 
 - **The GitHub App client's paged readers.**
-  The comment, close-event, commit, file, commit-pull, suite-check-run, annotation and App-installation listings check the page after a full replayed page even when its kept Link is stale.
+  The comment, close-event, commit, file, commit-pull, annotation and App-installation listings check the page after a full replayed page even when its kept Link is stale.
+  A suite's check-run listing needs no such check: every page carries the suite's `total_count`, so a run added past a full page changes each page, and GitHub answers none of them `304`.
 
 - A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), one request after another with `cireconcile.RequestPace` (500ms) between two of them.
   Before it, the App client looks the repository's installation up where its cache lacks it, and mints a token where it holds no live one for that installation, first reading the installation's grant where that has left its cache (`githubapp.Client.RepositoryTokenWithStatuses`); it keeps an installation and a grant `installationsCacheTTL` (10 minutes) and a token until shortly before it expires.

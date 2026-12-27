@@ -264,14 +264,13 @@ func TestAPagedCommitListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T
 	}
 }
 
-func TestAPagedSuiteRunOrAnnotationListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T) {
+func TestAPagedAnnotationListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, page, item string
 		add              func(*linkGitHub, int)
 		read             linkReader
 	}{
-		{name: "suite check runs", page: "check-runs", item: "run", add: (*linkGitHub).addSuiteRuns, read: linkSuiteCheckRuns},
 		{name: "annotation messages", page: "annotations", item: "annotation", add: (*linkGitHub).addAnnotations, read: linkAnnotationMessages},
 		{name: "typed annotations", page: "annotations", item: "failure annotation", add: (*linkGitHub).addAnnotations, read: linkAnnotations},
 	} {
@@ -294,6 +293,34 @@ func TestAPagedSuiteRunOrAnnotationListThatGainsAPageBehindANotModifiedIsComplet
 				t.Errorf("the second reading was answered %+v, want its unchanged first page 304 and the appended item's second page 200", second)
 			}
 		})
+	}
+}
+
+func TestAPagedSuiteCheckRunListRevalidatesWithoutAnExtraProbe(t *testing.T) {
+	t.Parallel()
+	client, github := newLinkGitHub(t)
+	token := linkToken(t, client)
+	github.addSuiteRuns(100)
+	linkRead(t, "first", linkSuiteCheckRuns, client, token, linkIDs("run", 1, 100))
+	first := github.take()
+	if len(first) != 1 || first[0].page != "check-runs page 1" || first[0].status != http.StatusOK {
+		t.Fatalf("the first reading was answered %+v, want its 100 runs in one page without a next link", first)
+	}
+
+	linkRead(t, "second", linkSuiteCheckRuns, client, token, linkIDs("run", 1, 100))
+	second := github.take()
+	linkRevalidated(t, first, second, nil)
+	if len(second) != 1 || second[0].page != "check-runs page 1" || second[0].status != http.StatusNotModified {
+		t.Fatalf("the unchanged second reading was answered %+v, want one 304 for page 1 with no probe of page 2", second)
+	}
+
+	github.addSuiteRuns(1)
+	linkRead(t, "third", linkSuiteCheckRuns, client, token, linkIDs("run", 1, 101))
+	third := github.take()
+	linkRevalidated(t, first, third, nil)
+	if len(third) != 2 || third[0].page != "check-runs page 1" || third[0].status != http.StatusOK ||
+		third[1].page != "check-runs page 2" || third[1].status != http.StatusOK {
+		t.Fatalf("the third reading after total_count grew was answered %+v, want page 1 and page 2 both 200", third)
 	}
 }
 
@@ -821,7 +848,7 @@ func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list strin
 	body := "[" + strings.Join(items, ",") + "]"
 	switch list {
 	case "check-suites/9001/check-runs":
-		body = `{"check_runs":` + body + `}`
+		body = fmt.Sprintf(`{"total_count":%d,"check_runs":%s}`, count, body)
 	case "compare/main...c0ffee":
 		body = `{"commits":` + body + `}`
 	}
