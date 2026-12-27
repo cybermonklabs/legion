@@ -502,6 +502,17 @@ An interrupted run still writes its report and summary.
 The binary exits `1` for `FAIL` or `NORESULT`, `2` for incorrect usage, and `3` for `NOTRUN` if no check failed.
 Otherwise it exits `0`.
 
+With `--report`, each captured checker writes raw output directly to a unique directory under `checker-output` beside the report.
+Combined capture uses `stdout-stderr.raw`, while split capture uses `stdout.raw` and `stderr.raw`.
+These named files survive termination of the runner, but not removal of the enclosing artifact directory.
+`command.json` records the arguments, working directory and source root without environment values.
+`lifecycle.jsonl` records requests, starts, cancellation and completed wall and CPU times.
+Simulation and transpile captures retain their entry file, and TLC captures retain the generated module, wrapper and configuration.
+A killed runner cannot record an end event or final CPU time, and a start without an end remains unfinished.
+Output retention does not stop detached descendants when the runner dies.
+Their termination still depends on the execution route's independent containment.
+This capture path does not retain the separate Apalache server's output.
+
 ### Select models
 
 `select --depth ci|deep` prints one JSON array on one line, in manifest order.
