@@ -5,9 +5,10 @@ It must fail TestCopiedThroughAnswersNotYetWhileASessionIsHeldAtOrBelowIt:
 
 --- a/packages/envoy/fanoutread/read.go
 +++ b/packages/envoy/fanoutread/read.go
-@@ -152,6 +152,6 @@
- 		case checkpoint.SourceSeq < seq:
+@@ -162,7 +162,7 @@
  			notYet("checkpoint " + subject + " has not reached the requested sequence")
+ 		case checkHeld && openRebuildLagging(checkpoint.OpenRebuild, answer.NotificationsID, seq):
+ 			notYet("checkpoint " + subject + " has an open rebuild that has not reached the requested sequence")
 -		case checkHeld && checkpoint.LowestHeldSeq != nil && (checkpoint.LowestHeldStreamID != answer.NotificationsID || *checkpoint.LowestHeldSeq <= seq):
 +		case false && checkHeld && checkpoint.LowestHeldSeq != nil && (checkpoint.LowestHeldStreamID != answer.NotificationsID || *checkpoint.LowestHeldSeq <= seq):
  			notYet("checkpoint " + subject + " keeps copies held at or below the requested sequence or under another identity")

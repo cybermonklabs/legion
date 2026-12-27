@@ -8,13 +8,23 @@
 // checkpoint must name that count and the notifications stream's current identity.
 //
 // A committed checkpoint at C means every write owed for that partition's sources at or below C
-// is committed, except copies and markers a session hold keeps back. The checkpoint's lowest-held
-// pair names the earliest such source. CopiedThrough requires no hold at or below the requested
-// sequence, and no hold under a different stream identity. AppliedThrough omits only this test:
-// a hold keeps back copies, not marks. Under C7's mark-handling rules, each mark through C is
-// applied or answered refused, except one that missed the batch bound: it settled without an
-// answer, and only its owner's retry of the same N reveals the outcome. AppliedThrough alone
-// proves no answer for that retry and supplies no C7 guarantee on a head without those rules.
+// is committed, except copies and markers a session hold keeps back and copies an open rebuild
+// has not yet stored. The checkpoint's lowest-held pair names the earliest held source. When a
+// checkpoint carries an open rebuild, its source_seq can stand at a position decided before the
+// owner recovered from the restore, above the sources whose copies are stored; the rebuild's
+// stored-through bound is max(open_rebuild.after, open_rebuild.progress) under the notifications
+// stream's current identity. CopiedThrough requires no hold at or below the requested sequence, no
+// hold under another stream identity, and no open rebuild whose stored-through bound is below the
+// requested sequence or whose stream identity differs from ENVOY_NOTIFICATIONS' current identity;
+// stored sources above that bound therefore answer not yet until a later commit advances progress
+// or closes the rebuild. Between a restore of ENVOY_MAILBOXES and the first committed checkpoint
+// that carries the rebuild the owner decided from it, a yes can stand for copies that the restored
+// stream no longer holds; that rebuild stores them again or covers them with gap markers.
+// AppliedThrough omits both copy-specific tests: holds and open copy rebuilds keep back copies and
+// markers, not applied state. Under C7's mark-handling rules, each mark through C is applied or
+// answered refused, except one that missed the batch bound: it settled without an answer, and only
+// its owner's retry of the same N reveals the outcome. AppliedThrough alone proves no answer for
+// that retry and supplies no C7 guarantee on a head without those rules.
 //
 // In the read-once layout, an owner with no relevant routed source commits when the router's next
 // commit step asks it. A quiet bucket can therefore keep either answer at not yet until that step.
@@ -56,13 +66,15 @@ type Checkpoint struct {
 	*listenerwire.FanoutCheckpoint
 }
 
-// CopiedThrough reports whether all copies and markers through seq have committed.
+// CopiedThrough reports whether all copies and markers through seq have committed. The package
+// documentation says what a yes means after a restore of ENVOY_MAILBOXES.
 func CopiedThrough(ctx context.Context, conn *nats.Conn, seq uint64) (Answer, error) {
 	return through(ctx, conn, seq, true)
 }
 
-// AppliedThrough reports whether all checkpoints pass seq, without testing held copies.
-// Its mark-handling guarantee requires the C7 rules described in the package documentation.
+// AppliedThrough reports whether all checkpoints pass seq, without testing held copies or open
+// copy rebuilds. Its mark-handling guarantee requires the C7 rules described in the package
+// documentation.
 func AppliedThrough(ctx context.Context, conn *nats.Conn, seq uint64) (Answer, error) {
 	return through(ctx, conn, seq, false)
 }
@@ -148,12 +160,28 @@ func through(ctx context.Context, conn *nats.Conn, seq uint64, checkHeld bool) (
 			notYet("checkpoint " + subject + " does not name readiness's partition count")
 		case checkpoint.SourceSeq < seq:
 			notYet("checkpoint " + subject + " has not reached the requested sequence")
+		case checkHeld && openRebuildLagging(checkpoint.OpenRebuild, answer.NotificationsID, seq):
+			notYet("checkpoint " + subject + " has an open rebuild that has not reached the requested sequence")
 		case checkHeld && checkpoint.LowestHeldSeq != nil && (checkpoint.LowestHeldStreamID != answer.NotificationsID || *checkpoint.LowestHeldSeq <= seq):
 			notYet("checkpoint " + subject + " keeps copies held at or below the requested sequence or under another identity")
 		}
 	}
 	answer.Copied = answer.Reason == ""
 	return answer, nil
+}
+
+func openRebuildLagging(open *listenerwire.FanoutOpenRebuild, identity string, seq uint64) bool {
+	if open == nil {
+		return false
+	}
+	if open.StreamID != identity {
+		return true
+	}
+	through := open.After
+	if open.Progress != nil {
+		through = max(through, *open.Progress)
+	}
+	return through < seq
 }
 
 func direct(subject string) string {

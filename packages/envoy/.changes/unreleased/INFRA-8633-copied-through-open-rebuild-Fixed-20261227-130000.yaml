@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `fanoutread.CopiedThrough` now answers not yet while a checkpoint carries an open rebuild under
+  another notifications identity or whose `max(after, progress)` has not reached the requested
+  sequence. Before, a checkpoint's `source_seq` above refused queued copies or copies lost in
+  an older mailbox restore caused `CopiedThrough` and `envoy-infra fanout copied-through` to answer
+  yes before those copies were stored. `AppliedThrough` is unchanged.
+time: 2026-12-27T13:00:00Z
+custom:
+  Issue: INFRA-8633
