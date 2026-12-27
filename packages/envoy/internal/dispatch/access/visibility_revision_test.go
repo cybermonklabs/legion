@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -293,12 +295,13 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		if err := served.Ready(ended); err != nil {
 			t.Errorf("Ready of a nil ServedRevisions = %v, want nil: it is ready", err)
 		}
-		answer, err := ReadAtServedRevision(ctx, served, nil, "PUB", accessRevision, func(context.Context, store.Queryer) (model.ProjectAccess, error) {
+		answer, err := ReadAtServedRevision(ctx, served, nil, "PUB", time.Now(), accessRevision, func(context.Context, store.Queryer) (model.ProjectAccess, error) {
 			return model.ProjectAccess{Project: "PUB", VisibilityRevision: 1}, nil
 		})
 		if err != nil || answer.VisibilityRevision != 1 {
 			t.Errorf("ReadAtServedRevision of a nil ServedRevisions = %+v, %v, want the read's own answer at revision 1", answer, err)
 		}
+		served.WaitRepairs()
 	})
 
 	t.Run("Ready answers the first of End and MarkReady, or ErrRaisePending past its wait", func(t *testing.T) {
@@ -375,11 +378,11 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		}
 		ending, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
-		if _, err := ReadAtServedRevision(ending, served, database.Pool, "PUB", accessRevision, read); !errors.Is(err, context.DeadlineExceeded) || reads != 0 {
+		if _, err := ReadAtServedRevision(ending, served, database.Pool, "PUB", time.Now(), accessRevision, read); !errors.Is(err, context.DeadlineExceeded) || reads != 0 {
 			t.Errorf("ReadAtServedRevision before MarkReady = %v after %d reads, want the context's end after none", err, reads)
 		}
 		served.MarkReady()
-		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "PUB", accessRevision, read)
+		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "PUB", time.Now(), accessRevision, read)
 		if err != nil || reads != 1 || answer.Project != "PUB" {
 			t.Fatalf("ReadAtServedRevision after MarkReady = %+v, %v after %d reads, want PUB's access after one", answer, err, reads)
 		}
@@ -402,7 +405,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 
 		held := storetest.VisibilityStateOf(t, database, "OTHER").Revision
 		reads := 0
-		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "OTHER", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "OTHER", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 			reads++
 			return readProject(ctx, q, "OTHER")
 		})
@@ -414,7 +417,272 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		}
 	})
 
-	t.Run("a second restore immediately after repair commit cannot lower the answer", func(t *testing.T) {
+	t.Run("a visibility write served while a read runs is read again and asks for no repair", func(t *testing.T) {
+		const wait = 10 * time.Second
+		database := seedAccess(t)
+		served := NewServedRevisions(wait)
+		served.MarkReady()
+		served.Served("PUB", storetest.VisibilityStateOf(t, database, "PUB").Revision)
+		started := time.Now()
+		var written int64
+		var rereadBy time.Time
+		reads := 0
+		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "PUB", started, accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+			reads++
+			rereadBy, _ = ctx.Deadline()
+			answer, err := readProject(ctx, q, "PUB")
+			if reads == 1 {
+				execState(t, database, `update projects set visibility = 'private' where key = 'PUB'`)
+				written = storetest.VisibilityStateOf(t, database, "PUB").Revision
+				served.Served("PUB", written)
+				lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "PUB's owner lock, which a repair would wait for"}, store.ProjectOwner("PUB"))
+			}
+			return answer, err
+		})
+		if err != nil || reads != 2 || answer.VisibilityRevision != written || answer.Visibility != model.ProjectPrivate {
+			t.Errorf("a read that a visibility write outran = %s at revision %d, %v after %d reads, want private at the write's %d after two", answer.Visibility, answer.VisibilityRevision, err, reads, written)
+		}
+		if !rereadBy.Equal(started.Add(wait)) {
+			t.Errorf("the reread's deadline is %s, want %s after the request's arrival: %s", rereadBy, wait, started.Add(wait))
+		}
+		if held := storetest.VisibilityStateOf(t, database, "PUB").Revision; held != written {
+			t.Errorf("PUB's row holds %d after the read, want the write's %d: no restore put it back, so nothing raises it", held, written)
+		}
+	})
+
+	t.Run("a restore during a read that another read outran is repaired above the higher floor", func(t *testing.T) {
+		database := seedAccess(t)
+		served := NewServedRevisions(time.Minute)
+		served.MarkReady()
+		base := storetest.VisibilityStateOf(t, database, "PRIV").Revision
+		served.Served("PRIV", base)
+		reads := 0
+		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+			reads++
+			if reads <= 2 {
+				restored := served.Floor("PRIV")
+				served.Served("PRIV", restored+aheadOfTheClock)
+				execState(t, database, `update project_visibility_states set visibility_revision = $2 where project_key = $1`, "PRIV", restored)
+			}
+			return readProject(ctx, q, "PRIV")
+		})
+		highest := base + 2*aheadOfTheClock
+		if err != nil || reads != 4 || answer.VisibilityRevision <= highest {
+			t.Errorf("a read outrun and restored twice = revision %d, %v after %d reads, want above the highest served %d after the two outrun reads, one below the floor and one after its repair", answer.VisibilityRevision, err, reads, highest)
+		}
+		if held := storetest.VisibilityStateOf(t, database, "PRIV").Revision; held != answer.VisibilityRevision {
+			t.Errorf("PRIV's row holds %d after the repair answered %d", held, answer.VisibilityRevision)
+		}
+	})
+
+	t.Run("a repair raises above the floor of the moment it raises", func(t *testing.T) {
+		database := seedAccess(t)
+		served := NewServedRevisions(time.Minute)
+		served.MarkReady()
+		floor := storetest.VisibilityStateOf(t, database, "PRIV").Revision + aheadOfTheClock
+		served.Served("PRIV", floor)
+		hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+		answered := startServedRead(testwait.Context(t), served, database.Pool, "PRIV", time.Now())
+		if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, database, "the repair", answered); ended {
+			t.Fatalf("the read answered %+v before its repair waited on PRIV's held lock", early)
+		}
+		higher := floor + aheadOfTheClock
+		served.Served("PRIV", higher)
+		hold.Release()
+		got := testwait.Receive(t, "the read to answer once PRIV's lock is free", answered)
+		if got.err != nil || got.reads != 2 || got.answer.VisibilityRevision <= higher {
+			t.Errorf("a repair whose floor rose while it waited = revision %d, %v after %d reads, want above %d after one repair and one reread", got.answer.VisibilityRevision, got.err, got.reads, higher)
+		}
+	})
+
+	t.Run("a read of the old row that asks for a repair after another raised the row raises nothing", func(t *testing.T) {
+		database := seedAccess(t)
+		served := NewServedRevisions(time.Minute)
+		served.MarkReady()
+		floor := storetest.VisibilityStateOf(t, database, "PRIV").Revision + aheadOfTheClock
+		served.Served("PRIV", floor)
+		var raised int64
+		reads := 0
+		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+			reads++
+			answer, err := readProject(ctx, q, "PRIV")
+			if err == nil && reads == 1 {
+				raised, err = raiseIn(ctx, database, "PRIV", floor)
+			}
+			return answer, err
+		})
+		if err != nil || reads != 2 || answer.VisibilityRevision != raised {
+			t.Errorf("a late read of the old row = revision %d, %v after %d reads, want the earlier raise's %d after two", answer.VisibilityRevision, err, reads, raised)
+		}
+		if held := storetest.VisibilityStateOf(t, database, "PRIV").Revision; held != raised {
+			t.Errorf("PRIV's row holds %d after the late read, want the %d the earlier raise left", held, raised)
+		}
+	})
+
+	t.Run("a project's reads share one repair and wait for it without a connection", func(t *testing.T) {
+		const readers = 8
+		database := seedAccess(t)
+		statements := &storetest.StatementRecorder{}
+		reader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
+			config.ConnConfig.Tracer = statements
+		})
+		served := NewServedRevisions(time.Minute)
+		served.MarkReady()
+		floor := storetest.VisibilityStateOf(t, database, "PRIV").Revision + aheadOfTheClock
+		served.Served("PRIV", floor)
+		hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+		request := testwait.Context(t)
+		var answers []<-chan servedRead
+		for range readers {
+			answers = append(answers, startServedRead(request, served, reader.Pool, "PRIV", time.Now()))
+		}
+		awaitReadsAtRepair(t, readers)
+		testwait.Until(t, "the repair to wait on PRIV's held lock", func() (int, bool) {
+			waiting, _ := storetest.OwnerLockWaiters(t, database)
+			return waiting, waiting > 0
+		})
+		if held := reader.Pool.Stat().AcquiredConns(); held != 1 {
+			t.Fatalf("%d reads of PRIV and its held repair keep %d connections, want the repair's alone", readers, held)
+		}
+		other := testwait.Receive(t, "OTHER's read to answer while PRIV's repair is held", startServedRead(request, served, reader.Pool, "OTHER", time.Now()))
+		if other.err != nil || other.answer.Project != "OTHER" {
+			t.Errorf("OTHER's read while PRIV's repair is held = %+v, %v, want its access", other.answer, other.err)
+		}
+		hold.Release()
+		var got []servedRead
+		for _, answered := range answers {
+			got = append(got, testwait.Receive(t, "every read of PRIV to answer once its lock is free", answered))
+		}
+		held := storetest.VisibilityStateOf(t, database, "PRIV").Revision
+		for _, read := range got {
+			if read.err != nil || read.reads != 2 || read.answer.VisibilityRevision != held || held <= floor {
+				t.Errorf("a read of PRIV = revision %d, %v after %d reads, want the one repair's %d, above the floor %d, after two", read.answer.VisibilityRevision, read.err, read.reads, held, floor)
+			}
+		}
+		repairs := 0
+		for _, sql := range statements.Statements() {
+			if sql == "begin" {
+				repairs++
+			}
+		}
+		if repairs != 1 {
+			t.Errorf("%d reads of PRIV began %d repairs, want one", readers, repairs)
+		}
+	})
+
+	t.Run("a failed repair refuses every read that waits for it, and none reads again", func(t *testing.T) {
+		const readers = 4
+		const updateFails, lockHeld = "its update fails", "its lock stays held"
+		for _, failure := range []struct {
+			name   string
+			wait   time.Duration
+			logged int
+		}{
+			{updateFails, time.Minute, 1},
+			{lockHeld, 4 * time.Second, 0},
+		} {
+			t.Run(failure.name, func(t *testing.T) {
+				database := seedAccess(t)
+				if failure.name == updateFails {
+					execState(t, database, `
+						create function fail_visibility_repair() returns trigger language plpgsql as $$
+						begin
+							raise exception 'the repair fails';
+						end $$
+					`)
+					execState(t, database, `
+						create trigger fail_visibility_repair before update on project_visibility_states
+						for each statement execute function fail_visibility_repair()
+					`)
+				}
+				served := NewServedRevisions(failure.wait)
+				served.MarkReady()
+				before := storetest.VisibilityStateOf(t, database, "PRIV").Revision
+				floor := before + aheadOfTheClock
+				served.Served("PRIV", floor)
+				logs := &logtest.Recorder{}
+				logtest.SetDefault(t, logs)
+				hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+				request := testwait.Context(t)
+				var answers []<-chan servedRead
+				for range readers {
+					answered := make(chan servedRead, 1)
+					answers = append(answers, answered)
+					go func() {
+						var got servedRead
+						got.answer, got.err = ReadAtServedRevision(request, served, database.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+							got.reads++
+							if got.reads > 1 {
+								return model.ProjectAccess{}, errors.New("a failed shared repair must not read again")
+							}
+							return readProject(ctx, q, "PRIV")
+						})
+						answered <- got
+					}()
+				}
+				if failure.name == updateFails {
+					awaitReadsAtRepair(t, readers)
+					hold.Release()
+				}
+				for _, answered := range answers {
+					got := testwait.Receive(t, "every read that waits for the failed repair to be refused", answered)
+					if !errors.Is(got.err, ErrRaisePending) || got.reads != 1 {
+						t.Errorf("a read whose repair failed = %v after %d reads, want ErrRaisePending after its first alone", got.err, got.reads)
+					}
+				}
+				served.WaitRepairs()
+				if causes := repairErrors(logs); len(causes) != failure.logged {
+					t.Errorf("the failed repair of %d reads logged ERROR with %v, want %d", readers, causes, failure.logged)
+				}
+				if got := served.Floor("PRIV"); got != floor {
+					t.Errorf("the refused reads recorded revision %d, want the previous floor %d", got, floor)
+				}
+				if got := storetest.VisibilityStateOf(t, database, "PRIV").Revision; got != before {
+					t.Errorf("the failed repair left revision %d, want the previous %d", got, before)
+				}
+			})
+		}
+	})
+
+	t.Run("a request that ends leaves the repair it started to the project's other reads", func(t *testing.T) {
+		database := seedAccess(t)
+		reader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
+		})
+		served := NewServedRevisions(time.Minute)
+		served.MarkReady()
+		floor := storetest.VisibilityStateOf(t, database, "PRIV").Revision + aheadOfTheClock
+		served.Served("PRIV", floor)
+		hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+		request, endRequest := context.WithCancel(testwait.Context(t))
+		defer endRequest()
+		first := startServedRead(request, served, reader.Pool, "PRIV", time.Now())
+		if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, database, "the repair", first); ended {
+			t.Fatalf("the read answered %+v before its repair waited on PRIV's held lock", early)
+		}
+		var backend uint32
+		if err := hold.Tx.QueryRow(ctx, `select pid from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`).Scan(&backend); err != nil {
+			t.Fatalf("read the repair's backend: %v", err)
+		}
+		other := startServedRead(testwait.Context(t), served, reader.Pool, "PRIV", time.Now())
+		awaitReadsAtRepair(t, 2)
+		endRequest()
+		if got := testwait.Receive(t, "the ended request's read to answer", first); !errors.Is(got.err, context.Canceled) || errors.Is(got.err, ErrRaisePending) {
+			t.Errorf("the ended request's read = %v, want context.Canceled alone", got.err)
+		}
+		hold.Release()
+		got := testwait.Receive(t, "the other read to answer once PRIV's lock is free", other)
+		if got.err != nil || got.reads != 2 || got.answer.VisibilityRevision <= floor {
+			t.Errorf("the other read = revision %d, %v after %d reads, want above the floor %d after two", got.answer.VisibilityRevision, got.err, got.reads, floor)
+		}
+		var alive bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1)`, backend).Scan(&alive); err != nil || !alive {
+			t.Errorf("the repair's backend %d is alive: %t (%v), want the request's end to leave its connection open", backend, alive, err)
+		}
+	})
+
+	t.Run("a second restore immediately after a repair's commit is repaired again", func(t *testing.T) {
 		database := seedAccess(t)
 		served := NewServedRevisions(time.Minute)
 		served.MarkReady()
@@ -424,29 +692,31 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		traced := storetest.TracedStore(t, database, tracer)
 		tracer.Arm(func() {
 			if got := served.Floor("PRIV"); got != floor {
-				t.Errorf("the repair recorded revision %d before its commit returned, want the previous floor %d", got, floor)
+				t.Errorf("the repair recorded revision %d, which no read answered, want the previous floor %d", got, floor)
 			}
-			execState(t, database, `update project_visibility_states set visibility_revision = 1 where project_key = 'PRIV'`)
+			if _, err := database.Pool.Exec(ctx, `update project_visibility_states set visibility_revision = 1 where project_key = 'PRIV'`); err != nil {
+				t.Errorf("restore PRIV's row after the repair's commit: %v", err)
+			}
 		})
 		reads := 0
-		answer, err := ReadAtServedRevision(ctx, served, traced.Pool, "PRIV", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+		answer, err := ReadAtServedRevision(ctx, served, traced.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 			reads++
 			return readProject(ctx, q, "PRIV")
 		})
 		if err != nil {
 			t.Fatalf("ReadAtServedRevision through two restores = %v", err)
 		}
-		if !tracer.Fired() || reads != 2 {
-			t.Fatalf("the commit restore fired %t after %d reads, want a restore at commit and two reads", tracer.Fired(), reads)
+		if !tracer.Fired() || reads != 3 {
+			t.Fatalf("the commit restore fired %t after %d reads, want a restore at commit and three reads", tracer.Fired(), reads)
 		}
 		if answer.VisibilityRevision <= floor {
 			t.Errorf("the answer after the second restore has revision %d, want above the served floor %d", answer.VisibilityRevision, floor)
 		}
-		if got := storetest.VisibilityStateOf(t, database, "PRIV").Revision; got != 1 {
-			t.Errorf("the second restore left revision %d, want 1", got)
+		if got := storetest.VisibilityStateOf(t, database, "PRIV").Revision; got != answer.VisibilityRevision {
+			t.Errorf("PRIV's row holds %d after the second repair, want the answer's %d", got, answer.VisibilityRevision)
 		}
 		if got := served.Floor("PRIV"); got != answer.VisibilityRevision {
-			t.Errorf("the committed answer has revision %d, but the served floor is %d", answer.VisibilityRevision, got)
+			t.Errorf("the answer has revision %d, but the served floor is %d", answer.VisibilityRevision, got)
 		}
 	})
 
@@ -481,7 +751,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		served.Served("PRIV", floor)
 		var bounds []time.Duration
 		var sessions []uint32
-		answer, err := ReadAtServedRevision(ctx, served, reader.Pool, "PRIV", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+		answer, err := ReadAtServedRevision(ctx, served, reader.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 			bounds = append(bounds, storetest.StatementTimeoutIn(t, q, "inside the visibility read"))
 			var pid uint32
 			if err := q.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
@@ -497,7 +767,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 			t.Errorf("the read and reread ran under %v, want the connection's ordinary 3s for both", bounds)
 		}
 		if len(sessions) != 2 || sessions[0] != sessions[1] {
-			t.Errorf("the read and repair used sessions %v, want the single pooled connection", sessions)
+			t.Errorf("the read and reread used sessions %v, want the single pooled connection", sessions)
 		}
 		if _, err := reader.Pool.Exec(ctx, `update project_visibility_states set visibility_revision = visibility_revision + 1 where project_key = 'PRIV'`); err != nil {
 			t.Fatalf("write after repair: %v", err)
@@ -512,7 +782,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		pool := storetest.Traced(t, database.Pool, &storetest.StatementCounter{}, map[string]string{"statement_timeout": "100ms"})
 		served := NewServedRevisions(time.Second)
 		served.MarkReady()
-		_, err := ReadAtServedRevision(ctx, served, pool, "PRIV", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+		_, err := ReadAtServedRevision(ctx, served, pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 			var waited any
 			err := q.QueryRow(ctx, `select pg_sleep(60)`).Scan(&waited)
 			return model.ProjectAccess{}, err
@@ -537,7 +807,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		logs := &logtest.Recorder{}
 		logtest.SetDefault(t, logs)
 		reads := 0
-		_, err := ReadAtServedRevision(ctx, served, reader.Pool, "PRIV", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+		_, err := ReadAtServedRevision(ctx, served, reader.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 			reads++
 			return readProject(ctx, q, "PRIV")
 		})
@@ -568,7 +838,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		served.Served("PRIV", floor)
 		logs := &logtest.Recorder{}
 		logtest.SetDefault(t, logs)
-		_, err := ReadAtServedRevision(ctx, served, database.Pool, "PRIV", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+		_, err := ReadAtServedRevision(ctx, served, database.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 			return readProject(ctx, q, "PRIV")
 		})
 		if !errors.Is(err, ErrRaisePending) || !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
@@ -577,26 +847,43 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		requireRepairErrorLog(t, logs, pgerrcode.QueryCanceled)
 	})
 
-	t.Run("repair reread failures roll back without recording an answer", func(t *testing.T) {
-		for _, failure := range []string{"database error", "missing project", "request canceled"} {
-			t.Run(failure, func(t *testing.T) {
+	t.Run("a failed later read refuses, records no answer and keeps the committed raise", func(t *testing.T) {
+		for _, reread := range []struct {
+			failure string
+			outrun  bool
+		}{
+			{failure: "database error"},
+			{failure: "missing project"},
+			{failure: "request canceled"},
+			{failure: "database error", outrun: true},
+			{failure: "missing project", outrun: true},
+			{failure: "request canceled", outrun: true},
+		} {
+			name := reread.failure
+			if reread.outrun {
+				name += " with no repair, after another read outran the first"
+			}
+			t.Run(name, func(t *testing.T) {
 				database := seedAccess(t)
 				before := storetest.VisibilityStateOf(t, database, "PRIV").Revision
 				served := NewServedRevisions(time.Minute)
 				served.MarkReady()
 				floor := before + aheadOfTheClock
-				served.Served("PRIV", floor)
+				if !reread.outrun {
+					served.Served("PRIV", floor)
+				}
 				logs := &logtest.Recorder{}
 				logtest.SetDefault(t, logs)
 				request, cancel := context.WithCancel(ctx)
 				defer cancel()
 				reads := 0
-				_, err := ReadAtServedRevision(request, served, database.Pool, "PRIV", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+				_, err := ReadAtServedRevision(request, served, database.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 					reads++
 					if reads == 1 {
+						served.Served("PRIV", floor)
 						return readProject(ctx, q, "PRIV")
 					}
-					switch failure {
+					switch reread.failure {
 					case "database error":
 						var n int
 						err := q.QueryRow(ctx, `select 1 / 0`).Scan(&n)
@@ -608,34 +895,49 @@ func TestVisibilityRevisionRule(t *testing.T) {
 						return readProject(ctx, q, "PRIV")
 					}
 				})
-				switch failure {
+				switch reread.failure {
 				case "database error":
 					if !errors.Is(err, ErrRaisePending) || !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
-						t.Errorf("a repair reread failure = %v, want ErrRaisePending retaining division_by_zero", err)
+						t.Errorf("a later read's failure = %v, want ErrRaisePending retaining division_by_zero", err)
 					}
 					requireRepairErrorLog(t, logs, pgerrcode.DivisionByZero)
 				case "missing project":
 					if !errors.Is(err, ErrProjectNotFound) || errors.Is(err, ErrRaisePending) {
-						t.Errorf("a missing project during repair = %v, want ErrProjectNotFound alone", err)
+						t.Errorf("a project missing at a later read = %v, want ErrProjectNotFound alone", err)
 					}
 				case "request canceled":
 					if !errors.Is(err, context.Canceled) || errors.Is(err, ErrRaisePending) {
-						t.Errorf("a canceled request during repair = %v, want context.Canceled alone", err)
+						t.Errorf("a request canceled at a later read = %v, want context.Canceled alone", err)
 					}
 				}
 				if reads != 2 || served.Floor("PRIV") != floor {
-					t.Errorf("the failed repair made %d reads and recorded %d, want two reads and the previous floor %d", reads, served.Floor("PRIV"), floor)
+					t.Errorf("the refused read made %d reads and recorded %d, want two reads and the previous floor %d", reads, served.Floor("PRIV"), floor)
 				}
-				if got := storetest.VisibilityStateOf(t, database, "PRIV").Revision; got != before {
-					t.Errorf("the failed repair left revision %d, want the previous %d after rollback", got, before)
+				held := storetest.VisibilityStateOf(t, database, "PRIV").Revision
+				if reread.outrun && held != before {
+					t.Errorf("PRIV's row holds %d after a read that needed no repair, want the previous %d", held, before)
+				}
+				if !reread.outrun && held <= floor {
+					t.Errorf("PRIV's row holds %d after its repair committed, want above the floor %d", held, floor)
 				}
 			})
 		}
 	})
 
-	t.Run("a repair commit failure refuses its uncommitted answer", func(t *testing.T) {
+	t.Run("a repair commit failure refuses the read and leaves the row", func(t *testing.T) {
 		database := seedAccess(t)
 		execState(t, database, `create table repair_commit (project_key text references projects(key) deferrable initially deferred)`)
+		execState(t, database, `
+			create function fail_repair_commit() returns trigger language plpgsql as $$
+			begin
+				insert into repair_commit (project_key) values ('NOPE');
+				return null;
+			end $$
+		`)
+		execState(t, database, `
+			create trigger fail_repair_commit after update on project_visibility_states
+			for each statement execute function fail_repair_commit()
+		`)
 		before := storetest.VisibilityStateOf(t, database, "PRIV").Revision
 		served := NewServedRevisions(time.Minute)
 		served.MarkReady()
@@ -644,21 +946,18 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		logs := &logtest.Recorder{}
 		logtest.SetDefault(t, logs)
 		reads := 0
-		_, err := ReadAtServedRevision(ctx, served, database.Pool, "PRIV", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+		_, err := ReadAtServedRevision(ctx, served, database.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 			reads++
-			if reads == 2 {
-				var project string
-				if err := q.QueryRow(ctx, `insert into repair_commit (project_key) values ('NOPE') returning project_key`).Scan(&project); err != nil {
-					return model.ProjectAccess{}, err
-				}
+			if reads > 1 {
+				return model.ProjectAccess{}, errors.New("a failed commit must not read again")
 			}
 			return readProject(ctx, q, "PRIV")
 		})
 		if !errors.Is(err, ErrRaisePending) || !store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
 			t.Errorf("a failed repair commit = %v, want ErrRaisePending retaining foreign_key_violation", err)
 		}
-		if reads != 2 || served.Floor("PRIV") != floor {
-			t.Errorf("the failed commit made %d reads and recorded %d, want two reads and the previous floor %d", reads, served.Floor("PRIV"), floor)
+		if reads != 1 || served.Floor("PRIV") != floor {
+			t.Errorf("the failed commit made %d reads and recorded %d, want the first read alone and the previous floor %d", reads, served.Floor("PRIV"), floor)
 		}
 		if got := storetest.VisibilityStateOf(t, database, "PRIV").Revision; got != before {
 			t.Errorf("the failed commit left revision %d, want the previous %d", got, before)
@@ -666,17 +965,25 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		requireRepairErrorLog(t, logs, pgerrcode.ForeignKeyViolation)
 	})
 
-	t.Run("a repair that the read's deadline ends is refused without an ERROR", func(t *testing.T) {
+	t.Run("a read that its deadline ends is refused without an ERROR", func(t *testing.T) {
 		const connectionHeld, rereadHeld = "while it waits for the pool's only connection", "while it rereads"
-		for _, waiting := range []string{connectionHeld, rereadHeld} {
+		for _, held := range []struct {
+			waiting string
+			wait    time.Duration
+			reads   int
+		}{
+			{connectionHeld, time.Second, 1},
+			{rereadHeld, 5 * time.Second, 2},
+		} {
+			waiting, wait, wantReads := held.waiting, held.wait, held.reads
 			t.Run(waiting, func(t *testing.T) {
 				database := seedAccess(t)
 				request, end := context.WithCancel(testwait.Context(t))
 				defer end()
-				requireOwnDeadline := func(repair context.Context) {
+				requireOwnDeadline := func(waiting context.Context) {
 					requestEnds, _ := request.Deadline()
-					if repairEnds, bounded := repair.Deadline(); !bounded || repairEnds.Equal(requestEnds) {
-						t.Errorf("the repair has no deadline of its own, so only the request's end would stop its wait")
+					if ends, bounded := waiting.Deadline(); !bounded || ends.Equal(requestEnds) {
+						t.Errorf("a wait after the first read has no deadline but the request's, so only the request's end would stop it")
 						end()
 					}
 				}
@@ -690,14 +997,14 @@ func TestVisibilityRevisionRule(t *testing.T) {
 					})
 				})
 				before := storetest.VisibilityStateOf(t, database, "PRIV").Revision
-				served := NewServedRevisions(time.Second)
+				served := NewServedRevisions(wait)
 				served.MarkReady()
 				floor := before + aheadOfTheClock
 				served.Served("PRIV", floor)
 				logs := &logtest.Recorder{}
 				logtest.SetDefault(t, logs)
 				reads := 0
-				_, err := ReadAtServedRevision(request, served, reader.Pool, "PRIV", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+				_, err := ReadAtServedRevision(request, served, reader.Pool, "PRIV", time.Now(), accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 					reads++
 					if reads == 2 {
 						requireOwnDeadline(ctx)
@@ -717,80 +1024,209 @@ func TestVisibilityRevisionRule(t *testing.T) {
 					return answer, nil
 				})
 				if !errors.Is(err, ErrRaisePending) {
-					t.Errorf("a repair held past the read's deadline = %v, want ErrRaisePending while it is still held", err)
+					t.Errorf("a read held past its deadline = %v, want ErrRaisePending while it is still held", err)
 				}
+				if reads != wantReads {
+					t.Errorf("the refused read made %d reads, want %d", reads, wantReads)
+				}
+				served.WaitRepairs()
 				if causes := repairErrors(logs); len(causes) != 0 {
-					t.Errorf("a repair that its deadline ended logged ERROR with %v, want none: an expired wait is no fault", causes)
+					t.Errorf("a read and a repair that ran out of time logged ERROR with %v, want none: an expired wait is no fault", causes)
 				}
 				if got := served.Floor("PRIV"); got != floor {
-					t.Errorf("the refused repair recorded revision %d, want the previous floor %d", got, floor)
+					t.Errorf("the refused read recorded revision %d, want the previous floor %d", got, floor)
 				}
-				if got := storetest.VisibilityStateOf(t, database, "PRIV").Revision; got != before {
-					t.Errorf("the refused repair left revision %d, want the previous %d", got, before)
+				if got := storetest.VisibilityStateOf(t, database, "PRIV").Revision; (got > floor) != (waiting == rereadHeld) {
+					t.Errorf("PRIV's row holds %d, want above the floor %d only where the repair got its connection", got, floor)
 				}
 			})
 		}
 	})
 
-	t.Run("a repair's deadline counts from the start of the read", func(t *testing.T) {
+	t.Run("PostgreSQL ends a repair held at the lock and then at the row, and its connection survives", func(t *testing.T) {
+		const wait = 6 * time.Second
+		database := seedAccess(t)
+		reader := storetest.SingleConnection(t, database)
+		served := NewServedRevisions(wait)
+		served.MarkReady()
+		served.Served("PRIV", storetest.VisibilityStateOf(t, database, "PRIV").Revision+aheadOfTheClock)
+		logs := &logtest.Recorder{}
+		logtest.SetDefault(t, logs)
+		backend := func() (pid uint32) {
+			if err := reader.Pool.QueryRow(testwait.Context(t), `select pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatalf("read the pool's only backend: %v", err)
+			}
+			return pid
+		}
+		before := backend()
+		lock := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+		lockstep.HoldRow(t, database, &lockstep.Hold{Name: "PRIV's state row"}, `select 1 from project_visibility_states where project_key = 'PRIV' for update`)
+		answered := startServedRead(testwait.Context(t), served, reader.Pool, "PRIV", time.Now().Add(wait))
+		if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, database, "the repair", answered); ended {
+			t.Fatalf("the read answered %+v before its repair waited on PRIV's held lock", early)
+		}
+		testwait.Span(t, time.Second, "the update must get a bound of its own and not what the lock wait left of a shared one, so the lock wait has to use some time up; "+
+			"the waiter stays queued meanwhile, synctest does not reach a Postgres backend, and the later action, the lock's release, is what the span delays")
+		lock.Release()
+		got := testwait.Receive(t, "the read to be refused while PRIV's state row is held", answered)
+		if !errors.Is(got.err, ErrRaisePending) || !store.ReadSQLState(got.err).Is(pgerrcode.QueryCanceled) {
+			t.Errorf("a repair held at the row = %v, want ErrRaisePending retaining PostgreSQL's own cancel", got.err)
+		}
+		if causes := repairErrors(logs); len(causes) != 0 {
+			t.Errorf("a repair that PostgreSQL's timeout ended logged ERROR with %v, want none", causes)
+		}
+		if after := backend(); after != before {
+			t.Errorf("the pool's only connection has backend %d after the refusal, want the %d from before: a cancel from the client closes it", after, before)
+		}
+	})
+
+	t.Run("a later read's deadline counts from the request's arrival", func(t *testing.T) {
 		const wait = time.Minute
 		database := seedAccess(t)
 		served := NewServedRevisions(wait)
 		served.MarkReady()
 		served.Served("PRIV", storetest.VisibilityStateOf(t, database, "PRIV").Revision+aheadOfTheClock)
-		var firstRead, repairBy time.Time
+		started := time.Now().Add(-wait / 2)
+		var rereadBy time.Time
 		reads := 0
-		began := time.Now()
-		_, err := ReadAtServedRevision(ctx, served, database.Pool, "PRIV", accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
-			entered := time.Now()
-			deadline, bounded := ctx.Deadline()
+		_, err := ReadAtServedRevision(ctx, served, database.Pool, "PRIV", started, accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 			reads++
-			if reads == 1 {
-				firstRead = entered
-				if bounded {
-					t.Errorf("the first read has the deadline %s, want the request's own context, which has none", deadline)
-				}
-			} else {
-				repairBy = deadline
+			deadline, bounded := ctx.Deadline()
+			if reads == 1 && bounded {
+				t.Errorf("the first read has the deadline %s, want the request's own context, which has none", deadline)
 			}
+			rereadBy = deadline
 			return readProject(ctx, q, "PRIV")
 		})
 		if err != nil || reads != 2 {
 			t.Fatalf("ReadAtServedRevision below the floor = %v after %d reads, want an answer after two", err, reads)
 		}
-		if repairBy.Before(began.Add(wait)) || repairBy.After(firstRead.Add(wait)) {
-			t.Errorf("the repair's deadline is %s, want %s after the read began: from %s to %s", repairBy, wait, began.Add(wait), firstRead.Add(wait))
+		if !rereadBy.Equal(started.Add(wait)) {
+			t.Errorf("the reread's deadline is %s, want %s after the request's arrival: %s", rereadBy, wait, started.Add(wait))
 		}
 	})
 
+	t.Run("a read leaves at its own deadline, and the repair it waited for at twice the wait", func(t *testing.T) {
+		const wait, late = time.Second, 250 * time.Millisecond
+		const awaitingRepair, readingAgain = "while it waits for the repair", "while it reads again"
+		for _, held := range []struct {
+			waiting         string
+			reads, connects int
+			repaired        time.Duration
+		}{
+			{awaitingRepair, 1, 1, late + 2*wait},
+			{readingAgain, 2, 0, wait},
+		} {
+			t.Run(held.waiting, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					pool, connects := unreachedPool(t)
+					logs := &logtest.Recorder{}
+					logtest.SetDefault(t, logs)
+					served := NewServedRevisions(wait)
+					served.MarkReady()
+					if held.waiting == awaitingRepair {
+						served.Served("PRIV", 2)
+					}
+					started := time.Now()
+					<-time.After(late)
+					reads := 0
+					_, err := ReadAtServedRevision(ctx, served, pool, "PRIV", started, accessRevision, func(ctx context.Context, _ store.Queryer) (model.ProjectAccess, error) {
+						reads++
+						if reads > 1 {
+							if by, bounded := ctx.Deadline(); !bounded || !by.Equal(started.Add(wait)) {
+								return model.ProjectAccess{}, fmt.Errorf("the reread's deadline is %s, want %s after the request's arrival", by, wait)
+							}
+							<-ctx.Done()
+							return model.ProjectAccess{}, ctx.Err()
+						}
+						served.Served("PRIV", 2)
+						return model.ProjectAccess{Project: "PRIV", VisibilityRevision: 1}, nil
+					})
+					if !errors.Is(err, ErrRaisePending) || !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("a read held past its deadline = %v, want ErrRaisePending by that deadline", err)
+					}
+					if elapsed := time.Since(started); elapsed != wait {
+						t.Errorf("the read was refused %s after the request's arrival, want %s", elapsed, wait)
+					}
+					served.WaitRepairs()
+					if elapsed := time.Since(started); elapsed != held.repaired {
+						t.Errorf("the last repair ended %s after the request's arrival, want %s", elapsed, held.repaired)
+					}
+					synctest.Wait()
+					if reads != held.reads || *connects != held.connects {
+						t.Errorf("the refused read made %d reads and its repair opened %d connections, want %d and %d", reads, *connects, held.reads, held.connects)
+					}
+					if causes := repairErrors(logs); len(causes) != 0 {
+						t.Errorf("the refused read and its repair logged ERROR with %v, want none", causes)
+					}
+				})
+			})
+		}
+	})
+
+	t.Run("WaitRepairs joins a repair whose request ended, and none starts after it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const wait = time.Second
+			pool, connects := unreachedPool(t)
+			logs := &logtest.Recorder{}
+			logtest.SetDefault(t, logs)
+			served := NewServedRevisions(wait)
+			served.MarkReady()
+			served.Served("PRIV", 2)
+			belowTheFloor := func(context.Context, store.Queryer) (model.ProjectAccess, error) {
+				return model.ProjectAccess{Project: "PRIV", VisibilityRevision: 1}, nil
+			}
+			request, cancel := context.WithCancel(ctx)
+			defer cancel()
+			time.AfterFunc(wait/4, cancel)
+			started := time.Now()
+			if _, err := ReadAtServedRevision(request, served, pool, "PRIV", started, accessRevision, belowTheFloor); !errors.Is(err, context.Canceled) || errors.Is(err, ErrRaisePending) {
+				t.Errorf("the canceled request's read = %v, want context.Canceled alone", err)
+			}
+			if elapsed := time.Since(started); elapsed != wait/4 {
+				t.Errorf("the canceled request's read answered after %s, want at its cancel after %s", elapsed, wait/4)
+			}
+			served.WaitRepairs()
+			if elapsed := time.Since(started); elapsed != 2*wait {
+				t.Errorf("WaitRepairs returned %s after the repair began, want the %s at which that repair ends", elapsed, 2*wait)
+			}
+			if _, err := ReadAtServedRevision(ctx, served, pool, "PRIV", time.Now(), accessRevision, belowTheFloor); !errors.Is(err, ErrRaisePending) {
+				t.Errorf("a read below the floor after WaitRepairs = %v, want ErrRaisePending", err)
+			}
+			if elapsed := time.Since(started); elapsed != 2*wait {
+				t.Errorf("the read after WaitRepairs waited %s, want it refused at once", elapsed-2*wait)
+			}
+			synctest.Wait()
+			if *connects != 1 {
+				t.Errorf("the reads' repairs opened %d connections, want the first repair's alone", *connects)
+			}
+			if causes := repairErrors(logs); len(causes) != 0 {
+				t.Errorf("a repair that ran out of time and one refused at the stop logged ERROR with %v, want none", causes)
+			}
+		})
+	})
+
 	t.Run("a repair with no time left is refused before it takes a connection", func(t *testing.T) {
-		const requestWaits, requestCanceled = "the request still waits", "the request was canceled"
-		for _, state := range []string{requestWaits, requestCanceled} {
+		const requestWaits, requestCanceled, requestEarlier = "the request still waits", "the request was canceled", "the request arrived before the call"
+		for _, state := range []string{requestWaits, requestCanceled, requestEarlier} {
 			t.Run(state, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					config, err := pgxpool.ParseConfig("postgres://unreached@localhost/unreached")
-					if err != nil {
-						t.Fatalf("parse the pool's settings: %v", err)
-					}
-					connects := 0
-					config.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
-						connects++
-						return errors.New("the repair opened a connection")
-					}
-					pool, err := pgxpool.NewWithConfig(ctx, config)
-					if err != nil {
-						t.Fatalf("make the pool: %v", err)
-					}
-					defer pool.Close()
+					pool, connects := unreachedPool(t)
 					logs := &logtest.Recorder{}
 					logtest.SetDefault(t, logs)
 					request, cancel := context.WithCancel(ctx)
 					defer cancel()
 					served := NewServedRevisions(time.Second)
 					served.Served("PRIV", 2)
-					time.AfterFunc(500*time.Millisecond, served.MarkReady)
+					started := time.Now()
+					if state == requestEarlier {
+						served.MarkReady()
+						<-time.After(500 * time.Millisecond)
+					} else {
+						time.AfterFunc(500*time.Millisecond, served.MarkReady)
+					}
 					reads := 0
-					_, err = ReadAtServedRevision(request, served, store.NewPool(pool), "PRIV", accessRevision, func(context.Context, store.Queryer) (model.ProjectAccess, error) {
+					_, err := ReadAtServedRevision(request, served, pool, "PRIV", started, accessRevision, func(context.Context, store.Queryer) (model.ProjectAccess, error) {
 						reads++
 						<-time.After(750 * time.Millisecond)
 						if state == requestCanceled {
@@ -799,17 +1235,18 @@ func TestVisibilityRevisionRule(t *testing.T) {
 						return model.ProjectAccess{Project: "PRIV", VisibilityRevision: 1}, nil
 					})
 					switch state {
-					case requestWaits:
+					case requestWaits, requestEarlier:
 						if !errors.Is(err, ErrRaisePending) {
-							t.Errorf("a repair due 1.25s into a read of 1s = %v, want ErrRaisePending: the 500ms on the start raise count too", err)
+							t.Errorf("a repair due 1.25s after a request with 1s = %v, want ErrRaisePending: the 500ms before the first read count too", err)
 						}
 					case requestCanceled:
 						if !errors.Is(err, context.Canceled) || errors.Is(err, ErrRaisePending) {
 							t.Errorf("a canceled request whose repair has no time left = %v, want context.Canceled alone", err)
 						}
 					}
-					if reads != 1 || connects != 0 {
-						t.Errorf("the refused repair made %d reads and opened %d connections, want the first read alone and none", reads, connects)
+					synctest.Wait()
+					if reads != 1 || *connects != 0 {
+						t.Errorf("the refused read made %d reads and opened %d connections, want the first read alone and none", reads, *connects)
 					}
 					if causes := repairErrors(logs); len(causes) != 0 {
 						t.Errorf("the refused repair logged ERROR with %v, want none", causes)
@@ -884,7 +1321,7 @@ func readBelowTheFloor[T any](t *testing.T, database *store.Store, served *Serve
 	floor := storetest.VisibilityStateOf(t, database, key).Revision + aheadOfTheClock
 	served.Served(key, floor)
 	reads := 0
-	answer, err := ReadAtServedRevision(context.Background(), served, database.Pool, key, revision, func(ctx context.Context, q store.Queryer) (T, error) {
+	answer, err := ReadAtServedRevision(context.Background(), served, database.Pool, key, time.Now(), revision, func(ctx context.Context, q store.Queryer) (T, error) {
 		reads++
 		return read(ctx, q)
 	})
@@ -904,6 +1341,59 @@ func readBelowTheFloor[T any](t *testing.T, database *store.Store, served *Serve
 	if recorded := served.Floor(key); recorded != got {
 		t.Errorf("Floor(%s) after ReadAtServedRevision answered %d = %d", key, got, recorded)
 	}
+}
+
+type servedRead struct {
+	answer model.ProjectAccess
+	reads  int
+	err    error
+}
+
+func startServedRead(ctx context.Context, served *ServedRevisions, pool *store.Pool, key string, started time.Time) <-chan servedRead {
+	answered := make(chan servedRead, 1)
+	go func() {
+		var got servedRead
+		got.answer, got.err = ReadAtServedRevision(ctx, served, pool, key, started, accessRevision, func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
+			got.reads++
+			return readProject(ctx, q, key)
+		})
+		answered <- got
+	}()
+	return answered
+}
+
+func awaitReadsAtRepair(t *testing.T, reads int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d reads to wait for a repair", reads), func() (int, bool) {
+		waiting := 0
+		for _, trace := range goroutinetest.Traces() {
+			header, stack, _ := strings.Cut(trace, "\n")
+			if strings.Contains(header, "[select") && strings.Contains(stack, "access.(*ServedRevisions).awaitRepair(") {
+				waiting++
+			}
+		}
+		return waiting, waiting >= reads
+	})
+}
+
+func unreachedPool(t *testing.T) (*store.Pool, *int) {
+	t.Helper()
+	config, err := pgxpool.ParseConfig("postgres://unreached@localhost/unreached")
+	if err != nil {
+		t.Fatalf("parse the pool's settings: %v", err)
+	}
+	connects := new(int)
+	config.BeforeConnect = func(ctx context.Context, _ *pgx.ConnConfig) error {
+		*connects++
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("make the pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return store.NewPool(pool), connects
 }
 
 func accessRevision(answer model.ProjectAccess) int64 { return answer.VisibilityRevision }
@@ -1006,7 +1496,7 @@ func repairErrors(logs *logtest.Recorder) []error {
 
 func requireRepairErrorLog(t *testing.T, logs *logtest.Recorder, code string) {
 	t.Helper()
-	if !slices.ContainsFunc(repairErrors(logs), func(cause error) bool { return store.ReadSQLState(cause).Is(code) }) {
-		t.Errorf("no ERROR record names PRIV and carries SQLSTATE %s: %v", code, logs.Records())
+	if causes := repairErrors(logs); len(causes) != 1 || !store.ReadSQLState(causes[0]).Is(code) {
+		t.Errorf("the ERROR records that name PRIV carry %v, want one with SQLSTATE %s", causes, code)
 	}
 }

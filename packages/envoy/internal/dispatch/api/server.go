@@ -394,8 +394,11 @@ type Deps struct {
 	PollClock clock.Clock
 	// StartRaiseWait is the process-wide window from its start raise's beginning in which
 	// visibility answers wait for that raise; after it, an unfinished raise is refused at once.
-	// A read repairing a restored revision gives each of its owner-lock and state-update statements
-	// half this window. Zero uses the deployment's startRaiseWait; tests may hold the raise longer.
+	// It also bounds each visibility read's wait for a shared repair and every reread, counted
+	// from request arrival before authentication or sight reads. The shared repair belongs to
+	// the project, not the request: each of its two waiting statements gets half this window,
+	// and its own backstop is twice this window so PostgreSQL ends a wait before the client does.
+	// Zero uses the deployment's startRaiseWait; tests may set a longer window.
 	StartRaiseWait time.Duration
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
@@ -1125,10 +1128,11 @@ type RouteMux interface {
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
-// request (a broadcast's recipients), the comment lists' warm-up (WarmCommentLists) and the start
-// raise of every project's visibility revision (startServedRevisions) have settled, and until the
-// hub, every live socket (and every subscription it ran), the relay and the test hooks' listener
-// have ended. Call it only after lifetime has been cancelled and before the database pool closes.
+// request (a broadcast's recipients), the comment lists' warm-up (WarmCommentLists), the start
+// raise of every project's visibility revision (startServedRevisions) and every shared
+// visibility repair have settled, and until the hub, every live socket (and every subscription
+// it ran), the relay and the test hooks' listener have ended. Call it only after lifetime has
+// been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -1236,15 +1240,17 @@ type Background struct {
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, for the comment lists' warm-up and for the start raise of every project's visibility
-// revision, then for every live socket and the subscriptions it ran, serving none that opens from
-// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
+// its client, for the comment lists' warm-up, the start raise of every project's visibility
+// revision and each shared visibility repair, then for every live socket and the subscriptions
+// it ran, serving none that opens from then on (liveSocketSet.wait), then for the hub's
+// goroutines, the relay's and the test hooks'
 // listener. The detached work comes first because lifetime does not stop a keyed handler or a
 // delivery: a keyed handler is bounded by IdempotencyRunLimit, and each delivery's listener calls
 // have a receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
 // deadline changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
+	s.revisions.WaitRepairs()
 	s.liveSockets.wait()
 	if count := s.natsExit.abandonedSubscriptions.Swap(0); count != 0 {
 		s.log().Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
@@ -1631,9 +1637,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
-	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
-	// records what every layer answered - a keyed replay, a refused login, an early answer the
+	// The access-log line is outermost but for the authentication time (timeAuth), the mount, the
+	// arrival of a visibility read (withVisibilityReadArrival) and, on /api/v1, the Link writer
+	// (linkSuccessor), none of which answers anything itself, so it records what every layer
+	// answered - a keyed replay, a refused login, an early answer the
 	// drain held - and the caller the first of them resolved. Compression sits just inside it,
 	// with nothing between them but the conditional-read layer and the answers read's timing
 	// below, so every one of those answers is compressed for a caller that takes gzip and the line
@@ -1668,7 +1675,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
+	served = withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
+	if slices.Contains(visibilityReadRoutes, route.Method+" "+route.Pattern) {
+		served = withVisibilityReadArrival(served)
+	}
+	return served
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -1676,10 +1687,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 // out to the Dispatch-Trees Vary and, for a write, the drain. It leaves out what routeHandler puts
 // around it, which reads a request's transport rather than what it asks: the request context's
 // transaction mark and its broker token's decision, compression, the ETag of a tagged read's
-// answer, the access-log line, the Link of a /api/v1 route and the mount. A read of several records
-// (reference_reads.go) runs each record's single read through this part alone, under the mount of
-// that read's route and on the context the read of several made, so each record is answered by
-// the layers and the handler that answer its single read.
+// answer, the access-log line, the Link of a /api/v1 route, the mount and the arrival of a
+// visibility read. A read of several records (reference_reads.go) runs each record's single read
+// through this part alone, under the mount of that read's route and on the context the read of
+// several made, so each record is answered by the layers and the handler that answer its single
+// read.
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// The route itself rides the request too, for the code behind the layers
 	// that reads a fact of it.

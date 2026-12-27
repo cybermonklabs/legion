@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -20,6 +21,25 @@ const startRaiseRetryAfter = int(startRaiseRetry / time.Second)
 const closingGaugeReadBound = 2 * time.Second
 
 const closingGaugeReadInterval = 15 * time.Second
+
+var visibilityReadRoutes = []string{
+	http.MethodGet + " /api/v1/projects/{key}/access",
+	http.MethodGet + " /api/v2/projects/{key}/access",
+	http.MethodGet + " /api/v1/projects/{key}/membership",
+	http.MethodGet + " /api/v2/projects/{key}/membership",
+}
+
+type visibilityReadArrivalKey struct{}
+
+func withVisibilityReadArrival(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r.WithContext(context.WithValue(r.Context(), visibilityReadArrivalKey{}, time.Now())))
+	}
+}
+
+func visibilityReadArrival(ctx context.Context) time.Time {
+	return ctx.Value(visibilityReadArrivalKey{}).(time.Time)
+}
 
 type closingGaugesRead struct {
 	count, oldest int64

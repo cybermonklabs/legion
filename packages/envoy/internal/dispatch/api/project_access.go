@@ -37,7 +37,7 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	admin := s.adminCredentialReaches(r, viewer.Person, key)
 	var restricted bool
-	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
+	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key, visibilityReadArrival(r.Context()),
 		func(answer model.ProjectAccess) int64 { return answer.VisibilityRevision },
 		func(ctx context.Context, q store.Queryer) (model.ProjectAccess, error) {
 			record, limited, err := access.ReadProjectForCredential(ctx, q, key, credential, admin)

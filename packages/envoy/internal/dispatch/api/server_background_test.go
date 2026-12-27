@@ -1,12 +1,17 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -98,6 +103,44 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the delivery hub", "api.(*deliveryHub).wait", func() {
 		served.deliveryHub.Close(conn)
 	})
+}
+
+func TestTheBackgroundWaitHoldsForAVisibilityRepairItsRequestLeft(t *testing.T) {
+	t.Parallel()
+	f := newPathFixture(t)
+	floor := f.floorAboveTheClock(t, f.served, "PRIV")
+	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	answered := startResultRequest(f.handler, visibilityAnswerPathNamed(t, "access").request(t, f, "PRIV").WithContext(ctx))
+	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "the read's repair of PRIV", answered); ok {
+		t.Fatalf("the read answered %d %.400s before its repair waited on PRIV's owner lock, which the test holds", early.Code, early.Body.String())
+	}
+	leave()
+	testwait.Receive(t, "the read to end once its client left", answered)
+
+	ids, waited := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		defer close(waited)
+		ids <- goroutinetest.ID()
+		f.served.waitBackground()
+	}()
+	id := testwait.Receive(t, "the background wait's goroutine to start", ids)
+	awaitParked(t, "the background wait", id, "", "access.(*ServedRevisions).WaitRepairs", func() string {
+		select {
+		case <-waited:
+			return "the background wait returned while PRIV's repair still waited on the owner lock the test holds"
+		default:
+			return ""
+		}
+	})
+
+	hold.Release()
+	testwait.Receive(t, "the background wait's return once PRIV's repair finished", waited)
+	if raised := storetest.VisibilityStateOf(t, f.database, "PRIV").Revision; raised <= floor {
+		t.Errorf("PRIV's revision is %d once the background wait returned, want above A's floor %d: the wait returned before the repair committed", raised, floor)
+	}
 }
 
 func requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t *testing.T, served *server, what, in string, leave func()) {

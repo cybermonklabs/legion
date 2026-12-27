@@ -7,14 +7,19 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,6 +62,7 @@ func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
 		{name: "wait", run: anAnswerWaitsForTheStartRaise}, {name: "raise", run: anAnswerBelowTheFloorRaisesTheRow},
 		{name: "record", run: anAnswerIsRecordedAsServed}, {name: "bound", run: anAnswerPastItsWaitIsRefused},
 		{name: "repair", run: aRepairPastItsWaitIsRefused, reads: true},
+		{name: "arrival", run: aRereadsWindowBeginsAtTheRequestsArrival, reads: true},
 	} {
 		for _, path := range visibilityAnswerPaths {
 			if rule.reads && path.write {
@@ -299,12 +305,106 @@ func aRepairPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 	answered := startResultRequest(b, request)
 	f.wantRefusedPastTheWait(t, answered, sent, deploymentRepairStatement, what, "the test holds PRIV's owner lock", rows)
 	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
-		t.Errorf("step 2: PRIV's state row is %+v after %s, want %+v: a refused read raises nothing", after, what, state)
+		t.Errorf("step 2: PRIV's state row is %+v after %s, want %+v: no repair raises it while the test holds PRIV's owner lock", after, what, state)
 	}
 
 	hold.Release()
 	if answer, ok := f.answerSentAgain(t, b, path, what, "PRIV's owner lock is free"); ok {
 		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
+	}
+}
+
+func aRereadsWindowBeginsAtTheRequestsArrival(t *testing.T, path visibilityAnswerPath) {
+	f := newPathFixture(t)
+	b, served := f.startServerBWith(t, func(options *testServerOptions) {
+		options.tracer = visibilityReadTrace{}
+		options.oidc = visibilityReadTokens{options.oidc}
+	})
+	floor := f.floorAboveTheClock(t, served, "PRIV")
+
+	times := &visibilityReadTimes{}
+	request := path.request(t, f, "PRIV")
+	request = request.WithContext(context.WithValue(request.Context(), visibilityReadTimesKey{}, times))
+	what := "B's " + request.Method + " " + request.URL.String() + ", with B's floor for PRIV a minute past the database clock"
+	response := httptest.NewRecorder()
+	sent := testwait.Now()
+	b.ServeHTTP(response, request)
+	if answer, ok := visibilityAnswerOf(t, what, response); ok {
+		wantAbove(t, "the repaired read", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
+	}
+
+	callerRead, rereadBy := times.seen()
+	if callerRead.IsZero() || rereadBy.IsZero() {
+		t.Fatalf("%s read its caller by %v and read PRIV again under the deadline %v; want both", what, callerRead, rereadBy)
+	}
+	began := rereadBy.Add(-testStartRaiseWait)
+	if began.Before(sent) || !began.Before(callerRead) {
+		t.Errorf("%s: its reread's %s window began %s after the request was sent, and the first read of its caller ended %s after; "+
+			"want the window to begin once the request is sent and before that read ends, so the read uses the window up",
+			what, testStartRaiseWait, began.Sub(sent), callerRead.Sub(sent))
+	}
+}
+
+type visibilityReadTimes struct {
+	mu                   sync.Mutex
+	callerRead, rereadBy time.Time
+}
+
+func (v *visibilityReadTimes) seen() (callerRead, rereadBy time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.callerRead, v.rereadBy
+}
+
+type visibilityReadTimesKey struct{}
+
+func noteCallerRead(ctx context.Context) {
+	times, ok := ctx.Value(visibilityReadTimesKey{}).(*visibilityReadTimes)
+	if !ok {
+		return
+	}
+	times.mu.Lock()
+	defer times.mu.Unlock()
+	if times.callerRead.IsZero() {
+		times.callerRead = testwait.Now()
+	}
+}
+
+func noteReread(ctx context.Context) {
+	times, ok := ctx.Value(visibilityReadTimesKey{}).(*visibilityReadTimes)
+	by, bounded := ctx.Deadline()
+	if !ok || !bounded {
+		return
+	}
+	times.mu.Lock()
+	defer times.mu.Unlock()
+	times.rereadBy = by
+}
+
+type visibilityReadTokens struct{ ServiceTokenVerifier }
+
+func (v visibilityReadTokens) VerifyClaims(ctx context.Context, raw string, into ...any) (string, oidc.Claims, error) {
+	defer noteCallerRead(ctx)
+	return v.ServiceTokenVerifier.VerifyClaims(ctx, raw, into...)
+}
+
+type tracedSightReadKey struct{}
+
+type visibilityReadTrace struct{}
+
+func (visibilityReadTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "left join project_visibility_states") {
+		noteReread(ctx)
+	}
+	if isViewerResolve(data.SQL) {
+		return context.WithValue(ctx, tracedSightReadKey{}, true)
+	}
+	return ctx
+}
+
+func (visibilityReadTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(tracedSightReadKey{}) != nil {
+		noteCallerRead(ctx)
 	}
 }
 

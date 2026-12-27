@@ -11,7 +11,9 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,18 +51,26 @@ func raiseVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above i
 	if err := lockProject(ctx, tx, key); err != nil {
 		return 0, err
 	}
+	return raiseLockedVisibilityRevision(ctx, tx, key, above)
+}
+
+func raiseLockedVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above int64) (int64, error) {
 	var revision int64
 	err := tx.QueryRow(ctx, visibilityRevisionUpdate, key, above).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := ReadOwner(ctx, tx, key); err != nil {
-			return 0, err
-		}
-		return 0, fmt.Errorf("%w: %s", ErrProjectVisibilityStateMissing, key)
+		return 0, missingVisibilityState(ctx, tx, key)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("raise the visibility revision of project %s: %w", key, err)
 	}
 	return revision, nil
+}
+
+func missingVisibilityState(ctx context.Context, tx pgx.Tx, key string) error {
+	if _, err := ReadOwner(ctx, tx, key); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s", ErrProjectVisibilityStateMissing, key)
 }
 
 // WrittenAnswerAtServedRevision keeps an access write's answer at or above the highest revision
@@ -138,15 +148,15 @@ func raiseOne(ctx context.Context, pool *store.Pool, key string, lockBound time.
 var ErrStartRaiseEnded = errors.New("the start raise of every project's visibility revision ended before it raised every project")
 
 // ErrRaisePending refuses a read or an access write while the start raise has not finished within
-// its process-wide startup window. It also refuses a read whose row below the served floor was not
-// repaired, because the read's deadline passed or because the repair failed.
+// its process-wide startup window. It also refuses a read whose answer stayed below the served
+// floor, because the read's deadline passed, or because the project's repair or a later read failed.
 var ErrRaisePending = errors.New("this process cannot yet serve the project's visibility revision; try again")
 
 // ServedRevisions is one process's memory of the highest visibility revision it answered for each
-// project it answered, and the outcome of its start raise: done (MarkReady) or ended unfinished
-// (End), whichever comes first. An answer below what the process answered before would read as a
-// visibility older than one a reader already holds, which a restore of the database can make the
-// rows hold. A nil *ServedRevisions is ready and reads 0 for every project.
+// project it answered, the outcome of its start raise: done (MarkReady) or ended unfinished (End),
+// whichever comes first, and the repairs its reads share. An answer below what the process answered
+// before would read as a visibility older than one a reader already holds, which a restore of the
+// database can make the rows hold. A nil *ServedRevisions is ready and reads 0 for every project.
 type ServedRevisions struct {
 	settled    chan struct{}
 	settleOnce sync.Once
@@ -155,13 +165,15 @@ type ServedRevisions struct {
 	startBy    time.Time
 	mu         sync.Mutex
 	highest    map[string]int64
+	repairs    singleflight.Group
+	repairing  duty.Work
 }
 
 // NewServedRevisions remembers no revision yet. Its startup window begins at construction, lasts
-// wait and is shared by every Ready call. Each ReadAtServedRevision also has wait from its own
-// start to finish a repair. The caller chooses wait as a constant, not as a deployment setting: it
-// must stay below Cipher's shortest membership-read timeout, because Cipher takes a timeout of its
-// own for an outage and serves an older kept answer.
+// wait and is shared by every Ready call. Each ReadAtServedRevision also has wait, counted from its
+// request's arrival, to answer at or above the served floor. The caller chooses wait as a constant,
+// not as a deployment setting: it must stay below Cipher's shortest membership-read timeout,
+// because Cipher takes a timeout of its own for an outage and serves an older kept answer.
 func NewServedRevisions(wait time.Duration) *ServedRevisions {
 	return &ServedRevisions{settled: make(chan struct{}), wait: wait, startBy: time.Now().Add(wait), highest: map[string]int64{}}
 }
@@ -235,82 +247,142 @@ func (s *ServedRevisions) Served(key string, revision int64) {
 	}
 }
 
-// ReadAtServedRevision answers read's answer for project key once served's start raise is done.
-// A restore can leave the row below the highest revision this process already answered. The
-// repair raises it and rereads on the same transaction, so another restore after commit cannot
-// lower that answer. Only a committed answer is recorded as served.
-//
-// The repair's deadline is the configured wait after this call begins, so the wait for the start
-// raise and the first read use it up too, and a repair with no time left is refused at once. It
-// covers the repair from taking its connection through its commit. The first read runs on ctx
-// alone and retains its errors, so a slow database stays an outage to the caller. Within the
-// deadline, PostgreSQL ends the owner-lock statement and the row-update statement at half the wait
-// each, since a cancel from the client alone can leave a statement in PostgreSQL's lock queue.
-//
-// A repair failure answers ErrRaisePending, except a missing project or the request's own end.
-func ReadAtServedRevision[T any](ctx context.Context, served *ServedRevisions, pool *store.Pool, key string, revision func(T) int64, read func(context.Context, store.Queryer) (T, error)) (T, error) {
-	var repairBy time.Time
-	if served != nil {
-		repairBy = time.Now().Add(served.wait)
+var errRepairsStopped = errors.New("this process is stopping and starts no repair")
+
+// WaitRepairs returns once every repair a read started has ended, and none starts from its call on.
+// A repair outlives the requests that wait for it, so a process calls this before it closes the
+// pool the repairs run on.
+func (s *ServedRevisions) WaitRepairs() {
+	if s == nil {
+		return
 	}
+	s.repairing.Close()
+}
+
+func (s *ServedRevisions) awaitRepair(ctx context.Context, pool *store.Pool, key string) error {
+	repaired := s.repairs.DoChan(key, func() (any, error) { return nil, s.repair(pool, key) })
+	select {
+	case result := <-repaired:
+		if result.Err != nil {
+			return result.Err
+		}
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *ServedRevisions) repair(pool *store.Pool, key string) error {
+	if !s.repairing.Begin(1) {
+		return errRepairsStopped
+	}
+	defer s.repairing.Done()
+	ctx, end := context.WithTimeout(context.Background(), 2*s.wait)
+	defer end()
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutConfig(s.wait/2)); err != nil {
+			return err
+		}
+		if err := lockProject(ctx, tx, key); err != nil {
+			return err
+		}
+		var held int64
+		err := tx.QueryRow(ctx, `select visibility_revision from project_visibility_states where project_key = $1`, key).Scan(&held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return missingVisibilityState(ctx, tx, key)
+		}
+		if err != nil {
+			return fmt.Errorf("read the visibility revision of project %s: %w", key, err)
+		}
+		if floor := s.Floor(key); held < floor {
+			_, err = raiseLockedVisibilityRevision(ctx, tx, key, floor)
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, ErrProjectNotFound) && !timedOut(ctx, err) {
+		slog.ErrorContext(ctx, "dispatch: repair a project's visibility revision", "project", key, "error", err)
+	}
+	return err
+}
+
+func timedOut(ctx context.Context, err error) bool {
+	state, ended := store.ReadSQLState(err), ctx.Err()
+	return state.Is(pgerrcode.LockNotAvailable) ||
+		state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout") ||
+		ended != nil && errors.Is(err, ended)
+}
+
+// ReadAtServedRevision answers read's answer for project key once served's start raise is done,
+// never below the highest revision this process already served for the project. started is when the
+// request arrived, before any wait of the caller's own.
+//
+// The first read runs on ctx alone and retains its errors, so a slow database stays an outage to
+// the caller. Everything after it ends at the configured wait after started, and its failures answer
+// ErrRaisePending, except a missing project or the request's own end.
+//
+// The floor from before a read tells a row that a restore put back, which needs a repair, from an
+// answer that a visibility write outran, which needs only another read. A read after a repair is
+// compared again, since another restore can follow the repair's commit.
+//
+// The repair belongs to the project, not to a read: one runs at a time, no request's end cancels
+// it, and the reads that wait for it hold no connection, so a locked project takes one connection
+// of the pool however many reads ask for it. It raises only a row that is still below the floor,
+// since a read of the old row can ask for a repair after another already raised it. A failed repair
+// refuses every read that waits for it, since on a locked project each further try would cost
+// another read and end in the same refusal.
+//
+// PostgreSQL ends each of the repair's waiting statements at half the wait, since a cancel from the
+// client closes the connection and can leave the statement in PostgreSQL's lock queue. The repair's
+// own limit, twice the wait, leaves both statements their time after a wait for a connection.
+func ReadAtServedRevision[T any](ctx context.Context, served *ServedRevisions, pool *store.Pool, key string, started time.Time, revision func(T) int64, read func(context.Context, store.Queryer) (T, error)) (T, error) {
 	var none T
 	if err := served.Ready(ctx); err != nil {
 		return none, err
 	}
+	before := served.Floor(key)
 	answer, err := read(ctx, pool)
 	if err != nil {
 		return none, err
 	}
-	if floor := served.Floor(key); revision(answer) < floor {
-		answer, err = repairBelowFloor(ctx, served, pool, key, floor, repairBy, read)
-		if err != nil {
-			return none, err
+	after := served.Floor(key)
+	if revision(answer) >= after {
+		served.Served(key, revision(answer))
+		return answer, nil
+	}
+	bounded, end := context.WithDeadline(ctx, started.Add(served.wait))
+	defer end()
+	for revision(answer) < after {
+		if err := bounded.Err(); err != nil {
+			return none, refusedBelowFloor(ctx, key, err)
 		}
+		if revision(answer) < before {
+			if err := served.awaitRepair(bounded, pool, key); err != nil {
+				return none, refusedBelowFloor(ctx, key, err)
+			}
+		}
+		before = served.Floor(key)
+		answer, err = read(bounded, pool)
+		if err != nil {
+			refused := refusedBelowFloor(ctx, key, err)
+			if errors.Is(refused, ErrRaisePending) && !timedOut(bounded, err) {
+				slog.ErrorContext(ctx, "dispatch: read a project again below its served visibility revision", "project", key, "error", err)
+			}
+			return none, refused
+		}
+		after = served.Floor(key)
 	}
 	served.Served(key, revision(answer))
 	return answer, nil
 }
 
-func repairBelowFloor[T any](ctx context.Context, served *ServedRevisions, pool *store.Pool, key string, floor int64, repairBy time.Time, read func(context.Context, store.Queryer) (T, error)) (T, error) {
-	repair, end := context.WithDeadline(ctx, repairBy)
-	defer end()
-	var none, answer T
-	waitEnded := false
-	err := pgx.BeginFunc(repair, pool, func(tx pgx.Tx) error {
-		var previous string
-		if err := tx.QueryRow(repair, `select current_setting('statement_timeout')`).Scan(&previous); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(repair, store.StatementTimeoutConfig(served.wait/2)); err != nil {
-			return err
-		}
-		if _, err := raiseVisibilityRevision(repair, tx, key, floor); err != nil {
-			state := store.ReadSQLState(err)
-			waitEnded = state.Is(pgerrcode.LockNotAvailable) ||
-				state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")
-			return err
-		}
-		if _, err := tx.Exec(repair, `select set_config('statement_timeout', $1, true)`, previous); err != nil {
-			return err
-		}
-		var err error
-		answer, err = read(repair, tx)
-		return err
-	})
-	if err == nil {
-		return answer, nil
-	}
+func refusedBelowFloor(ctx context.Context, key string, err error) error {
 	if ended := ctx.Err(); ended != nil {
-		return none, ended
+		return ended
 	}
 	if errors.Is(err, ErrProjectNotFound) {
-		return none, err
+		return err
 	}
-	expired := repair.Err()
-	if !waitEnded && (expired == nil || !errors.Is(err, expired)) {
-		slog.ErrorContext(ctx, "dispatch: repair a project's visibility revision", "project", key, "error", err)
-	}
-	return none, fmt.Errorf("%w: project %s: %w", ErrRaisePending, key, err)
+	return fmt.Errorf("%w: project %s: %w", ErrRaisePending, key, err)
 }
 
 func ClosingProjects(ctx context.Context, q store.Queryer) (count, oldestSeconds int64, err error) {

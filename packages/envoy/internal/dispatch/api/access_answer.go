@@ -55,7 +55,7 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 	}
 	key := r.PathValue("key")
 	person := strings.TrimSpace(v2Query[projectAccessAnswerQuery](r).Person)
-	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
+	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key, visibilityReadArrival(r.Context()),
 		func(answer model.AccessAnswer) int64 { return answer.VisibilityRevision },
 		func(ctx context.Context, q store.Queryer) (model.AccessAnswer, error) {
 			return access.Answer(ctx, q, key, person)

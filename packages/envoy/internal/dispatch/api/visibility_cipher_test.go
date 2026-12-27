@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,6 +42,8 @@ import (
 )
 
 const visibilityCipherGroup = "approvers@example.com"
+
+const visibilityCauseWindow = 10 * time.Second
 
 func TestCipherKeepsNoVisibleAnswerForDispatchVisibilityRefusals(t *testing.T) {
 	for _, name := range []string{
@@ -51,6 +55,12 @@ func TestCipherKeepsNoVisibleAnswerForDispatchVisibilityRefusals(t *testing.T) {
 			f := newVisibilityCipherFixture(t)
 			release := f.installFault(t, name)
 			defer release()
+			switch name {
+			case "restored_state_held":
+				f.wantRepairEndedBy(t, pgerrcode.QueryCanceled)
+			case "restored_read_only":
+				f.wantRepairEndedBy(t, pgerrcode.ReadOnlySQLTransaction)
+			}
 
 			if name == "database_unavailable" {
 				before := f.reads.count()
@@ -122,12 +132,6 @@ func TestCipherKeepsNoVisibleAnswerForDispatchVisibilityRefusals(t *testing.T) {
 				t.Errorf("the project-free approval and named approver/operator revokes made %d membership requests; want none", got)
 			}
 
-			switch name {
-			case "restored_state_held":
-				f.trace.wantState(t, "57014")
-			case "restored_read_only":
-				f.trace.wantState(t, "25006")
-			}
 			if name == "startup_ended" || name == "missing_state" {
 				f.wantFaultLogged(t)
 			}
@@ -183,7 +187,8 @@ type visibilityCipherFixture struct {
 	dispatch      judgeDispatchFixture
 	served        *server
 	database      *store.Store
-	trace         *visibilityCipherTrace
+	trace         *visibilityRepairTrace
+	handler       http.Handler
 	client        *projectaccess.Client
 	logs          *logtest.Recorder
 	account       ciphertoken.Account
@@ -204,7 +209,7 @@ func newVisibilityCipherFixture(t *testing.T) *visibilityCipherFixture {
 	t.Helper()
 	f := &visibilityCipherFixture{
 		dispatch: newJudgeDispatchFixture(t), broker: newContractRig(t),
-		trace: &visibilityCipherTrace{}, logs: &logtest.Recorder{},
+		trace: &visibilityRepairTrace{}, logs: &logtest.Recorder{},
 	}
 	f.dispatch.rig.makePrivate(t)
 	for _, person := range []string{contractOther, contractApprover} {
@@ -218,7 +223,7 @@ func newVisibilityCipherFixture(t *testing.T) *visibilityCipherFixture {
 		store: f.database, oidc: f.dispatch.issuer.verifier(t), logger: slog.New(f.logs),
 		accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}}, deploymentStartRaiseWait: true,
 	})
-	f.served = served
+	f.handler, f.served = handler, served
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	f.url = server.URL
@@ -470,50 +475,53 @@ func (p *visibilityCipherReads) wantRefused(t *testing.T, before int) {
 	}
 }
 
-type visibilityCipherTrace struct {
-	mu     sync.Mutex
-	errors []error
-}
+func (f *visibilityCipherFixture) wantRepairEndedBy(t *testing.T, sqlState string) {
+	t.Helper()
+	account := f.dispatch.issuer.mint(t, serviceTokenAudience)
+	deployed := f.served.revisions
+	probed := access.NewServedRevisions(visibilityCauseWindow)
+	probed.MarkReady()
+	probed.Served(privateTestProject, deployed.Floor(privateTestProject))
+	f.served.revisions = probed
+	response := agentRequest(t, f.handler, http.MethodGet,
+		"/api/v1/projects/"+privateTestProject+"/membership?person="+url.QueryEscape(contractOther), nil, account)
+	probed.WaitRepairs()
+	f.served.revisions = deployed
 
-func (p *visibilityCipherTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-func (p *visibilityCipherTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	p.record(data.Err)
-}
-
-func (p *visibilityCipherTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (p *visibilityCipherTrace) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	p.record(data.Err)
-}
-
-func (p *visibilityCipherTrace) TraceBatchEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
-	p.record(data.Err)
-}
-
-func (p *visibilityCipherTrace) record(err error) {
-	if err != nil {
-		p.mu.Lock()
-		p.errors = append(p.errors, err)
-		p.mu.Unlock()
+	wantAccess(t, "a membership read with "+visibilityCauseWindow.String()+" to repair the restored project", response,
+		http.StatusServiceUnavailable, apicode.VisibilityNotReady)
+	if failed := f.trace.failures(); len(failed) != 1 || !store.ReadSQLState(failed[0]).Is(sqlState) {
+		t.Errorf("the repair's updates failed with %v; want one, ended by PostgreSQL with SQLSTATE %s", failed, sqlState)
 	}
 }
 
-func (p *visibilityCipherTrace) wantState(t *testing.T, want string) {
-	t.Helper()
+type visibilityRepairTrace struct {
+	mu     sync.Mutex
+	failed []error
+}
+
+type tracedRepairKey struct{}
+
+func (p *visibilityRepairTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "update project_visibility_states") {
+		return context.WithValue(ctx, tracedRepairKey{}, true)
+	}
+	return ctx
+}
+
+func (p *visibilityRepairTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err == nil || ctx.Value(tracedRepairKey{}) == nil {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, err := range p.errors {
-		var state interface{ SQLState() string }
-		if errors.As(err, &state) && state.SQLState() == want {
-			return
-		}
-	}
-	t.Errorf("the real repair recorded %v; want PostgreSQL SQLSTATE %s", p.errors, want)
+	p.failed = append(p.failed, data.Err)
+}
+
+func (p *visibilityRepairTrace) failures() []error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.failed)
 }
 
 func (f *visibilityCipherFixture) wantFaultLogged(t *testing.T) {
