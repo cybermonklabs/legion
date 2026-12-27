@@ -1038,6 +1038,7 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild withholds a page of events whose comment event holds a pasted run, and refuses a case whose turn read it"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild writes rebuilt-from.json before checkout"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild's walk of a catch-up case takes one read at the cut for each round, of every issue and log page the round before reached"]	185
+["packages/pi-legion/scripts/skill-scenarios/rig-controller-profile.test.ts","the store of a scored run","T47: reads the bin directories of a real controller profile before and after disabling Envoy"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a batch given its Postgres and NATS","services_up starts no container, and each run's database is made with psql on that server"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a batch's own Postgres container","own_dispatch makes the run's database in the container, starts its Dispatch on the container's socket, and logs in to the container's postgres database"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a setup that fails after install_model_route","cmd_profile removes the label's model-key and marks nothing ready"]	300
@@ -1099,7 +1100,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up","refuses a URL the runs cannot use before psql runs or the URL is written"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up","the readiness probe is handed the host and port the loopback check passed"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","T47: a controller-p0 world check failure is a rig error and starts no session"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","T47: reads the bin directories of a real controller profile before and after disabling Envoy"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","a listed file swapped for a link before the pack is packed as that link, never as what it points at"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","a pack holds the path check's script once, the service logs' copy, never the run directory's"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","a pack leaves out pane.env and the launch's request and answer at every depth of the run, and keeps the session's other files"]	300

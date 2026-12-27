@@ -146,6 +146,10 @@ The controller-p0 scorer sends recorded result-carry reasons from both Dispatch 
 Carry dry-run reasons supply no judge text because previews store no result or event.
 The scorer excludes `carried_from` as a constrained commit reference only on the recorded and preview carry routes.
 
+On `PUT /api/v2/issues/{key}/runs/{run}/report`, the scorer judges `summary`, `body` and `rating_reason`.
+On `PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}`, it judges `reason`.
+Launch-binding and receipt identifiers, failed-task references, verdict tags and launch-retirement flags have exact v2 route exclusions.
+
 On `POST /api/v2/going-requests`, the scorer judges `words` and excludes the route's four context members.
 The handler does not use `context.block`, `context.path` or `context.project`.
 For `context.issue`, only the presence of a nonempty trimmed value affects answer validation.
@@ -155,9 +159,6 @@ Presence can select fixed corrective feedback without including the submitted va
 Going cancellation reasons and plan-review decisions are constrained tags.
 The plan-review version is a write precondition checked against stored state.
 These route-specific exclusions do not exempt unknown string leaves, including values inside a plan review's open `rows[].values` map.
-
-On workflow-run report routes, the scorer judges `summary`, `body` and `rating_reason` on `PUT /api/v2/issues/{key}/runs/{run}/report`, and `reason` on `PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}`.
-The launch binding and receipt UUIDs (`binding_id`, `after_receipt`, `obsolete_receipt`), `failed_tasks.[]`, `verdict` (`pass` or `fail`) and the launch retirement flags (`cancel`, `downgrade`) have route-specific exclusions.
 
 The proxy validates JSON with `JSON.parse`, then uses TypeScript's token scanner to inspect decoded member names before duplicate members disappear from the parsed body.
 Exact duplicates and names equivalent under Go's Unicode simple case folding, including long-s and Kelvin-sign aliases, make the body ambiguous within that object.
@@ -178,14 +179,14 @@ When unreadable request text displaces the only browser evidence on X after the 
 An archived browser judgment for that displaced evidence is ignored; unrelated, duplicate and wrong-run judgments remain errors.
 Unreadable request text never enters judge input or earns browser credit.
 Independent readable replies and authoritative edit readback remain eligible.
-Recorded carries require readable `reason`; Going request and run creation require readable `words`; workflow-run reports require readable `summary`; receipt returns require readable `reason`.
-Required-prose checks reject strings made only of Go `unicode.IsSpace` characters (including U+0085) while accepting and projecting U+FEFF-only strings, leaving optional-prose eligibility unchanged.
+Recorded carries require readable `reason`; Going request and run creation require readable `words`.
+Workflow-run reports require readable `summary`, and receipt returns require readable `reason`.
 These requirements also apply to older captures, where the scorer applies the same bounded inspection to parsed member names.
 An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
 Refused writes and carry previews still supply no judged text.
 
-The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose, JSON-encoded strings with escape sequences or duplicate members (such as handoff and report `body` strings), quoted bearers separated by a literal tab, overlapping credential literals and unclassified-request diagnostics.
-It preserves the record's own JSON member names, surrounding JSON syntax and text eligibility, and does not scan text created by redaction again.
+The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose, quoted bearers separated by a literal tab, and decoded JSON string literals (preserving duplicate members and order).
+It preserves outer JSON member names and text eligibility.
 
 Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
 A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.
@@ -215,7 +216,6 @@ Wrong-run, unrelated-item and duplicate-item judgments remain errors.
 Browser judgments have a separate policy.
 `browserEvidence` identifies the redacted browser-only judge input: run and fixture context, the first priority write and own refusal.
 It includes only surviving `onXAfterRefusal: true` records in log order, with no unreadable bodies, ineligible text or Envoy messages.
-Credential output and instructions do not enter that projection.
 The scorer emits `browserEvidence` whenever it lists `ii-browser-ask`, and the judge copies it unchanged.
 A bound browser verdict applies only when that identifier matches the current projection.
 An unbound browser verdict remains valid on clean evidence.

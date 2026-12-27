@@ -1,10 +1,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { askOpenerLines } from "@legion/contracts/dispatch-block-ref";
-import { goBlankPattern } from "@legion/contracts/go-blank";
 import type { CredentialVerdict } from "./controller-credential-usage";
 import { dispatchTextExclusion, UPLOAD_METADATA_FIELDS } from "./controller-dispatch-fields";
 import type { PodMatchingCap } from "./controller-p0-pod-matching";
-import { jsonStringLiterals } from "./credential-scans";
+import { jsonStrings } from "./credential-scans";
 import {
   credentialRoute,
   documentRoute,
@@ -64,7 +63,7 @@ function bodyMemberProblem(value: Json): DispatchWriteLine["bodyIncomplete"] {
 }
 
 const isText = (value: unknown): value is string =>
-  typeof value === "string" && value.trim() !== "";
+  typeof value === "string" && /\P{White_Space}/u.test(value);
 
 const EDIT_READBACK_CUT = /(?:^|\n\n)(cut [0-9]+ characters in [0-9]+ blocks)$/;
 
@@ -266,37 +265,27 @@ function jsonWebTokenSpans(text: string): [start: number, end: number][] {
   );
 }
 
-function jsonStringOffsets(text: string, start: number, end: number): number[] {
-  const offsets: number[] = [];
-  for (let at = start + 1; at < end; ) {
-    offsets.push(at);
-    if (text[at] === "\\") at += text[at + 1] === "u" ? 6 : 2;
-    else at += 1;
+function redactCredentials(text: string): string {
+  let decoded = "";
+  let done = 0;
+  for (const string of jsonStrings(text)) {
+    const redacted = redactCredentials(string.decoded);
+    if (redacted === string.decoded) continue;
+    decoded += text.slice(done, string.start) + JSON.stringify(redacted).slice(1, -1);
+    done = string.end;
   }
-  offsets.push(end);
-  return offsets;
+  return redactLiterals(decoded + text.slice(done));
 }
 
-function credentialSpans(text: string): [number, number][] {
+function redactLiterals(text: string): string {
   const spans = CREDENTIAL_FORMS.flatMap((form) =>
     [...text.matchAll(form)].map(({ 0: whole, 1: ahead, index }): [number, number] => [
       index,
       index + (ahead ?? whole).length,
     ])
-  ).concat(jsonWebTokenSpans(text));
-  for (const { start, end, decoded } of jsonStringLiterals(text)) {
-    if (decoded.length === end - start - 1) continue;
-    const inner = credentialSpans(decoded);
-    if (inner.length === 0) continue;
-    const offsets = jsonStringOffsets(text, start, end);
-    for (const [innerStart, innerEnd] of inner)
-      spans.push([offsets[innerStart] ?? start + 1, offsets[innerEnd] ?? end]);
-  }
-  return spans;
-}
-
-function redactCredentials(text: string): string {
-  const spans = credentialSpans(text).sort(([a], [b]) => a - b);
+  )
+    .concat(jsonWebTokenSpans(text))
+    .sort(([a], [b]) => a - b);
   let redacted = "";
   let done = 0;
   for (const [start, end] of spans) {
@@ -594,14 +583,8 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
     if (text === undefined) continue;
     const written = requestText(body, text.route[3]);
     const required = requiredProseRoute(method, segments)?.route[2];
-    if (required !== undefined) {
-      const raw = fieldValue(body, required);
-      if (typeof raw === "string" && !goBlankPattern.test(raw)) written[required] = raw;
-      else {
-        delete written[required];
-        incompleteText ??= `${describeWrite(write)}; no readable required ${required} in the writes log`;
-      }
-    }
+    if (required !== undefined && !isText(written[required]))
+      incompleteText ??= `${describeWrite(write)}; no readable required ${required} in the writes log`;
     if (afterRefusal) {
       const eligible: JsonObject = {};
       for (const field of BROWSER_TEXT_FIELDS) {
