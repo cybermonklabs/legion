@@ -604,9 +604,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 				e.keys[k] = map[string]bool{}
 			}
 			e.keys[k][occurrence] = true
-			if e.always[k] == "" {
-				e.always[k] = always
-			}
+			e.always[k] = firstText(e.always[k], always)
 		}
 		if bubbles == nil {
 			occur(key, at)
