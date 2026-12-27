@@ -6,35 +6,46 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestReleaseDownloadDistinguishesPendingFromFailure(t *testing.T) {
+func TestReleaseFetchDistinguishesPendingFromFailure(t *testing.T) {
+	fetches := map[string]func(context.Context, *http.Client, string, string, int64) error{"download": download, "attestations": attestations}
 	for _, row := range []struct {
 		name    string
 		status  int
-		body    string
-		pending bool
+		header  map[string]string
+		pending map[string]string
 	}{
-		{"unpublished asset", http.StatusNotFound, `{"message":"Not Found"}`, true},
-		{"refused read", http.StatusForbidden, `{"message":"rate limit exceeded"}`, false},
-		{"server failure", http.StatusInternalServerError, `{"message":"unavailable"}`, false},
+		{"nothing at the address", http.StatusNotFound, nil, map[string]string{"download": "is not published yet"}},
+		{"plain refusal", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "59"}, nil},
+		{"used-up rate limit", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1767225600"},
+			map[string]string{"download": "rate limit, which ends at 2026-01-01T00:00:00Z", "attestations": "rate limit, which ends at 2026-01-01T00:00:00Z"}},
+		{"asked to wait", http.StatusTooManyRequests, map[string]string{"Date": "Thu, 01 Jan 2026 00:00:00 GMT", "Retry-After": "60"},
+			map[string]string{"download": "rate limit, which ends at 2026-01-01T00:01:00Z", "attestations": "rate limit, which ends at 2026-01-01T00:01:00Z"}},
+		{"server failure on the last call", http.StatusInternalServerError, map[string]string{"X-RateLimit-Remaining": "0"}, nil},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(row.status)
-				_, _ = w.Write([]byte(row.body))
-			}))
-			defer server.Close()
-			err := download(context.Background(), server.Client(), server.URL, filepath.Join(t.TempDir(), "asset"), 1024)
-			if err == nil {
-				t.Fatal("missing or refused release artifact accepted")
-			}
-			var pending *pendingArtifact
-			if errors.As(err, &pending) != row.pending {
-				t.Fatalf("error %v: pending %t, want %t", err, pending != nil, row.pending)
-			}
-		})
+		for name, fetch := range fetches {
+			t.Run(row.name+" "+name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					for key, value := range row.header {
+						w.Header().Set(key, value)
+					}
+					w.WriteHeader(row.status)
+				}))
+				defer server.Close()
+				err := fetch(t.Context(), server.Client(), server.URL, filepath.Join(t.TempDir(), "asset"), 1024)
+				if err == nil {
+					t.Fatal("missing or refused release evidence accepted")
+				}
+				var pending *pendingError
+				want := row.pending[name]
+				if errors.As(err, &pending) != (want != "") || !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %v: pending %t, want pending %t naming %q", err, pending != nil, want != "", want)
+				}
+			})
+		}
 	}
 }
 

@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -41,25 +43,48 @@ var requiredBrokerRefusals = []string{
 	"GET /v1/nats-hold (wrong-audience)",
 }
 
-type pendingArtifact struct{ url string }
+type pendingError struct{ reason string }
 
-func (e *pendingArtifact) Error() string { return e.url + " is not published yet (HTTP 404)" }
+func (e *pendingError) Error() string { return e.reason }
+
+type statusError struct {
+	url    string
+	status int
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("fetch %s: HTTP %d", e.url, e.status) }
 
 func download(ctx context.Context, client *http.Client, url, dest string, maxBytes int64) error {
+	err := fetch(ctx, client, url, dest, maxBytes, nil)
+	var refused *statusError
+	if errors.As(err, &refused) && refused.status == http.StatusNotFound {
+		return &pendingError{url + " is not published yet (HTTP 404)"}
+	}
+	return err
+}
+
+func attestations(ctx context.Context, client *http.Client, url, dest string, maxBytes int64) error {
+	return fetch(ctx, client, url, dest, maxBytes, http.Header{
+		"Accept": {"application/vnd.github+json"}, "X-Github-Api-Version": {"2022-11-28"},
+	})
+}
+
+func fetch(ctx context.Context, client *http.Client, url, dest string, maxBytes int64, header http.Header) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
+	maps.Copy(req.Header, header)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("fetch %s: %w", url, err)
 	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusNotFound:
-		return &pendingArtifact{url: url}
-	case resp.StatusCode != http.StatusOK:
-		return fmt.Errorf("fetch %s: HTTP %d", url, resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		if limited, end := rateLimit(resp); limited {
+			return &pendingError{"GitHub refused " + url + " for its rate limit, which " + end}
+		}
+		return &statusError{url, resp.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
@@ -69,6 +94,28 @@ func download(ctx context.Context, client *http.Client, url, dest string, maxByt
 		return fmt.Errorf("%s exceeds %d bytes", url, maxBytes)
 	}
 	return os.WriteFile(dest, data, 0o600)
+}
+
+func rateLimit(resp *http.Response) (bool, string) {
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		return false, ""
+	}
+	if wait := resp.Header.Get("Retry-After"); wait != "" {
+		seconds, err := strconv.Atoi(wait)
+		answered, dateErr := http.ParseTime(resp.Header.Get("Date"))
+		if err != nil || dateErr != nil {
+			return true, "names no end"
+		}
+		return true, "ends at " + answered.Add(time.Duration(seconds)*time.Second).UTC().Format(time.RFC3339)
+	}
+	if resp.Header.Get("X-RateLimit-Remaining") != "0" {
+		return false, ""
+	}
+	reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
+	if err != nil {
+		return true, "names no end"
+	}
+	return true, "ends at " + time.Unix(reset, 0).UTC().Format(time.RFC3339)
 }
 
 func checkArchiveChecksum(archive string, sums []byte) (string, error) {

@@ -48,19 +48,20 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	commands := map[string]func(context.Context, *flag.FlagSet, []string, io.Writer) error{
-		"download":         downloadCommand,
+		"download":         fetchCommand(download),
+		"attestations":     fetchCommand(attestations),
 		"check-checksum":   checksumCommand,
 		"check-provenance": provenanceCommand,
 		"run":              runCommand,
 	}
 	if len(args) == 0 || commands[args[0]] == nil {
-		fmt.Fprintln(stderr, "usage: early-provider-fixture download|check-checksum|check-provenance|run [flags]")
+		fmt.Fprintln(stderr, "usage: early-provider-fixture download|attestations|check-checksum|check-provenance|run [flags]")
 		return exitUsage
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	err := commands[args[0]](ctx, flags, args[1:], stdout)
-	var pending *pendingArtifact
+	var pending *pendingError
 	switch {
 	case err == nil:
 		return exitPass
@@ -94,17 +95,19 @@ func parse(flags *flag.FlagSet, args []string, required ...string) error {
 	return nil
 }
 
-func downloadCommand(ctx context.Context, flags *flag.FlagSet, args []string, _ io.Writer) error {
-	url := flags.String("url", "", "the release asset's address")
-	out := flags.String("out", "", "the file to write")
-	limit := flags.Int64("max-bytes", 0, "the most bytes the asset may hold")
-	if err := parse(flags, args, "url", "out"); err != nil {
-		return err
+func fetchCommand(fetch func(context.Context, *http.Client, string, string, int64) error) func(context.Context, *flag.FlagSet, []string, io.Writer) error {
+	return func(ctx context.Context, flags *flag.FlagSet, args []string, _ io.Writer) error {
+		url := flags.String("url", "", "the address to read")
+		out := flags.String("out", "", "the file to write")
+		limit := flags.Int64("max-bytes", 0, "the most bytes the answer may hold")
+		if err := parse(flags, args, "url", "out"); err != nil {
+			return err
+		}
+		if *limit <= 0 {
+			return errUsage
+		}
+		return fetch(ctx, http.DefaultClient, *url, *out, *limit)
 	}
-	if *limit <= 0 {
-		return errUsage
-	}
-	return download(ctx, http.DefaultClient, *url, *out, *limit)
 }
 
 func checksumCommand(_ context.Context, flags *flag.FlagSet, args []string, stdout io.Writer) error {

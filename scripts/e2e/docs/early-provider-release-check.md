@@ -73,8 +73,10 @@ The `--out` directory holds:
 
 - `2`: the script refused its input: a missing or malformed input, a missing tool, or an `--out` that exists.
 
-- `3`: pending: the release does not publish its archives or `SHA256SUMS` yet.
-  A pending run is no pass.
+- `3`: pending: the release does not publish its archives or `SHA256SUMS` yet, or GitHub refused a read for its rate limit.
+  GitHub counts calls without a token per address, so other users of a shared address can use the limit up.
+  The reason in `evidence.json` says which, and when the limit ends where GitHub says so: run the check again after that.
+  A pending run is no pass, and says nothing against the release.
 
 ## Before the merge
 

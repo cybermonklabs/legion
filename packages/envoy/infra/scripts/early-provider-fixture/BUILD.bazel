@@ -29,9 +29,12 @@ go_test(
     size = "small",  # keep
     srcs = [
         "artifacts_test.go",
+        "harness_test.go",
         "main_test.go",
     ],
     data = ["//packages/envoy/infra/scripts:early-provider-release-check.sh"],  # keep
     deadline = 60,  # keep
     embed = [":early-provider-fixture_lib"],
+    tools = ["jq"],  # keep
+    deps = ["//packages/envoy/internal/testwait"],
 )

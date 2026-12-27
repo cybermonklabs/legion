@@ -7,7 +7,8 @@
 #     packages/envoy/infra/scripts/early-provider-release-check.sh --out <new directory> [--staged-dir <directory>]
 #
 # Exit 0 passed, 1 failed, 2 refused its input, 3 pending: the release does not publish its
-# archives yet. --staged-dir checks local archives instead, and its pass never qualifies.
+# archives yet, or GitHub refused a read for its rate limit, and evidence.json says which.
+# --staged-dir checks local archives instead, and its pass never qualifies.
 
 set -euo pipefail
 set -o errtrace
@@ -85,6 +86,20 @@ show_file() {
 	while IFS= read -r line || [ -n "$line" ]; do
 		printf '    | %s\n' "$line"
 	done <"$2"
+}
+
+fetch() {
+	local failure=$1 fetched=0
+	shift
+	"$fixture" "$@" 2>"$scratch/driver.stderr" || fetched=$?
+	case "$fetched" in
+	0) ;;
+	3) pending "$(sed -n 's/^early-provider-fixture [a-z]*: PENDING: //p' "$scratch/driver.stderr")" ;;
+	*)
+		show_file "$1" "$scratch/driver.stderr"
+		fail "$failure"
+		;;
+	esac
 }
 
 while [ "$#" -gt 0 ]; do
@@ -172,17 +187,8 @@ else
 	for asset in SHA256SUMS "$plugin_name" "$cli_name"; do
 		limit=$((1024 * 1024 * 1024))
 		[ "$asset" != SHA256SUMS ] || limit=$((1024 * 1024))
-		downloaded=0
-		"$fixture" download --url "$repo_url/releases/download/$tag/$asset" --out "$release/$asset" \
-			--max-bytes "$limit" 2>"$scratch/download.stderr" || downloaded=$?
-		case "$downloaded" in
-		0) ;;
-		3) pending "$tag does not publish $asset yet" ;;
-		*)
-			show_file "download" "$scratch/download.stderr"
-			fail "could not download $asset of $tag"
-			;;
-		esac
+		fetch "could not download $asset of $tag" download \
+			--url "$repo_url/releases/download/$tag/$asset" --out "$release/$asset" --max-bytes "$limit"
 	done
 fi
 cp -- "$release/SHA256SUMS" "$out/SHA256SUMS"
@@ -257,11 +263,8 @@ except ValueError as error:
 verify() {
 	local subject=$1 digest=$2 signer=$3 name=$4 source=${5:-}
 	local bundles="$scratch/$name-bundles.jsonl" attestation bundle url verified=0
-	if ! curl -fsS --proto '=https' -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-		-o "$scratch/$name-attestations.json" "https://api.github.com/repos/$repo/attestations/sha256:$digest" 2>"$scratch/curl.stderr"; then
-		show_file "curl" "$scratch/curl.stderr"
-		fail "could not fetch the attestations of $name sha256:$digest"
-	fi
+	fetch "could not fetch the attestations of $name sha256:$digest" attestations \
+		--url "https://api.github.com/repos/$repo/attestations/sha256:$digest" --out "$scratch/$name-attestations.json" --max-bytes 16777216
 	jq -c '.attestations | if type == "array" then .[] else error("no attestations list") end' \
 		"$scratch/$name-attestations.json" >"$scratch/$name-attestations.jsonl" ||
 		fail "the attestations endpoint answered no attestations list for $name"
