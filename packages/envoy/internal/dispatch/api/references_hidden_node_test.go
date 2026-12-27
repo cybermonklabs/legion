@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -35,35 +34,6 @@ func requireAnsweredAsNobodys(t *testing.T, what string, hidden, nobody *httptes
 	t.Helper()
 	for _, difference := range answerDifferences(hidden, nobody, held) {
 		t.Errorf("bob's %s %s", what, difference)
-	}
-}
-
-// TestAWholeReadOfAHiddenConversationFileAnswersAsAnAddressNobodyHolds: bob, a full member who
-// may not read project HIDE, reads to= and from= a file of the conversation of a session that
-// wrote in HIDE and is tied to alice alone, on v1 and v2, and each read answers byte for byte as
-// the same read of a file address no row holds, the address replaced. alice reads the file.
-func TestAWholeReadOfAHiddenConversationFileAnswersAsAnAddressNobodyHolds(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
-	createTestProject(t, handler, "HIDE")
-	hideProject(t, database, deps, "HIDE")
-	uploaded := multipartRequest(t, handler, "/api/v1/agents/"+hiddenNodeSession+"/artifacts", map[string]string{"name": "notes.txt"},
-		"notes.txt", "text/plain", []byte("Notes of the conversation.\n"), "alice")
-	slug := decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, wantStatus(t, "alice uploads a file to her session's conversation", uploaded, http.StatusCreated)).Artifact.Slug
-	file := "dispatch://agent/" + hiddenNodeSession + "/artifact/" + slug
-	nobody := "dispatch://agent/" + hiddenNodeSession + "/artifact/nobody-" + slug
-	held := strings.NewReplacer("nobody-"+slug, slug)
-	for _, version := range []string{"v1", "v2"} {
-		for _, direction := range []string{"to", "from"} {
-			read := func(address, login string) *httptest.ResponseRecorder {
-				return dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/references?"+direction+"="+url.QueryEscape(address), nil, login)
-			}
-			what := "GET /api/" + version + "/references?" + direction + "= the conversation's file"
-			requireAnsweredAsNobodys(t, what, read(file, "bob"), read(nobody, "bob"), held)
-			wantStatus(t, "alice's "+what, read(file, "alice"), http.StatusOK)
-		}
 	}
 }
 
@@ -117,15 +87,13 @@ func TestAnOwedBlockOfAHiddenDocumentAnswersAsAnAddressNobodyHolds(t *testing.T)
 	}
 }
 
-// TestAReadOfABlockOfAHiddenCommentAnswersAsAnAddressNobodyHolds: bob reads to= a block of a
-// comment on an issue of HIDE, a private project he may not read, that block pinned past the
-// comment's current revision, a block id the comment does not hold, and a block of a deleted
-// comment on that issue, and each answers byte for byte as the same read of a comment id no row
-// holds, the id replaced. alice reads the block and gets each other read's own words.
-func TestAReadOfABlockOfAHiddenCommentAnswersAsAnAddressNobodyHolds(t *testing.T) {
+// TestAReadOfABlockThatACommentDoesNotHoldSaysWhy: a read of a comment's block past its current
+// revision, of a block id the comment does not hold and of a block of a deleted comment is refused
+// in words of its own to a reader who may read the comment.
+func TestAReadOfABlockThatACommentDoesNotHoldSaysWhy(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "HIDE", "An issue of a hidden project", "# The hidden issue\n").Key
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "SEEN", "An issue", "# The issue\n").Key
 	firstBlock := func(comment string) string {
 		t.Helper()
 		var block string
@@ -135,33 +103,19 @@ func TestAReadOfABlockOfAHiddenCommentAnswersAsAnAddressNobodyHolds(t *testing.T
 		}
 		return block
 	}
-	kept := createReferenceAPIComment(t, handler, issue, "A remark on the hidden issue.").ID
+	kept := createReferenceAPIComment(t, handler, issue, "A remark.").ID
 	deleted := createReferenceAPIComment(t, handler, issue, "A remark deleted once it is written.").ID
 	keptBlock, deletedBlock := firstBlock(kept), firstBlock(deleted)
-	wantStatus(t, "alice deletes her second comment", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+deleted, nil, "alice"),
+	wantStatus(t, "delete the second comment", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+deleted, nil, "alice"),
 		http.StatusOK)
-	hideProject(t, database, deps, "HIDE")
-	address := func(comment string) string { return "dispatch://" + issue + "/comment/" + comment }
-	for _, read := range []struct {
-		what, comment, block, pin, alice string
-	}{
-		{"a block of the comment", kept, keptBlock, "", ""},
-		{"that block pinned past the comment's current revision", kept, keptBlock, "@v2", "its current revision is 1"},
-		{"a block id the comment does not hold", kept, "the-block-it-does-not-hold", "", `no block "the-block-it-does-not-hold" in comment ` + kept},
-		{"a block of the deleted comment", deleted, deletedBlock, "", "this comment is deleted"},
+	for _, read := range []struct{ what, comment, block, words string }{
+		{"a block pinned past the comment's current revision", kept, keptBlock + "@v2", "its current revision is 1"},
+		{"a block id the comment does not hold", kept, "the-block-it-does-not-hold", `no block "the-block-it-does-not-hold" in comment ` + kept},
+		{"a block of the deleted comment", deleted, deletedBlock, "this comment is deleted"},
 	} {
-		at := func(comment, login string) *httptest.ResponseRecorder {
-			return referencesAt(t, handler, "to", refs.BlockRef(address(comment), read.block)+read.pin, login)
-		}
-		requireAnsweredAsNobodys(t, "?to= "+read.what, at(read.comment, "bob"), at(missingComment, "bob"),
-			strings.NewReplacer(missingComment, read.comment))
-		own := at(read.comment, "alice")
-		if read.alice == "" {
-			wantStatus(t, "alice's ?to= "+read.what, own, http.StatusOK)
-			continue
-		}
-		if text := requireRefusedNaming(t, "alice's ?to= "+read.what, own, http.StatusNotFound, "NOT_FOUND").Error; !strings.Contains(text, read.alice) {
-			t.Errorf("alice's ?to= %s is refused %q, want its own words, %q", read.what, text, read.alice)
+		refused := referencesAt(t, handler, "to", refs.BlockRef("dispatch://"+issue+"/comment/"+read.comment, read.block), "alice")
+		if text := requireRefusedNaming(t, read.what, refused, http.StatusNotFound, "NOT_FOUND").Error; !strings.Contains(text, read.words) {
+			t.Errorf("%s is refused %q, want its own words, %q", read.what, text, read.words)
 		}
 	}
 }

@@ -13,6 +13,15 @@ import (
 // answer stays in the server passes model.ServerReader.
 var ErrNoViewer = errors.New("refs: the read's actor carries no viewer: pass the request's viewer on it, or model.ServerReader for the server's own read")
 
+// ViewerArg is the argument a statement binds for the viewer parameter of StandingIssueSQL and
+// GoneStandingIssueSQL, or ErrNoViewer for an actor that carries none.
+func ViewerArg(who model.Actor) ([]byte, error) {
+	if who.Viewer == nil {
+		return nil, ErrNoViewer
+	}
+	return access.VisibilityArgument(*who.Viewer), nil
+}
+
 func readerAccess(who model.Actor) (argument []byte, err error) {
 	if who.Viewer == nil {
 		return nil, ErrNoViewer

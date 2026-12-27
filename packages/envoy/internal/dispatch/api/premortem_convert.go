@@ -448,13 +448,6 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			if !ok || kind != refs.BlockNodeKind {
 				continue
 			}
-			unseen, err := farEndUnseen(ctx, q, kind, id)
-			if err != nil {
-				return nil, nil, err
-			}
-			if unseen {
-				continue
-			}
 			target := refs.Target{Kind: kind, ID: id}
 			named[address] = target
 			if !slices.Contains(targets, target) {

@@ -97,13 +97,12 @@ func blockRefLinked(alias string) string {
 func closureViewerParam() string { return closureViewer }
 
 var (
-	linksOutQuery     = sync.OnceValue(func() string { return linksOut(nil) })
-	heldLinksOutQuery = sync.OnceValue(func() string { return linksOut(closureViewerParam) })
-	linksInQuery      = sync.OnceValue(func() string { return linksIn(nil) })
-	heldLinksInQuery  = sync.OnceValue(func() string { return linksIn(closureViewerParam) })
+	linksOutQuery    = sync.OnceValue(linksOut)
+	linksInQuery     = sync.OnceValue(func() string { return linksIn(nil) })
+	heldLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam) })
 )
 
-func linksOut(viewer func() string) string {
+func linksOut() string {
 	ownItems := make([]string, 0, len(itemKinds))
 	sources := []string{`select 'artifact', o.id::text from own_documents o where o.visible`}
 	blockLinks := []string{`select 'artifact', o.id::text, r.kind, r.to_kind, r.to_id, r.counts
@@ -136,11 +135,6 @@ func linksOut(viewer func() string) string {
 				offset 0
 			) r
 			where o.visible`)
-	}
-	leftOut := `not exists (select 1 from own x where x.kind = f.node_kind and x.id = f.node_id)`
-	if viewer != nil {
-		leftOut += `
-		  and (` + textLink("f", closureLinkKinds) + ` or ` + sourceReadable("f.node_kind", "f.node_id", true, viewer) + `)`
 	}
 	return `
 		with own_documents as (
@@ -189,7 +183,7 @@ func linksOut(viewer func() string) string {
 			  and (r.to_kind <> 'block' or ` + unhiddenKind(BlockNodeKind, `block_target.node_id`, closureSeen) +
 		` and ` + unhiddenKind(string(ItemAsk), `block_target.ask_id`, closureSeen) + `)
 			  and (r.to_kind not in ` + itemBlockKinds + ` or ` + VisibleEnd(itemBlockTargets, `r.to_kind`, `r.to_id`, true, closureSeen) + `)
-		)` + oneRowPerNode(leftOut, movedDocument)
+		)` + oneRowPerNode(`not exists (select 1 from own x where x.kind = f.node_kind and x.id = f.node_id)`, movedDocument)
 }
 
 func linksIn(viewer func() string) string {
@@ -345,14 +339,13 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	}
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
-	outQuery, inQuery := linksOutQuery(), linksInQuery()
-	if argument != nil {
-		args = append(args, argument)
-		outQuery, inQuery = heldLinksOutQuery(), heldLinksInQuery()
-	}
-	out, err := readLinkRows(ctx, tagged, outQuery, args)
+	out, err := readLinkRows(ctx, tagged, linksOutQuery(), args)
 	if err != nil {
 		return References{}, fmt.Errorf("read the links out of %s's own content: %w", issueKey, err)
+	}
+	inQuery := linksInQuery()
+	if argument != nil {
+		args, inQuery = append(args, argument), heldLinksInQuery()
 	}
 	in, err := readLinkRows(ctx, tagged, inQuery, args)
 	if err != nil {

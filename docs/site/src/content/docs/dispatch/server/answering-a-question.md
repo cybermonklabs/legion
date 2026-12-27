@@ -18,7 +18,7 @@ A run belongs to the credential that asked it, which the stream compares its rea
 no reader of such a run could ever be served it.
 
 What the model is given is what the caller may already read:
-the first 15 hits of the server's own search of that project, each named to the model by a short reference number that the server maps back to the hit's link, and each hit's passage, the text search matched, at most 1,000 runes a hit and 12,000 in one run, with an issue hit's fields (its status, assignee, open children, claim holder and pull requests, the newest 10 and how many more) apart; a hit past that budget is still named to the model with no passage and stays something the answer may cite.
+the first 15 hits of the server's own search of that project, each named to the model by a short reference number that the server maps back to the hit's link, and each hit's passage, the text search matched, at most 1,000 runes a hit and 12,000 in one run, with an issue hit's fields (its status, assignee, the open children that the asking reader may read, claim holder and pull requests, the newest 10 and how many more) apart; a hit past that budget is still named to the model with no passage and stays something the answer may cite.
 An issue the question names by key, which the project holds and the asker may read, joins those hits first.
 The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at its search and at the join of a named issue (`goingSearch`, `goingNamed`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
 The model is offered no tool: the run makes that one search, and one model call, a second only where the server's check refuses the first reply (`GOING_SEARCH_MAX` 1, `GOING_MODEL_CALL_MAX` 2).
@@ -44,6 +44,7 @@ Repeating it returns the first cancellation time and does not replace the ending
 On shutdown the server stops its outstanding cards with `SERVER_RESTARTED`.
 If a pod dies without writing its ending, another reader or the [maintenance sweep](/legion/dispatch/server/background-loops/) ends the stream after the recorded `ends_at` with `ANSWER_DID_NOT_ARRIVE`.
 Before the model's first call, Dispatch records each item it gives the model in `going_request_sources`.
+An open child that an issue's count includes and that is in another project is recorded there too.
 Before sending frames, the stream requires the run to still exist and checks the caller's current project and conversation access to each of those items, cited or not.
 The reference graph applies the same source-access decision when reading the interaction's stored frames.
 If the caller can no longer read one, both views withdraw the answer, including its prose and links.

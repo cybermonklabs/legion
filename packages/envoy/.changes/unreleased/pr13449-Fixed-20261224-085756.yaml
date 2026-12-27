@@ -12,6 +12,8 @@ body: |-
   conversation access to every model input or citation before replaying saved prose and links,
   including when the sweep removes a run after the stream buffered its frames. A caller who reads
   every row keeps a saved answer whose sources still exist.
+  The count of open children that a short answer's model is given for an issue leaves out a child
+  that the asking reader may not read.
 time: 2026-12-24T08:57:56Z
 custom:
     Issue: pr13449

@@ -124,9 +124,13 @@ func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer
 }
 
 func (s *server) graphReader(ctx context.Context, caller model.Actor) (model.Actor, error) {
-	viewer, err := s.viewerAt(ctx, caller)
+	ctx = withRequestViewer(ctx, caller)
+	viewer, err := s.requestViewer(ctx)
 	if err != nil {
 		return model.Actor{}, err
+	}
+	if held, carried := viewerFrom(ctx); carried {
+		viewer = held
 	}
 	caller.Viewer = &viewer
 	return caller, nil

@@ -193,6 +193,7 @@ _TEST_MEMBERSHIP = {
         "references_access_reserved",
         "snapshot_grants",
         "source_guards",
+        "unreadable_rows",
     ]
 }
 
@@ -236,7 +237,8 @@ go_test(
             _TEST_MEMBERSHIP["reads_rest_on"] +
             _TEST_MEMBERSHIP["references_access"] +
             _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
-            _TEST_MEMBERSHIP["references_access_reserved"],
+            _TEST_MEMBERSHIP["references_access_reserved"] +
+            _TEST_MEMBERSHIP["unreadable_rows"],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -580,6 +582,7 @@ go_test_part(
         "references_access",
         "references_access_hidden_nodes",
         "references_access_reserved",
+        "unreadable_rows",
     ]
 ]
 

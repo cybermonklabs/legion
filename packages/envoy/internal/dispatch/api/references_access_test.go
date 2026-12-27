@@ -213,8 +213,8 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 		readers.Go(func() {
 			for index := range next {
 				read, other := pairs[index].full, pairs[index].without
-				fullStatus, fullBody := full.client.Do(t, read.Method, read.Path, nil, read.Login, read.Header)
-				withoutStatus, withoutBody := without.client.Do(t, other.Method, other.Path, nil, other.Login, other.Header)
+				fullStatus, fullBody := read.Send(t, full.client)
+				withoutStatus, withoutBody := other.Send(t, without.client)
 				answered[index] = answers{fullStatus, withoutStatus, full.world.Normalize(fullStatus, fullBody), without.world.Normalize(withoutStatus, withoutBody)}
 			}
 		})

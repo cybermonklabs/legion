@@ -150,10 +150,7 @@ func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 }
 
 func itemAccess(kind ItemKind, alias string, viewer func() string) (owners, rule string) {
-	switch {
-	case viewer == nil:
-		return "", ""
-	case kind == ItemMessage:
+	if kind == ItemMessage {
 		return "", ` and ` + access.MessageClause(alias, viewer())
 	}
 	return ` left join issues owner_issue on owner_issue.key = ` + alias + `.issue_key

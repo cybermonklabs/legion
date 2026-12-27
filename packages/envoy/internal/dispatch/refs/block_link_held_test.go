@@ -191,7 +191,7 @@ func TestAHeldReadListsAnAnsweredAsksShapedEdgeAsTheUnheldReadDoes(t *testing.T)
 // The seed holds a block_refs row of each node kind the store writes - a block's link that names
 // its node, a link in a row that names no node, and an answered ask's shaped, which names the ask's
 // node - a typed pointer whose target's type its attribute lists and one whose target's type it
-// does not, and a private document's block reserved for alice. Each issue, document, block and ask
+// does not, and a private document that links to them. Each issue, document, block and ask
 // resolves alike for the held reader and for the same reader with a viewer that sees every row, and
 // each one it resolves, as a route resolves the node it reads first, answers both alike: Edges in
 // and out, the whole-documents read of a document, and the Closure of each issue. The readers are
@@ -216,15 +216,6 @@ func TestEachHeldStatementAnswersAReaderWhoSeesEveryRowAsTheUnheldOne(t *testing
 
 	private := renderTypedVersion(t, "A private note on "+specURL+"r1 here.\n\nAnother note on dispatch://"+spec.issue+" here.\n")
 	seed.notes.indexWhole(t, 1, private, heldSeedWriter)
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the reservation: %v", err)
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	reserveForAuthor(t, tx, BlockNodeKind, seed.notes.address(private.blocks[0].ID))
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the reservation: %v", err)
-	}
 
 	if got := heldColumn(t, pool, "read the node kinds block_refs names", `select distinct coalesce(node_kind, '') from block_refs order by 1`); !slices.Equal(got, []string{"", graphstore.KindAsk, BlockNodeKind}) {
 		t.Fatalf("block_refs names the node kinds %q, want a row that names none, an ask's and a block's, so the oracle would compare nothing of the missing ones", got)

@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -288,6 +289,28 @@ func TestEveryResolvedKindHoldsItsNodeToTheReadersAccess(t *testing.T) {
 			if found != read.found {
 				t.Errorf("%s finds the removed block %s %t, want %t", read.who.ID, read.block, found, read.found)
 			}
+		}
+	})
+	t.Run("DeletedDocumentBlockNames", func(t *testing.T) {
+		if _, err := database.Pool.Exec(ctx, `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+			select id, now(), created_by, 1 from artifacts where id = any($1::uuid[])`, []string{accessPrivateDocument, accessPublicDocument}); err != nil {
+			t.Fatalf("mark the two documents deleted: %v", err)
+		}
+		blocks := []DocumentBlockAddress{{Document: "PRIV-1/secret", Block: "b1"}, {Document: "PUB-1/open", Block: "b1"}}
+		for _, read := range []struct {
+			who  model.Actor
+			want []int
+		}{{accessOutsider, []int{1}}, {restrictedOutsider, []int{1}}, {accessInsider, []int{0, 1}}, {model.ServerReader, []int{0, 1}}} {
+			names, err := DeletedDocumentBlockNames(ctx, database.Pool, read.who, blocks)
+			if err != nil {
+				t.Fatalf("name the blocks of the deleted documents for %s: %v", read.who.ID, err)
+			}
+			if got := slices.Sorted(maps.Keys(names)); !slices.Equal(got, read.want) {
+				t.Errorf("%s reads the delete marks of the blocks %v of %v, want %v", read.who.ID, got, blocks, read.want)
+			}
+		}
+		if _, err := DeletedDocumentBlockNames(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, blocks); !errors.Is(err, ErrNoViewer) {
+			t.Errorf("an actor with no viewer reads the delete marks with the error %v, want ErrNoViewer", err)
 		}
 	})
 }

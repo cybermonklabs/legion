@@ -22,12 +22,16 @@ var standingKinds []string
 
 func init() { standingKinds = slices.Sorted(maps.Keys(standingText)) }
 
-func StandingIssueSQL(kindExpr, idExpr string) string {
-	return standingIssueSQL(kindExpr, idExpr, documentIssueSQL, nil)
+// StandingIssueSQL is the issue the node at kindExpr and idExpr stands under, or null where it
+// stands on a check result that the reader may not read. viewerParam binds ViewerArg's answer.
+func StandingIssueSQL(kindExpr, idExpr, viewerParam string) string {
+	return standingIssueSQL(kindExpr, idExpr, documentIssueSQL, func() string { return viewerParam })
 }
 
-func GoneStandingIssueSQL(kindExpr, idExpr string) string {
-	return standingIssueSQL(kindExpr, idExpr, spelledDocumentIssueSQL, nil)
+// GoneStandingIssueSQL is StandingIssueSQL for a node that is gone: a document that is gone too
+// answers the issue its address spells.
+func GoneStandingIssueSQL(kindExpr, idExpr, viewerParam string) string {
+	return standingIssueSQL(kindExpr, idExpr, spelledDocumentIssueSQL, func() string { return viewerParam })
 }
 
 func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string) string, viewer func() string) string {
@@ -345,12 +349,12 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 	if err != nil {
 		return err
 	}
-	readable := heldAccessFor(viewer, kind, "held.id", false)
+	readable, issue := heldAccessFor(viewer, kind, "held.id", false), standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, viewer)
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_id end,
-		       `+standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, viewer)+`, `+pinnedParentColumns("pinned")+`
+		       `+issue+`, `+pinnedParentColumns("pinned")+`
 		from graph_nodes held
 		left join lateral (
 			`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`

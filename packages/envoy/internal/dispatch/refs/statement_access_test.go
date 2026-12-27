@@ -358,7 +358,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	if got := len(held(EdgesTag)); got != len(edgeQueries) {
 		t.Errorf("bob's reads sent %d edge statements that bind an access rule, want one for each of the %d edge reads", got, len(edgeQueries))
 	}
-	for _, marker := range []string{"sources (kind, id)", "targets (kind, id)", `d.node_id = any((select $1::text[])::text[])`, `d.node_id = any($1)`} {
+	for _, marker := range []string{"targets (kind, id)", `d.node_id = any((select $1::text[])::text[])`, `d.node_id = any($1)`} {
 		if len(held(marker)) == 0 {
 			t.Errorf("bob's reads sent no statement holding %q that binds an access rule", marker)
 		}

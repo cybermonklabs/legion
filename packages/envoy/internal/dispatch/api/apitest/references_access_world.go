@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -54,7 +53,8 @@ const (
 // of the other database sends; the request; whether it is the backlinks read of an issue; whether
 // the second reader may read the node it reads; and the status the first reader's read of it
 // answers on the full seed, where she may read every row, so that a read that addresses no node
-// fails at once rather than answering every reader alike.
+// fails at once rather than answering every reader alike. A read by Windows is every window of one
+// row of its list, which Send answers as one body.
 type ReferencesAccessRead struct {
 	Name              string
 	Method            string
@@ -63,7 +63,47 @@ type ReferencesAccessRead struct {
 	Header            http.Header
 	Backlinks         bool
 	Readable          bool
+	Windows           bool
 	FirstReaderStatus int
+}
+
+// Send sends the read and answers its status and body. The list a read by windows pages is in the
+// order of ids a server assigned, so the row at one offset differs between two databases that hold
+// the same rows. Its body is therefore every window's rows together, beside each window's number of
+// rows and total, from the first offset to the one past the last row.
+func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, body []byte) {
+	t.Helper()
+	if !r.Windows {
+		return client.Do(t, r.Method, r.Path, nil, r.Login, r.Header)
+	}
+	var windows struct {
+		Items  []json.RawMessage `json:"items"`
+		Rows   []int             `json:"rows"`
+		Totals []int             `json:"totals"`
+	}
+	for offset, total := 0, 0; offset <= total; offset++ {
+		status, body := client.Do(t, r.Method, r.Path+"&limit=1&offset="+strconv.Itoa(offset), nil, r.Login, r.Header)
+		if status != http.StatusOK {
+			return status, body
+		}
+		var window struct {
+			Items []json.RawMessage `json:"items"`
+			Total int               `json:"total"`
+		}
+		if err := json.Unmarshal(body, &window); err != nil {
+			t.Fatalf("%s: decode the window at %d: %v: %s", r.Name, offset, err, body)
+		}
+		if offset == 0 {
+			total = window.Total
+		}
+		windows.Items = append(windows.Items, window.Items...)
+		windows.Rows, windows.Totals = append(windows.Rows, len(window.Items)), append(windows.Totals, window.Total)
+	}
+	body, err := json.Marshal(windows)
+	if err != nil {
+		t.Fatalf("%s: join the windows: %v", r.Name, err)
+	}
+	return http.StatusOK, body
 }
 
 // ReferencesAccessWorld is what one seed of c-access wrote into one database: the address each
@@ -379,11 +419,8 @@ func (s *referencesAccessSeeder) lensOnHiddenResult() {
 		}
 		tx := s.begin("store the lens with no place")
 		defer tx.Rollback(s.t.Context())
-		if err := graphseedtest.SeedNodes(s.t.Context(), tx, nodes...); err != nil {
+		if err := graphstore.Write(s.t.Context(), tx, nodes, tuples); err != nil {
 			s.t.Fatalf("store the lens with no place: %v", err)
-		}
-		if err := graphseedtest.SeedTuples(s.t.Context(), tx, tuples...); err != nil {
-			s.t.Fatalf("store the facts of the lens with no place: %v", err)
 		}
 		s.commit(tx, "store the lens with no place")
 	})
@@ -836,10 +873,20 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	}
 	for _, issue := range backlinks {
 		key := w.keys[issue]
-		routes := []struct{ name, path string }{{"GET /api/v1/issues/{key}/references", "/api/v1/issues/" + key + "/references"}}
+		type route struct {
+			name, path string
+			windows    bool
+		}
+		v1 := "/api/v1/issues/" + key + "/references"
+		routes := []route{{name: "GET /api/v1/issues/{key}/references", path: v1}}
+		if issue != "Y" {
+			routes = append(routes, route{name: "GET /api/v1/issues/{key}/references counts=only", path: v1 + "?counts=only"},
+				route{name: "GET /api/v1/issues/{key}/references direction=in by windows", path: v1 + "?direction=in", windows: true},
+				route{name: "GET /api/v1/issues/{key}/references direction=out by windows", path: v1 + "?direction=out", windows: true})
+		}
 		for _, relation := range []string{"links", "linked_from", "members"} {
-			routes = append(routes, struct{ name, path string }{
-				"GET /api/v2/issues/{key}/references relation=" + relation, "/api/v2/issues/" + key + "/references?relation=" + relation,
+			routes = append(routes, route{
+				name: "GET /api/v2/issues/{key}/references relation=" + relation, path: "/api/v2/issues/" + key + "/references?relation=" + relation,
 			})
 		}
 		for _, route := range routes {
@@ -847,7 +894,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 				for _, reader := range readers {
 					reads = append(reads, ReferencesAccessRead{
 						Name:   fmt.Sprintf("%s of %s as %s%s%s", route.name, issue, reader, treesName(header), w.pairName()),
-						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true, FirstReaderStatus: http.StatusOK,
+						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true, Windows: route.windows, FirstReaderStatus: http.StatusOK,
 					})
 				}
 			}
@@ -959,6 +1006,9 @@ func listedKey(row any) string {
 	object, ok := row.(map[string]any)
 	if !ok {
 		return ""
+	}
+	if link, ok := object["row"].(map[string]any); ok {
+		object = link
 	}
 	if node, ok := object["node"].(map[string]any); ok {
 		object = node

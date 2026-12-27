@@ -111,10 +111,6 @@ func projectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
-func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
-	return projectSeen(ctx)(node.Project)
-}
-
 func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
@@ -253,24 +249,6 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 		seen[key] = true
 	}
 	return slices.DeleteFunc(slices.Clone(descendants), func(key string) bool { return !seen[key] }), nil
-}
-
-func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (bool, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) || kind != refs.BlockNodeKind {
-		return false, nil
-	}
-	refKey, _, _ := strings.Cut(address, "#")
-	var sees bool
-	err := q.QueryRow(ctx, `select `+access.DocumentClause("a", "$2")+` from artifacts a where a.ref_key = $1`,
-		refKey, access.VisibilityArgument(viewer)).Scan(&sees)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read whether the caller sees the document of %s: %w", address, err)
-	}
-	return !sees, nil
 }
 
 func seenReferences(ctx context.Context, read refs.References) refs.References {
