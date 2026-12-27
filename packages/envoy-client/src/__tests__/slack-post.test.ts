@@ -211,8 +211,8 @@ describe("postSlackReply", () => {
 
   describe("refuses, asking the broker nothing, when SLACK_POST_SECRET_NAME names no secret", () => {
     const rows: [string, string | null, string][] = [
-      ["unset", null, "SLACK_POST_SECRET_NAME is not set"],
-      ["empty", "", "SLACK_POST_SECRET_NAME is not set"],
+      ["unset", null, "SLACK_POST_SECRET_NAME is unset or empty"],
+      ["empty", "", "SLACK_POST_SECRET_NAME is unset or empty"],
       ["lower case", "acme_slack_bot_token", "SLACK_POST_SECRET_NAME must name"],
       ["a leading digit", "1SLACK_TOKEN", "SLACK_POST_SECRET_NAME must name"],
       ["a leading underscore", "_SLACK_TOKEN", "SLACK_POST_SECRET_NAME must name"],

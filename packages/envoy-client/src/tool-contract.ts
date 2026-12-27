@@ -335,7 +335,7 @@ export const envoyToolSpecs = [
     name: "slack_post",
     description:
       "Post to Slack as the bot whose token is the secrets broker secret that `SLACK_POST_SECRET_NAME` names. The session's deployment sets that variable. " +
-      "Where it is unset, the tool posts nothing and asks the broker nothing; post with the Slack tool your deployment's instructions name. " +
+      "Where it is unset, empty or not a broker secret name, the tool posts nothing and asks the broker nothing; post with the Slack tool your deployment's instructions name. " +
       "The tool requests the token from the secrets broker. The session never receives the token. " +
       "Slack returns the new message's `ts`. A Slack refusal includes its error code. " +
       "If Slack returns `not_in_channel`, get that bot added to the channel before you retry. " +

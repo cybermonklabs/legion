@@ -7,7 +7,7 @@
   A thread is `notifications.slack.<team>.<channel>.thread.<ts>.>`. Use `thread_ts` for `<ts>`, with its dot replaced by `_`.
 - **Read the payload.** Read `subtype` for edits, deletes and bot messages, `thread_ts` for replies, and `bot_id` and `bot_name` when a bot sent it.
 - **If you reply, use the thread.** Use `slack_post`. It posts as the Slack bot whose broker secret your deployment names in `SLACK_POST_SECRET_NAME`; in a Legion daemon controller or worker pod, that is the Legion Slack app.
-  Where `slack_post` says `SLACK_POST_SECRET_NAME` is not set, it posted nothing: use the Slack tool your deployment's instructions name.
+  Where `slack_post` refuses because `SLACK_POST_SECRET_NAME` is unset, empty or not a secret name, it posted nothing: use the Slack tool your deployment's instructions name.
 
 ```text
 envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])

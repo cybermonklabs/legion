@@ -295,14 +295,17 @@ holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for th
 (`agent-secrets <secret> --reason … --wait 0s -- <poster>`), which puts it in the environment of
 the one process that calls Slack's `chat.postMessage`, never the session's. The operator sets the
 variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
-`SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN`, and stores the token in the broker's store with
-owner `shared` and tier `agent`, so the broker grants it at once to the Legion daemon's pods, its
-controller's included. Where the variable is unset, empty or not a secret name (capital letters and
-digits joined by single underscores), the tool asks the broker nothing and posts nothing. The app's
-token serves Legion's own pods: a deployment sets `SLACK_POST_SECRET_NAME` in any other agent
-session to its own Slack bot's secret, or leaves it unset there and names another Slack tool in its
-instructions. The app needs the `chat:write` bot scope and must be added to each channel it
-answers in. A request still waiting
+`SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN` (under the tmux runtime, in
+`runtime.tmux.pane_env`), and stores the token in the broker's store with owner `shared`, tier
+`agent` and `--requesters` naming the service the daemon's pods prove, such as
+`--requesters legion-daemon`, so the broker grants it at once to the Legion daemon's pods, its
+controller's included, and to no other session. Without that list, the broker grants a shared
+agent-tier secret to any session that asks. Where the variable is unset, empty or not an uppercase
+secret name (capital letters and digits joined by single underscores), the tool asks the broker
+nothing and posts nothing. The app's token serves Legion's own pods: a deployment sets
+`SLACK_POST_SECRET_NAME` in any other agent session to its own Slack bot's secret, or leaves it
+unset there and names another Slack tool in its instructions. The app needs the `chat:write` bot
+scope and must be added to each channel it answers in. A request still waiting
 for approval, or denied, posts nothing, and the tool says which; Slack's own refusal comes back as
 Slack's error code, such as `not_in_channel`. A message is at most 4,000 characters, and the tool
 sends each one once, because a message whose answer was lost may already be in Slack. A session

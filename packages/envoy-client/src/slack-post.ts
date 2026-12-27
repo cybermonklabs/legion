@@ -269,8 +269,9 @@ function insideCluster(host: string, dispatchHost: string | undefined, fromUrl: 
 /**
  * Posts `reply` to Slack with the bot token in the secrets broker secret that
  * `SLACK_POST_SECRET_NAME` names. The broker's client, `agent-secrets`, releases the token to the
- * one process that calls Slack, never to the session. When the variable is unset, empty or not a
- * broker secret name, it asks the broker nothing and throws an error that says nothing was posted.
+ * one process that calls Slack, never to the session. When the variable is unset, empty or not an
+ * uppercase broker secret name, it asks the broker nothing and throws an error that says nothing
+ * was posted.
  */
 export async function postSlackReply(
   reply: SlackReply,
@@ -286,12 +287,12 @@ export async function postSlackReply(
   const secret = env[SLACK_POST_SECRET_NAME_VARIABLE];
   if (secret === undefined || secret === "") {
     throw new Error(
-      `${SLACK_POST_SECRET_NAME_VARIABLE} is not set: slack_post posts with the secrets broker's Slack bot token that this variable names, and this session's deployment named none; post with the Slack tool your deployment's instructions name; nothing was posted`
+      `${SLACK_POST_SECRET_NAME_VARIABLE} is unset or empty: slack_post posts with the secrets broker's Slack bot token that this variable names, and this session's deployment named none; post with the Slack tool your deployment's instructions name; nothing was posted`
     );
   }
   if (!BROKER_SECRET_NAME.test(secret)) {
     throw new Error(
-      `${SLACK_POST_SECRET_NAME_VARIABLE} must name a secrets broker secret, in capital letters and digits joined by single underscores, such as LEGION_SLACK_BOT_TOKEN; its value is not quoted here, in case it holds a token; nothing was posted`
+      `${SLACK_POST_SECRET_NAME_VARIABLE} must name a secrets broker secret, in capital letters and digits joined by single underscores, such as ACME_SLACK_BOT_TOKEN; its value is not quoted here, in case it holds a token; post with the Slack tool your deployment's instructions name; nothing was posted`
     );
   }
   const override = env[SLACK_POST_API_URL_VARIABLE];
