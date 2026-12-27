@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -31,7 +32,8 @@ func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 
 func setupSessionBus(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	defaults := append(givenUpOptions(t), bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -123,11 +125,7 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 
 func TestSessionRegistryRoundTripsRegistrationMetadata(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
 
 	entry := SessionEntry{
 		Port:             13381,
@@ -161,13 +159,13 @@ func TestSessionRegistryRoundTripsRegistrationMetadata(t *testing.T) {
 }
 
 // An entry leaves once its TTL has passed. The bucket has no maximum age of its own
-// (agelessSessionBucket) and the registry reads a clock the test holds (heldClock), so the entry
-// passes its deadline when the test moves that clock past it.
+// (agelessSessionBucket) and the registry reads a clock the test holds, so the entry passes its
+// deadline when the test moves that clock past it.
 func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	t.Parallel()
 	const ttl = 2 * time.Second
-	clock := &heldClock{now: time.Now()}
-	client := givenUpClient(t)
+	clock := clocktest.New(time.Now())
+	client := setupNATS(t)
 	agelessSessionBucket(t, client)
 	reg := givenUpRegistry(t, client, WithSessionTTL(ttl), WithSessionClock(clock.Now))
 
@@ -180,7 +178,7 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 		t.Fatalf("expected entry to exist immediately: %v", err)
 	}
 
-	clock.moveTo(recordCreated(t, reg.watcher.KV().Legacy(), "ses_expiry").Add(ttl + time.Millisecond))
+	clock.Set(recordCreated(t, reg.watcher.KV().Legacy(), "ses_expiry").Add(ttl + time.Millisecond))
 	if _, err := reg.Get("ses_expiry"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_expiry) past its TTL = %v, want %v", err, natsgo.ErrKeyNotFound)
 	}
@@ -196,8 +194,8 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 		ttl = 2 * time.Second
 		id  = "ses_refresh"
 	)
-	clock := &heldClock{now: time.Now()}
-	client := givenUpClient(t)
+	clock := clocktest.New(time.Now())
+	client := setupNATS(t)
 	agelessSessionBucket(t, client)
 	reg := givenUpRegistry(t, client, WithSessionTTL(ttl), WithSessionClock(clock.Now))
 	kv := reg.watcher.KV().Legacy()
@@ -207,7 +205,7 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 		t.Fatalf("put failed: %v", err)
 	}
 	first := recordCreated(t, kv, id)
-	clock.moveTo(first.Add(2 * time.Millisecond))
+	clock.Set(first.Add(2 * time.Millisecond))
 	written := time.UnixMilli(clock.Now().UnixMilli())
 	if err := reg.Put(id, entry); err != nil {
 		t.Fatalf("refresh put failed: %v", err)
@@ -220,7 +218,7 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	if !refreshed.After(first) {
 		t.Fatalf("the refresh was written at %v and stored at %v, not both after the first record's %v, so no moment lies between their deadlines", written, second, first)
 	}
-	clock.moveTo(first.Add(ttl).Add(refreshed.Sub(first) / 2))
+	clock.Set(first.Add(ttl).Add(refreshed.Sub(first) / 2))
 	if _, err := reg.Get(id); err != nil {
 		t.Fatalf("expected entry to still exist after TTL refresh, got: %v", err)
 	}
@@ -229,11 +227,7 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_Delete(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t), WithSessionTTL(0))
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
 	if err := reg.Put("ses_del", entry); err != nil {
@@ -244,8 +238,7 @@ func TestSessionRegistry_Delete(t *testing.T) {
 		t.Fatalf("delete failed: %v", err)
 	}
 
-	_, err = reg.Get("ses_del")
-	if err == nil {
+	if _, err := reg.Get("ses_del"); err == nil {
 		t.Fatal("expected error after delete")
 	}
 }
@@ -384,7 +377,7 @@ func TestSessionRegistryDeleteIf_RetriesOnceAfterALostCompareAndSwap(t *testing.
 func TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
-	reg := givenUpRegistry(t, givenUpClient(t), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	reg := givenUpRegistry(t, setupNATS(t), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	waitFollowing(t, reg)
 
 	const sessionID = "ses_instance_malformed"
@@ -571,8 +564,8 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryUnlessBothConditionsHold(t *testin
 
 func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	t.Helper()
-	reg := givenUpRegistry(t, givenUpClient(t))
-	cacheReady(t, reg)
+	reg := givenUpRegistry(t, setupNATS(t))
+	cacheReady(t, "the session cache's first read to end", reg)
 	return reg
 }
 
@@ -580,7 +573,7 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	t.Helper()
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
 	if err := testnats.AwaitWrite(t, "the registration of "+sessionID, func(ctx context.Context) error {
-		_, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
+		_, err := reg.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)
@@ -590,10 +583,7 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
+	reg := givenUpRegistry(t, client)
 	if err := reg.Ping(); err != nil {
 		t.Fatalf("sanity: Ping before close: %v", err)
 	}
@@ -607,9 +597,9 @@ func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 
 func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	registry := givenUpRegistry(t, client)
-	cacheReady(t, registry)
+	cacheReady(t, "the session cache's first read to end", registry)
 
 	url := client.Conn.ConnectedUrl()
 	client.Close()
@@ -652,9 +642,9 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	reg := givenUpRegistry(t, client, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
-	cacheReady(t, reg)
+	cacheReady(t, "the session cache's first read to end", reg)
 
 	const sessionID = "ses_malformed"
 	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}); err != nil {
@@ -680,9 +670,9 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 
 func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	reg := givenUpRegistry(t, client)
-	cacheReady(t, reg)
+	cacheReady(t, "the session cache's first read to end", reg)
 
 	const sessionID = "ses_revision"
 	raw := reg.watcher.KV()
@@ -719,9 +709,9 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	reg := givenUpRegistry(t, client)
-	cacheReady(t, reg)
+	cacheReady(t, "the session cache's first read to end", reg)
 
 	const sessionID = "ses_delete"
 	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}

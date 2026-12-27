@@ -51,7 +51,7 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 // If this test fails because it is brittle, delete it.
 func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
@@ -73,7 +73,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	}}
 	reg.callThrough(t, late)
 
-	_, _, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"}, nil)
+	_, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"}, nil)
 	close(abandoned)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("register %s answered %v, want its caller's end (context.Canceled): the row needs a write its caller abandoned before it reached the bucket", sessionID, err)
@@ -101,13 +101,13 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	testwait.Until(t, "each goroutine that wrote "+sessionID+" to return", func() ([]uint64, bool) {
 		recorded()
 		live := slices.DeleteFunc(slices.Clone(workers), func(id uint64) bool { return !goroutinetest.Live(id) })
+		select {
+		case err := <-late.answers:
+			t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)
+		default:
+		}
 		return live, len(live) == 0
 	})
-	select {
-	case err := <-late.answers:
-		t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)
-	default:
-	}
 	if writes := late.writes.Load(); writes != 1 {
 		t.Fatalf("%d writes of %s reached the bucket by the time each goroutine that wrote it had returned, want the abandoned write alone", writes, sessionID)
 	}
@@ -141,12 +141,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 // revision even though GetRevision finds no entry.
 func TestPutWithinReturnsItsOwnRevisionWhenALaterWriteOvertakesItsReturn(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
-	t.Cleanup(reg.StopWatch)
+	reg := givenUpRegistry(t, setupNATS(t), WithSessionTTL(0))
 	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
@@ -155,7 +150,8 @@ func TestPutWithinReturnsItsOwnRevisionWhenALaterWriteOvertakesItsReturn(t *test
 	if _, revision, err := reg.GetRevision(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) || revision != 0 {
 		t.Fatalf("an unseen entry has revision %d, error %v; want 0, ErrKeyNotFound", revision, err)
 	}
-	var first, later uint64
+	var first uint64
+	var later Written
 	var callbackErr error
 	stop := reg.OnChange(func(change Change) {
 		if change.SessionID != sessionID || change.Entry == nil || change.Entry.Title != "first" {
@@ -163,25 +159,25 @@ func TestPutWithinReturnsItsOwnRevisionWhenALaterWriteOvertakesItsReturn(t *test
 		}
 		_, first, callbackErr = reg.GetRevision(sessionID)
 		if callbackErr == nil {
-			later, _, callbackErr = reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "second-machine", Title: "second"}, nil)
+			later, callbackErr = reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "second-machine", Title: "second"}, nil)
 		}
 	})
 	t.Cleanup(stop)
-	written, _, err := reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "first-machine", Title: "first"}, nil)
-	if err != nil || callbackErr != nil || written == 0 || written != first || later <= written {
-		t.Fatalf("first call returned %d (%v), its callback read %d and wrote %d (%v); want its own nonzero revision before the later write", written, err, first, later, callbackErr)
+	written, err := reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "first-machine", Title: "first"}, nil)
+	if err != nil || callbackErr != nil || written.Revision == 0 || written.Revision != first || later.Revision <= written.Revision {
+		t.Fatalf("first call returned %d (%v), its callback read %d and wrote %d (%v); want its own nonzero revision before the later write", written.Revision, err, first, later.Revision, callbackErr)
 	}
 	entry, revision, err := reg.GetRevision(sessionID)
-	if err != nil || revision != later || entry.Title != "second" {
-		t.Fatalf("cache entry %+v, revision %d, error %v; want the later write at %d", entry, revision, err, later)
+	if err != nil || revision != later.Revision || entry.Title != "second" {
+		t.Fatalf("cache entry %+v, revision %d, error %v; want the later write at %d", entry, revision, err, later.Revision)
 	}
 	if err := reg.Delete(testwait.Context(t), sessionID); err != nil {
 		t.Fatalf("delete the later entry: %v", err)
 	}
-	if _, revision, err := reg.GetRevision(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) || revision <= later {
-		t.Fatalf("deleted entry has revision %d, error %v; want its marker after %d, ErrKeyNotFound", revision, err, later)
+	if _, revision, err := reg.GetRevision(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) || revision <= later.Revision {
+		t.Fatalf("deleted entry has revision %d, error %v; want its marker after %d, ErrKeyNotFound", revision, err, later.Revision)
 	}
-	if revision, _, err := reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{}, nil); err == nil || revision != 0 {
-		t.Fatalf("failed write returned revision %d, error %v; want 0 and an error", revision, err)
+	if failed, err := reg.PutWithin(testwait.Context(t), sessionID, SessionEntry{}, nil); err == nil || failed.Revision != 0 {
+		t.Fatalf("failed write returned revision %d, error %v; want 0 and an error", failed.Revision, err)
 	}
 }

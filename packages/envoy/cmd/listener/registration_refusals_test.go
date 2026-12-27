@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,24 +29,23 @@ const (
 	refusalCausesEnd   = "<!-- registration-refusal-causes:end -->"
 )
 
-func docsRefusalCauses(t *testing.T, doc string) map[registrationRefusal]bool {
+func docsRefusalCauses(t *testing.T, doc string) map[string]bool {
 	t.Helper()
 	_, rest, begun := strings.Cut(doc, refusalCausesBegin)
 	list, _, ended := strings.Cut(rest, refusalCausesEnd)
 	if !begun || !ended {
 		t.Fatalf("%s holds no list between %s and %s", architectureDoc, refusalCausesBegin, refusalCausesEnd)
 	}
-	listed := map[registrationRefusal]bool{}
+	listed := map[string]bool{}
 	for line := range strings.Lines(list) {
 		item, isItem := strings.CutPrefix(line, "- `")
 		if !isItem {
 			continue
 		}
-		name, _, closed := strings.Cut(item, "`")
+		cause, _, closed := strings.Cut(item, "`")
 		if !closed {
 			t.Fatalf("the docs list's item %q names no cause in backquotes", strings.TrimSpace(line))
 		}
-		cause := registrationRefusal(name)
 		if _, twice := listed[cause]; twice {
 			t.Errorf("the docs list names %s twice", cause)
 		}
@@ -54,47 +55,50 @@ func docsRefusalCauses(t *testing.T, doc string) map[registrationRefusal]bool {
 }
 
 // The list docs/architecture.md's "Registration refusals" holds between its markers is
-// registrationRefusalCauses and other, the cause labels of envoy_registrations_refused_total;
-// other counts each cause the slice does not hold. Each is marked fault-only exactly where the
-// code marks it (faultOnlyRefusals), so other is not. A cause on one side alone, or one whose marks
-// differ, fails, naming it. Control: the docs list with a cause of registrationRefusalCauses left
-// out fails, naming that cause.
+// refusal.Causes and other, the cause labels of envoy_registrations_refused_total. Each is marked
+// fault-only exactly where the code marks it (refusal.Cause.FaultOnly), so other is not. A cause on
+// one side alone, or one whose marks differ, fails, naming it. Control: the docs list with a cause
+// of refusal.Causes left out fails, naming that cause.
 func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(architectureDoc)
 	if err != nil {
 		t.Fatalf("read %s: %v", architectureDoc, err)
 	}
-	labels := append(slices.Clone(registrationRefusalCauses), metrics.Other)
+	causes := refusal.Causes()
+	labels := map[string]bool{metrics.Other: false}
+	for _, cause := range causes {
+		labels[cause.String()] = cause.FaultOnly()
+	}
 	listed := docsRefusalCauses(t, string(raw))
 	for _, differs := range refusalCausesDiffer(listed, labels) {
 		t.Error(differs)
 	}
 	t.Run("control", func(t *testing.T) {
 		t.Parallel()
-		left := registrationRefusalCauses[len(registrationRefusalCauses)-1]
+		left := causes[len(causes)-1].String()
 		without := maps.Clone(listed)
 		delete(without, left)
 		differs := refusalCausesDiffer(without, labels)
-		if !slices.ContainsFunc(differs, func(line string) bool { return strings.Contains(line, "cause "+string(left)+",") }) {
+		if !slices.ContainsFunc(differs, func(line string) bool { return strings.Contains(line, "cause "+left+",") }) {
 			t.Errorf("the docs list with %s left out failed nothing that names it: %q", left, differs)
 		}
 	})
 }
 
-func refusalCausesDiffer(listed map[registrationRefusal]bool, causes []registrationRefusal) []string {
+func refusalCausesDiffer(listed, labels map[string]bool) []string {
 	var differs []string
-	for _, cause := range causes {
-		faultOnly, documented := listed[cause]
+	for cause, faultOnly := range labels {
+		marked, documented := listed[cause]
 		switch {
 		case !documented:
 			differs = append(differs, fmt.Sprintf("cause %s, a label of %s, is not in the docs list of %s", cause, registrationsRefusedMetric, architectureDoc))
-		case faultOnly != cause.faultOnly():
-			differs = append(differs, fmt.Sprintf("cause %s is marked fault-only %t in the docs list and %t in the code", cause, faultOnly, cause.faultOnly()))
+		case marked != faultOnly:
+			differs = append(differs, fmt.Sprintf("cause %s is marked fault-only %t in the docs list and %t in the code", cause, marked, faultOnly))
 		}
 	}
 	for cause := range listed {
-		if !slices.Contains(causes, cause) {
+		if _, labelled := labels[cause]; !labelled {
 			differs = append(differs, fmt.Sprintf("cause %s is in the docs list of %s and is no label of %s", cause, architectureDoc, registrationsRefusedMetric))
 		}
 	}
@@ -109,18 +113,19 @@ func TestOnlyTheRegistrationRoutesRefusalsAreCounted(t *testing.T) {
 	met := metrics.New()
 	refusals := newRegistrationRefusals(met)
 	for _, target := range []string{"/v1/interests/unsubscribe", "/v1/messages/send", "/v1/interests%2Fsubscribe", subscribeRoute} {
-		refusals.writeError(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, target, nil), refusedUnauthorized, http.StatusUnauthorized, "unauthorized")
+		refusals.writeError(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, target, nil), refusal.Unauthorized, http.StatusUnauthorized, "unauthorized")
 	}
 	counts := refusalCounts(t, chainMetrics(met)(t))
 	for cause, count := range counts {
-		if want := map[registrationRefusal]int64{refusedUnauthorized: 1}[cause]; count != want {
+		if want := map[string]int64{refusal.Unauthorized.String(): 1}[cause]; count != want {
 			t.Errorf("%s{cause=%q} reads %d after one refusal of the registration route and three of others, want %d", registrationsRefusedMetric, cause, count, want)
 		}
 	}
 }
 
 func (rig *sessionConsumerRig) relaysItsSessions() {
-	looks := &consumerLooks{machineID: rig.harness.config.machineID, write: func([]relayRecreation) {}}
+	relayed := func(entry session.SessionEntry) bool { return entry.MachineID == rig.harness.config.machineID }
+	looks := &consumerLooks{relayed: relayed, write: func([]relayRecreation) {}}
 	looks.relays = func(sessionID string) (bool, relayCancelReason, uint64) {
 		_, revision, err := rig.harness.sessions.GetRevision(sessionID)
 		if err != nil {
@@ -296,7 +301,7 @@ func TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		relays.looked(held, &relayRun{sessionID: stopped}, 0, &bus.SessionConsumerReads{}, bus.SessionConsumerStart{}, bus.ErrSessionConsumerNotFound)
+		relays.looked(held, &relayRun{sessionID: stopped}, 0, bus.SessionConsumerStart{}, bus.ErrSessionConsumerNotFound)
 	}()
 	testwait.Receive(t, "the discovery to read an uncanceled run", read)
 	cancel()

@@ -45,10 +45,7 @@ const natsStandInConnect = async () => ({
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 const envoyConfigDirectory = temporaryDirectory("legion-role-claim-envoy-config");
 const envoyConfigFile = join(envoyConfigDirectory, "envoy.json");
 

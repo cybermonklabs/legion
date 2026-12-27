@@ -46,7 +46,7 @@ type relayRecord struct {
 	done          map[string]*seqRanges
 	consumer      relayConsumer
 	landed        []landedCreate
-	lastSeq       uint64
+	ran           relayRan
 	gapStream     string
 	pending       relayConsumerFloor
 	floorReadAt   time.Time
@@ -213,7 +213,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	start, created := record.withLandedCreates(start)
 	record.holdGap(&start)
 	position, seen := record.positions[start.StreamID]
-	if !seen || start.Created {
+	if !seen || start.MadeHere() {
 		position.boundary = max(position.boundary, start.LastSeq)
 	}
 	for _, recreation := range created {
@@ -223,9 +223,10 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	}
 	position.priorDelivered = max(position.priorDelivered, start.PriorDelivered)
 	record.positions[start.StreamID] = position
-	record.lastSeq = start.LastSeq
-	recreations := record.recreations(created)
-	m.looks.relayRan(record.sessionID, relayRan{relayID: record.id, runID: run.id, lastSeq: start.LastSeq, boundary: position.boundary})
+	ran := relayRan{relayID: record.id, runID: run.id, lastSeq: start.LastSeq, boundary: position.boundary}
+	record.ran = ran
+	recreations := record.recreations(created, ran)
+	m.looks.relayRan(record.sessionID, ran)
 	if first {
 		record.started = true
 		record.move = judgeMove(m.moves.take(record.sessionID, m.bindEpoch()), record.gain, start)
@@ -271,14 +272,9 @@ type landedCreate struct {
 
 func (m *sessionRelays) createsLanded(run *relayRun, creates ...landedCreate) {
 	m.framesMu.Lock()
-	record := run.relay
-	open := record != nil && !record.ended
-	if open {
+	defer m.framesMu.Unlock()
+	if record := run.relay; record != nil && !record.ended {
 		record.landed = append(record.landed, creates...)
-	}
-	m.framesMu.Unlock()
-	if !open {
-		m.looks.owe(run.sessionID, creates)
 	}
 }
 
@@ -326,21 +322,17 @@ type relayRecreation struct {
 	lastSeq, boundary         uint64
 }
 
-func (r *relayRecord) recreations(created []landedCreate) []relayRecreation {
+func (r *relayRecord) recreations(created []landedCreate, ran relayRan) []relayRecreation {
 	recreations := make([]relayRecreation, 0, len(created))
 	for _, create := range created {
 		if create.uncounted {
 			continue
 		}
-		record := relayRecreation{sessionID: r.sessionID, relayID: create.relayID, runID: create.runID, lastSeq: cmp.Or(create.start.LastSeq, r.lastSeq),
-			boundary: r.positions[cmp.Or(create.start.StreamID, r.consumer.streamID)].boundary}
-		if record.relayID == "" {
-			record.relayID = r.id
+		on := ran
+		if position, seen := r.positions[create.start.StreamID]; seen {
+			on.boundary = position.boundary
 		}
-		if record.runID == "" {
-			record.runID = r.owner.id
-		}
-		recreations = append(recreations, record)
+		recreations = append(recreations, on.recreation(r.sessionID, create))
 	}
 	return recreations
 }
@@ -802,7 +794,11 @@ func (r *relayRun) releaseEndedLocked() {
 
 func (m *sessionRelays) finish(record *relayRecord, cause relayCancelReason) {
 	started, runID := record.started, record.owner.id
-	recreations := record.recreations(append(record.landed, m.looks.takeOwed(record.sessionID)...))
+	ran, owed := m.looks.relayEnds(record.sessionID)
+	if started {
+		ran = record.ran
+	}
+	recreations := append(record.recreations(record.landed, ran), owed...)
 	open := m.finishLocked(record)
 	m.framesMu.Unlock()
 	m.log.consumersRecreated(recreations)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 )
 
 func registrationRequest(method, path, body string, edits ...func(*http.Request)) *http.Request {
@@ -36,8 +37,8 @@ func uncausedWarnings(t *testing.T, logs *bytes.Buffer) []map[string]any {
 // nothing. Through the real v1API, so does a bare error of the route on the mux its gate opens, and
 // a refusal its closed gate writes with no refusal writer to count its cause. A refusal through
 // registrationRefusals.writeError, and a write after its cause's count in the same block, count
-// their cause and not other; a cause outside registrationRefusalCauses counts under other through
-// the writer, once and with no WARN; a 2xx or 3xx answer, a body written with no status, an error
+// their cause and not other; the zero refusal.Cause counts under other through the writer, once and
+// with no WARN; a 2xx or 3xx answer, a body written with no status, an error
 // answer of another route and one of a path an escaped slash splits differently count nothing.
 // Controls: v1API without countUncaused fails both rows through it, and countUncaused moved inside
 // apiAuth fails the gate's.
@@ -64,30 +65,30 @@ func TestAnErrorAnswerOfTheRegistrationRouteWithNoCauseCountsOther(t *testing.T)
 		path        string
 		answer      http.HandlerFunc
 		through     http.Handler
-		counted     map[registrationRefusal]int64
+		counted     map[string]int64
 		warnsStatus int
 	}{
 		{name: "a bare writeJSONError", path: subscribeRoute, answer: func(w http.ResponseWriter, _ *http.Request) {
 			writeJSONError(w, http.StatusTeapot, "bare")
-		}, counted: map[registrationRefusal]int64{metrics.Other: 1}, warnsStatus: http.StatusTeapot},
+		}, counted: map[string]int64{metrics.Other: 1}, warnsStatus: http.StatusTeapot},
 		{name: "a bare writeJSONError before a refusal through the writer", path: subscribeRoute, answer: func(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusTeapot, "bare")
-			refusals.writeError(w, r, refusedInvalidJSON, http.StatusBadRequest, "invalid json")
-		}, counted: map[registrationRefusal]int64{metrics.Other: 1}, warnsStatus: http.StatusTeapot},
+			refusals.writeError(w, r, refusal.InvalidJSON, http.StatusBadRequest, "invalid json")
+		}, counted: map[string]int64{metrics.Other: 1}, warnsStatus: http.StatusTeapot},
 		{name: "a bare error of the route on the mux v1API's gate opens", path: subscribeRoute, through: api(bareRoute),
-			counted: map[registrationRefusal]int64{metrics.Other: 1}, warnsStatus: http.StatusTeapot},
+			counted: map[string]int64{metrics.Other: 1}, warnsStatus: http.StatusTeapot},
 		{name: "a refusal v1API's closed gate writes with no refusal writer", path: subscribeRoute, through: api(uncountedGate),
-			counted: map[registrationRefusal]int64{metrics.Other: 1}, warnsStatus: http.StatusServiceUnavailable},
+			counted: map[string]int64{metrics.Other: 1}, warnsStatus: http.StatusServiceUnavailable},
 		{name: "a refusal through writeError", path: subscribeRoute, answer: func(w http.ResponseWriter, r *http.Request) {
-			refusals.writeError(w, r, refusedMethod, http.StatusMethodNotAllowed, "method not allowed")
-		}, counted: map[registrationRefusal]int64{refusedMethod: 1}},
+			refusals.writeError(w, r, refusal.Method, http.StatusMethodNotAllowed, "method not allowed")
+		}, counted: map[string]int64{refusal.Method.String(): 1}},
 		{name: "a write after its cause's count", path: subscribeRoute, answer: func(w http.ResponseWriter, r *http.Request) {
-			refusals.count(r, refusedPort)
+			refusals.count(r, refusal.Port)
 			writeJSONError(w, http.StatusBadRequest, "port is not supported")
-		}, counted: map[registrationRefusal]int64{refusedPort: 1}},
-		{name: "a cause outside the list", path: subscribeRoute, answer: func(w http.ResponseWriter, r *http.Request) {
-			refusals.writeError(w, r, registrationRefusal("made_at_run_time"), http.StatusBadRequest, "made at run time")
-		}, counted: map[registrationRefusal]int64{metrics.Other: 1}},
+		}, counted: map[string]int64{refusal.Port.String(): 1}},
+		{name: "the zero cause", path: subscribeRoute, answer: func(w http.ResponseWriter, r *http.Request) {
+			refusals.writeError(w, r, refusal.Cause{}, http.StatusBadRequest, "the zero cause")
+		}, counted: map[string]int64{metrics.Other: 1}},
 		{name: "a 2xx answer", path: subscribeRoute, answer: func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "registered"})
 		}},
@@ -163,7 +164,7 @@ func TestEveryRefusalOfTheRegistrationRouteCountsItsCauseAndNoneOther(t *testing
 	registerV1Routes(unconnectedRoutes, holdRouteBounds(&listenerDeps{client: rig.harness.client, registry: rig.harness.registry, sessions: rig.harness.sessions, registrationRefusals: refusals}), "test-machine", quiet)
 	unconnectedGate.open(unconnectedRoutes)
 
-	drive := func(name string, handler http.Handler, request *http.Request, status int, cause registrationRefusal) {
+	drive := func(name string, handler http.Handler, request *http.Request, status int, cause refusal.Cause) {
 		t.Helper()
 		before := refusalCounts(t, chainMetrics(met)(t))
 		recorder := httptest.NewRecorder()
@@ -173,7 +174,7 @@ func TestEveryRefusalOfTheRegistrationRouteCountsItsCauseAndNoneOther(t *testing
 		}
 		for counted, count := range refusalCounts(t, chainMetrics(met)(t)) {
 			want := int64(0)
-			if counted == cause {
+			if counted == cause.String() {
 				want = 1
 			}
 			switch grew := count - before[counted]; {
@@ -189,21 +190,21 @@ func TestEveryRefusalOfTheRegistrationRouteCountsItsCauseAndNoneOther(t *testing
 		return registrationRequest(http.MethodPost, subscribeRoute, body, edits...)
 	}
 
-	drive("a registration before the gate opens", open, post(consumerRegistration("ses_answers_early", "epoch-1")), http.StatusServiceUnavailable, refusedNotReady)
+	drive("a registration before the gate opens", open, post(consumerRegistration("ses_answers_early", "epoch-1")), http.StatusServiceUnavailable, refusal.NotReady)
 	gate.open(rig.mux)
-	drive("a registration for a host the open listener does not serve", open, post(consumerRegistration("ses_answers_host", "epoch-1"), func(r *http.Request) { r.Host = "refusals.example" }), http.StatusMisdirectedRequest, refusedHostNotAllowed)
-	drive("a text/plain registration", open, post(consumerRegistration("ses_answers_type", "epoch-1"), func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }), http.StatusUnsupportedMediaType, refusedContentTypeNotJSON)
-	drive("GET of the registration route", open, registrationRequest(http.MethodGet, subscribeRoute, ""), http.StatusMethodNotAllowed, refusedMethod)
-	drive("a registration past the body limit", open, post("{}", func(r *http.Request) { r.ContentLength = apiBodyLimit + 1 }), http.StatusRequestEntityTooLarge, refusedBodyTooLarge)
-	drive("a registration that is no JSON", open, post("not json"), http.StatusBadRequest, refusedInvalidJSON)
-	drive("a registration naming no session", open, post("{}"), http.StatusBadRequest, refusedSessionIDMissing)
-	drive("a registration of a task subagent's address", open, post(`{"session_id":"`+contracts.TaskSubagentPrefix+`refused"}`), http.StatusBadRequest, refusedSessionIDReserved)
-	drive("a registration naming a port", open, post(`{"session_id":"ses_answers_port","port":1}`), http.StatusBadRequest, refusedPort)
-	drive("a registration asking for no consumer", open, post(`{"session_id":"ses_answers_unasked","self_subscribed":true,"topics":[]}`), http.StatusConflict, refusedNotRequested)
-	drive("a registration of a dotted session id", open, post(consumerRegistration("ses.answers.dotted", "epoch-1")), http.StatusConflict, refusedInvalidSessionID)
-	drive("a registration with a wrong bearer", guarded, post(consumerRegistration("ses_answers_bearer", "epoch-1"), bearer("not-the-token")), http.StatusUnauthorized, refusedUnauthorized)
-	drive("a registration on a listener with no session-consumer connection", unconnected, post(consumerRegistration("ses_answers_unconnected", "epoch-1")), http.StatusServiceUnavailable, refusedConsumerError)
-	drive("a registration the listener takes", open, post(consumerRegistration("ses_answers_taken", "epoch-1")), http.StatusOK, "")
+	drive("a registration for a host the open listener does not serve", open, post(consumerRegistration("ses_answers_host", "epoch-1"), func(r *http.Request) { r.Host = "refusals.example" }), http.StatusMisdirectedRequest, refusal.HostNotAllowed)
+	drive("a text/plain registration", open, post(consumerRegistration("ses_answers_type", "epoch-1"), func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }), http.StatusUnsupportedMediaType, refusal.ContentTypeNotJSON)
+	drive("GET of the registration route", open, registrationRequest(http.MethodGet, subscribeRoute, ""), http.StatusMethodNotAllowed, refusal.Method)
+	drive("a registration past the body limit", open, post("{}", func(r *http.Request) { r.ContentLength = apiBodyLimit + 1 }), http.StatusRequestEntityTooLarge, refusal.BodyTooLarge)
+	drive("a registration that is no JSON", open, post("not json"), http.StatusBadRequest, refusal.InvalidJSON)
+	drive("a registration naming no session", open, post("{}"), http.StatusBadRequest, refusal.SessionIDMissing)
+	drive("a registration of a task subagent's address", open, post(`{"session_id":"`+contracts.TaskSubagentPrefix+`refused"}`), http.StatusBadRequest, refusal.SessionIDReserved)
+	drive("a registration naming a port", open, post(`{"session_id":"ses_answers_port","port":1}`), http.StatusBadRequest, refusal.Port)
+	drive("a registration asking for no consumer", open, post(`{"session_id":"ses_answers_unasked","self_subscribed":true,"topics":[]}`), http.StatusConflict, refusal.NotRequested)
+	drive("a registration of a dotted session id", open, post(consumerRegistration("ses.answers.dotted", "epoch-1")), http.StatusConflict, refusal.InvalidSessionID)
+	drive("a registration with a wrong bearer", guarded, post(consumerRegistration("ses_answers_bearer", "epoch-1"), bearer("not-the-token")), http.StatusUnauthorized, refusal.Unauthorized)
+	drive("a registration on a listener with no session-consumer connection", unconnected, post(consumerRegistration("ses_answers_unconnected", "epoch-1")), http.StatusServiceUnavailable, refusal.ConsumerError)
+	drive("a registration the listener takes", open, post(consumerRegistration("ses_answers_taken", "epoch-1")), http.StatusOK, refusal.Cause{})
 	if warnings := uncausedWarnings(t, &logs); len(warnings) != 0 {
 		t.Errorf("logged %v, want no WARN of an uncaused answer", warnings)
 	}

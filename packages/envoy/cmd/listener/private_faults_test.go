@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -412,8 +413,8 @@ func TestAFailedDeliveryReportOfAPrivateProjectIsNotFollowed(t *testing.T) {
 	for _, topic := range []string{bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + "PRIV.lead", bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"} {
 		answer := rig.subscribe(t, token, privIntruder, topic)
 		requireStatus(t, answer, http.StatusForbidden, "the registration following "+topic)
-		if !strings.Contains(answer.Body.String(), edgeTopicNotInProject) {
-			t.Errorf("the registration following %s answered %s, want %s", topic, answer.Body.String(), edgeTopicNotInProject)
+		if !strings.Contains(answer.Body.String(), refusal.TopicNotInProject.String()) {
+			t.Errorf("the registration following %s answered %s, want %s", topic, answer.Body.String(), refusal.TopicNotInProject.String())
 		}
 	}
 	requireStatus(t, rig.subscribe(t, token, privIntruder, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+"PUB.lead"), http.StatusOK, "control: the registration following a PUB report")
@@ -559,8 +560,8 @@ func TestADeniedFilterRepairAnswersTheRetryable503(t *testing.T) {
 	asking := consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.issue.PRIV.PRIV-2.comment.created")
 	refused := rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", asking)
 	requireStatus(t, refused, http.StatusServiceUnavailable, "the refused registration whose filter repair the grant denied")
-	if refused.Header().Get("Retry-After") != "1" || !strings.Contains(refused.Body.String(), registrationRepairFailed) || strings.Contains(refused.Body.String(), "Permissions Violation") {
-		t.Errorf("the denied repair answered %s (Retry-After %q), want %s with Retry-After 1 naming no cause", refused.Body.String(), refused.Header().Get("Retry-After"), registrationRepairFailed)
+	if refused.Header().Get("Retry-After") != "1" || !strings.Contains(refused.Body.String(), refusal.RegistrationRepairFailed.String()) || strings.Contains(refused.Body.String(), "Permissions Violation") {
+		t.Errorf("the denied repair answered %s (Retry-After %q), want %s with Retry-After 1 naming no cause", refused.Body.String(), refused.Header().Get("Retry-After"), refusal.RegistrationRepairFailed.String())
 	}
 	if !strings.Contains(logs.String(), "Permissions Violation") {
 		t.Errorf("the listener's log %q does not name the denial", logs.String())
@@ -648,8 +649,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 	retryable := func(t *testing.T, refused *httptest.ResponseRecorder, logs *logtest.Buffer, step string) {
 		t.Helper()
 		requireStatus(t, refused, http.StatusServiceUnavailable, "the refused registration whose repair failed at "+step)
-		if !strings.Contains(refused.Body.String(), registrationRepairFailed) {
-			t.Errorf("the refusal answered %s, want %s", refused.Body.String(), registrationRepairFailed)
+		if !strings.Contains(refused.Body.String(), refusal.RegistrationRepairFailed.String()) {
+			t.Errorf("the refusal answered %s, want %s", refused.Body.String(), refusal.RegistrationRepairFailed.String())
 		}
 		if step != "" && !strings.Contains(logs.String(), `"step":"`+step+`"`) {
 			t.Errorf("the listener's log %q names no failure at step %q; the 503 is not that step's", logs.String(), step)
@@ -1659,8 +1660,8 @@ func TestARefusalAnswersOnlyOnceItsNarrowingEnded(t *testing.T) {
 	refused := rig.subscribe(t, narrow, sessionID, asking)
 	limit(-1)
 	requireStatus(t, refused, http.StatusServiceUnavailable, "the refusal whose narrowing the session bucket refused")
-	if !strings.Contains(refused.Body.String(), registrationRepairFailed) || !strings.Contains(logs.String(), `"step":"narrow the session's recorded projects"`) {
-		t.Errorf("the refusal whose narrowing failed answered %s, logging %s; want %s at the narrowing's step", refused.Body.String(), logs.String(), registrationRepairFailed)
+	if !strings.Contains(refused.Body.String(), refusal.RegistrationRepairFailed.String()) || !strings.Contains(logs.String(), `"step":"narrow the session's recorded projects"`) {
+		t.Errorf("the refusal whose narrowing failed answered %s, logging %s; want %s at the narrowing's step", refused.Body.String(), logs.String(), refusal.RegistrationRepairFailed.String())
 	}
 	if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
 		t.Fatalf("UNKNOWN: the narrowing the bucket refused left %s's entry naming %v, not [INFRA PRIV], so the bucket took it", sessionID, got)

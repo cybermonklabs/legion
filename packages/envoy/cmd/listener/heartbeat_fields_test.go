@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -175,7 +176,7 @@ func fieldsRowNoConsumer(t *testing.T) {
 		with("plugin", consumerPluginPackage).with("plugin_version", consumerPluginMinimumVersion)
 	c.keep(t, s)
 
-	refused := causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)}
+	refused := causeWant{path: causeFull, status: http.StatusConflict, reason: refusal.NotRequested.String()}
 	for _, change := range []struct {
 		field, value string
 		want         causeWant

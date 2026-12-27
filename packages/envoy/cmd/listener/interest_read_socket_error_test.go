@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/session"
@@ -52,7 +53,7 @@ func TestAnInterestReadFailingWithARawSocketErrorIsTheBusNotAnswering(t *testing
 	client := setupPublishTestClient(t)
 	registry, sessions := openRouteTestRegistries(t, client, []store.OpenOption{store.WithReplicas(1)})
 	ctx := testwait.Context(t)
-	if _, _, err := sessions.PutWithin(ctx, missed, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Dir: "/test/" + missed}, nil); err != nil {
+	if _, err := sessions.PutWithin(ctx, missed, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Dir: "/test/" + missed}, nil); err != nil {
 		t.Fatalf("register %s before breaking the interest reads: %v", missed, err)
 	}
 	state := &listenerDeps{registry: registry, sessions: sessions}
@@ -61,7 +62,7 @@ func TestAnInterestReadFailingWithARawSocketErrorIsTheBusNotAnswering(t *testing
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 		return recorder
 	}
-	list := sessionsHandler(registry, sessions, nil, nil)
+	list := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 	entry := sessionEntryHandler(state)
 	for _, route := range []struct {
 		path    string

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -51,7 +52,7 @@ const sessionConsumerDrain = 2 * time.Second
 type deliveryRefusal struct {
 	status     int
 	Error      string
-	Reason     registrationRefusal
+	Reason     refusal.Cause
 	filtered   bool
 	unanswered error
 }
@@ -416,9 +417,8 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		if m.afterRepairPlan != nil {
 			m.afterRepairPlan()
 		}
-		reading, reads := bus.WithConsumerReads(ctx)
-		start, err := m.consumers.Ensure(reading, sessionID, want.filter, want.start)
-		look := consumerLook{by: lookRepair, at: m.mark(), found: reads.Found, made: reads.Made, start: start}
+		start, err := m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
+		look := consumerLook{by: lookRepair, at: m.mark(), steps: start.Steps, start: start}
 		if after == repairAfterDelete {
 			look.by = lookRepairAfterDelete
 		}
@@ -770,7 +770,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			status: http.StatusConflict,
 			Error: fmt.Sprintf("%s asked for no session consumer: a session receives only what its own consumer holds, so register with delivery.consumer true; %s",
 				body.SessionID, noConsumerRemedy(body)),
-			Reason: refusedNotRequested,
+			Reason: refusal.NotRequested,
 		}, noUnlock
 	}
 	if _, ok := bus.SessionConsumerName(body.SessionID); !ok {
@@ -778,14 +778,14 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			status: http.StatusConflict,
 			Error: fmt.Sprintf("%q names no session consumer: a session id must be non-empty valid UTF-8 and contain no dots, wildcards (* or >), slashes, backslashes, whitespace, or control characters",
 				body.SessionID),
-			Reason: refusedInvalidSessionID,
+			Reason: refusal.InvalidSessionID,
 		}, noUnlock
 	}
 	if m == nil || m.consumers == nil {
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
 			Error:  "this listener holds no session-consumer connection, so it can give " + body.SessionID + " no consumer",
-			Reason: refusedConsumerError,
+			Reason: refusal.ConsumerError,
 		}, noUnlock
 	}
 	if m.grantRefused() {
@@ -837,26 +837,28 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
 	mayHaveWritten := false
-	reading, reads := bus.WithConsumerReads(ctx)
+	look := &consumerLook{by: lookRegistration}
 	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
-		start, create, err = m.consumers.Prepare(reading, body.SessionID, filter, startSeq, kept.start, wasStopped)
+		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+		look.steps = append(look.steps, start.Steps...)
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			start, create, err = m.consumers.Prepare(reading, body.SessionID, filter, startSeq, kept.start, wasStopped)
+			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+			look.steps = append(look.steps, start.Steps...)
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
+		look.at = m.mark()
 		return err
 	}); err != nil {
 		refusal := m.refused(body.SessionID, lostWaitEnded(ctx, err))
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
-		return sessionDeliveryOutcome{}, refusal, unlock
+		return sessionDeliveryOutcome{look: look}, refusal, unlock
 	}
-	readAt := m.mark()
 	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
 		if err != nil {
 			refusal := m.refused(body.SessionID, err)
 			refusal.filtered = mayHaveWritten
-			return sessionDeliveryOutcome{}, refusal, unlock
+			return sessionDeliveryOutcome{look: look}, refusal, unlock
 		}
 		return m.consumerAnswer(body.SessionID, streamID, epoch, creating.start, gap, true, toldResume), nil, unlock
 	}
@@ -871,23 +873,23 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if err != nil {
 		refusal := m.refused(body.SessionID, err)
 		refusal.filtered = create == nil || mayHaveWritten
-		return sessionDeliveryOutcome{}, refusal, unlock
+		return sessionDeliveryOutcome{look: look}, refusal, unlock
 	}
 	m.forgetKept(body.SessionID)
 	if create == nil {
 		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false, toldResume)
-		outcome.look = &consumerLook{by: lookRegistration, at: readAt, made: reads.Made, start: start}
+		outcome.look, look.start = look, start
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
 		}
 		return outcome, nil, unlock
 	}
-	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create)
+	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create, look.steps)
 	if refusal != nil {
 		if kept.start > 0 {
 			m.keepStart(body.SessionID, keptCreate{start: create.Start.StartSeq, cause: refusal.Error})
 		}
-		return sessionDeliveryOutcome{}, refusal, unlock
+		return outcome, refusal, unlock
 	}
 	if kept.start > 0 {
 		outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
@@ -937,6 +939,7 @@ const consumerCreateInfoShare = time.Second
 
 type consumerCreate struct {
 	start       bus.SessionConsumerStart
+	steps       []bus.SessionConsumerStep
 	ends        time.Time
 	done        chan struct{}
 	landed      bus.SessionConsumerStart
@@ -992,7 +995,7 @@ func (m *sessionDelivery) forgetKept(sessionID string) {
 	delete(m.kept, sessionID)
 }
 
-func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessionID, streamID, epoch string, gap bool, toldResume *session.ToldResumePoint, create *bus.SessionConsumerCreate) (sessionDeliveryOutcome, *deliveryRefusal) {
+func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessionID, streamID, epoch string, gap bool, toldResume *session.ToldResumePoint, create *bus.SessionConsumerCreate, steps []bus.SessionConsumerStep) (sessionDeliveryOutcome, *deliveryRefusal) {
 	ends := m.clk().Now().Add(m.createBound())
 	bounded, cancelBound := m.clk().WithDeadline(context.Background(), ends)
 	createCtx, cancelShown := clock.WithShownDeadline(bounded)
@@ -1000,7 +1003,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		cancelShown()
 		cancelBound()
 	}
-	creating := &consumerCreate{start: create.Start, ends: ends, done: make(chan struct{})}
+	creating := &consumerCreate{start: create.Start, steps: steps, ends: ends, done: make(chan struct{})}
 	m.createsMu.Lock()
 	if m.creates == nil {
 		m.creates = make(map[string]*consumerCreate)
@@ -1032,11 +1035,13 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 	m.createsMu.Unlock()
 	switch {
 	case detached:
-		return m.consumerAnswer(sessionID, streamID, epoch, creating.start, gap, true, toldResume), nil
+		outcome := m.consumerAnswer(sessionID, streamID, epoch, creating.start, gap, true, toldResume)
+		outcome.look = &consumerLook{by: lookRegistration, at: m.mark(), steps: append(slices.Clone(steps), bus.SessionConsumerStep{Kind: bus.ConsumerCreateSent, Plan: create.Start})}
+		return outcome, nil
 	case creating.err != nil:
 		refusal := m.refused(sessionID, lostWaitEnded(ctx, creating.err))
 		refusal.filtered = creating.unconfirmed
-		return sessionDeliveryOutcome{}, refusal
+		return sessionDeliveryOutcome{look: creating.look()}, refusal
 	}
 	m.granted()
 	m.consumerCounts.clear(sessionID)
@@ -1046,11 +1051,16 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 }
 
 func (c *consumerCreate) look() *consumerLook {
-	look := &consumerLook{by: lookRegistration, at: c.landedAt, start: c.landed}
-	if c.landed.Created {
-		look.made = c.landed.CreatedAt
+	return &consumerLook{by: lookRegistration, at: c.landedAt, steps: c.steps, start: c.landed}
+}
+
+func (m *sessionDelivery) unregistered(sessionID string, look *consumerLook) {
+	if m == nil || look == nil {
+		return
 	}
-	return look
+	attempts := *look
+	attempts.findsNothing = true
+	m.looks.look(sessionID, attempts)
 }
 
 // runCreate sends create within ctx, the create's own bound, on the create's goroutine: again
@@ -1072,8 +1082,10 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	mayHaveWritten := false
 	err := m.retryLeaderless(sendCtx, sessionID, func() (err error) {
 		landed, err = create.Send(sendCtx)
+		creating.steps = append(creating.steps, landed.Steps...)
 		for bus.Reconnected(sendCtx, err) {
 			landed, err = create.Send(sendCtx)
+			creating.steps = append(creating.steps, landed.Steps...)
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
@@ -1132,6 +1144,9 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	if creating.err != nil {
 		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
+		unlock := m.locks.lock(sessionID)
+		defer unlock()
+		m.unregistered(sessionID, creating.look())
 		return
 	}
 	m.granted()
@@ -1208,7 +1223,7 @@ func (m *sessionDelivery) lockRefused(sessionID string, err error) *deliveryRefu
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
 		Error:  "the session consumer of " + sessionID + " could not be read or created: another call held the session's lock for the whole of the consumer call's budget",
-		Reason: refusedConsumerError,
+		Reason: refusal.ConsumerError,
 	}
 }
 
@@ -1216,7 +1231,7 @@ func noGrantRefusal(sessionID string) *deliveryRefusal {
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
 		Error:  "this listener may not manage session consumers, so it can give " + sessionID + " none",
-		Reason: refusedNoGrant,
+		Reason: refusal.NoGrant,
 	}
 }
 
@@ -1225,7 +1240,7 @@ func consumerLimitRefusal(sessionID string) *deliveryRefusal {
 		status: http.StatusServiceUnavailable,
 		Error: "the " + bus.Stream + " stream holds as many consumers as its max_consumers allows, so it can give " +
 			sessionID + " none and that session receives nothing: raise the stream's max_consumers",
-		Reason: refusedConsumerLimit,
+		Reason: refusal.ConsumerLimit,
 	}
 }
 
@@ -1240,7 +1255,7 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 			status: http.StatusRequestEntityTooLarge,
 			Error: fmt.Sprintf("the session consumer of %s cannot be created or updated: %s. A wildcard topic that covers many of the topics makes the filter smaller",
 				sessionID, err),
-			Reason: refusedTooLarge,
+			Reason: refusal.TooLarge,
 		}
 	}
 	if consumerLimitReached(err) {
@@ -1252,7 +1267,7 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 		return &deliveryRefusal{unanswered: fmt.Errorf("give %s its session consumer: %w", sessionID, err)}
 	}
 	level, line := slog.LevelWarn, "session consumer call failed; the registration is refused"
-	refusal := "the session consumer of " + sessionID + " could not be read or created"
+	message := "the session consumer of " + sessionID + " could not be read or created"
 	const selectionRefused = "session consumer selection refused; the registration is refused"
 	switch {
 	case errors.Is(err, bus.ErrMarkerUnread):
@@ -1263,15 +1278,15 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 		// absent or malformed sentinel among them, is wrapped in it, and the fresh mode's cases
 		// below would read those as the fresh mode's lost selection state.
 		line = "session consumer naming has not read the cutover marker on this connection; the registration is refused"
-		refusal = "no read of the cutover marker " + consumernames.SentinelKey + " of the selection bucket " + consumernames.SessionBucket +
+		message = "no read of the cutover marker " + consumernames.SentinelKey + " of the selection bucket " + consumernames.SessionBucket +
 			" on this listener's NATS connection since it last connected has said the cutover left the store unconverted, so " + sessionID + " gets no consumer until one does"
 	case errors.Is(err, consumernames.ErrMalformedRecord):
 		level, line = slog.LevelError, selectionRefused
-		refusal = "the key " + sessionID + " of the selection bucket " + consumernames.SessionBucket +
+		message = "the key " + sessionID + " of the selection bucket " + consumernames.SessionBucket +
 			" holds no selection record of its own, so " + sessionID + " gets no consumer until an operator repairs that key"
 	case errors.Is(err, consumernames.ErrUnexpectedConsumer):
 		level, line = slog.LevelError, selectionRefused
-		refusal = "the session consumer of " + sessionID + " that the selection bucket " + consumernames.SessionBucket +
+		message = "the session consumer of " + sessionID + " that the selection bucket " + consumernames.SessionBucket +
 			" names as its candidate is not as this listener creates it (" + err.Error() + "), so " + sessionID +
 			" gets no consumer until an operator repairs that key"
 	case errors.Is(err, consumernames.ErrCutoverNotRun) || consumernames.IsSelectionStateLost(err) || errors.Is(err, consumernames.ErrNoSafeStart):
@@ -1280,8 +1295,8 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 	m.logger.LogEvent(level, line, slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
-		Error:  refusal,
-		Reason: refusedConsumerError,
+		Error:  message,
+		Reason: refusal.ConsumerError,
 	}
 }
 

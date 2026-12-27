@@ -332,7 +332,10 @@ func (r *orderRelay) storedMessage(delivered uint64) bus.SessionMessage {
 }
 
 func (r *orderRelay) start(recreated, priorDelivered bool) bus.SessionConsumerStart {
-	start := bus.SessionConsumerStart{StreamID: orderStream, CreatedAt: r.created, Created: recreated, LastSeq: orderSeq + 5}
+	start := bus.SessionConsumerStart{StreamID: orderStream, CreatedAt: r.created, LastSeq: orderSeq + 5}
+	if recreated {
+		start = madeHere(start)
+	}
 	if priorDelivered {
 		start.PriorDelivered = orderSeq
 	}

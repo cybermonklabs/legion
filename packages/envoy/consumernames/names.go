@@ -438,7 +438,7 @@ func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, op
 	predecessorDeleted, retried := false, false
 	for attempt := 0; ; attempt++ {
 		op := sel.Record.Op
-		start := Start{Seq: sel.Record.Start, Native: op.Native}
+		start := Start{Seq: sel.Record.Start, Native: op.Native, Replaces: op.Kind == OpReplace}
 		info, err := n.boundedCreate(ctx, create, *op, start)
 		switch {
 		case err == nil:
@@ -627,7 +627,6 @@ type Deletion struct {
 	Floor   uint64
 	Deleted bool
 	Info    *jetstream.ConsumerInfo
-	Found   *jetstream.ConsumerInfo
 }
 
 // Delete deletes logical's current consumer: it reserves the delete, reads the consumer's floor
@@ -635,11 +634,11 @@ type Deletion struct {
 // start after it, deletes the consumer, and clears the current. The record and its start stay.
 // A floor that cannot be read stops the call, and is never taken as 0. It answers the floor it
 // recorded, whether the server deleted the current, and the current's info the floor was read
-// from (Deletion). Deletion.Found is the current's info as the call first read it, or listed, also
-// where the call then failed. An earlier call's open delete that this call's Step 0 finishes
-// (settleDelete) is answered as this call's own: the floor that delete recorded, the server's
-// delete Step 0 sent, and the info Step 0 read before it. A round the record's conflict sends back after the server
-// deleted the current finds no current to delete, so the call answers the round that deleted it.
+// from (Deletion), which it answers also where it then failed. An earlier call's open delete that
+// this call's Step 0 finishes (settleDelete) is answered as this call's own: the floor that delete
+// recorded, the server's delete Step 0 sent, and the info Step 0 read before it. A round the
+// record's conflict sends back after the server deleted the current finds no current to delete, so
+// the call answers the round that deleted it.
 func (n *Names) Delete(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (Deletion, error) {
 	var deleted Deletion
 	for conflicts := 0; ; {
@@ -684,16 +683,16 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 	record := sel.Record.clone()
 	record.Op = &Op{Kind: OpDelete, Owner: n.cfg.Owner, Old: current, ReservedAt: n.cfg.Now()}
 	if sel, err = n.write(ctx, sel, record); err != nil {
-		return Deletion{Found: found}, err
+		return Deletion{Info: found}, err
 	}
 	var info *jetstream.ConsumerInfo
 	if listed != nil && listed.Name == current {
 		info = listed
 	}
 	before := sel.Record.Start
-	deletion := Deletion{Found: found}
+	var deletion Deletion
 	if sel, deletion.Info, err = n.recordDeleteFloor(ctx, sel, info); err != nil {
-		return Deletion{Found: found}, err
+		return Deletion{Info: found}, err
 	}
 	if sel.Record.Start != before || deletion.Info != nil {
 		deletion.Floor = sel.Record.Start - 1

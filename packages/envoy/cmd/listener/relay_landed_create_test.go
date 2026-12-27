@@ -167,6 +167,11 @@ func (r *landedCreateRig) requireReadings(t *testing.T, wrote []map[string]any, 
 
 func (r *landedCreateRig) createThen(t *testing.T, config jetstream.ConsumerConfig, start uint64, filters []string, then func() error) {
 	t.Helper()
+	r.createThrough(t, r.deps.consumers.consumers, config, start, filters, then)
+}
+
+func (r *landedCreateRig) createThrough(t *testing.T, consumers *bus.SessionConsumers, config jetstream.ConsumerConfig, start uint64, filters []string, then func() error) {
+	t.Helper()
 	config.OptStartSeq = start
 	js, err := jetstream.New(r.admin, testnats.RequestTimeout(t))
 	if err != nil {
@@ -174,7 +179,6 @@ func (r *landedCreateRig) createThen(t *testing.T, config jetstream.ConsumerConf
 	}
 	config.Metadata = maps.Clone(config.Metadata)
 	maps.DeleteFunc(config.Metadata, func(key, _ string) bool { return strings.HasPrefix(key, "_nats.") })
-	consumers := r.deps.consumers.consumers
 	consumers.SetCreateFault(func(name string) error {
 		consumers.SetCreateFault(nil)
 		config.Name, config.Durable = name, name
@@ -656,11 +660,7 @@ func TestARegistrationsUnansweredCreateCountsOnce(t *testing.T) {
 				if next.pull == nil {
 					t.Fatalf("the relay's restart = %+v, want a pull", next)
 				}
-				reason := metrics.Other
-				if lacked {
-					reason = consumerRestartLost
-				}
-				r.requireRestarts(t, "after the relay's start", map[string]float64{reason: 1}, 1)
+				r.requireRestarts(t, "after the relay's start", map[string]float64{consumerRestartLost: 1}, 1)
 				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 			})
 		}
@@ -770,7 +770,7 @@ func TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newFloorRig(created)
-			rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{CreatedAt: created, Created: true, StreamID: floorStream, LastSeq: 10})
+			rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{CreatedAt: created, StreamID: floorStream, LastSeq: 10}))
 			rig.landed(rig.run, row.landed)
 			for _, start := range row.starts {
 				rig.relays.relayStarted(rig.run, start)

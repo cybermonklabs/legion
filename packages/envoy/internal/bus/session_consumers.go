@@ -297,6 +297,7 @@ type SessionConsumerStart struct {
 	PriorDelivered uint64
 	PriorCreated   time.Time
 	PriorSent      uint64
+	Steps          []SessionConsumerStep
 }
 
 func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) SessionConsumerStart {
@@ -305,7 +306,10 @@ func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) Sessio
 }
 
 func (s *SessionConsumers) Ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
-	return s.ensure(ctx, sessionID, subjects, startSeq, false)
+	ctx, taken := withConsumerSteps(ctx)
+	start, err := s.ensure(ctx, sessionID, subjects, startSeq, false)
+	start.Steps = taken.steps
+	return start, err
 }
 
 func (s *SessionConsumers) EnsureAfterStop(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
@@ -323,6 +327,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
+			takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing})
 			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
@@ -335,7 +340,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
-		consumerReads(ctx).found(info)
+		stepFound(ctx, info)
 		return s.updateFound(ctx, sessionID, name, info, filters)
 	}
 }
@@ -358,6 +363,13 @@ func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name stri
 }
 
 func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	start, create, err := s.prepare(ctx, sessionID, subjects, startSeq, kept, wasStopped)
+	start.Steps = taken.steps
+	return start, create, err
+}
+
+func (s *SessionConsumers) prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
 	if s.fresh != nil {
 		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
 		return start, nil, err
@@ -368,12 +380,14 @@ func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjec
 	}
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing})
 		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
 		return SessionConsumerStart{}, create, err
 	}
 	if err != nil {
 		return SessionConsumerStart{}, nil, err
 	}
+	stepFound(ctx, info)
 	start, err := s.updateFound(ctx, sessionID, name, info, filters)
 	return start, nil, err
 }
@@ -395,11 +409,18 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 }
 
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, false)
+	return s.steppedRestart(ctx, sessionID, subjects, false)
 }
 
 func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, true)
+	return s.steppedRestart(ctx, sessionID, subjects, true)
+}
+
+func (s *SessionConsumers) steppedRestart(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	start, err := s.restartAtFloor(ctx, sessionID, subjects, dropRequests)
+	start.Steps = taken.steps
+	return start, err
 }
 
 func mayKeepAtFloor(info *jetstream.ConsumerInfo, dropRequests bool) bool {
@@ -415,12 +436,8 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		return SessionConsumerStart{}, err
 	}
 	stream := s.joinStreamRead()
-	reads := consumerReads(ctx)
-	reads.restart = true
 	info, err := s.info(ctx, name)
-	if err == nil {
-		reads.found(info)
-	}
+	stepFound(ctx, info)
 	var judged *judgedEnd
 	if err == nil && mayKeepAtFloor(info, dropRequests) {
 		start, kept, past, keepErr := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
@@ -440,7 +457,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
-		reads.replaces(prior)
+		stepReplaced(ctx, prior)
 		s.setPendingStart(name, startSeq)
 		if _, err := s.delete(ctx, name); err != nil {
 			if errors.Is(err, errDeleteUnanswered) {
@@ -454,6 +471,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		if !ok {
 			return SessionConsumerStart{}, err
 		}
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing})
 		startSeq = pending
 	default:
 		return SessionConsumerStart{}, err
@@ -575,6 +593,7 @@ type SessionConsumerDelete struct {
 	Floor   uint64
 	Deleted bool
 	Owed    uint64
+	Steps   []SessionConsumerStep
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap
@@ -649,6 +668,13 @@ func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string,
 }
 
 func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	deleted, err := s.deleteSteps(ctx, sessionID, listed)
+	deleted.Steps = taken.steps
+	return deleted, err
+}
+
+func (s *SessionConsumers) deleteSteps(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {
 	if s.fresh != nil {
 		return s.freshDelete(ctx, sessionID, listed)
 	}
@@ -668,7 +694,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 		}
 		info = read
 	}
-	consumerReads(ctx).found(info)
+	stepFound(ctx, info)
 	floor, err := s.recordResumeFloorAt(ctx, sessionID, ackFloor(info))
 	if err != nil {
 		return SessionConsumerDelete{}, err
@@ -1334,7 +1360,9 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 }
 
 func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart, error) {
+	ctx, taken := withConsumerSteps(ctx)
 	start, err := c.send(ctx)
+	start.Steps = taken.steps
 	if err == nil {
 		c.s.setPendingStart(c.Start.Name, 0)
 	}
@@ -1343,19 +1371,18 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
-	reads := consumerReads(ctx)
-	reads.creates(c.Start)
+	takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateSent, Plan: c.Start})
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()
 	if fault != nil {
 		if err := fault(name); err != nil {
-			reads.created(nil, err)
+			stepCreateEnded(ctx, nil, err)
 			return SessionConsumerStart{}, err
 		}
 	}
 	info, err := s.upsert(ctx, name, c.config, "create")
-	reads.created(info, err)
+	stepCreateEnded(ctx, info, err)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}

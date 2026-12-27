@@ -4,131 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 )
-
-type registrationRefusal string
-
-const (
-	refusedNotReady                  registrationRefusal = "not_ready"
-	refusedHostNotAllowed            registrationRefusal = "host_not_allowed"
-	refusedContentTypeNotJSON        registrationRefusal = "content_type_not_json"
-	refusedCallerAddressMissing      registrationRefusal = "caller_address_missing"
-	refusedProxiedWithoutBrokerToken registrationRefusal = "proxied_without_broker_token"
-	refusedTokensOpening             registrationRefusal = "tokens_opening"
-	refusedBrokerUnreachable         registrationRefusal = "broker_unreachable"
-	refusedRateLimited               registrationRefusal = "rate_limited"
-	refusedTokenCheckFailed          registrationRefusal = "token_check_failed"
-	refusedTokenNotActive            registrationRefusal = "token_not_active"
-	refusedTokenRefused              registrationRefusal = "token_refused"
-	refusedMembershipHeld            registrationRefusal = "membership_held"
-	refusedMembershipLapsed          registrationRefusal = "membership_lapsed"
-	refusedDelegationOnly            registrationRefusal = "delegation_only"
-	refusedTokenNotAdmitted          registrationRefusal = edgeTokenNotAdmitted
-	refusedEdgeCredential            registrationRefusal = "edge_credential_refused"
-	refusedIdentityIssuerUnavailable registrationRefusal = "identity_issuer_unavailable"
-	refusedIdentityToken             registrationRefusal = "identity_token_refused"
-	refusedBrokerTokenRequired       registrationRefusal = "broker_token_required"
-	refusedUnauthorized              registrationRefusal = "unauthorized"
-	refusedMethod                    registrationRefusal = "method"
-	refusedBodyTooLarge              registrationRefusal = "body_too_large"
-	refusedInvalidJSON               registrationRefusal = "invalid_json"
-	refusedSessionIDMissing          registrationRefusal = "session_id_missing"
-	refusedSessionIDReserved         registrationRefusal = "session_id_reserved"
-	refusedSessionNotBound           registrationRefusal = "session_not_bound"
-	refusedPort                      registrationRefusal = "port"
-	refusedTopicNotInProject         registrationRefusal = edgeTopicNotInProject
-	refusedRepositoryNotInProject    registrationRefusal = edgeRepositoryNotInProject
-	refusedRepositoriesUnknown       registrationRefusal = edgeRepositoriesUnknown
-	refusedPrivateProjectsUnknown    registrationRefusal = privateProjectsUnknown
-	refusedKnownRecordUnreadable     registrationRefusal = "known_record_unreadable"
-	refusedRegistrationContinuity    registrationRefusal = "registration_continuity"
-	refusedEdgeBusUnavailable        registrationRefusal = "edge_bus_unavailable"
-	refusedEdgeReleaseFailed         registrationRefusal = "edge_release_failed"
-	refusedRegistrationRepairFailed  registrationRefusal = registrationRepairFailed
-	refusedNotRequested              registrationRefusal = "not_requested"
-	refusedInvalidSessionID          registrationRefusal = "invalid_session_id"
-	refusedConsumerError             registrationRefusal = "consumer_error"
-	refusedNoGrant                   registrationRefusal = "no_grant"
-	refusedTooLarge                  registrationRefusal = "too_large"
-	refusedConsumerLimit             registrationRefusal = "consumer_limit"
-
-	refusedRegistryUnavailable  registrationRefusal = "registry_unavailable"
-	refusedStoreUnavailable     registrationRefusal = "store_unavailable"
-	refusedInterestPlanConflict registrationRefusal = "interest_plan_conflict"
-	refusedAnswerUnrecorded     registrationRefusal = "answer_unrecorded"
-	refusedAnswerStoreError     registrationRefusal = "answer_store_error"
-)
-
-var registrationRefusalCauses = []registrationRefusal{
-	refusedNotReady,
-	refusedHostNotAllowed,
-	refusedContentTypeNotJSON,
-	refusedCallerAddressMissing,
-	refusedProxiedWithoutBrokerToken,
-	refusedTokensOpening,
-	refusedBrokerUnreachable,
-	refusedRateLimited,
-	refusedTokenCheckFailed,
-	refusedTokenNotActive,
-	refusedTokenRefused,
-	refusedMembershipHeld,
-	refusedMembershipLapsed,
-	refusedDelegationOnly,
-	refusedTokenNotAdmitted,
-	refusedEdgeCredential,
-	refusedIdentityIssuerUnavailable,
-	refusedIdentityToken,
-	refusedBrokerTokenRequired,
-	refusedUnauthorized,
-	refusedMethod,
-	refusedBodyTooLarge,
-	refusedInvalidJSON,
-	refusedSessionIDMissing,
-	refusedSessionIDReserved,
-	refusedSessionNotBound,
-	refusedPort,
-	refusedTopicNotInProject,
-	refusedRepositoryNotInProject,
-	refusedRepositoriesUnknown,
-	refusedPrivateProjectsUnknown,
-	refusedKnownRecordUnreadable,
-	refusedRegistrationContinuity,
-	refusedEdgeBusUnavailable,
-	refusedEdgeReleaseFailed,
-	refusedRegistrationRepairFailed,
-	refusedNotRequested,
-	refusedInvalidSessionID,
-	refusedConsumerError,
-	refusedNoGrant,
-	refusedTooLarge,
-	refusedConsumerLimit,
-	refusedRegistryUnavailable,
-	refusedStoreUnavailable,
-	refusedInterestPlanConflict,
-	refusedAnswerUnrecorded,
-	refusedAnswerStoreError,
-}
-
-var faultOnlyRefusals = []registrationRefusal{
-	refusedTokensOpening,
-	refusedPrivateProjectsUnknown,
-	refusedEdgeBusUnavailable,
-	refusedRegistrationRepairFailed,
-	refusedConsumerError,
-	refusedConsumerLimit,
-	refusedRegistryUnavailable,
-	refusedStoreUnavailable,
-	refusedInterestPlanConflict,
-	refusedAnswerUnrecorded,
-	refusedAnswerStoreError,
-}
-
-func (c registrationRefusal) faultOnly() bool { return slices.Contains(faultOnlyRefusals, c) }
 
 const registrationsRefusedMetric = "envoy_registrations_refused_total"
 
@@ -139,13 +20,14 @@ type registrationRefusals struct {
 }
 
 func newRegistrationRefusals(met *metrics.Registry) *registrationRefusals {
-	causes := make([]string, len(registrationRefusalCauses))
-	for i, cause := range registrationRefusalCauses {
-		causes[i] = string(cause)
+	causes := refusal.Causes()
+	names := make([]string, len(causes))
+	for i, cause := range causes {
+		names[i] = cause.String()
 	}
 	return &registrationRefusals{refused: met.NewFixedCounter(registrationsRefusedMetric,
 		"Registrations (POST /v1/interests/subscribe) refused, once each where the refusal is written, by its cause: each cause of docs/architecture.md's Registration refusals, and other for a cause outside that list or an answer of status 400 or above written with no cause counted",
-		metrics.Label{Name: "cause", Values: causes})}
+		metrics.Label{Name: "cause", Values: names})}
 }
 
 func isRegistration(r *http.Request) bool {
@@ -153,7 +35,7 @@ func isRegistration(r *http.Request) bool {
 		(r.URL.RawPath == "" || strings.Count(r.URL.EscapedPath(), "/") == strings.Count(subscribeRoute, "/"))
 }
 
-func (c *registrationRefusals) count(r *http.Request, cause registrationRefusal) {
+func (c *registrationRefusals) count(r *http.Request, cause refusal.Cause) {
 	if c == nil || !isRegistration(r) {
 		return
 	}
@@ -163,7 +45,7 @@ func (c *registrationRefusals) count(r *http.Request, cause registrationRefusal)
 		}
 		answer.counted = true
 	}
-	c.refused.Inc(string(cause))
+	c.refused.Inc(cause.String())
 }
 
 type registrationAnswerKey struct{}
@@ -214,22 +96,22 @@ func (c *registrationRefusals) countUncaused(logger *logging.Logger, next http.H
 	})
 }
 
-func (c *registrationRefusals) writeError(w http.ResponseWriter, r *http.Request, cause registrationRefusal, status int, message string, expected ...string) {
+func (c *registrationRefusals) writeError(w http.ResponseWriter, r *http.Request, cause refusal.Cause, status int, message string, expected ...string) {
 	c.count(r, cause)
 	writeJSONError(w, status, message, expected...)
 }
 
-func (c *registrationRefusals) writeJSON(w http.ResponseWriter, r *http.Request, cause registrationRefusal, status int, value any) {
+func (c *registrationRefusals) writeJSON(w http.ResponseWriter, r *http.Request, cause refusal.Cause, status int, value any) {
 	c.count(r, cause)
 	writeJSON(w, status, value)
 }
 
-func (c *registrationRefusals) writeStoreError(ctx context.Context, w http.ResponseWriter, r *http.Request, cause registrationRefusal, err error, status int) {
+func (c *registrationRefusals) writeStoreError(ctx context.Context, w http.ResponseWriter, r *http.Request, cause refusal.Cause, err error, status int) {
 	c.count(r, cause)
 	writeStoreError(ctx, w, err, status)
 }
 
-func (c *registrationRefusals) writeBusUnavailable(w http.ResponseWriter, r *http.Request, cause registrationRefusal, err error) {
+func (c *registrationRefusals) writeBusUnavailable(w http.ResponseWriter, r *http.Request, cause refusal.Cause, err error) {
 	c.count(r, cause)
 	writeBusUnavailable(w, err)
 }

@@ -30,7 +30,7 @@ func (kv losingUpdateKV) Update(string, []byte, uint64) (uint64, error) {
 // If this test fails because it is brittle, delete it.
 func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	registry := givenUpRegistry(t, client)
 	const sessionID = "ses_lost_writes"
 	if err := registry.Put(sessionID, SessionEntry{MachineID: "listener-a"}); err != nil {
@@ -45,7 +45,7 @@ func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 		write func() error
 	}{
 		{"a registration (PutWithin)", func() error {
-			_, _, err := registry.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener-a"}, nil)
+			_, err := registry.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener-a"}, nil)
 			return err
 		}},
 		{"a gap mark (SetRepositoryGap)", func() error { return registry.SetRepositoryGap(ctx, sessionID, "a-mark", nil) }},
@@ -74,7 +74,7 @@ func (kv staleGetKV) Get(key string) (nats.KeyValueEntry, error) {
 
 func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	registry := givenUpRegistry(t, client)
 	const sessionID = "ses_stale_copy"
 	if err := registry.Put(sessionID, SessionEntry{MachineID: "listener-a"}); err != nil {
@@ -102,7 +102,7 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 		write func() error
 	}{
 		{"a registration over the stale copy (PutWithin)", func() error {
-			_, _, err := registry.PutWithin(t.Context(), sessionID, SessionEntry{MachineID: "listener-a"}, nil)
+			_, err := registry.PutWithin(t.Context(), sessionID, SessionEntry{MachineID: "listener-a"}, nil)
 			return err
 		}},
 		{"a gap mark (SetRepositoryGap)", func() error { return registry.SetRepositoryGap(t.Context(), sessionID, "a-mark", nil) }},
@@ -124,15 +124,7 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the writing registry: %v", err)
-	}
-	marker, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the marking registry: %v", err)
-	}
-	t.Cleanup(marker.StopWatch)
+	writer, marker := givenUpRegistry(t, client), givenUpRegistry(t, client)
 	ctx := t.Context()
 	stored := func(sessionID string) SessionEntry {
 		t.Helper()
@@ -154,7 +146,7 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	if cached, err := writer.Get(known); err != nil || cached.RepositoryGap != "" {
 		t.Fatalf("UNKNOWN: the writer's copy of %s reads %+v (%v), not the entry without the mark", known, cached, err)
 	}
-	if _, _, err := writer.PutWithin(ctx, known, SessionEntry{MachineID: "listener-a", Title: "renewed"}, nil); err != nil {
+	if _, err := writer.PutWithin(ctx, known, SessionEntry{MachineID: "listener-a", Title: "renewed"}, nil); err != nil {
 		t.Fatalf("renew %s over the writer's stale copy: %v", known, err)
 	}
 	if got := stored(known); got.Title != "renewed" || got.RepositoryGap != "mark-1" {
@@ -167,7 +159,7 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	if cached, err := writer.Get(known); err != nil || cached.RepositoryGap != "mark-1" {
 		t.Fatalf("UNKNOWN: the writer's copy of %s reads %+v (%v), not the entry with the mark", known, cached, err)
 	}
-	if _, _, err := writer.PutWithin(ctx, known, SessionEntry{MachineID: "listener-a", Title: "renewed again", RepositoryGap: "mark-1"}, nil); err != nil {
+	if _, err := writer.PutWithin(ctx, known, SessionEntry{MachineID: "listener-a", Title: "renewed again", RepositoryGap: "mark-1"}, nil); err != nil {
 		t.Fatalf("renew %s over the writer's stale copy: %v", known, err)
 	}
 	if got := stored(known); got.Title != "renewed again" || got.RepositoryGap != "" {
@@ -183,7 +175,7 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	if _, err := writer.Get(unknown); err == nil {
 		t.Fatalf("UNKNOWN: the writer's copy holds %s, so its write is not made over a copy that lacks the entry", unknown)
 	}
-	if _, _, err := writer.PutWithin(ctx, unknown, SessionEntry{MachineID: "listener-a"}, nil); err != nil {
+	if _, err := writer.PutWithin(ctx, unknown, SessionEntry{MachineID: "listener-a"}, nil); err != nil {
 		t.Fatalf("register %s on the writer's listener: %v", unknown, err)
 	}
 	if got := stored(unknown); got.MachineID != "listener-a" || got.RepositoryGap != "mark-2" {
@@ -195,16 +187,7 @@ func TestAGapMarkClearLeavesAMarkAnotherRelaySetSince(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	ctx := t.Context()
-	relays := make([]*SessionRegistry, 2)
-	for i := range relays {
-		registry, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
-		if err != nil {
-			t.Fatalf("open relay %d's registry: %v", i, err)
-		}
-		t.Cleanup(registry.StopWatch)
-		relays[i] = registry
-	}
-	first, second := relays[0], relays[1]
+	first, second := givenUpRegistry(t, client), givenUpRegistry(t, client)
 	stored := func() string {
 		t.Helper()
 		entry, err := second.Refresh(ctx, "ses_gap_handover")
@@ -247,16 +230,7 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	ctx := t.Context()
-	edge, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the edge's registry: %v", err)
-	}
-	t.Cleanup(edge.StopWatch)
-	other, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the other listener's registry: %v", err)
-	}
-	t.Cleanup(other.StopWatch)
+	edge, other := givenUpRegistry(t, client), givenUpRegistry(t, client)
 	const sessionID = "ses_renewal_raced"
 	read := func() (SessionEntry, uint64) {
 		t.Helper()
@@ -290,10 +264,10 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 	}
 
 	var asked []SessionEntry
-	err = edge.RenewWithin(ctx, sessionID, func(entry SessionEntry) bool {
+	err := edge.RenewWithin(ctx, sessionID, func(entry SessionEntry) bool {
 		asked = append(asked, entry)
 		if len(asked) == 1 {
-			if _, _, err := other.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-b", Title: "edge-b's", Projects: []string{"PRIV"}}, nil); err != nil {
+			if _, err := other.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-b", Title: "edge-b's", Projects: []string{"PRIV"}}, nil); err != nil {
 				t.Errorf("register %s at the other listener: %v", sessionID, err)
 			}
 		}

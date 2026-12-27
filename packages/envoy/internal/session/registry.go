@@ -741,7 +741,7 @@ func (r *SessionRegistry) ReadErr() error {
 }
 
 func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
-	_, _, err := r.PutWithin(context.Background(), sessionID, entry, nil)
+	_, err := r.PutWithin(context.Background(), sessionID, entry, nil)
 	return err
 }
 
@@ -772,29 +772,13 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
 //
-// It answers revision, the revision the entry landed at, and updatedAt, the registration time the
-// write that landed stamped on the entry (SessionEntry.UpdatedAt, Unix milliseconds), and 0 for
-// both with an error. cmd/listener's subscribeHandler renews the session's role claims at that
-// time (store.Registry.RenewRoleClaims), so a claim's renewal is the very time a role lookup judges
+// It answers what the write that landed did, and the zero Written with an error. cmd/listener's
+// subscribeHandler renews the session's role claims at its UpdatedAt
+// (store.Registry.RenewRoleClaims), so a claim's renewal is the very time a role lookup judges
 // its holder's registration by. sent is the series the caller counts this write's attempts on, nil
 // for none: each compare-and-swap it sends, a refused one and a retry after it included, counted
 // as it is sent (write, writeEntryAt).
-func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (revision uint64, updatedAt int64, err error) {
-	written, err := r.PutReplacing(ctx, sessionID, entry, sent)
-	return written.Revision, written.UpdatedAt, err
-}
-
-// Written is what a registration's write did: PutWithin's revision and updatedAt, and the record
-// that the write replaced, nil where the bucket held none that decodes. The write is a
-// compare-and-swap on that record, so no other record of the session came between the two.
-type Written struct {
-	Revision  uint64
-	UpdatedAt int64
-	Replaced  *SessionEntry
-}
-
-// PutReplacing is PutWithin answering also the record that the write replaced.
-func (r *SessionRegistry) PutReplacing(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (Written, error) {
+func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (Written, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if next.ToldResumeGap == nil && found {
@@ -804,7 +788,18 @@ func (r *SessionRegistry) PutReplacing(ctx context.Context, sessionID string, en
 	}, sent)
 }
 
-// PutSettingTold is PutReplacing writing entry's told resume point (SessionEntry.ToldResumeGap) as it
+// Written is what a registration's write did. Revision is the revision the entry landed at, and
+// UpdatedAt the registration time that the write stamped on it (SessionEntry.UpdatedAt, Unix
+// milliseconds). Replaced is the record that the write replaced, nil where the bucket held none
+// that decodes: the write is a compare-and-swap on that record, so no other record of the session
+// came between the two.
+type Written struct {
+	Revision  uint64
+	UpdatedAt int64
+	Replaced  *SessionEntry
+}
+
+// PutSettingTold is PutWithin writing entry's told resume point (SessionEntry.ToldResumeGap) as it
 // is, none included, where the stored registration still records recorded, compared by value: a
 // registration whose earlier write recorded that point as told, and whose answer then tells no gap
 // from it, sets back the point that write replaced (cmd/listener's registerPass), so a later
