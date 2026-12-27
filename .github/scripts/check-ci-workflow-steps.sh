@@ -22,6 +22,11 @@ CI_ONLY_DOCKER_MOUNT = (
     'echo "build --sandbox_writable_path=/sys/fs/cgroup'
     '${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"\n'
 )
+SETUP_BAZEL = "./.github/actions/setup-bazel"
+# PR #14239 starts the ci job without the shared repository cache, which it no longer reads.
+# main-cache keeps restoring it, because its own successful run saves it. This one input may
+# differ; every other setting of the step must still match.
+CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 
 
 def job_settings(path, job):
@@ -60,6 +65,17 @@ def permits_ci_docker_mount(ci_step, cache_step):
     return CI_ONLY_DOCKER_MOUNT not in shared_run and {**ci_step, "run": shared_run} == cache_step
 
 
+def permits_ci_cache_skip(ci_step, cache_step):
+    if ci_step is None or cache_step is None or ci_step.get("uses") != SETUP_BAZEL:
+        return False
+    name, value = CI_ONLY_SETUP_INPUT
+    inputs = ci_step.get("with")
+    if not isinstance(inputs, dict) or inputs.get(name) != value:
+        return False
+    shared_inputs = {key: setting for key, setting in inputs.items() if key != name}
+    return {**ci_step, "with": shared_inputs} == cache_step
+
+
 ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
 cache_timeout, main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
 unique_docker_steps = all(
@@ -71,7 +87,8 @@ if ci_timeout != cache_timeout:
 for index in range(max(len(ci), len(main_cache))):
     left = ci[index] if index < len(ci) else None
     right = main_cache[index] if index < len(main_cache) else None
-    if left != right and not (unique_docker_steps and permits_ci_docker_mount(left, right)):
+    permitted = (unique_docker_steps and permits_ci_docker_mount(left, right)) or permits_ci_cache_skip(left, right)
+    if left != right and not permitted:
         names = [label(step) if step else "no step" for step in (left, right)]
         if names[0] == names[1]:
             problems.append(f"shared step {index + 1}, {names[0]}, differs between {CI} and {MAIN_CACHE}")
