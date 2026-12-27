@@ -324,7 +324,7 @@ A run of no recorded attempt is excluded only where it started before the newest
 A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no run of it.
 Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.
 Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped member.
-Missing, equal, or overlapping starts do not establish replacement; workflow run ids never establish execution order.
+Missing, equal, or overlapping starts do not establish replacement, and a queued run has no start, whatever time it carries; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.
 Missing workflow or attempt metadata creates no GitHub read.
@@ -333,7 +333,7 @@ Such a settlement lists each surviving run of every App as `unresolved`, one tha
 A queued or running run there holds the settlement unless those rules replace it, as in a complete record.
 This case is apart from the missing Actions attempt or workflow facts above, and an erased run is not invented.
 A later full-head listing settles the commit again with its complete, current runs at a newer `generation`.
-A run that the record holds and the listing leaves out is not replaced by that: it stays in the report, and holds the settlement while it has not ended.
+A run that the record holds and the listing leaves out is not replaced by that: it stays in the report with its newest recorded result, and holds the settlement while it has not ended or while its suite is short of GitHub's run count.
 Dispatch reads that listing only until `ci-lane serve`; after it, the settlements of such a record stay incomplete.
 
 A changed current result, newly known membership, and a run recorded late that was already replaced each settle the commit again at a newer `generation`; only a changed result always moves `snapshot`.

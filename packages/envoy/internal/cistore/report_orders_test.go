@@ -113,11 +113,16 @@ func orderStarts() []orderStart {
 		}
 	}
 	passed := first(contracts.GithubActionsAppID, "500", ended)
+	cancelledWhileQueued := func(h head) contracts.CIObservation {
+		run := actionsRun(h, "test", orderedRun, "500", "2026-11-19T15:10:00Z", "2026-11-19T15:12:00Z")
+		run.Conclusion = "cancelled"
+		return run
+	}
 	return []orderStart{
 		{"run 101 passed", longestReportOrder, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
 		{"run 101 still runs", longestReportOrder - 1, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
 		{"Actions run 101 below a skipped run", longestReportOrder - 1, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
-		{"Actions run 101 alone", longestReportOrder - 1, true, runs(passed)},
+		{"Actions run 101 alone, cancelled while it was queued", longestReportOrder - 1, true, runs(cancelledWhileQueued)},
 		{"Actions run 101 beside an earlier run that began while it was queued", longestReportOrder - 1, true, runs(passed, second(99, "success", "2026-11-19T15:15:00Z"))},
 		{"Actions run 101 beside a later run that began while it was queued", longestReportOrder - 2, true, runs(passed, second(102, "success", "2026-11-19T15:15:00Z"))},
 	}
@@ -441,6 +446,9 @@ func (o *reportOrder) wantNothingStuck(before int) {
 	}
 	last := o.told[len(o.told)-1].sum
 	o.wantNothingLost("the last settlement", last, o.stored, false)
+	if o.steps[len(o.steps)-1] == stepListing && o.replaced() && !slices.Contains(last.SupersededRunIDs, orderedRun) {
+		o.t.Errorf("%q: the last settlement calls %v replaced, want run 101 among them: a later run took its place", o.steps, last.SupersededRunIDs)
+	}
 	if (!short || !holdsFirst) && saysIncomplete(last) {
 		o.t.Errorf("%q: a listing that brought every run the record holds settled as %+v, want it complete", o.steps, last.RunCounts)
 	}
