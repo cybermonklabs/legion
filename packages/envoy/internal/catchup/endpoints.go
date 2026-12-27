@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -188,7 +189,9 @@ func handler[Req, Ans listenerwire.CatchupWireType](s *Service, a answering[Req,
 		if a.publishing != nil {
 			a.publishing(ctx)
 		}
-		return a.publish(ctx, req, s, answer)
+		err = a.publish(ctx, req, s, answer)
+		time.Sleep(200 * time.Millisecond)
+		return err
 	}
 }
 
