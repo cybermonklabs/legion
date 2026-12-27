@@ -469,3 +469,34 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		})
 	}
 }
+
+// A person's approval of a parked root whose read does not say when the root's status last moved
+// (Dispatch serves no status_seq: an older Dispatch, or a history its fill could not read whole) is
+// no person's handover: Legion queues no todo and relays the approval to the controller with the
+// reason, as it does an approval a later status move answered.
+func TestAPersonsApprovalOfARootWhoseLastStatusMoveIsUnknownIsRelayedToTheController(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, lingeringRoot("icebox"), phase.Done)
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	applyMirrored(t, pool, engine, "event-8", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 8, Type: "issue.updated",
+		Status: "icebox", Title: "root", Rank: "U", HandedOver: true, Eligible: new(true)})
+
+	applyMirrored(t, pool, engine, "late-approval", approvalSeenWith(0))
+
+	if writes := statusWrites(t, pool, "LEGION-208"); slices.Contains(writes, personHandoverWrite("icebox")) {
+		t.Fatalf("the approval queued the person's handover though Dispatch did not say when the root's status last moved; status writes %#v", writes)
+	}
+	var relayed []record.ControllerNotice
+	for _, payload := range noticeRows(t, pool) {
+		if notice, ok := payload.(record.ControllerNotice); ok && notice.Kind == record.ParkedDecisionNotice {
+			relayed = append(relayed, notice)
+		}
+	}
+	if len(relayed) != 1 || relayed[0].Root != "LEGION-208" || relayed[0].Decision != record.DecisionDesignApproved ||
+		!strings.Contains(relayed[0].Reason, "Dispatch did not say whether LEGION-208's status changed after the approval") ||
+		!strings.Contains(relayed[0].Reason, "set LEGION-208 to todo") {
+		t.Fatalf("the notices relayed to the controller = %#v, want one parked decision of LEGION-208 whose reason says Dispatch did not say when its status moved and that todo brings it back", relayed)
+	}
+}

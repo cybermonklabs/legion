@@ -14,7 +14,7 @@ import (
 // handoverFacts is the issue row's status_seq, legion_label_seq and legion_label_by, null as 0
 // and "".
 type handoverFacts struct {
-	statusSeq, labelSeq int64
+	statusSeq, labelSeq int
 	labelBy             string
 }
 
@@ -30,10 +30,10 @@ func handoverFactsOf(t *testing.T, ctx context.Context, q interface {
 	}
 	var facts handoverFacts
 	if statusSeq != nil {
-		facts.statusSeq = *statusSeq
+		facts.statusSeq = int(*statusSeq)
 	}
 	if labelSeq != nil {
-		facts.labelSeq = *labelSeq
+		facts.labelSeq = int(*labelSeq)
 	}
 	if labelBy != nil {
 		facts.labelBy = *labelBy

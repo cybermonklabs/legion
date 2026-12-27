@@ -195,6 +195,14 @@ func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
 	return writes
 }
 
+// unreadableLog is the line the listing logs when it leaves a child out over an event log it cannot
+// read: the event's place in the log, its Dispatch sequence and the error.
+type unreadableLog struct {
+	event int
+	seq   int64
+	cause string
+}
+
 func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	t.Parallel()
 	write := uuid.NewString()
