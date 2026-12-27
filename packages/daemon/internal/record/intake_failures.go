@@ -466,6 +466,18 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 	return tag.RowsAffected() == 1, nil
 }
 
+// MoveOpenIntakeFailures keeps pending retry records with the consumer that now
+// receives their subjects. Completed give-ups stay under the name that gave up.
+func (s *Postgres) MoveOpenIntakeFailures(ctx context.Context, tx pgx.Tx, project, from, to, subjectPattern string, created time.Time) error {
+	_, err := tx.Exec(ctx, `update intake_failures set consumer = $3
+		where project = $1 and consumer = $2 and given_up_at is null and encode(subject, 'escape') ~ $4
+		and stream_created = $5`, project, from, to, subjectPattern, created.Truncate(time.Microsecond))
+	if err != nil {
+		return fmt.Errorf("move open failures from %s to %s: %w", from, to, err)
+	}
+	return nil
+}
+
 func (s *Postgres) ListPassedFailures(ctx context.Context, tx pgx.Tx, project, consumer string, throughSeq uint64) ([]OpenFailure, error) {
 	rows, err := tx.Query(ctx, `select id, stream_seq from intake_failures
 		where project = $1 and consumer = $2 and stream_seq <= $3 and given_up_at is null
