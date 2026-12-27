@@ -254,6 +254,20 @@ def recorded_as(name, target, tests):
         visibility = ["//visibility:private"],
     )
 
+def _as_written_impl(_settings, _attr):
+    return {RECORD_FLAG: False}
+
+# A rule that reads the Go sources of its deps reads the files a person wrote. Under
+# //bazel/go:record a package's sources are the recorder's rewritten copies, which are no source
+# files and stand in a directory of their target's, so a reader that keeps the source files alone
+# would be given none of that package. Every such reader takes this transition on the attribute it
+# reads, and AS_WRITTEN_ATTRS beside it. bazel/go/as_written_check.py holds each of them to it.
+AS_WRITTEN = transition(implementation = _as_written_impl, inputs = [], outputs = [RECORD_FLAG])
+
+AS_WRITTEN_ATTRS = {
+    "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+}
+
 def _record_transition_impl(_settings, _attr):
     return {RECORD_FLAG: True}
 
