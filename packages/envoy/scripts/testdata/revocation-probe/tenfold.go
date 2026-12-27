@@ -127,6 +127,10 @@ func (s *phaseStats) steady() (time.Duration, bool) {
 // after the holder's clock at admission.
 const ranOutText = "its answer ran out before the caller was admitted"
 
+func ranOutRefusal(err error) bool {
+	return errUnreachable(err) && strings.Contains(err.Error(), ranOutText)
+}
+
 // ranOutTally is one phase's errRanOut validations by class (phaseStats.ranOut): the age at the
 // validation's start of each "cached answer at its deadline", the round trip of each "flight
 // slower than its validity", and for each "other" its age and its flight's round trip where it
@@ -876,7 +880,7 @@ func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int
 	case errUnreachable(err):
 		phase.unready.Add(1)
 		phase.unreachable(err)
-		if strings.Contains(err.Error(), ranOutText) {
+		if ranOutRefusal(err) {
 			phase.ranOut(w.transports[k%2].measure.flightsOf(w.tokens[k]), issued, finished)
 		}
 	default:
