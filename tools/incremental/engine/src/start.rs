@@ -1,0 +1,280 @@
+//! Starts a plug-in, watched or not.
+//!
+//! If a run is watched is a setting of each run, because watching costs time. [`Plain`] starts a program and sees nothing.
+//! [`recorder`] starts it under the general recorder, which says for each unit what its processes used.
+
+use crate::message::{Answer, Question};
+use crate::world::Stamps;
+use crate::{Error, On, Result};
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+/// The path at which a watched plug-in marks where a unit begins and ends. It is told in `INCREMENTAL_MARK`, and nothing is
+/// ever there. It is the same in each run, so that it makes no difference to what the work does.
+pub const MARK: &str = "/incremental-mark";
+
+/// What a client says about watching.
+#[derive(Clone, Debug, Default)]
+pub struct Watch {
+    /// The variables that the plug-in is given, beside `PATH`. Nobody sees which of them a unit reads, so each counts for
+    /// every unit, and the plug-in gets no other.
+    pub given: Vec<String>,
+    /// What the client accepts not to know or not to compare ([`accepts`]).
+    pub accepted: Vec<String>,
+    /// The digests that are known already, so that no file is read for one.
+    pub stamps: Stamps,
+}
+
+/// Whether one of these names this gap or this fact of the machine: by its kind (`host`), or by the start of its text
+/// (`host: cpus`).
+pub fn accepts(accepted: &[String], what: &str) -> bool {
+    accepted.iter().any(|one| {
+        what.strip_prefix(one.as_str())
+            .is_some_and(|rest| one.contains(": ") || rest.is_empty() || rest.starts_with(": "))
+    })
+}
+
+/// What a unit used, as the recorder saw it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// What this unit alone used, with the answers that it got.
+    pub own: Vec<(Question, Answer)>,
+    /// Lists that are new, each with its name and the answers that the work got. No two ever have the same name.
+    pub lists: Vec<(String, Vec<(Question, Answer)>)>,
+    /// The names of all lists that count for this unit, those that came with an earlier unit included.
+    pub names: Vec<String>,
+    /// What the unit used and the recorder could not see, or `None` where it saw all.
+    pub missing: Option<String>,
+    /// The digests of the files that it had to read since the last unit.
+    pub stamps: Stamps,
+}
+
+/// A way to start a program.
+pub trait Start {
+    /// Starts it in this directory.
+    fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>>;
+}
+
+/// The input and the output of a program that runs.
+pub type Pipes = (Box<dyn Write>, Box<dyn Read + Send>);
+
+/// A program that runs.
+pub trait Started {
+    /// Takes its input and its output. They can be taken once.
+    fn pipes(&mut self) -> Option<Pipes>;
+    /// Whether this program is watched, and some process of it marked the begin of this unit.
+    fn is_marked(&mut self, unit: &str) -> bool;
+    /// What a unit used that has just ended and made these files, or `None` where nobody watched. The plug-in answers for
+    /// the paths in `parts` and for all below them, so nothing about them is missing.
+    fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen>;
+    /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
+    /// if the same family of processes did that unit.
+    fn beside(&mut self) -> Vec<(Question, Answer)>;
+    /// Ends it, and where it is watched also all that it started.
+    fn kill(&mut self);
+    /// Waits until it ends. Gives how it failed, or `None` where it did not.
+    fn wait(&mut self) -> Result<Option<String>>;
+}
+
+/// Starts a program and does not watch it.
+pub struct Plain;
+
+impl Start for Plain {
+    fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
+        let [program, arguments @ ..] = command else { return Err(Error::new("there is no program to start")) };
+        let process = Command::new(program)
+            .args(arguments)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .on(program.display())?;
+        Ok(Box::new(process))
+    }
+}
+
+impl Started for Child {
+    fn pipes(&mut self) -> Option<Pipes> {
+        let (to, from) = self.stdin.take().zip(self.stdout.take())?;
+        Some((Box::new(to), Box::new(from)))
+    }
+
+    fn is_marked(&mut self, _: &str) -> bool {
+        false
+    }
+
+    fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
+        None
+    }
+
+    fn beside(&mut self) -> Vec<(Question, Answer)> {
+        Vec::new()
+    }
+
+    fn kill(&mut self) {
+        let _ = Child::kill(self);
+        let _ = Child::wait(self);
+    }
+
+    fn wait(&mut self) -> Result<Option<String>> {
+        let status = Child::wait(self).on("its end")?;
+        Ok((!status.success()).then(|| status.to_string()))
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod watched {
+    use super::*;
+
+    pub fn recorder(_: Watch) -> Result<Box<dyn Start>> {
+        Err(Error::new("a run can only be watched on Linux with an x86-64 processor"))
+    }
+
+    pub fn host(_: &str) -> Answer {
+        Answer::Unknown
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod watched {
+    use super::*;
+    use crate::world::Stamp;
+    use observer::{Ask, Got, Settings};
+    use std::sync::Arc;
+
+    pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
+        Ok(Box::new(Recorder(watch)))
+    }
+
+    pub fn host(name: &str) -> Answer {
+        answer(observer::answer::host(name))
+    }
+
+    struct Recorder(Watch);
+
+    impl Start for Recorder {
+        fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
+            let program = command.first().ok_or_else(|| Error::new("there is no program to start"))?.display();
+            let mut variables = vec!["PATH".to_owned()];
+            variables.extend(self.0.given.iter().filter(|name| *name != "PATH").cloned());
+            let value = |name: &String| Some((name.clone(), std::env::var_os(name)?));
+            let mut env: Vec<(String, OsString)> = variables.iter().filter_map(value).collect();
+            env.push((observer::MARK.to_owned(), MARK.into()));
+            let settings = Settings {
+                root: root.canonicalize().on(root.display())?,
+                variables,
+                accepted: self.0.accepted.clone(),
+                mark: Some(MARK.into()),
+                known: Arc::new(self.0.stamps.values().map(known).collect()),
+                ..Settings::default()
+            };
+            let process = observer::start(command, root, &env, &settings, true).on(program)?;
+            Ok(Box::new(Watched(process)))
+        }
+    }
+
+    /// A digest as the recorder keeps it.
+    fn known((stamp, content): &(Stamp, String)) -> (observer::answer::Stamp, String) {
+        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = *stamp;
+        let sum = content.strip_suffix(" x").unwrap_or(content).to_owned();
+        (observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum)
+    }
+
+    struct Watched(observer::Watched);
+
+    impl Started for Watched {
+        fn pipes(&mut self) -> Option<Pipes> {
+            let (to, from) = self.0.pipes()?;
+            Some((Box::new(to), Box::new(from)))
+        }
+
+        fn is_marked(&mut self, unit: &str) -> bool {
+            self.0.is_marked(unit)
+        }
+
+        fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
+            let seen = self.0.seen(unit, made, parts);
+            let missing = seen.missing();
+            let mut own = facts(seen.asked);
+            let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
+            own.extend(seen.accepted.into_iter().map(accepted));
+            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
+            let stamps = self.0.read_now().into_iter().map(|one| {
+                let observer::answer::Stamp { dev, ino, size, mtime, ctime } = one.stamp;
+                let (file, size) = ((dev, ino), size.unsigned_abs());
+                (one.path, (Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime }, one.content))
+            });
+            Some(Seen { own, lists, names: seen.names, missing, stamps: stamps.collect() })
+        }
+
+        fn beside(&mut self) -> Vec<(Question, Answer)> {
+            facts(self.0.beside())
+        }
+
+        fn kill(&mut self) {
+            self.0.kill();
+        }
+
+        fn wait(&mut self) -> Result<Option<String>> {
+            let code = self.0.wait().on("its end")?;
+            Ok((code != 0).then(|| format!("exit status: {code}")))
+        }
+    }
+
+    fn facts(used: Vec<(Ask, Got)>) -> Vec<(Question, Answer)> {
+        used.into_iter().map(|(ask, got)| (question(ask), answer(got))).collect()
+    }
+
+    fn question(ask: Ask) -> Question {
+        match ask {
+            Ask::File(path) => Question::File(path),
+            Ask::Link(path) => Question::Link(path),
+            Ask::Dir(path, without) if without.is_empty() => Question::Dir(path),
+            Ask::Dir(path, without) => Question::DirWithout(path, without),
+            Ask::Variable(name) => Question::Variable(name),
+            Ask::Host(name) => Question::Host(name),
+        }
+    }
+
+    fn answer(got: Got) -> Answer {
+        match got {
+            Got::Found(text) => Answer::Found(text),
+            Got::Absent => Answer::Absent,
+            Got::Unknown => Answer::Unknown,
+        }
+    }
+}
+
+/// The kind of what a client accepts where it takes the word of the plug-in in place of what the engine saw.
+pub const PLUG_IN: &str = "plug-in";
+
+/// The answer to [`Question::Accepted`] while the client accepts it.
+pub const ACCEPTED: &str = "accepted";
+
+/// Starts programs under the general recorder. It fails on a machine that has none.
+pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
+    watched::recorder(watch)
+}
+
+/// Today's answer to [`Question::Host`].
+pub fn host(name: &str) -> Answer {
+    watched::host(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accepts;
+
+    #[test]
+    fn a_client_accepts_by_kind_or_by_the_start_of_the_text() {
+        let accepted = ["host: cpus".to_owned(), "lock".to_owned(), "host: /work: how much".to_owned()];
+        for what in ["host: cpus", "lock: a: whether", "host: /work: how much space is free"] {
+            assert!(accepts(&accepted, what), "{what}");
+        }
+        for what in ["host: uname", "host", "locks: a", "host: /other: how much space is free"] {
+            assert!(!accepts(&accepted, what), "{what}");
+        }
+    }
+}

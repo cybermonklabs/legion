@@ -90,6 +90,8 @@ impl Writer {
             Question::MayKeep(unit) => (9, [unit, ""]),
             Question::Own(kind, of) => (10, [kind, of]),
             Question::Made(()) => (13, ["", ""]),
+            Question::Host(name) => (14, [name, ""]),
+            Question::Accepted(what) => (15, [what, ""]),
         };
         self.0.push(kind);
         texts.into_iter().for_each(|text| self.text(text));
@@ -263,6 +265,8 @@ impl<'a> Reader<'a> {
             10 => Question::Own(first, second),
             11 => Question::Link(first),
             13 if first.is_empty() => Question::Made(()),
+            14 => Question::Host(first),
+            15 => Question::Accepted(first),
             _ => return None,
         })
     }

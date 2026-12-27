@@ -1,0 +1,99 @@
+# The general recorder
+
+`incremental-observer` starts a process, watches every system call that can bring something in, and says what that process
+and its children used, as questions that the engine answers itself: `file`, `link`, `dir`, `variable`, `host`.
+
+It knows no language. A new language gets reuse of whole processes with no code of its own, because the recorder sees what
+a process used, and `observed_by: engine` is then set by the engine and never by a plug-in.
+
+What it cannot see it names. A gap that nobody accepted makes the record incomplete, and such a record is never used.
+`NEVER_SEEN` in `src/lib.rs` lists what no record of this recorder holds at all; every record repeats it, so that "nothing
+is missing" is never read as more than it says.
+
+## Where a unit begins and ends
+
+A process that does one unit at a time says so by looking at a path that the engine gave it in `INCREMENTAL_MARK`. Nothing
+is ever there, and the look is the message:
+
+- `$INCREMENTAL_MARK/begin/<name>` just before a unit's work, `$INCREMENTAL_MARK/end/<name>` just after it.
+- Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
+- `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
+  `//pkg:target` is `%2F%2Fpkg%3Atarget`.
+
+What the process and its children used between the two marks is that unit's. A mark belongs to the process that made it and
+to everything below that process, never to the whole request: eight test programs side by side, each with its own mark, are
+eight spans and nothing of the eight is mixed.
+
+Everything else is shared, and counts for each unit that ends after it: what was done before a unit can have gone into that
+unit, and what is done after the unit's end can not. If the client accepts `plug-in`, it counts only for the units of its own
+family: a program that was started, with the processes that it forked and all that these started. They share its memory or
+read from it. What one family hands to another as an argument, a variable or over a pipe is then the client's to answer for. Where a process and those above it have two marks open at
+once, nothing is guessed: it is shared for both.
+
+A record says that it may not be used where the begin or the end mark is missing, and where a process that the unit started
+was still running at its end mark: it can answer a later unit with what it read for this one.
+
+A file that one unit made or changed is an input of every other unit that reads it, and a server that one unit started is a
+gap for the others.
+
+What this does not tell: what a unit left in the memory of the process, such as a module that it loaded. The plug-in has to
+ask a question for that.
+
+## What the client has to say
+
+None of it is about a language (`Settings`):
+
+- `root`: the directory of the project. A path below it is named from there, so that a record made in one sandbox holds in
+  the next, whose number is another one.
+- `results`: where results are made. What a unit asked about a path below one of these, and then wrote there itself, is no
+  input of that unit. A result that it reads and that another unit made is an input like any other file.
+- `variables`: the variables that the work is given. No recorder sees which of them were read, so each counts for every
+  unit of the process. A variable that the process has and that nobody named here is a gap.
+- `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
+  (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
+  incomplete, and every record that has one names it. `plug-in` is for a program that only
+  hands out the work (above).
+
+A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
+a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
+one read it.
+
+## How it watches
+
+| Way | Where | What it costs |
+| --- | --- | --- |
+| seccomp user notification | this pod and a native build Job | 5.5 µs a stopped call |
+| `ptrace` with the same filter | also gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
+
+`src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
+no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
+
+## Try it
+
+```sh
+cargo run --bin incremental-observe -- run -o record.json --variable PATH -- ls
+cargo run --bin incremental-observe -- check record.json
+```
+
+`check` exits 0 where nothing changed, 10 where something did, and 11 where the record is incomplete. `probe` says what this
+machine lets a recorder do.
+
+## How it is tested
+
+`tests/cases.rs` runs small programs that each use one input in one way, changes the input, and asks the record. Its
+control takes every call that `src/world.rs` reads, from its text, and hides one at a time from the recorder (`--blind`).
+For each, at least one case has to fail. `tests/marks.rs` does the same for units with a toy worker.
+
+## What it does not do
+
+- **x86-64 Linux only.** The call numbers and the filter in `src/filter.rs` are of that machine, and `src/trace.rs` reads
+  the registers of that machine. For arm64 the filter needs its own architecture word (`AUDIT_ARCH_AARCH64`) and its own
+  list of call numbers, and `stopped_call` needs `PTRACE_GETREGSET` in place of `PTRACE_GETREGS`; nothing else here is of
+  one machine.
+- **macOS has nothing like it.** It has no seccomp and no `ptrace` that can stop a call; its sandbox cannot report what a
+  process used, and `DYLD_INSERT_LIBRARIES` is refused for a program that is signed, which every system program is. On
+  macOS a plug-in has to vouch for its own records (`observed_by: plug-in`).
+- A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
+  recorder. Nobody has tried that here.
+- Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
+  to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.

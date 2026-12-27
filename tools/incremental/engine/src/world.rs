@@ -4,6 +4,7 @@
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
 use crate::message::{Answer, Question};
+use crate::start::{ACCEPTED, accepts, host};
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Ref, RefCell};
@@ -16,6 +17,9 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+/// The answer for something that is there and may not be read.
+pub const REFUSED: &str = "not readable";
+
 /// What stands before the target of a symbolic link in a list.
 pub const LINK: &[u8] = b"link ";
 
@@ -27,6 +31,9 @@ const TICK: Duration = Duration::from_millis(50);
 pub struct World {
     root: PathBuf,
     seen: RefCell<Stamps>,
+    accepted: Vec<String>,
+    /// The first answer about each fact of the machine.
+    hosts: RefCell<HashMap<String, Answer>>,
 }
 
 /// While these stay the same, a file counts as unchanged.
@@ -200,7 +207,14 @@ impl Walk {
 impl World {
     /// Paths that are not absolute are below `root`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), seen: RefCell::default() }
+        Self { root: root.into(), seen: RefCell::default(), accepted: Vec::new(), hosts: RefCell::default() }
+    }
+
+    /// Says what the client accepts ([`Question::Accepted`]). A record that rests on something else that was accepted when it
+    /// was made does not hold.
+    pub fn accepting(mut self, accepted: Vec<String>) -> Self {
+        self.accepted = accepted;
+        self
     }
 
     /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
@@ -252,6 +266,13 @@ impl World {
             Question::DirWithout(path, names) => dir(&self.place(path), names),
             Question::Tree(path) => content(&self.place(path), &mut |object| object.digest()),
             Question::Variable(name) => return Some(variable(name)),
+            Question::Host(name) => {
+                let now = host(name);
+                self.hosts.borrow_mut().entry(name.clone()).or_insert_with(|| now.clone());
+                return Some(now);
+            }
+            Question::Accepted(what) if accepts(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
+            Question::Accepted(_) => return Some(Answer::Absent),
             Question::Program(name) => self.program(name),
             Question::Output(..)
             | Question::Made(())
@@ -263,6 +284,14 @@ impl World {
         Some(match found {
             Ok(text) => Answer::Found(text),
             Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Answer::Absent,
+            // It is there, and whoever asks is refused. A tree or a program is refused where any part of it is, and then
+            // nothing would show that another part changed.
+            Err(error)
+                if error.kind() == ErrorKind::PermissionDenied
+                    && !matches!(question, Question::Tree(_) | Question::Program(_)) =>
+            {
+                Answer::Found(REFUSED.to_owned())
+            }
             Err(_) => Answer::Unknown,
         })
     }
@@ -273,10 +302,18 @@ impl World {
     pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
         let mut walk = Walk { moment, is_known, links: LINKS, is: Since::Same };
         if moment.is_lost() {
-            return if matches!(question, Question::Variable(_)) { Since::Same } else { Since::CannotTell };
+            return if matches!(question, Question::Variable(_) | Question::Accepted(_)) {
+                Since::Same
+            } else {
+                Since::CannotTell
+            };
         }
         match question {
-            Question::Variable(_) => {}
+            // Each is the same for as long as this process runs.
+            Question::Variable(_) | Question::Accepted(_) => {}
+            // An interface or a limit can change, and no time shows it.
+            Question::Host(name) if self.hosts.borrow().get(name) == Some(&host(name)) => {}
+            Question::Host(_) => walk.see(Since::Changed),
             Question::Link(path) => {
                 let at = walk.follow(self.root.clone(), Path::new(path), false);
                 // What is no link now can have been one.

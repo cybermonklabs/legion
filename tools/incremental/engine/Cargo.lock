@@ -60,6 +60,17 @@ dependencies = [
 name = "incremental-engine"
 version = "0.1.0"
 dependencies = [
+ "incremental-observer",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "incremental-observer"
+version = "0.1.0"
+dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "sha2",
