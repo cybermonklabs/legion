@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specquery"
@@ -128,6 +131,168 @@ func TestCriterionMoveKeepsTheExchangeOfEachRequirement(t *testing.T) {
 	res := r.asSecond(http.MethodGet, "/api/v2/issues/"+r.issue.Key+"/conversation-nodes", nil)
 	if res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), first) || strings.Contains(res.Body.String(), second) {
 		t.Fatalf("private exchange exposed through the deleted criterion: %d %s", res.Code, res.Body)
+	}
+}
+
+func TestCoverageRechecksTheAncestorGrantBehindPlanTasks(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	createDuplicateTestProject(t, r.handler, "CHD")
+	child := requireCreatedIssue(t, r.asAlice(http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "CHD", "parent": r.issue.Key, "title": "Child plan",
+	}))
+	ancestorPath := "/api/v1/issues/" + r.issue.Key
+	uploadDocument(t, r.handler, ancestorPath, "spec.md", twoRequirements)
+	req := createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	uploadDocument(t, r.handler, "/api/v1/issues/"+child.Key, "plan.md",
+		planTaskServing("native", req.Address)+"\n"+planTaskServing("legacy", r.spec+"#b-r1"))
+	seedExec(t, r.database, "restrict the reader", `insert into people (email,member_kind) values ('bob','restricted')
+		on conflict (email) do update set member_kind=excluded.member_kind`)
+	seedExec(t, r.database, "grant both projects", `insert into project_access (project_key,principal_kind,principal,added_by)
+		select project_key,'person','bob','{"kind":"user","id":"alice"}'::jsonb from issues where key in ($1,$2)`, r.issue.Key, child.Key)
+	observe := func(stage, login string, orphan bool) {
+		t.Helper()
+		res := dispatchRequest(t, r.handler, http.MethodGet, "/api/v2/issues/"+child.Key+"/coverage", nil, login)
+		requireTaken(t, stage, res, http.StatusOK)
+		got := decodeBody[displaymodel.IssueCoverage](t, res)
+		if got.Issue != child.Key || !got.HasPlan {
+			t.Fatalf("%s lost the child's plan: %+v", stage, got)
+		}
+		for _, task := range []string{"native", "legacy"} {
+			if slices.Contains(got.Gaps, task+" serves no requirement") != orphan {
+				t.Errorf("%s: %s task visibility differs for %s, gaps %v", stage, task, login, got.Gaps)
+			}
+		}
+	}
+	observe("both grants", "bob", false)
+	observe("warm", "bob", false)
+	seedExec(t, r.database, "revoke the ancestor only", `delete from project_access where principal='bob' and project_key=$1`, brokerTestProject)
+	observe("ancestor revoked", "bob", true)
+	observe("retained access", "alice", false)
+	createConversationNode(t, r, r.asAlice, map[string]any{"op": "delete", "node": req.Address, "revision": req.Revision})
+	uploadDocument(t, r.handler, ancestorPath, "spec.md", "The old document requirement was removed.\n")
+	observe("targets removed", "alice", true)
+	observe("still revoked", "bob", true)
+}
+
+func TestSignedChangesKeepTheRecordedActorForAnotherReader(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	node := createConversationNode(t, r, r.asFirst, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	check := func(as sender, kind, person, session string, proven, token bool) {
+		t.Helper()
+		node = createConversationNode(t, r, as, map[string]any{
+			"op": "text", "node": node.Address, "revision": node.Revision, "text": "Edited by " + kind + session,
+		}).Nodes[0]
+		var storedKind, storedPerson, storedSession, credential string
+		var signed bool
+		err := r.database.Pool.QueryRow(t.Context(), `select tx.writer_kind, coalesce(tx.person_id,''),
+			coalesce(tx.session_id,''), tx.session_proven, coalesce(tx.acting_credential_id,'')
+			from graph_node_heads h join graph_transactions tx on tx.id=h.last_transaction_id
+			where h.kind='requirement' and h.id=$1 and tx.id=$2`, strings.TrimPrefix(node.Address, "dispatch://requirement/"),
+			node.Revision).Scan(&storedKind, &storedPerson, &storedSession, &signed, &credential)
+		if err != nil || storedKind != kind || storedPerson != person || storedSession != session || signed != proven || (credential != "") != token {
+			t.Fatalf("wrong fixture writer %s %s %s signed=%t token=%t: %v", storedKind, storedPerson, storedSession, signed, credential != "", err)
+		}
+		res := r.asSecond(http.MethodGet, "/api/v2/issues/"+r.issue.Key+"/conversation-nodes", nil)
+		requireTaken(t, "read the signed change", res, http.StatusOK)
+		rows := decodeBody[refs.ConversationPage](t, res).Nodes
+		if len(rows) != 1 || rows[0].Revision != node.Revision || len(rows[0].ChangedBy) != 1 {
+			t.Fatalf("second reader lost the edited revision: %+v", rows)
+		}
+		actor := rows[0].ChangedBy[0]
+		if kind == "session" {
+			if actor.Kind != "session" || actor.ID != storedSession || actor.Proven != signed || actor.Owner == nil || *actor.Owner != storedPerson {
+				t.Errorf("lost the signed session or owner: %+v", actor)
+			}
+		} else if actor.Kind != "user" || actor.ID != storedPerson || actor.Act == nil || actor.Act.Session != storedSession || actor.Act.SessionProven != signed || actor.Act.TokenID != credential {
+			t.Errorf("lost who acted for the person: %+v act=%+v", actor, actor.Act)
+		}
+	}
+	check(r.asFirst, "session", settleFirstPerson, settleFirstSession, true, false)
+	caller := newBrokerCaller(t)
+	const acting = "approved-graph-writer-session"
+	r.broker.Says(acting, personScopedTokenAnswer(caller.jkt))
+	check(func(method, path string, body any) *httptest.ResponseRecorder {
+		return r.serve(caller.presenting(t, method, path, acting, body))
+	}, "person", brokerTestPerson, brokerTestSession, true, false)
+	personal := personalTokenOwnedBy(t, r.database, "alice", model.ScopePerson, model.ScopeApprove)
+	check(func(method, path string, body any) *httptest.ResponseRecorder {
+		return r.serve(brokerRequest(t, method, path, body, "Bearer "+personal, ""))
+	}, "person", "alice", "", false, true)
+}
+
+func TestWarmGraphReadsFollowTupleOnlyCompatibilityWrites(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	ctx := t.Context()
+	parent := conversationSource(t, r, true)
+	one := createConversationNode(t, r, r.asAlice, requirementFrom(parent)).Nodes[0]
+	two := createConversationNode(t, r, r.asAlice, requirementFrom(parent)).Nodes[0]
+	check := createConversationNode(t, r, r.asAlice, map[string]any{
+		"op": "create", "kind": "check", "under": parent, "serves": []string{one.Address},
+		"text": "Check both counts", "fields": map[string]any{"negative_control": "Add a row"},
+	}).Nodes[0]
+	id := strings.TrimPrefix(two.Address, "dispatch://requirement/")
+	checkID := strings.TrimPrefix(check.Address, "dispatch://check/")
+	observe := func(stage string, want int) {
+		t.Helper()
+		got := readCoverage(t, r.handler, r.issue.Key)
+		if len(got.Requirements) != 2 || requirementOf(t, got, strings.TrimPrefix(one.Address, "dispatch://requirement/")).Checks != 1 {
+			t.Fatalf("%s lost the original serve: %+v", stage, got)
+		}
+		if n := requirementOf(t, got, id).Checks; n != want {
+			t.Errorf("%s warm coverage got %d, want %d", stage, n, want)
+		}
+		results := readResults(t, r.handler, r.issue.Key).Checks
+		if len(results) != 1 || results[0].Ref != check.Address || !slices.Contains(results[0].Serves, one.Address) {
+			t.Fatalf("%s lost the original check: %+v", stage, results)
+		}
+		if slices.Contains(results[0].Serves, two.Address) != (want == 1) || len(results[0].Requirements) != 1+want {
+			t.Errorf("%s warm results lost the current links: %v", stage, results[0].Serves)
+		}
+	}
+	observe("first", 0)
+	observe("warm", 0)
+	for _, action := range []string{"rollback", "commit", "retract"} {
+		tx, err := r.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		assert := action != "retract"
+		if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
+			FromKind: "check", FromID: checkID, Kind: "serves", ToKind: "requirement", ToID: id,
+			Who: model.BrowserActor("alice"), At: time.Now(), Asserted: assert,
+		}}); err != nil {
+			t.Fatalf("%s compatibility append: %v", action, err)
+		}
+		var asserted bool
+		var revision string
+		err = tx.QueryRow(ctx, `select t.asserted, h.last_transaction_id::text from graph_tuples t
+			join graph_node_heads h on h.kind=t.from_kind and h.id=t.from_id
+			where t.from_kind='check' and t.from_id=$1 and t.kind='serves' and t.to_kind='requirement' and t.to_id=$2
+			order by t.seq desc limit 1`, checkID, id).Scan(&asserted, &revision)
+		if err != nil || asserted != assert || revision != check.Revision {
+			t.Fatalf("%s did not exercise the tuple-only writer: asserted=%t revision=%s err=%v", action, asserted, revision, err)
+		}
+		if action == "rollback" {
+			inside, err := r.served.issueCoverage(ctx, tx, model.BrowserActor("alice"), r.issue.Key, nil)
+			if err != nil || requirementOf(t, inside, id).Checks != 1 {
+				t.Fatalf("uncommitted serve not visible inside its writer: %+v, %v", inside, err)
+			}
+			err = tx.Rollback(ctx)
+		} else {
+			err = tx.Commit(ctx)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if action == "commit" {
+			want = 1
+		}
+		observe(action, want)
 	}
 }
 

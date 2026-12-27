@@ -67,8 +67,12 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 		coalesce(held.project_key,''), `+conversationIssueSQL(`held.kind`, `held.id`)+`,
 		coalesce(heads.last_transaction_id::text,''), `+conversationTextSQL(`held`, `$4`)+`,
 		case revision.writer_kind
-			when 'person' then jsonb_build_object('kind','user','id',revision.person_id)
-			when 'session' then jsonb_build_object('kind','session','id',revision.session_id)
+			when 'person' then jsonb_build_object('kind','user','id',revision.person_id,
+				'act',case when revision.session_id is not null or revision.acting_credential_id is not null
+					then jsonb_build_object('session',revision.session_id,'session_proven',revision.session_proven,
+						'token_id',revision.acting_credential_id) end)
+			when 'session' then jsonb_build_object('kind','session','id',revision.session_id,
+				'proven',revision.session_proven,'owner',revision.person_id)
 			when 'service' then jsonb_build_object('kind','service','id',revision.service)
 		end, heads.last_changed_at,
 		`+criterionExchangeSQL()+`,
