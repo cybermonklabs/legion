@@ -64,10 +64,9 @@ Envoy, so nothing that reacts to Dispatch has to poll it.
 Legion's coordinator works only the issues handed to it, which are the ones carrying the Dispatch
 label `legion`. That lets Legion share a project with people and other agents. A person sets the
 label from the issue header, or asks Legion's own **controller** agent to set it for them; the
-controller never hands over work on its own. An agent that finds a problem outside its own issue
-files no issue: it fixes a defect with a clear fix itself, in a separate pull request of its tree,
-from the repository's default branch. The controller files for Legion a defect in a repository the agent's
-token does not reach, and passes no message on. A problem that needs a decision goes to a person
+controller never hands over work on its own. An agent fixes a defect that its
+change causes or needs fixed. It adds its evidence on any other defect to the issue that covers it, or
+asks the controller for one. A person decides whether Legion works that issue. A problem that needs a decision goes to a person
 in a Dispatch ask.
 
 Each admitted issue gets an **architect**, which owns the issue's tree. It writes the spec, splits

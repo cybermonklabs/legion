@@ -51,15 +51,12 @@ decides whether to admit it or leave it for you, and parks it only when a person
 its work is done, folded into another issue or no longer needed.
 
 The controller never takes an issue on its own, whatever slots are free: Legion works what a person
-hands it, and the clear defects its own agents report. You can also ask the
-controller to hand an issue over for you, in a message or in Slack. An agent that finds a defect
-outside its own issue whose fix needs no choice of yours fixes it itself, in a separate pull
-request of its tree, from the repository's default branch, in whichever repository the
-defect is. The controller
-files the defect labelled `legion` when the agent's token does not reach the repository, and it
-passes no defect on to a tree. When the problem needs a decision, a deploy
-window or work much larger than the agent's own, the agent asks you in a Dispatch ask whether to
-file one, rather than filing it. Answer with `File it for Legion` and the controller files it
+hands it. You can also ask the
+controller to hand an issue over for you, in a message or in Slack. An agent fixes a
+defect that its change causes or needs fixed, in whichever repository the defect is. It adds its
+evidence on any other defect to the issue that covers it, or asks the controller for one, which the
+controller files without the `legion` label. When the problem needs your
+decision, the agent asks you in a Dispatch ask whether to file an issue. Answer with `File it for Legion` and the controller files it
 labelled `legion`.
 
 Do not label a child issue under a parent of its own project: it runs under its tree once the root
