@@ -155,6 +155,10 @@ func LatestRunReport(ctx context.Context, q store.Queryer, issue, run string) (r
 	return scanRunReport(q.QueryRow(ctx, runReportRows+` order by r.seq desc limit 1`, issue, run))
 }
 
+func LatestLaunchReport(ctx context.Context, q store.Queryer, issue, run string, launch int64) (report.Receipt, error) {
+	return scanRunReport(q.QueryRow(ctx, runReportRows+` and r.launch = $3 order by r.seq desc limit 1`, issue, run, launch))
+}
+
 func StandingRunReport(ctx context.Context, q store.Queryer, issue, run string) (report.Receipt, error) {
 	return scanRunReport(q.QueryRow(ctx, standingRunReportRows, issue, run))
 }

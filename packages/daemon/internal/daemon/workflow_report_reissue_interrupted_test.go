@@ -46,9 +46,7 @@ func checkSecondCancelledDowngrade(t *testing.T, hold bool) {
 	w.dispatch = producer
 	rig.runner.reissueRunReport = w.reissueRunReport
 
-	if err := w.prepareReportDowngrade(ctx); err != nil {
-		t.Fatal(err)
-	}
+	prepareAfterReportReturn(t, rig, w, old, client.receipt)
 	if err := w.cancelReportDowngrade(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -83,13 +81,13 @@ func checkSecondCancelledDowngrade(t *testing.T, hold bool) {
 		t.Fatalf("find the persisted reissue to replay: %v", err)
 	}
 	if hold {
-		path := "/legion/v1/operator/claims/" + string(rig.implementer) + "/suspend"
+		path := "/legion/v1/operator/claims/" + string(rig.implementer) + "/stop"
 		if answer := rig.operator(http.MethodPost, path, struct{}{}); answer.Code != http.StatusOK {
-			t.Fatalf("manual suspension answered %d %s", answer.Code, answer.Body)
+			t.Fatalf("manual stop answered %d %s", answer.Code, answer.Body)
 		}
 		workReissueRows(t, rig)
 		held := rig.machine.Claim()
-		if !held.HoldsSuspendedSession() || held.Generation != old.Launch || len(resumesOf(rig.rt, rig.implementer)) != 0 {
+		if !held.HoldsStoppedReportSession() || held.Generation != old.Launch || len(resumesOf(rig.rt, rig.implementer)) != 0 {
 			t.Fatalf("reissue changed the original held session: %+v", held)
 		}
 		var pending bool
@@ -193,13 +191,13 @@ func (d *interruptedReissueProducer) BindReportLaunch(ctx context.Context, issue
 	return nil
 }
 
-func (d *interruptedReissueProducer) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, number uint64, obsolete string) (*report.Receipt, error) {
+func (d *interruptedReissueProducer) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, number uint64, obsolete string) (report.Retirement, error) {
 	if number == d.launch.Launch {
 		return d.reissuedReportDispatch.RetireReportLaunchForDowngrade(ctx, issue, run, number, obsolete)
 	}
 	if issue != d.launch.Issue || run != d.launch.Run || number != d.number || d.binding.BindingID == "" {
-		return nil, fmt.Errorf("retirement does not name the abandoned successor %s/%s/%d", issue, run, number)
+		return report.Retirement{}, fmt.Errorf("retirement does not name the abandoned successor %s/%s/%d", issue, run, number)
 	}
 	d.retiredSuccessor, d.number, d.binding = number, 0, report.Binding{}
-	return nil, nil
+	return report.Retirement{Retired: true}, nil
 }

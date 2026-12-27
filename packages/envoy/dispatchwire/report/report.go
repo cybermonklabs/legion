@@ -79,8 +79,10 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 }
 
 type Retirement struct {
-	Receipt *Receipt `json:"receipt,omitempty"`
-	Retired bool     `json:"retired,omitempty"`
+	Receipt         *Receipt `json:"receipt,omitempty"`
+	Retired         bool     `json:"retired,omitempty"`
+	ReturnChecked   bool     `json:"return_checked,omitempty"`
+	ReturnedReceipt *Receipt `json:"returned_receipt,omitempty"`
 }
 
 type Wake struct {

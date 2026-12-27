@@ -696,6 +696,7 @@ export interface DispatchWriteRetry {
   readonly inFlightWithinMs: number;
   readonly runPauseMs: number;
   readonly runWithinMs: number;
+  readonly lastAskAt?: number;
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
   readonly armSilence?: (ms: number, cut: () => void) => () => void;
@@ -2229,7 +2230,8 @@ export class DispatchClient {
     timing?: {
       readonly envoy_stored_at: string;
       readonly plugin_receipt_to_accept_ms: number;
-    }
+    },
+    retainedKey?: string
   ): Promise<AcceptedMessageDelivery> {
     const proof = input.firstHandling;
     const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
@@ -2238,7 +2240,7 @@ export class DispatchClient {
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
-      { beforeFirstSend, key: proof?.key }
+      { beforeFirstSend, key: proof?.key ?? retainedKey }
     );
   }
 
@@ -3424,6 +3426,7 @@ export class DispatchClient {
       silenceMs,
       inFlightPauseMs,
       inFlightWithinMs,
+      lastAskAt,
       runPauseMs,
       runWithinMs,
     } = this.writeRetry;
@@ -3435,7 +3438,7 @@ export class DispatchClient {
           ? Buffer.byteLength(body.content)
           : body.content.byteLength;
     const upload = bodyBytes >= STREAMED_BODY_MIN;
-    const lastAsk = this.#madeAt + inFlightWithinMs;
+    const lastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
     const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
     let state: WriteState = "nothing-sent";
     let deadTokenTold = false;
@@ -3447,6 +3450,7 @@ export class DispatchClient {
     let inFlight = false;
     let credentialFailure: unknown;
     let login: string | undefined;
+    const pastLastAsk = (): boolean => this.#now() > (runUntil ?? lastAsk);
     const attempt = async (): Promise<WriteAttempt> => {
       let presented: Readonly<Record<string, string>> | undefined;
       try {
@@ -3584,6 +3588,10 @@ export class DispatchClient {
         case "retry-at-once":
           deadTokenTold = true;
           credential.stale?.(undefined, last.sent?.with);
+          if (pastLastAsk()) {
+            event = "exhausted";
+            continue;
+          }
           last = await next();
           event = last.event;
           continue;
@@ -3598,6 +3606,10 @@ export class DispatchClient {
           } catch (error) {
             last = waitStopped(error);
             event = last.event;
+            continue;
+          }
+          if (pastLastAsk()) {
+            event = "exhausted";
             continue;
           }
           started = this.#now();

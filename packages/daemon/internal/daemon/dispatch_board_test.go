@@ -414,6 +414,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.showIssue(key, "NOT_FOUND", req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
 		b.showIssue(key, dispatch.IssueNotFound, req, w)
+	case req.Method == http.MethodPut && key != "" && oldBoardRunLaunch(path, key):
+		answerRefusal(w, http.StatusNotFound, "NO_ROUTE", "no route for "+req.Method+" "+path)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=children":
 		b.showIssue(key, dispatch.IssueNotFound, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts/"+record.CloseWaitDocumentSlug+"/text":
@@ -482,6 +484,16 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}
+}
+
+func oldBoardRunLaunch(path, issue string) bool {
+	run, ok := strings.CutPrefix(path, "/api/v2/issues/"+issue+"/runs/")
+	if !ok {
+		return false
+	}
+	id, number, split := strings.Cut(run, "/launches/")
+	launch, err := strconv.ParseUint(number, 10, 64)
+	return split && id != "" && !strings.Contains(id, "/") && err == nil && launch > 0
 }
 
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {

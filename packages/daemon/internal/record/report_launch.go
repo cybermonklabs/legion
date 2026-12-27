@@ -167,8 +167,8 @@ func UnverifiedReportReissueSuccessors(ctx context.Context, tx pgx.Tx, project s
 				and original.launch::text=q.payload->>'launch'
 			where i.key=successor.issue and i.project=$1 and s.run='open'
 				and s.record->>'id'=successor.run::text and s.record->>'reportable'='true'
-				and (c.state not in ('retired', 'failed', 'suspended') or
-					(c.state='suspended' and c.suspended_by in ('operator', 'controller') and c.locator is null))
+				and not c.over and c.state <> 'failed'
+				and (c.state <> 'queued' or c.locator is null)
 				and original.given and original.downgrade_verified
 				and original.launch<=c.generation and successor.launch>=c.generation
 		) order by successor.issue, successor.run, successor.launch`, project, string(OutboxKindReportRead))

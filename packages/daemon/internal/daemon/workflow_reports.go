@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -247,9 +248,58 @@ func readAcceptedReport(ctx context.Context, client dispatch.RunReports, launch 
 }
 
 func (w *workflowRuntime) retireBoundReports(ctx context.Context, c supervise.Claim) (supervise.ReportRetirement, error) {
+	if c.Issue == "" || !c.Launched() {
+		return supervise.ReportRetirement{}, nil
+	}
+	unlock, locked := w.issueLocks.TryLock(ctx, c.Issue)
+	if !locked {
+		return supervise.ReportRetirement{}, wait.New("the report launch waits for its issue's decision to finish")
+	}
+	defer unlock()
 	return w.boundReportCustody(ctx, c, func(ctx context.Context, client dispatch.RunReports, launch record.ReportLaunch) (*report.Receipt, error) {
-		return runreport.Retire(ctx, w.pool, client, launch)
+		if launch.Launch == c.Generation && launch.Session == c.Session {
+			if err := w.recoverCurrentReportReturn(ctx, client, launch); err != nil {
+				return nil, err
+			}
+		}
+		receipt, err := runreport.Retire(ctx, client, launch)
+		if err != nil || receipt != nil && receipt.Status == report.Accepted {
+			return receipt, err
+		}
+		if err := w.keepReportReturn(ctx, launch, receipt); err != nil {
+			return nil, err
+		}
+		return nil, runreport.MarkRetired(ctx, w.pool, launch)
 	})
+}
+
+func (w *workflowRuntime) recoverCurrentReportReturn(ctx context.Context, client dispatch.RunReports, launch record.ReportLaunch) error {
+	receipt, err := client.RunReport(ctx, launch.Issue, launch.Run)
+	if err != nil && (!dispatch.Missing(err) || dispatch.NoRoute(err)) {
+		return err
+	}
+	if err == nil && receipt.Status == report.Returned && receipt.ForLaunch(launch.Issue, launch.Run, launch.Launch, launch.Session) {
+		return w.keepReportReturn(ctx, launch, &receipt)
+	}
+	return w.keepReportReturn(ctx, launch, nil)
+}
+
+func (w *workflowRuntime) keepReportReturn(ctx context.Context, launch record.ReportLaunch, receipt *report.Receipt) error {
+	if receipt != nil {
+		if err := w.tellReturnedReport(ctx, launch, receipt.ID, receipt.Reason); err != nil {
+			return err
+		}
+	}
+	pending, err := store.ReadOnly(ctx, w.pool, "read the report return before releasing the launch", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return record.ReportReturnPending(ctx, tx, launch)
+	})
+	if err != nil {
+		return err
+	}
+	if pending {
+		return wait.New("the original session is still owed a report return notice")
+	}
+	return nil
 }
 
 func (w *workflowRuntime) boundReportCustody(ctx context.Context, c supervise.Claim,
@@ -423,6 +473,9 @@ func (w *workflowRuntime) reconsiderReportLaunch(ctx context.Context, launch rec
 }
 
 func (w *workflowRuntime) tellReturnedReport(ctx context.Context, launch record.ReportLaunch, receipt, reason string) error {
+	if receipt == "" || strings.TrimSpace(reason) == "" {
+		return errors.New("Dispatch did not identify a returned receipt and its reason")
+	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		run, open, err := currentReportRun(ctx, tx, w.records, launch.Issue, claim.Token(launch.Claim))
 		if err != nil || !open || run.Kept.ID != launch.Run {
@@ -442,6 +495,8 @@ func (w *workflowRuntime) tellReturnedReport(ctx context.Context, launch record.
 	})
 }
 
+var errReportReturnUndelivered = errors.New("the report return notice was not delivered")
+
 func (r *outbox) sendReportReturn(ctx context.Context, row record.OutboxRow, notice record.ReturnedReport) error {
 	if r.reportSender == nil {
 		return fmt.Errorf("report return executor has no Envoy sender")
@@ -450,22 +505,36 @@ func (r *outbox) sendReportReturn(ctx context.Context, row record.OutboxRow, not
 		return fmt.Errorf("report return executor has no claim supervisor")
 	}
 	machine, found := r.supervisor.Machine(notice.Claim)
-	if !found {
-		return nil
-	}
-	err := machine.SendReportReturn(ctx, row.Issue, notice.Launch, notice.Session, func(retained bool) error {
-		err := r.sendReportReturnToLaunch(ctx, row, notice)
-		// A retained stop can precede queueing. The queue time bounds how long a refusal
-		// can hold a fresh session when Envoy has already forgotten the original recipient.
-		if retained && errors.Is(err, notify.ErrRefused) && r.now().Before(row.CreatedAt.Add(sessiontiming.KnownSessionRetention)) {
-			return wait.Errorf("the report return for retained session %s waits for Envoy to take it: %v", notice.Session, err)
+	expires := row.CreatedAt.Add(sessiontiming.KnownSessionRetention)
+	retryRecipient := func(cause error) error {
+		if r.now().Before(expires) {
+			return wait.Errorf("the report return waits for its original session %s: %v", notice.Session, cause)
 		}
-		return err
-	})
-	if errors.Is(err, supervise.ErrMachineBusy) {
-		return wait.Errorf("the report return waits for the machine of %s: %w", notice.Claim, err)
+		return fmt.Errorf("%w: the original session %s was unavailable until expiry: %v", errReportReturnUndelivered, notice.Session, cause)
 	}
-	return err
+	if found {
+		ran, err := machine.SendReportReturn(ctx, row.Issue, notice.Launch, notice.Session, func(retained bool) error {
+			err := r.sendReportReturnToLaunch(ctx, row, notice)
+			if retained && errors.Is(err, notify.ErrRefused) {
+				return retryRecipient(err)
+			}
+			return err
+		})
+		if errors.Is(err, supervise.ErrMachineBusy) {
+			return wait.Errorf("the report return waits for the machine of %s: %w", notice.Claim, err)
+		}
+		if ran || err != nil {
+			return err
+		}
+	}
+	stored, exists, err := r.supervisor.deps.Store.ReadClaim(ctx, notice.Claim)
+	if err != nil {
+		return err
+	}
+	if !exists || stored.Over || stored.Issue != row.Issue || stored.Generation != notice.Launch || stored.Session != notice.Session {
+		return fmt.Errorf("%w: the original launch no longer holds the claim", errReportReturnUndelivered)
+	}
+	return retryRecipient(errors.New("the supervisor has not confirmed the original launch's custody"))
 }
 
 func (r *outbox) sendReportReturnToLaunch(ctx context.Context, row record.OutboxRow, notice record.ReturnedReport) error {
@@ -481,8 +550,11 @@ func (r *outbox) sendReportReturnToLaunch(ctx context.Context, row record.Outbox
 		run, open, err := currentReportRun(ctx, tx, r.records, row.Issue, notice.Claim)
 		return open && run.Kept.ID == launch.Run, err
 	})
-	if err != nil || !current {
+	if err != nil {
 		return err
+	}
+	if !current {
+		return fmt.Errorf("%w: the original binding no longer runs the task", errReportReturnUndelivered)
 	}
 	identity := reportIdentityLine(launch, notice.Receipt)
 	if identity == "" {

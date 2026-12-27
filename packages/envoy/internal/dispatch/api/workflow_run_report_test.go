@@ -39,11 +39,16 @@ func newReportReadWorker(t *testing.T, rig *brokerTokenRig, project, person stri
 
 func seedStepReportRead(t *testing.T, rig *brokerTokenRig, issue, person, body string) stepReportRead {
 	t.Helper()
+	worker := newReportReadWorker(t, rig, legionProjectOf(issue), person)
+	return seedStepReportForWorker(t, rig, issue, body, worker.Token, worker)
+}
+
+func seedStepReportForWorker(t *testing.T, rig *brokerTokenRig, issue, body, session string, worker tourCaller) stepReportRead {
+	t.Helper()
 	project := legionProjectOf(issue)
 	daemon := newBrokerCaller(t)
 	daemonToken := "report-read-daemon-" + daemon.jkt
 	rig.broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, project))
-	worker := newReportReadWorker(t, rig, project, person)
 	run, binding := uuid.NewString(), uuid.NewString()
 	issuePath := "/api/v2/issues/" + issue
 	runPath := issuePath + "/runs/" + run
@@ -51,15 +56,15 @@ func seedStepReportRead(t *testing.T, rig *brokerTokenRig, issue, person, body s
 		rig.serve(daemon.presenting(t, http.MethodPut, issuePath+"/steps/"+run, daemonToken, implementerStart(daemonSessionOf(project)))), http.StatusOK)
 	wantStatus(t, "bind the report probe's worker",
 		rig.serve(daemon.presenting(t, http.MethodPut, runPath+"/launches/1", daemonToken,
-			report.Binding{Session: worker.Token, Start: 1, BindingID: binding})), http.StatusOK)
+			report.Binding{Session: session, Start: 1, BindingID: binding})), http.StatusOK)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	facts := report.Facts{Summary: "Work for the report read probes", Commit: commit, Body: body}
 	submission := report.Submission{Launch: 1, BindingID: binding, Facts: facts}
 	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the report probe's submission",
 		rig.serve(worker.Broker.presenting(t, http.MethodPut, runPath+"/report", worker.Token, submission)), http.StatusOK))
-	if !receipt.ForLaunch(issue, run, 1, worker.Token) || receipt.Status != report.Accepted ||
+	if !receipt.ForLaunch(issue, run, 1, session) || receipt.Status != report.Accepted ||
 		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
-		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, worker.Token)
+		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, session)
 	}
 	return stepReportRead{Receipt: receipt, worker: worker}
 }
@@ -783,6 +788,76 @@ func TestReportDowngradeReturnsStrandedAcceptedReceipts(t *testing.T) {
 				t.Errorf("replaying the original submission changed the receipt: %+v", replay)
 			}
 			wantStatus(t, "replay the original exact binding", daemon.send(t, http.MethodPut, launchPath, binding), http.StatusOK)
+		})
+	}
+}
+
+func TestReportRetirementAccountsForTheExactReturnInEitherCommitOrder(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"ordinary", "downgrade", "retire before return"} {
+		t.Run(mode, func(t *testing.T) {
+			rig := newLegionStatusRig(t)
+			issue := rig.issue(t, nil, "", "")
+			daemon := rig.credential(t, legionDaemonToken)
+			accepted := seedStepReportRead(t, rig.brokerTokenRig, issue, "alice@theorem.dev",
+				`{"summary":"Keep this exact report after its reply is lost"}`).Receipt
+			prefix := "/api/v2/issues/" + issue + "/runs/" + accepted.Run
+			launch := prefix + "/launches/1"
+			path := prefix + "/report-returns/" + accepted.ID
+			reason := map[string]any{"reason": "The branch does not have its required pull request."}
+			read := func() report.Receipt {
+				return decodeBody[report.Receipt](t, wantStatus(t, "read the exact receipt",
+					daemon.send(t, http.MethodGet, prefix+"/reports/"+accepted.ID, nil), http.StatusOK))
+			}
+			if mode == "retire before return" {
+				wantStatus(t, "retire the stopped launch before the late return",
+					daemon.send(t, http.MethodDelete, launch+"?cancel=true", nil), http.StatusOK)
+				requireRefused(t, daemon.send(t, http.MethodPut, path, reason), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				if got := read(); got.ID != accepted.ID || got.Status != report.Accepted || got.Reason != "" {
+					t.Fatalf("the late return changed the accepted receipt: %+v", got)
+				}
+				return
+			}
+			if mode == "downgrade" {
+				launch += "?downgrade=true"
+			}
+			// Check the refusal to retire while the original receipt stands. Then
+			// commit the return and leave the daemon without its response body.
+			first := decodeBody[report.Retirement](t, wantStatus(t, "hold retirement for the current receipt",
+				daemon.send(t, http.MethodDelete, launch, nil), http.StatusOK))
+			if first.Receipt == nil || first.Receipt.ID != accepted.ID || first.Receipt.Status != report.Accepted || first.Retired {
+				t.Fatalf("retirement displaced the receipt that stood before the return: %+v", first)
+			}
+			reply := wantStatus(t, "commit a return whose response is lost",
+				daemon.send(t, http.MethodPut, path, reason), http.StatusOK)
+			for range 2 {
+				response := wantStatus(t, "retire and replay retirement after the return",
+					daemon.send(t, http.MethodDelete, launch, nil), http.StatusOK)
+				// The shipped client decodes only these fields and expects no standing receipt.
+				legacy := decodeBody[struct {
+					Receipt *report.Receipt `json:"receipt"`
+					Retired bool            `json:"retired"`
+				}](t, response)
+				if legacy.Receipt != nil || legacy.Retired != (mode == "downgrade") {
+					t.Fatalf("legacy retirement interpretation changed: %+v", legacy)
+				}
+				custody := decodeBody[struct {
+					ReturnChecked   bool            `json:"return_checked"`
+					ReturnedReceipt *report.Receipt `json:"returned_receipt"`
+				}](t, response)
+				if !custody.ReturnChecked || custody.ReturnedReceipt == nil ||
+					custody.ReturnedReceipt.ID != accepted.ID || !custody.ReturnedReceipt.ForLaunch(issue, accepted.Run, accepted.Launch, accepted.Session) ||
+					custody.ReturnedReceipt.Status != report.Returned || custody.ReturnedReceipt.Reason != reason["reason"] {
+					t.Fatalf("retirement did not account for the exact return that committed first: %s", response.Body.String())
+				}
+			}
+			late := decodeBody[report.Receipt](t, reply)
+			replay := decodeBody[report.Receipt](t, wantStatus(t, "replay the late disposition on the retired launch",
+				daemon.send(t, http.MethodPut, path, reason), http.StatusOK))
+			if current := read(); late.ID != accepted.ID || replay.ID != late.ID || current.ID != late.ID ||
+				replay.Reason != late.Reason || current.Reason != late.Reason {
+				t.Fatalf("late reply or replay changed the return: late %+v, replay %+v, current %+v", late, replay, current)
+			}
 		})
 	}
 }

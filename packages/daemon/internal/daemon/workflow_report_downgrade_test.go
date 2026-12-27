@@ -204,6 +204,46 @@ func TestReportDowngradeSettlesAnEvidenceRefusalForTheOriginalSession(t *testing
 	}
 }
 
+func prepareAfterReportReturn(t *testing.T, rig *freshSessionRig, w *workflowRuntime, launch record.ReportLaunch, receipt report.Receipt) {
+	t.Helper()
+	ctx := t.Context()
+	if err := w.prepareReportDowngrade(ctx); err == nil || !strings.Contains(err.Error(), "return notice") {
+		t.Fatalf("downgrade before acknowledging the original return = %v, want a pending notice", err)
+	}
+	wantFreshStopReturn(t, rig, launch, receipt, nil, false, false)
+	if err := w.prepareReportDowngrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReportDowngradeRecoversAReturnWithoutALocalNotice(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, w, client, launch, evidenceReads := newFreshSessionReportRig(t, false)
+	const reason = "Return was committed before the daemon received its answer."
+	receipt := client.receipt
+	if err := client.ReturnRunReport(ctx, launch.Issue, launch.Run, receipt.ID, reason); err != nil {
+		t.Fatal(err)
+	}
+	if got := outboxRowsOfKind(t, rig.pool, launch.Issue, record.OutboxKindReportReturn); got != 0 {
+		t.Fatalf("the lost reply left %d local notices, want none", got)
+	}
+	if err := w.prepareReportDowngrade(ctx); err == nil || !strings.Contains(err.Error(), "return notice") {
+		t.Fatalf("downgrade after the lost reply = %v, want it held by the recovered exact notice", err)
+	}
+	if err := w.prepareReportDowngrade(ctx); err == nil || !strings.Contains(err.Error(), "return notice") {
+		t.Fatalf("downgrade retry before acknowledgement = %v, want the same hold", err)
+	}
+	wantFreshStopReturn(t, rig, launch, client.receipt, nil, false, false)
+	if err := w.prepareReportDowngrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if evidenceReads.Load() != 0 || len(resumesOf(rig.rt, rig.implementer)) != 0 || len(rig.rt.CallsOf("Spawn")) != 1 ||
+		outboxRowsOfKind(t, rig.pool, launch.Issue, record.OutboxKindReportReturn) != 0 {
+		t.Fatalf("the recovered return repeated work: evidence reads %d, runtime calls %v", evidenceReads.Load(), rig.rt.Methods())
+	}
+}
+
 func TestReportDowngradeRefusesAnAcceptedReceiptOnAnAlreadyRetiredRemoteLaunch(t *testing.T) {
 	t.Parallel()
 	held := downgradeWorker(t)
@@ -283,7 +323,7 @@ func TestReportDowngradeReconsidersTheWorkerWaitingForItsReceipt(t *testing.T) {
 		}
 		return report.Applied, "", nil
 	}
-	if err := rig.machine.Handle(ctx, supervise.RequestResume{Claim: rig.implementer, By: supervise.SuspendedByOperator}); err != nil {
+	if err := rig.machine.Handle(ctx, supervise.RequestAskedRetry{Claim: rig.implementer, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("resume into the exact report retirement wait: %v", err)
 	}
 	testwait.Returns(t, "the launch waiting for the receipt", rig.machine.Wait)
@@ -408,21 +448,24 @@ func (d *downgradeReports) RetireReportLaunch(_ context.Context, issue, run stri
 	return report.Retirement{}, nil
 }
 
-func (d *downgradeReports) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, number uint64, _ string) (*report.Receipt, error) {
+func (d *downgradeReports) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, number uint64, _ string) (report.Retirement, error) {
 	answer, err := d.RetireReportLaunch(ctx, issue, run, number)
 	if err != nil {
-		return nil, err
+		return report.Retirement{}, err
 	}
 	if receipt := answer.Receipt; receipt != nil && receipt.Status == report.Accepted {
-		return receipt, nil
+		return answer, nil
 	}
 	d.retired[number] = true
-	return nil, nil
+	return report.Retirement{Retired: true}, nil
 }
 
-func (d *freshSessionReportDispatch) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, number uint64, _ string) (*report.Receipt, error) {
+func (d *freshSessionReportDispatch) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, number uint64, _ string) (report.Retirement, error) {
 	answer, err := d.RetireReportLaunch(ctx, issue, run, number)
-	return answer.Receipt, err
+	if err == nil && (answer.Receipt == nil || answer.Receipt.Status == report.Applied) {
+		return report.Retirement{Retired: true}, nil
+	}
+	return answer, err
 }
 
 func (d *downgradeReports) ApplyRunReport(_ context.Context, issue, run, id string) error {

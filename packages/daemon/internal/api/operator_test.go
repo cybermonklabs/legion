@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -42,11 +40,8 @@ func TestOperatorRoutesRefuseAnythingButTheOperatorBearer(t *testing.T) {
 		{http.MethodPost, "/legion/v1/operator/claims"},
 		{http.MethodGet, "/legion/v1/operator/claims"},
 		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/deliver"},
-		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/suspend"},
-		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/resume"},
 		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/stop"},
 		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/retry"},
-		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/forget-session"},
 		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/release-names"},
 		{http.MethodPost, "/legion/v1/operator/claims/" + string(architectToken) + "/close"},
 		{http.MethodPost, "/legion/v1/operator/project/pause"},
@@ -98,8 +93,8 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
 	if got.Token != architectToken || got.Tree != "LEGION-208" || got.Issue != "LEGION-208" ||
-		got.Role != claim.RoleArchitect || got.Generation != 1 || got.State != string(supervise.StateLaunching) {
-		t.Fatalf("spawn answered %+v, want the architect claim launched at generation 1", got)
+		got.Role != claim.RoleArchitect || got.Generation != 1 || got.State != string(ClaimStarting) || got.InTurn {
+		t.Fatalf("spawn answered %+v, want the architect claim launched at generation 1, starting and in no turn", got)
 	}
 	if got.Locator == nil || got.Locator.Claim != architectToken {
 		t.Fatalf("spawn answered locator %+v, want the launch's", got.Locator)
@@ -138,9 +133,9 @@ func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.State != string(supervise.StateLaunching) || got.Locator == nil {
-		t.Fatalf("spawn answered %s recording %+v, want %s recording the process it launched",
-			got.State, got.Locator, supervise.StateLaunching)
+	if got.State != string(ClaimStarting) || got.Locator == nil {
+		t.Fatalf("spawn answered %s recording %+v, want %s (written launching) recording the process it launched",
+			got.State, got.Locator, ClaimStarting)
 	}
 	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Claim != architectToken {
 		t.Fatalf("spawns = %+v, want the one launch the route made inside the request", spawns)
@@ -257,24 +252,13 @@ func TestDeliverQueuesATaskOnTheClaim(t *testing.T) {
 	}
 }
 
-func TestSuspendResumeAndStopDriveTheClaimsMachine(t *testing.T) {
+func TestStopDrivesTheClaimsMachine(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	route := func(token claim.Token, action string) string {
 		return "/legion/v1/operator/claims/" + string(token) + "/" + action
 	}
-
-	recorder := h.operator(http.MethodPost, route(architectToken, "suspend"), nil)
-	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("suspend during launch = %d, want 202; body %s", recorder.Code, recorder.Body)
-	}
-	var held OperatorClaim
-	decodeInto(t, recorder, &held)
-	if !held.SuspensionHeld {
-		t.Fatalf("suspend during launch answered %+v, want the operator's suspension held", held)
-	}
-
 	h.ready(architectToken, "ses_architect", 1)
 
 	worker := spawnBody()
@@ -284,44 +268,31 @@ func TestSuspendResumeAndStopDriveTheClaimsMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	steps := []struct {
-		token  claim.Token
-		action string
-		status int
-		want   supervise.ClaimState
-		method string
-	}{
-		{architectToken, "suspend", http.StatusOK, supervise.StateSuspended, "Suspend"},
-		{architectToken, "resume", http.StatusAccepted, supervise.StateLaunching, "Resume"},
-		{workerToken, "stop", http.StatusOK, supervise.StateRetired, "Release"},
+	recorder := h.operator(http.MethodPost, route(workerToken, "stop"), nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	for _, step := range steps {
-		recorder := h.operator(http.MethodPost, route(step.token, step.action), nil)
-		if recorder.Code != step.status {
-			t.Fatalf("%s = %d, want %d; body %s", step.action, recorder.Code, step.status, recorder.Body)
-		}
-		var got OperatorClaim
-		decodeInto(t, recorder, &got)
-		if got.State != string(step.want) {
-			t.Fatalf("%s answered state %s, want %s", step.action, got.State, step.want)
-		}
-		startEnded(h, step.token)
-		if len(h.runtime.CallsOf(step.method)) != 1 {
-			t.Fatalf("after %s the runtime saw %v, want one %s", step.action, h.runtime.Methods(), step.method)
-		}
+	var got OperatorClaim
+	decodeInto(t, recorder, &got)
+	if got.State != string(supervise.StateQueued) {
+		t.Fatalf("stop answered state %s, want %s", got.State, supervise.StateQueued)
 	}
-	if releases := h.runtime.CallsOf("Release"); releases[0].Released.Claim != workerToken {
-		t.Errorf("released %s, want %s", releases[0].Released.Claim, workerToken)
+	if releases := h.runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != workerToken {
+		t.Fatalf("after the stop the runtime released %+v, want %s alone", releases, workerToken)
 	}
-	wantRefusal(t, h.operator(http.MethodPost, route(architectToken, "stop"), nil), http.StatusConflict,
-		"stop refused: the tree's root claim ends only when its tree closes; suspend it to stop its process once its agent has registered; no workflow issue backs its tree, so legion claims close ends it")
-	if releases := h.runtime.CallsOf("Release"); len(releases) != 1 {
-		t.Errorf("the refused stop of the root reached the runtime: %+v", releases)
+	recorder = h.operator(http.MethodPost, route(architectToken, "stop"), nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("stop of the root = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	wantRefusal(t, h.operator(http.MethodPost, route(workerToken, "resume"), nil), http.StatusConflict,
-		"resume refused: the claim is retired (the claim is retired)")
+	decodeInto(t, recorder, &got)
+	if got.State != string(supervise.StateQueued) {
+		t.Fatalf("stop of the root answered state %s, want %s", got.State, supervise.StateQueued)
+	}
+	if releases := h.runtime.CallsOf("Release"); len(releases) != 2 || releases[1].Released.Claim != architectToken {
+		t.Errorf("after the root's stop the runtime released %+v, want the worker, then %s", releases, architectToken)
+	}
 
-	for _, action := range []string{"deliver", "suspend", "resume", "stop", "retry", "close"} {
+	for _, action := range []string{"deliver", "stop", "retry", "close"} {
 		wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/legion-legion-legion-1-tester/"+action,
 			DeliverRequest{Task: "x"}), http.StatusNotFound, "no claim legion-legion-legion-1-tester")
 	}
@@ -351,9 +322,9 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.State != string(supervise.StateLaunching) || got.Generation != failed.Generation+1 ||
+	if got.State != string(ClaimStarting) || got.Generation != failed.Generation+1 ||
 		got.Budgets != (BudgetsView{}) || got.SessionFile != failed.SessionFile {
-		t.Fatalf("retry answered %+v, want the claim launching at generation %d with fresh budgets on %s",
+		t.Fatalf("retry answered %+v, want the claim starting (written launching) at generation %d with fresh budgets on %s",
 			got, failed.Generation+1, failed.SessionFile)
 	}
 	startEnded(h, architectToken)
@@ -372,7 +343,7 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 	}
 }
 
-func TestForgetSessionLetsTheOperatorRetryAFailedArchitectWithAFreshSpawn(t *testing.T) {
+func TestTheOperatorsFreshSessionRetryOfAFailedArchitectSpawnsAFreshSession(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
@@ -389,108 +360,14 @@ func TestForgetSessionLetsTheOperatorRetryAFailedArchitectWithAFreshSpawn(t *tes
 		t.Fatalf("failed claim = %+v, want failed with its session recorded", failed)
 	}
 
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session",
-		map[string]string{"session": "ses_architect"})
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("forget-session = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	var forgotten OperatorClaim
-	decodeInto(t, recorder, &forgotten)
-	if forgotten.State != string(supervise.StateFailed) || forgotten.Session != "" || forgotten.SessionFile != "" ||
-		forgotten.ForgottenSession != "ses_architect" || forgotten.ForgottenSessionFile != "/sessions/ses_architect.jsonl" {
-		t.Fatalf("forget-session answered %+v, want the failed claim with its recorded session reported and cleared", forgotten)
-	}
-	if stored := h.stored(architectToken); stored.Session != "" || stored.SessionFile != "" {
-		t.Fatalf("stored claim after forget-session = %+v, want no recorded session", stored)
-	}
-
-	retried := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", nil)
+	retried := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", RetryRequest{FreshSession: true})
 	if retried.Code != http.StatusAccepted {
-		t.Fatalf("retry after forget-session = %d, want 202: it is answered once its start is written launching; body %s", retried.Code, retried.Body)
+		t.Fatalf("retry --fresh-session = %d, want 202: it is answered once its start is written launching; body %s", retried.Code, retried.Body)
 	}
 	startEnded(h, architectToken)
 	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 2 || spawns[1].Spec.ResumeSessionFile != "" {
 		t.Fatalf("spawns after retry = %+v, want the retry to spawn a fresh session", spawns)
 	}
-}
-
-func TestForgetSessionRefusesASessionMismatch(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	h.ready(architectToken, "ses_architect", 1)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
-	h.runtime.ScriptResume(refused, refused)
-	machine, _ := h.supervisor.Machine(architectToken)
-	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *machine.Claim().Locator, Kind: runtime.Gone,
-	}}); err == nil {
-		t.Fatal("the relaunches the runtime refused answered no error")
-	}
-	before := h.stored(architectToken)
-
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session",
-		map[string]string{"session": "ses_other"}), http.StatusConflict,
-		"forget-session refused: legion-legion-legion-208-architect records session ses_architect; pass --session ses_architect to start fresh")
-
-	after := h.stored(architectToken)
-	if after.Session != before.Session || after.SessionFile != before.SessionFile || after.State != before.State {
-		t.Fatalf("forget-session moved the claim: %+v -> %+v", before, after)
-	}
-}
-
-func TestForgetSessionWithExplicitSessionResumesASuspendedClaimFresh(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	body := spawnBody()
-	body.Task = "Continue the review."
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body); recorder.Code != http.StatusCreated {
-		t.Fatalf("spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
-	}
-	conn := fake.NewConn()
-	h.conns.Register(architectToken, conn)
-	h.ready(architectToken, "ses_architect", 1)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("suspend = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session",
-		map[string]string{"session": "ses_architect"})
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("forget-session = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	var forgotten OperatorClaim
-	decodeInto(t, recorder, &forgotten)
-	if forgotten.State != string(supervise.StateSuspended) || forgotten.Session != "" || forgotten.SessionFile != "" ||
-		forgotten.Pending == nil || forgotten.Pending.Task != body.Task {
-		t.Fatalf("forget-session answered %+v, want the suspended claim with its task and no session", forgotten)
-	}
-	resumed := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/resume", nil)
-	if resumed.Code != http.StatusAccepted {
-		t.Fatalf("resume = %d, want 202: it is answered once its start is written launching; body %s", resumed.Code, resumed.Body)
-	}
-	var launched OperatorClaim
-	decodeInto(t, resumed, &launched)
-	if launched.State != string(supervise.StateLaunching) || launched.Pending == nil || launched.Pending.Task != body.Task {
-		t.Fatalf("resume answered %+v, want the fresh launch carrying its pending task", launched)
-	}
-	startEnded(h, architectToken)
-	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 2 || spawns[1].Spec.ResumeSessionFile != "" {
-		t.Fatalf("spawns = %+v, want the resumed claim to spawn fresh", spawns)
-	}
-}
-
-func TestForgetSessionRefusesAStillLiveClaimEvenWithAnExplicitSession(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	h.ready(architectToken, "ses_architect", 1)
-
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session",
-		map[string]string{"session": "ses_architect"}), http.StatusConflict,
-		"forget-session refused: legion-legion-legion-208-architect is ready; suspend, fail, or retire it before starting fresh")
 }
 
 func TestTheOperatorsRetryOfAClaimThatHasNotFailedIsRefused(t *testing.T) {
@@ -505,16 +382,13 @@ func TestTheOperatorsRetryOfAClaimThatHasNotFailedIsRefused(t *testing.T) {
 	for _, step := range []struct {
 		state   supervise.ClaimState
 		token   claim.Token
-		reach   string
+		reach   func(t *testing.T, h *harness, token claim.Token)
 		refusal string
 	}{
-		{supervise.StateReady, architectToken, "", "retry refused: the claim is ready (the claim has not failed)"},
-		{supervise.StateSuspended, architectToken, "suspend", "retry refused: the claim is suspended (a suspended agent is resumed, not retried)"},
+		{supervise.StateReady, architectToken, nil, "retry refused: the claim is ready (the claim has not failed)"},
 	} {
-		if step.reach != "" {
-			if recorder := h.operator(http.MethodPost, route(step.token, step.reach), nil); recorder.Code != http.StatusOK {
-				t.Fatalf("%s %s = %d; body %s", step.reach, step.token, recorder.Code, recorder.Body)
-			}
+		if step.reach != nil {
+			step.reach(t, h, step.token)
 		}
 		before, calls := h.stored(step.token), len(h.runtime.Calls())
 		if before.State != step.state {
@@ -605,8 +479,8 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerRestartsItsPhase(t *testing.T) {
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.Token != workerToken || got.State != string(supervise.StateFailed) {
-		t.Errorf("retry answered %+v, want the worker as it is until the phase's start runs", got)
+	if got.Token != workerToken || got.State != string(ClaimFailedToStart) {
+		t.Errorf("retry answered %+v, want the worker as it is, failed to start, until the phase's start runs", got)
 	}
 	wantOnlyRestartFact(t, &facts.factRecorder, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: workerToken})
 	if got := h.runtime.Calls()[calls:]; len(got) != 0 {
@@ -728,8 +602,8 @@ func stoppedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.T
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(token); got.State != supervise.StateRetired {
-		t.Fatalf("the stopped worker is %s, want retired", got.State)
+	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != "ses_implementer" {
+		t.Fatalf("the stopped worker is %s on session %q, want it queued on ses_implementer", got.State, got.Session)
 	}
 	return h, token
 }
@@ -747,7 +621,7 @@ func TestTheOperatorsRetryOfAStoppedPhaseWorkerRestartsItsPhase(t *testing.T) {
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.Token != workerToken || got.State != string(supervise.StateRetired) {
+	if got.Token != workerToken || got.State != string(supervise.StateQueued) {
 		t.Errorf("retry answered %+v, want the worker as it is until the phase's start runs", got)
 	}
 	applied := facts.recorded()
@@ -858,94 +732,29 @@ func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *test
 	}
 }
 
-func TestTheOperatorSuspendsARegisteredRootAndRevokesItsSecret(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	registered := h.registered(h.bootToken(architectToken), "ses_architect")
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil)
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("suspend of the registered root = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	var got OperatorClaim
-	decodeInto(t, recorder, &got)
-	if got.State != string(supervise.StateSuspended) || got.Session != "ses_architect" {
-		t.Fatalf("suspend answered %+v, want the root suspended with its session kept", got)
-	}
-	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: architectToken, SessionID: "ses_architect", Secret: registered.Secret, Generation: 1,
-	}, nil), http.StatusForbidden, claim.InvalidSecret.Message)
-}
-
-func TestTheOperatorsSuspendOfAnAgentInATurnWaitsForTheTurnToEnd(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	h.ready(architectToken, "ses_architect", 1)
-	machine, ok := h.supervisor.Machine(architectToken)
-	if !ok {
-		t.Fatal("no machine for the architect")
-	}
-	if err := machine.Handle(h.ctx, supervise.StreamTurnStart{Claim: architectToken}); err != nil {
-		t.Fatalf("start a turn: %v", err)
-	}
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil)
-
-	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("suspend mid-turn = %d, want 202; body %s", recorder.Code, recorder.Body)
-	}
-	var got OperatorClaim
-	decodeInto(t, recorder, &got)
-	if got.State != string(supervise.StateWorking) || !got.SuspensionHeld || len(h.runtime.CallsOf("Suspend")) != 0 {
-		t.Fatalf("suspend mid-turn answered %+v with %d suspensions, want the claim still working, its suspension held, none yet", got, len(h.runtime.CallsOf("Suspend")))
-	}
-	listed := func() OperatorClaim {
-		t.Helper()
-		recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
-		var list OperatorClaims
-		decodeInto(t, recorder, &list)
-		if recorder.Code != http.StatusOK || len(list.Claims) != 1 {
-			t.Fatalf("list = %d %+v, want the one claim", recorder.Code, list.Claims)
-		}
-		return list.Claims[0]
-	}
-	if seen := listed(); seen.State != string(supervise.StateWorking) || !seen.SuspensionHeld {
-		t.Fatalf("while the turn runs the list shows %+v, want the claim working with its suspension held", seen)
-	}
-	if err := machine.Handle(h.ctx, supervise.StreamTurnEnd{Claim: architectToken}); err != nil {
-		t.Fatalf("end the turn: %v", err)
-	}
-	if seen := listed(); seen.State != string(supervise.StateSuspended) || seen.SuspensionHeld || len(h.runtime.CallsOf("Suspend")) != 1 {
-		t.Fatalf("after the turn the list shows %+v with %d suspensions, want it suspended once and no hold", seen, len(h.runtime.CallsOf("Suspend")))
-	}
-}
-
 func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		reach func(h *harness)
+		name     string
+		reach    func(t *testing.T, h *harness)
+		releases int
 	}{
-		{"launching", func(*harness) {}},
-		{"already retired", func(h *harness) {
+		{"launching", func(*testing.T, *harness) {}, 1},
+		{"already closed", func(t *testing.T, h *harness) {
 			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
 				t.Fatalf("first close = %d; body %s", recorder.Code, recorder.Body)
 			}
-		}},
-		{"suspended", func(h *harness) {
-			h.registered(h.bootToken(architectToken), "ses_architect")
-			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil); recorder.Code != http.StatusOK {
-				t.Fatalf("suspend = %d; body %s", recorder.Code, recorder.Body)
-			}
-		}},
+		}, 2},
+		{"its session ended", func(t *testing.T, h *harness) {
+			h.ready(architectToken, "ses_architect", 1)
+			ended(t, h, architectToken)
+		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-			tc.reach(h)
+			tc.reach(t, h)
+			before := h.stored(architectToken)
 
 			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil)
 
@@ -954,11 +763,20 @@ func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
 			}
 			var got OperatorClaim
 			decodeInto(t, recorder, &got)
-			if got.State != string(supervise.StateRetired) {
-				t.Fatalf("close answered state %s, want retired", got.State)
+			if got.State != string(supervise.StateQueued) {
+				t.Fatalf("close answered state %s, want queued", got.State)
 			}
-			if releases := h.runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != architectToken {
-				t.Fatalf("releases = %+v, want the root released once", releases)
+			releases := h.runtime.CallsOf("Release")
+			if len(releases) != tc.releases {
+				t.Fatalf("releases = %+v, want the root released %d times", releases, tc.releases)
+			}
+			for _, release := range releases {
+				if release.Released.Claim != architectToken {
+					t.Fatalf("releases = %+v, want the root's alone", releases)
+				}
+			}
+			if after := h.stored(architectToken); before.State == supervise.StateQueued && after.Session != before.Session {
+				t.Errorf("the close of the ended root left session %q, want the session it kept, %q", after.Session, before.Session)
 			}
 		})
 	}
@@ -1134,12 +952,12 @@ func TestTheOperatorsCloseStopsEveryClaimOfTheTree(t *testing.T) {
 		t.Fatalf("released %v, want the root first and then the tree's two workers", released)
 	}
 	for _, token := range []claim.Token{architectToken, "legion-legion-legion-209-implementer", "legion-legion-legion-210-tester"} {
-		if state := h.stored(token).State; state != supervise.StateRetired {
+		if state := h.stored(token).State; state != supervise.StateQueued {
 			t.Errorf("%s is %s after its tree closed, want retired", token, state)
 		}
 	}
 	for _, token := range []claim.Token{"legion-legion-legion-300-architect", "legion-legion-legion-301-implementer"} {
-		if state := h.stored(token).State; state == supervise.StateRetired {
+		if state := h.stored(token).State; state == supervise.StateQueued {
 			t.Errorf("%s, of another tree, was retired by this tree's close", token)
 		}
 	}
@@ -1172,11 +990,11 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 			t.Errorf("the refusal %s does not say %q", recorder.Body, want)
 		}
 	}
-	if state := h.stored(architectToken).State; state != supervise.StateRetired {
+	if state := h.stored(architectToken).State; state != supervise.StateQueued {
 		t.Errorf("the root is %s, want it closed", state)
 	}
 	for _, worker := range workers {
-		if state := h.stored(worker).State; state == supervise.StateRetired {
+		if state := h.stored(worker).State; state == supervise.StateQueued {
 			t.Errorf("%s retired although its stop failed", worker)
 		}
 		h.runtime.FailReleaseOf(worker, nil)
@@ -1186,7 +1004,7 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 		t.Fatalf("the second close = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
 	for _, worker := range workers {
-		if state := h.stored(worker).State; state != supervise.StateRetired {
+		if state := h.stored(worker).State; state != supervise.StateQueued {
 			t.Errorf("%s is %s after the second close, want retired", worker, state)
 		}
 	}
@@ -1207,25 +1025,25 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 			t.Fatalf("exec %q: %v", statement, err)
 		}
 	}
-	exec(`create or replace function acc_refuse_worker_retirement() returns trigger language plpgsql as $$
+	exec(`create or replace function acc_refuse_worker_stop() returns trigger language plpgsql as $$
 		begin raise exception 'acceptance: the store refuses this claim write'; end $$`)
-	exec(`create trigger acc_refuse_worker_retirement before update on claims for each row
-		when (new.token = '` + string(worker) + `' and new.state = 'retired') execute function acc_refuse_worker_retirement()`)
+	exec(`create trigger acc_refuse_worker_stop before update on claims for each row
+		when (new.token = '` + string(worker) + `' and new.state = 'queued') execute function acc_refuse_worker_stop()`)
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil)
 	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), string(worker)) {
-		t.Fatalf("close with the worker's retirement refused = %d %s, want 500 naming %s", recorder.Code, recorder.Body, worker)
+		t.Fatalf("close with the worker's stop refused = %d %s, want 500 naming %s", recorder.Code, recorder.Body, worker)
 	}
-	if state := h.stored(worker).State; state == supervise.StateRetired {
-		t.Fatalf("the store holds %s retired though it refused that write", worker)
+	if state := h.stored(worker).State; state == supervise.StateQueued {
+		t.Fatalf("the store holds %s queued though it refused that write", worker)
 	}
 
-	exec(`drop trigger acc_refuse_worker_retirement on claims`)
+	exec(`drop trigger acc_refuse_worker_stop on claims`)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("the close asked again = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if state := h.stored(worker).State; state != supervise.StateRetired {
-		t.Fatalf("after the close asked again the store holds %s %s, want retired: the tree's cleanup waits on it", worker, state)
+	if state := h.stored(worker).State; state != supervise.StateQueued {
+		t.Fatalf("after the close asked again the store holds %s %s, want queued: the tree's cleanup waits on it", worker, state)
 	}
 }
 
@@ -1250,7 +1068,7 @@ func TestTheOperatorsCloseNamesAClaimItCannotFindToStop(t *testing.T) {
 			t.Errorf("the refusal %s does not say %q", recorder.Body, want)
 		}
 	}
-	if state := h.stored(architectToken).State; state != supervise.StateRetired {
+	if state := h.stored(architectToken).State; state != supervise.StateQueued {
 		t.Errorf("the root is %s, want it closed", state)
 	}
 }
@@ -1294,14 +1112,14 @@ func TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing(t *testing.T) {
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(implementer)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d; body %s", recorder.Code, recorder.Body)
 	}
-	if state := h.stored(implementer).State; state != supervise.StateRetired {
+	if state := h.stored(implementer).State; state != supervise.StateQueued {
 		t.Fatalf("the stopped implementer is %s, want retired", state)
 	}
 
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(implementer)+"/close", nil),
 		http.StatusConflict, "close refused: legion-legion-legion-209-implementer is not its tree's root claim; stop it instead")
 
-	if state := h.stored("legion-legion-legion-210-tester").State; state == supervise.StateRetired {
+	if state := h.stored("legion-legion-legion-210-tester").State; state == supervise.StateQueued {
 		t.Error("the tree's tester was retired by a close of a retired worker's claim")
 	}
 	if state := h.stored(architectToken).State; state != supervise.StateLaunching {
@@ -1347,7 +1165,7 @@ func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	token := claim.Token("legion-legion-legion-209-implementer")
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 		Role: claim.RoleImplementer, State: supervise.StateLaunching, Budgets: supervise.Budgets{Deaths: 2}}); err != nil {
 		t.Fatalf("put the claim: %v", err)
 	}
@@ -1458,7 +1276,7 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 			t.Fatal("the relaunches the runtime refused were taken, want the refusal")
 		}
 		if failed := h.stored(architectToken); failed.State != supervise.StateFailed {
-			t.Fatalf("the architect is %s, want it failed before its forget-session and its retry", failed.State)
+			t.Fatalf("the architect is %s, want it failed before its retry", failed.State)
 		}
 	}
 
@@ -1473,14 +1291,8 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 	}{
 		{route: "deliver", target: "/legion/v1/operator/claims/" + string(architectToken) + "/deliver",
 			body: DeliverRequest{Task: "carry on"}, token: architectToken, step: stored, status: http.StatusOK},
-		{route: "suspend", target: "/legion/v1/operator/claims/" + string(architectToken) + "/suspend",
-			token: architectToken, step: stored, status: http.StatusOK},
-		{route: "resume", target: "/legion/v1/operator/claims/" + string(architectToken) + "/resume",
-			token: architectToken, step: stored, status: http.StatusAccepted},
-		{route: "forget-session", target: "/legion/v1/operator/claims/" + string(architectToken) + "/forget-session",
-			body: ForgetSessionRequest{Session: "ses_architect"}, token: architectToken, step: stored, before: failArchitect, status: http.StatusOK},
 		{route: "retry", target: "/legion/v1/operator/claims/" + string(architectToken) + "/retry",
-			token: architectToken, step: stored, status: http.StatusAccepted},
+			token: architectToken, step: stored, before: failArchitect, status: http.StatusAccepted},
 		{route: "stop", target: "/legion/v1/operator/claims/" + string(workerToken) + "/stop",
 			token: workerToken, step: workerStep, status: http.StatusOK},
 		{route: "close", target: "/legion/v1/operator/claims/" + string(architectToken) + "/close",
@@ -1533,10 +1345,10 @@ func TestAnOperatorAnswerWhoseStepReadFailsCarriesNoRecordRatherThanTheMachinesC
 	refusal := errors.New("read the claim's step record: connection refused")
 	h.supervisor.refuseStep(refusal)
 
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil)
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver", DeliverRequest{Task: "carry on"})
 
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("suspend = %d, want 200: the suspension has landed and a failed read of the record beside it must not fail the request; body %s",
+		t.Fatalf("deliver = %d, want 200: the task is queued and a failed read of the record beside it must not fail the request; body %s",
 			recorder.Code, recorder.Body)
 	}
 	var got OperatorClaim
@@ -1544,8 +1356,8 @@ func TestAnOperatorAnswerWhoseStepReadFailsCarriesNoRecordRatherThanTheMachinesC
 	if got.Step != nil {
 		t.Fatalf("the answered step = %+v, want none: the store refused the read and the machine's own copy is the boot-time one", got.Step)
 	}
-	if got.State != string(supervise.StateSuspended) {
-		t.Fatalf("the answered state = %q, want the suspension the request made", got.State)
+	if got.Pending == nil || got.Pending.Task != "carry on" {
+		t.Fatalf("the answered task = %+v, want the delivery the request made", got.Pending)
 	}
 	logged := logs.String()
 	if !strings.Contains(logged, `"level":"WARN"`) || !strings.Contains(logged, `"claim":"`+string(architectToken)+`"`) ||
@@ -1560,7 +1372,7 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	token := claim.Token("legion-legion-legion-209-implementer")
 	queued := time.Date(2026, 9, 26, 7, 0, 0, 0, time.UTC)
 	failedAt := queued.Add(30 * time.Second)
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 		Role: claim.RoleImplementer, State: supervise.StateReady}); err != nil {
 		t.Fatalf("put the claim: %v", err)
 	}
@@ -1606,133 +1418,6 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	decodeInto(t, recorder, &got)
 	if len(got.Claims) != 1 || got.Claims[0].Pending == nil || got.Claims[0].Pending.ConfirmedAt == nil {
 		t.Fatalf("list answered %+v, want the confirmed task the cleared record belongs to", got.Claims)
-	}
-}
-
-func TestForgetSessionRequiresTheRecordedSession(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	h.ready(architectToken, "ses_architect", 1)
-	before := h.stored(architectToken)
-
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session", map[string]string{}),
-		http.StatusBadRequest, "session is required")
-
-	if after := h.stored(architectToken); after.Session != before.Session || after.SessionFile != before.SessionFile || after.State != before.State {
-		t.Fatalf("forget-session without session moved the claim: %+v -> %+v", before, after)
-	}
-}
-
-func TestForgetSessionRechecksItsSessionInsideTheMachine(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	h.ready(architectToken, "ses_architect", 1)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("suspend = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-
-	snapshotted, resumeForget := make(chan struct{}), make(chan struct{})
-	testServer := &server{
-		supervisor: h.supervisor,
-		project:    testProject,
-		stopping:   context.Background(),
-		drained:    context.Background(),
-		decisions:  NewRouteDecisions(),
-		beforeForgetSessionHandle: func() {
-			close(snapshotted)
-			<-resumeForget
-		},
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /legion/v1/operator/claims/{token}/forget-session", testServer.forgetSession)
-	h.handler = mux
-	response := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session",
-			map[string]string{"session": "ses_architect"})
-	}()
-	select {
-	case <-snapshotted:
-	case recorder := <-response:
-		t.Fatalf("forget-session completed before its snapshot hook: %d %s", recorder.Code, recorder.Body)
-	case <-testwait.Context(t).Done():
-		t.Fatal("forget-session did not reach its snapshot hook before the test binary's deadline")
-	}
-
-	machine, _ := h.supervisor.Machine(architectToken)
-	if err := machine.Handle(h.ctx, supervise.RequestForgetSession{Claim: architectToken, Session: "ses_architect", By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("first forget after snapshot: %v", err)
-	}
-	if err := machine.Handle(h.ctx, supervise.RequestResume{Claim: architectToken, By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("resume after first forget: %v", err)
-	}
-	generation := machine.Claim().Generation
-	if err := machine.Handle(h.ctx, supervise.RequestRegister{
-		Claim: architectToken, Generation: generation, Session: "ses_replacement", SessionFile: "/sessions/ses_replacement.jsonl",
-		PluginContract: DaemonAPIVersion(),
-	}); err != nil {
-		t.Fatalf("register replacement session: %v", err)
-	}
-	if err := machine.Handle(h.ctx, supervise.RequestReady{Claim: architectToken, Generation: generation, Session: "ses_replacement"}); err != nil {
-		t.Fatalf("ready replacement session: %v", err)
-	}
-	if err := machine.Handle(h.ctx, supervise.RequestSuspend{Claim: architectToken, By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("suspend replacement session: %v", err)
-	}
-	close(resumeForget)
-
-	wantRefusal(t, testwait.Receive(t, "the forget-session answer", response), http.StatusConflict,
-		"forget-session refused: legion-legion-legion-208-architect records session ses_replacement; pass --session ses_replacement to start fresh")
-	if got := h.stored(architectToken); got.State != supervise.StateSuspended || got.Session != "ses_replacement" || got.SessionFile != "/sessions/ses_replacement.jsonl" {
-		t.Fatalf("paused forget changed the replacement claim to %+v", got)
-	}
-}
-
-func TestForgetSessionRefusesDaemonStopAfterPreflight(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	h.ready(architectToken, "ses_architect", 1)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("suspend = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	stopping, beginStop := context.WithCancel(context.Background())
-	snapshotted, resumeForget := make(chan struct{}), make(chan struct{})
-	testServer := &server{
-		log:        slog.Default(),
-		supervisor: h.supervisor,
-		project:    testProject,
-		stopping:   stopping,
-		drained:    context.Background(),
-		decisions:  NewRouteDecisions(),
-		beforeForgetSessionHandle: func() {
-			close(snapshotted)
-			<-resumeForget
-		},
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /legion/v1/operator/claims/{token}/forget-session", testServer.forgetSession)
-	h.handler = mux
-	response := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session",
-			map[string]string{"session": "ses_architect"})
-	}()
-	select {
-	case <-snapshotted:
-	case recorder := <-response:
-		t.Fatalf("forget-session completed before its snapshot hook: %d %s", recorder.Code, recorder.Body)
-	case <-testwait.Context(t).Done():
-		t.Fatal("forget-session did not reach its snapshot hook before the test binary's deadline")
-	}
-	beginStop()
-	close(resumeForget)
-
-	wantRefusal(t, testwait.Receive(t, "the forget-session answer", response), http.StatusServiceUnavailable, "forget-session refused: the daemon is stopping; ask again once it is back")
-	if got := h.stored(architectToken); got.State != supervise.StateSuspended || got.Session != "ses_architect" || got.SessionFile != "/sessions/ses_architect.jsonl" {
-		t.Fatalf("stopped forget changed the claim to %+v", got)
 	}
 }
 

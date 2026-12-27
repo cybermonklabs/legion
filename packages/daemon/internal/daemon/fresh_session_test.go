@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -358,16 +360,16 @@ func TestTheOperatorsRetryAfterAnOwedStopStillStartsItsPhase(t *testing.T) {
 		writes.use(refusing(healthy, rig.implementer, errors.New("the database did not answer the claim's write")))
 		defer writes.use(healthy)
 		if response := rig.operator(http.MethodPost, route+"/stop", nil); response.Code != http.StatusInternalServerError {
-			t.Fatalf("stop with a failed retirement write: status %d; body %s", response.Code, response.Body)
+			t.Fatalf("stop with a failed stop write: status %d; body %s", response.Code, response.Body)
 		}
-		if got := rig.machine.Claim().State; got != supervise.StateRetired {
-			t.Fatalf("after stop: machine state %s, want retired", got)
+		if got := rig.machine.Claim().State; got != supervise.StateQueued {
+			t.Fatalf("after stop: machine state %s, want queued", got)
 		}
 		if response := rig.operator(http.MethodPost, route+"/retry", nil); response.Code != http.StatusAccepted {
-			t.Fatalf("retry before the retirement write lands: status %d; body %s", response.Code, response.Body)
+			t.Fatalf("retry before the stop's write lands: status %d; body %s", response.Code, response.Body)
 		}
 		stored, found, err := rig.sup.store.ReadClaim(ctx, rig.implementer)
-		if err != nil || !found || stored.State == supervise.StateRetired {
+		if err != nil || !found || stored.State == supervise.StateQueued {
 			t.Fatalf("after the retry was queued: state %s, found=%t, err=%v; want the stop's write still owed", stored.State, found, err)
 		}
 		if rows, resumes := outboxRowsOfKind(t, rig.pool, rig.issue.Key, record.OutboxKindSupervise), len(resumesOf(rig.rt, rig.implementer)); rows == 0 || resumes != 0 {
@@ -523,7 +525,7 @@ func freshSessionLeavesReportCustody(t *testing.T, returnedBeforeFresh, loseCust
 	}
 	if returnedBeforeFresh {
 		stopFailed := errors.New("the runtime did not stop the worker")
-		rig.rt.FailSuspend(stopFailed)
+		rig.rt.FailStop(stopFailed)
 		answer := requestFresh()
 		if answer.Code != http.StatusInternalServerError || !strings.Contains(answer.Body.String(), stopFailed.Error()) {
 			t.Fatalf("fresh session with a refused runtime stop answered %d %s; want the stop failure exposed", answer.Code, answer.Body)
@@ -567,7 +569,7 @@ func freshSessionLeavesReportCustody(t *testing.T, returnedBeforeFresh, loseCust
 			outboxRowsOfKind(t, rig.pool, rig.issue.Key, record.OutboxKindReportReturn) != 0 {
 			t.Fatalf("replay of the corrected receipt queued a duplicate notice or answered %v", err)
 		}
-		rig.rt.FailSuspend(nil)
+		rig.rt.FailStop(nil)
 	}
 	if answer := requestFresh(); answer.Code != http.StatusOK && answer.Code != http.StatusAccepted {
 		t.Fatalf("fresh session after delivering the notice answered %d %s", answer.Code, answer.Body)
@@ -606,7 +608,7 @@ func TestAFreshSessionSettlesAReportAcceptedDuringItsStop(t *testing.T) {
 			var accepted report.Receipt
 			var submitErr error
 			lost := errors.New("Dispatch lost the confirmed stop's retirement reply")
-			rig.rt.HoldSuspend(func(loc runtime.Locator) {
+			rig.rt.HoldStop(func(loc runtime.Locator) {
 				if loc.Incarnation != original.Locator.Incarnation {
 					t.Errorf("stopping process %s; want %s", loc.Incarnation, original.Locator.Incarnation)
 				}
@@ -619,11 +621,11 @@ func TestAFreshSessionSettlesAReportAcceptedDuringItsStop(t *testing.T) {
 				return rig.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(rig.implementer)+"/retry", api.RetryRequest{FreshSession: true})
 			}
 			answer := requestFresh()
-			rig.rt.HoldSuspend(nil)
+			rig.rt.HoldStop(nil)
 			if submitErr != nil || accepted.Status != report.Accepted || !accepted.ForLaunch(launch.Issue, launch.Run, launch.Launch, launch.Session) {
 				t.Fatalf("submit during runtime stop = %+v, %v; want a receipt on the original launch", accepted, submitErr)
 			}
-			if owner := rig.machine.Claim(); owner.State != supervise.StateSuspended || owner.Session != launch.Session ||
+			if owner := rig.machine.Claim(); !owner.HoldsStoppedReportSession() || owner.Session != launch.Session ||
 				owner.Generation != launch.Launch || owner.Locator != nil || len(rig.rt.CallsOf("Spawn")) != 1 {
 				t.Fatalf("fresh session answered %d %s with claim %+v; want the original stopped and still recorded", answer.Code, answer.Body, owner)
 			}
@@ -647,7 +649,7 @@ func TestAFreshSessionSettlesAReportAcceptedDuringItsStop(t *testing.T) {
 			w.completeReport = func(ctx context.Context, bound record.ReportLaunch, receipt report.Receipt) (string, string, error) {
 				owner, found, err := rig.sup.store.ReadClaim(ctx, rig.implementer)
 				if err != nil || !found || owner.Token != original.Token || owner.Generation != launch.Launch || owner.Session != launch.Session ||
-					owner.State != supervise.StateSuspended || bound.BindingID != launch.BindingID || receipt.ID != accepted.ID {
+					!owner.HoldsStoppedReportSession() || bound.BindingID != launch.BindingID || receipt.ID != accepted.ID {
 					return "", "", fmt.Errorf("settlement saw claim %+v, binding %+v, receipt %+v, found %t: %v", owner, bound, receipt, found, err)
 				}
 				completions++
@@ -697,7 +699,7 @@ func wantFreshStopReturn(t *testing.T, rig *freshSessionRig, launch record.Repor
 		t.Helper()
 		answer := requestFresh()
 		owner := rig.machine.Claim()
-		if owner.State != supervise.StateSuspended || owner.Generation != launch.Launch || owner.Session != launch.Session ||
+		if !owner.HoldsStoppedReportSession() || owner.Generation != launch.Launch || owner.Session != launch.Session ||
 			len(rig.rt.CallsOf("Spawn")) != 1 || !strings.Contains(strings.ToLower(answer.Body.String()), "report") {
 			t.Fatalf("fresh retry while the return is queued answered %d %s with claim %+v; want the original stopped session kept for its notice",
 				answer.Code, answer.Body, owner)
@@ -828,7 +830,9 @@ func newFreshSessionReportRig(t *testing.T, suspend bool, configure ...func(*fre
 		t.Fatalf("implementation run = %+v, want open work for %s", run, rig.implementer)
 	}
 	if suspend {
-		operatorSuspend(t, rig.sup, rig.implementer)
+		if err := rig.machine.Handle(t.Context(), supervise.RequestStop{Claim: rig.implementer, By: supervise.AskedByOperator, Asked: true}); err != nil {
+			t.Fatalf("stop the original report worker: %v", err)
+		}
 	} else {
 		rig.must(supervise.StreamTurnStart{Claim: rig.implementer})
 		rig.must(supervise.StreamTurnEnd{Claim: rig.implementer})
@@ -945,6 +949,134 @@ func TestAFreshSessionKeepsTheOriginalWorkerUntilItsRecoveredReportSettles(t *te
 	}
 }
 
+func TestOrdinaryRetryKeepsTheReturnedReceiptUntilItsNoticeIsSent(t *testing.T) {
+	t.Parallel()
+	clock := &hourClock{}
+	rig, w, client, launch, gitHubReads := newFreshSessionReportRig(t, true, func(r *freshSessionRig, _ *workflowRuntime) {
+		r.sup.deps.Clock = clock
+	})
+	ctx := t.Context()
+	original := client.receipt
+	read := record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Receipt: original.ID}
+	if err := w.readRunReport(ctx, launch.Issue, read); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.receipt; got.ID != original.ID || got.Status != report.Returned ||
+		!strings.Contains(got.Reason, "no open pull request") || gitHubReads.Load() != 1 {
+		t.Fatalf("the original report was not returned through the normal handler: %+v", got)
+	}
+	firstProbe := clock.Now().Add(rig.sup.deps.Timeouts.Probe)
+	request := supervise.RequestAskedRetry{Claim: rig.implementer, By: supervise.AskedByOperator}
+	if err := rig.machine.Handle(ctx, request); err != nil && !strings.Contains(err.Error(), "report") {
+		t.Fatalf("ordinary retry while the return is pending: %v", err)
+	}
+	testwait.Returns(t, "the ordinary retry while the notice is pending", rig.machine.Wait)
+	if owner := rig.machine.Claim(); owner.Session != launch.Session || owner.Generation != launch.Launch ||
+		len(resumesOf(rig.rt, rig.implementer)) != 0 || len(rig.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("ordinary retry crossed the return notice: claim %+v, runtime calls %v", owner, rig.rt.Methods())
+	}
+	wantFreshStopReturn(t, rig, launch, client.receipt, nil, false, false)
+	// Drive the retry already owed by the first request, not a new operator request.
+	clock.passTheHold(firstProbe)
+	testwait.Returns(t, "the original session's retry after notice acknowledgement", rig.machine.Wait)
+	resumes := resumesOf(rig.rt, rig.implementer)
+	if owner := rig.machine.Claim(); len(resumes) != 1 || len(rig.rt.CallsOf("Spawn")) != 1 ||
+		resumes[0].Spec.ResumeSessionID != launch.Session || owner.Session != launch.Session || owner.Generation != launch.Launch+1 {
+		t.Fatalf("acknowledged return did not release one retry of the exact session: claim %+v, runtime %v, resumes %+v", owner, rig.rt.Methods(), resumes)
+	}
+}
+
+func TestReportReturnReachesADeadWorkerWithARetainedLocator(t *testing.T) {
+	t.Parallel()
+	rig, w, client, launch, _ := newFreshSessionReportRig(t, false)
+	ctx := t.Context()
+	live := rig.machine.Claim()
+	if err := rig.machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *live.Locator, Kind: runtime.Gone, At: time.Now(), Displaced: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	held := rig.machine.Claim()
+	if held.Locator == nil || held.ProcessEndedAt().IsZero() || held.Session != launch.Session || held.Generation != launch.Launch ||
+		len(resumesOf(rig.rt, rig.implementer)) != 0 {
+		t.Fatalf("fixture has no dead process with its original locator and session: %+v", held)
+	}
+	receipt := client.receipt
+	if err := w.readRunReport(ctx, launch.Issue, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Receipt: receipt.ID}); err != nil &&
+		(!errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "return notice")) {
+		t.Fatal(err)
+	}
+	if client.receipt.Status != report.Returned || client.receipt.ID != receipt.ID {
+		t.Fatalf("the report was not returned: %+v", client.receipt)
+	}
+	wantFreshStopReturn(t, rig, launch, client.receipt, nil, false, false)
+}
+
+func TestOrdinaryRetirementKeepsTheReturnThatCommitsAfterItsFirstRead(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"legacy Dispatch", "return-aware Dispatch", "unidentified legacy receipt"} {
+		t.Run(mode, func(t *testing.T) {
+			rig, workflow, first, launch, _ := newFreshSessionReportRig(t, true)
+			accepted := first.receipt
+			returned := accepted
+			returned.Status, returned.Reason = report.Returned, "Dispatch returned the exact report before retirement."
+			base := "/api/v2/issues/" + launch.Issue + "/runs/" + launch.Run
+			launchPath := fmt.Sprintf("%s/launches/%d", base, launch.Launch)
+			var retired atomic.Bool
+			var afterRetirement atomic.Int32
+			producer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case req.Method == http.MethodGet && req.URL.Path == base+"/report":
+					receipt := accepted
+					if retired.Load() {
+						afterRetirement.Add(1)
+						receipt = returned
+						if mode == "unidentified legacy receipt" {
+							receipt.Session = "not-the-original-session"
+						}
+					}
+					_ = json.NewEncoder(w).Encode(receipt)
+				case req.Method == http.MethodDelete && req.URL.Path == launchPath:
+					// The earlier return commits after the first read but before retirement sees the report.
+					retired.Store(true)
+					if mode == "return-aware Dispatch" {
+						_ = json.NewEncoder(w).Encode(report.Retirement{ReturnChecked: true, ReturnedReceipt: &returned})
+					} else {
+						_, _ = io.WriteString(w, `{}`)
+					}
+				default:
+					t.Errorf("unexpected Dispatch call: %s %s", req.Method, req.URL)
+					http.NotFound(w, req)
+				}
+			}))
+			t.Cleanup(producer.Close)
+			workflow.dispatch = dispatch.New(producer.URL, 0, nil)
+			claim := rig.machine.Claim()
+			result, err := workflow.retireBoundReports(t.Context(), claim)
+			if !retired.Load() || err == nil || result.Waiting != (supervise.ReportWait{}) {
+				t.Fatalf("retirement = %+v, %v; want to preserve local custody after the earlier return", result, err)
+			}
+			if mode == "unidentified legacy receipt" {
+				if !strings.Contains(err.Error(), "different session") || outboxRowsOfKind(t, rig.pool, launch.Issue, record.OutboxKindReportReturn) != 0 {
+					t.Fatalf("the wrong-session legacy receipt queued a notice or was silently accepted: %v", err)
+				}
+				return
+			}
+			if !strings.Contains(err.Error(), "return notice") ||
+				mode == "legacy Dispatch" && afterRetirement.Load() != 1 ||
+				mode == "return-aware Dispatch" && afterRetirement.Load() != 0 {
+				t.Fatalf("retirement did not use the exact return evidence: %v, recovery reads %d", err, afterRetirement.Load())
+			}
+			wantFreshStopReturn(t, rig, launch, returned, nil, false, false)
+			if _, err := workflow.retireBoundReports(t.Context(), claim); err != nil ||
+				outboxRowsOfKind(t, rig.pool, launch.Issue, record.OutboxKindReportReturn) != 0 {
+				t.Fatalf("retirement replay repeated the notice or refused the delivered return: %v", err)
+			}
+		})
+	}
+}
+
 type freshSessionReportDispatch struct {
 	relaunchReportDispatch
 	launch    record.ReportLaunch
@@ -1037,7 +1169,7 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if recorder := rig.operator(http.MethodPost, route+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateRetired || got.Session != oldSession {
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued || got.Session != oldSession {
 		t.Fatalf("after the operator's stop the implementer is %s on session %q, want it retired with its session still recorded", got.State, got.Session)
 	}
 	if current, from := rig.recordedPhase(); current != phase.Implementing || from != "" {
@@ -1073,7 +1205,7 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) {
 		t.Fatalf("the new session was prompted %+v, want it to end with its phase's task", prompts)
 	}
-	wantsAbandonment(t, prompts[1].Message, "`legion claims forget-session`")
+	wantsAbandonment(t, prompts[1].Message, "retried it in a new session")
 }
 
 func wantsAbandonment(t *testing.T, prompt, why string) {

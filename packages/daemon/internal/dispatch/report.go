@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,7 +22,7 @@ type RunReports interface {
 
 type DowngradeRunReports interface {
 	RunReports
-	RetireReportLaunchForDowngrade(context.Context, string, string, uint64, string) (*report.Receipt, error)
+	RetireReportLaunchForDowngrade(context.Context, string, string, uint64, string) (report.Retirement, error)
 }
 
 func workflowRunPath(issue, run string) string {
@@ -44,27 +43,14 @@ func (c *HTTPClient) RetireReportLaunch(ctx context.Context, issue, run string, 
 	return retired, err
 }
 
-// RetireReportLaunchForDowngrade accepts only an explicit retirement or a standing receipt.
-func (c *HTTPClient) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, launch uint64, obsoleteReceipt string) (*report.Receipt, error) {
-	var answer struct {
-		Retired bool            `json:"retired"`
-		Receipt *report.Receipt `json:"receipt"`
-	}
+func (c *HTTPClient) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, launch uint64, obsoleteReceipt string) (report.Retirement, error) {
+	var answer report.Retirement
 	query := url.Values{"downgrade": {"true"}}
 	if obsoleteReceipt != "" {
 		query.Set("obsolete_receipt", obsoleteReceipt)
 	}
-	if err := c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch)+"?"+query.Encode(), nil, &answer); err != nil {
-		return nil, err
-	}
-	switch {
-	case answer.Retired && answer.Receipt == nil:
-		return nil, nil
-	case !answer.Retired && answer.Receipt != nil:
-		return answer.Receipt, nil
-	default:
-		return nil, fmt.Errorf("Dispatch did not confirm retirement of report launch %s/%d or return its receipt", run, launch)
-	}
+	err := c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch)+"?"+query.Encode(), nil, &answer)
+	return answer, err
 }
 
 func (c *HTTPClient) CancelReportLaunch(ctx context.Context, issue, run string, launch uint64) error {

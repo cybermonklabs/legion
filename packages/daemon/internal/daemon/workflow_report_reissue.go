@@ -26,7 +26,7 @@ func (w *workflowRuntime) reissueRunReport(ctx context.Context, row record.Outbo
 		return wait.New("the report reissue waits for binding admission to reopen")
 	}
 	defer end()
-	unlock := w.issueLocks.Lock(row.Issue)
+	ctx, unlock := w.issueLocks.LockContext(ctx, row.Issue)
 	defer unlock()
 	old, err := store.ReadOnly(ctx, w.pool, "read the retired report binding for reissue", func(ctx context.Context, tx pgx.Tx) (record.ReportLaunch, error) {
 		launch, _, err := record.ReadReportLaunch(ctx, tx, request.Run, request.Launch)
@@ -44,7 +44,7 @@ func (w *workflowRuntime) reissueRunReport(ctx context.Context, row record.Outbo
 		return nil
 	}
 	current := machine.Published()
-	held := current.HoldsSuspendedSession()
+	held := current.HoldsStoppedReportSession()
 	if current.Session != old.Session || current.Issue != old.Issue || current.Generation < old.Launch ||
 		(current.Gone() && !held) {
 		return nil

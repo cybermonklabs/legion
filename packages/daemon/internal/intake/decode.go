@@ -216,7 +216,6 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
 	}
 	switch report.Kind {
-	case ListenerWakeReady:
 	case ListenerWakeRole:
 		role, ok := roleOfProject(report.Role, project)
 		if !ok {

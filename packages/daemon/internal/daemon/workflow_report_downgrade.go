@@ -147,12 +147,15 @@ func (w *workflowRuntime) verifyReportReissueSuccessor(ctx context.Context, clie
 		if err != nil || run.Kept.ID == "" {
 			return err
 		}
-		receipt, err := runreport.RetireForDowngrade(ctx, w.pool, client, launch, "")
+		receipt, retired, err := runreport.RetireForDowngrade(ctx, client, launch, "")
 		if err != nil {
 			return err
 		}
-		if receipt != nil {
+		if !retired {
 			return fmt.Errorf("Dispatch still holds receipt %s in state %q", receipt.ID, receipt.Status)
+		}
+		if err := w.keepReportReturn(ctx, launch, receipt); err != nil {
+			return err
 		}
 		return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return record.VerifyRetiredReportLaunch(ctx, tx, launch)
@@ -229,21 +232,18 @@ func (w *workflowRuntime) drainReportLaunch(ctx context.Context, client dispatch
 	defer unlock()
 	obsoleteReceipt := ""
 	for ctx.Err() == nil {
-		pending, err := store.ReadOnly(ctx, w.pool, "check for notice of a returned report", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return record.ReportReturnPending(ctx, tx, launch)
-		})
+		if err := w.keepReportReturn(ctx, launch, nil); err != nil {
+			return err
+		}
+		receipt, retired, err := runreport.RetireForDowngrade(ctx, client, launch, obsoleteReceipt)
 		if err != nil {
 			return err
 		}
-		if pending {
-			return errors.New("the original session is still owed a report return notice; retry after it is sent")
-		}
-		receipt, err := runreport.RetireForDowngrade(ctx, w.pool, client, launch, obsoleteReceipt)
-		if err != nil {
-			return err
-		}
-		if receipt == nil {
-			return nil
+		if retired {
+			if err := w.keepReportReturn(ctx, launch, receipt); err != nil {
+				return err
+			}
+			return runreport.MarkRetired(ctx, w.pool, launch)
 		}
 		err = w.settleRunReport(ctx, client, launch, *receipt)
 		switch {

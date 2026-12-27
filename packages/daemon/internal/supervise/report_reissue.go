@@ -39,7 +39,7 @@ func (m *Machine) DeliverReportReissue(ctx context.Context, issue, session strin
 	}
 	defer m.unlock()
 	m.section = "DeliverReportReissue"
-	if m.reportReissueMatchesClaim(issue, session, generation) && m.claim.HoldsSuspendedSession() {
+	if m.reportReissueMatchesClaim(issue, session, generation) && m.claim.HoldsStoppedReportSession() {
 		return wait.New("the report reissue waits for the held worker to resume")
 	}
 	if !m.reportReissueOwnsProcess(issue, session, generation) {
@@ -63,7 +63,7 @@ func (m *Machine) reportReissueOwnsProcess(issue, session string, generation uin
 }
 
 func (m *Machine) waitForReportReissue() error {
-	if m.rereadOwed != "" || m.compacting != nil || m.held != nil || m.wake != nil || m.relaunch != nil ||
+	if m.rereadOwed != "" || m.compacting != nil || m.wake != nil || m.relaunch != nil ||
 		m.claim.Locator == nil || (m.claim.State != StateReady && m.claim.State != StateIdle) {
 		return wait.New("the report reissue waits for the worker to be ready between turns")
 	}

@@ -7,6 +7,12 @@
     "retired": {
       "type": "boolean"
     },
+    "return_checked": {
+      "type": "boolean"
+    },
+    "returned_receipt": {
+      "$ref": "#/components/schemas/Receipt"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }

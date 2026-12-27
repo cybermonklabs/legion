@@ -288,7 +288,7 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 		if err := workflowstore.SealRunLaunch(ctx, write.tx, write.issue, write.run, number); err != nil {
 			return nil, err
 		}
-		return report.Retirement{Retired: true}, nil
+		return report.Retirement{Retired: true, ReturnChecked: true}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -318,7 +318,20 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	return report.Retirement{Retired: query.Downgrade}, nil
+	answer := report.Retirement{Retired: query.Downgrade}
+	if !query.Cancel {
+		// The issue lock also serializes dispositions. A return that commits before
+		// this retirement must still be visible on a retry of the retirement itself.
+		latest, err := workflowstore.LatestLaunchReport(ctx, write.tx, write.issue, write.run, number)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		answer.ReturnChecked = true
+		if err == nil && latest.Status == report.Returned {
+			answer.ReturnedReceipt = &latest
+		}
+	}
+	return answer, nil
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {

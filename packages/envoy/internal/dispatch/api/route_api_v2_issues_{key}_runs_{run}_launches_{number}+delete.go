@@ -17,7 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"If the daemon finds that report obsolete, it can supply its exact ID as obsolete_receipt to return it with a reason in the retirement transaction. " +
 			"Downgrade retirement also returns any accepted report stranded by an earlier retirement. An absent launch is sealed against a later first bind. " +
 			"A verified retirement or seal answers {retired:true}. The downgrade and cancel options are mutually exclusive. " +
-			"Ordinary retirement returns 404 for an absent launch and {} for a retired launch. A retired launch cannot accept a new report.",
+			"Ordinary retirement returns 404 for an absent launch. Except for cancel, completed retirement answers return_checked=true, " +
+			"with returned_receipt if the exact launch's latest report was returned. A retired launch cannot accept a new report.",
 		Handler: s.deleteRunLaunch, Resource: "launches", Kind: kindItem, Key: "{run}/{number}",
 		Query: runLaunchRetirementQuery{}, Shape: routeShape{Status: http.StatusOK, Response: report.Retirement{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-launch",

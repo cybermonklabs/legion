@@ -37,9 +37,7 @@ func TestCancellingReportDowngradeReissuesTheStillOpenTask(t *testing.T) {
 	producer := &reissuedReportDispatch{freshSessionReportDispatch: client, ordinal: ordinal}
 	w.dispatch = producer
 	rig.runner.reissueRunReport = w.reissueRunReport
-	if err := w.prepareReportDowngrade(ctx); err != nil {
-		t.Fatal(err)
-	}
+	prepareAfterReportReturn(t, rig, w, old, client.receipt)
 	if !client.retired {
 		t.Fatal("the downgrade left the original producer binding open")
 	}
@@ -146,9 +144,7 @@ func TestCancellingReportDowngradeLeavesDisplacedAndAcceptedWorkAlone(t *testing
 				}
 			} else {
 				client.receipt.Status, client.receipt.Reason = report.Returned, "The selected head was not delivered."
-				if err := w.prepareReportDowngrade(ctx); err != nil {
-					t.Fatal(err)
-				}
+				prepareAfterReportReturn(t, rig, w, launch, client.receipt)
 				if _, err := rig.pool.Exec(ctx, `update issues set generation=generation+1 where key=$1`, launch.Issue); err != nil {
 					t.Fatal(err)
 				}
@@ -172,10 +168,8 @@ func TestCancellingReportDowngradeQueuesReissueWithoutAWorkflow(t *testing.T) {
 	ctx := t.Context()
 	rig, w, client, launch, _ := newFreshSessionReportRig(t, false)
 	markReissueRunReportable(t, rig, launch)
-	client.receipt.Status = report.Returned
-	if err := w.prepareReportDowngrade(ctx); err != nil {
-		t.Fatal(err)
-	}
+	client.receipt.Status, client.receipt.Reason = report.Returned, "The selected head was not delivered."
+	prepareAfterReportReturn(t, rig, w, launch, client.receipt)
 	control := &workflowRuntime{pool: rig.pool, dispatchProject: rig.issue.Project, log: quietLogger()}
 	if err := control.cancelReportDowngrade(ctx); err != nil {
 		t.Fatal(err)

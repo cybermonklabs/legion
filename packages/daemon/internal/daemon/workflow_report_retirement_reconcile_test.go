@@ -1,16 +1,22 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -22,23 +28,25 @@ func TestCancelDowngradeReconcilesALostSuccessorRetirementReply(t *testing.T) {
 		name        string
 		lostReplies int
 		hold        bool
+		returned    bool
 	}{
-		{"retirement reply lost", 1, false},
-		{"first cancel also loses the reply", 2, false},
-		{"the original worker is manually held", 1, true},
+		{"retirement reply lost", 1, false, false},
+		{"first cancel also loses the reply", 2, false, false},
+		{"the original worker is manually held", 1, true, false},
+		{"a returned successor never gave out its task", 1, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkCancelDowngradeReconcilesLostRetirement(t, tc.lostReplies, tc.hold, false)
+			checkCancelDowngradeReconcilesLostRetirement(t, tc.lostReplies, tc.hold, false, tc.returned)
 		})
 	}
 }
 
 func TestCancelDowngradeProtectsAResumedSuccessor(t *testing.T) {
 	t.Parallel()
-	checkCancelDowngradeReconcilesLostRetirement(t, 1, true, true)
+	checkCancelDowngradeReconcilesLostRetirement(t, 1, true, true, false)
 }
 
-func checkCancelDowngradeReconcilesLostRetirement(t *testing.T, lostReplies int, hold, resumeDuringCancel bool) {
+func checkCancelDowngradeReconcilesLostRetirement(t *testing.T, lostReplies int, hold, resumeDuringCancel, returned bool) {
 	t.Helper()
 	ctx := t.Context()
 	rig, w, client, original, _ := newFreshSessionReportRig(t, false)
@@ -54,9 +62,7 @@ func checkCancelDowngradeReconcilesLostRetirement(t *testing.T, lostReplies int,
 	}
 	w.dispatch = remote
 	rig.runner.reissueRunReport = w.reissueRunReport
-	if err := w.prepareReportDowngrade(ctx); err != nil {
-		t.Fatal(err)
-	}
+	prepareAfterReportReturn(t, rig, w, original, client.receipt)
 	if err := w.cancelReportDowngrade(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +75,12 @@ func checkCancelDowngradeReconcilesLostRetirement(t *testing.T, lostReplies int,
 	if id == "" {
 		t.Fatal("the interrupted bind did not reach Dispatch")
 	}
+	if returned {
+		remote.returnedSuccessor = &report.Receipt{
+			ID: "28f8bf62-09bf-4943-9445-64dc5ef99a89", Issue: original.Issue, Run: original.Run,
+			Launch: number, Session: original.Session, Status: report.Returned, Reason: "Dispatch returned the prospective report.",
+		}
+	}
 	if err := w.cancelReportDowngrade(ctx); err != nil || remote.retiredSuccessor != 0 || remote.successorDeletes != 0 {
 		t.Fatalf("cancel with admission already open touched the prospective binding: err=%v, retired=%d, writes=%d",
 			err, remote.retiredSuccessor, remote.successorDeletes)
@@ -77,11 +89,11 @@ func checkCancelDowngradeReconcilesLostRetirement(t *testing.T, lostReplies int,
 		t.Fatalf("the second prepare did not lose the reply after retirement: err=%v, retired=%d", err, remote.retiredSuccessor)
 	}
 	if hold {
-		path := "/legion/v1/operator/claims/" + string(rig.implementer) + "/suspend"
+		path := "/legion/v1/operator/claims/" + string(rig.implementer) + "/stop"
 		if answer := rig.operator(http.MethodPost, path, struct{}{}); answer.Code != http.StatusOK {
-			t.Fatalf("suspending the original worker answered %d: %s", answer.Code, answer.Body)
+			t.Fatalf("stopping the original worker answered %d: %s", answer.Code, answer.Body)
 		}
-		if c := rig.machine.Claim(); !c.HoldsSuspendedSession() || c.Generation != original.Launch || c.Session != original.Session {
+		if c := rig.machine.Claim(); !c.HoldsStoppedReportSession() || c.Generation != original.Launch || c.Session != original.Session {
 			t.Fatalf("fixture lost the original held worker: %+v", c)
 		}
 	}
@@ -106,12 +118,12 @@ func checkCancelDowngradeReconcilesLostRetirement(t *testing.T, lostReplies int,
 		t.Fatalf("lost reply should leave durable admission closed and the successor unverified: closed=%t verified=%t", closed, verified)
 	}
 	if resumeDuringCancel {
-		waiting := make(chan string, 1)
+		waiting, continueCancel := make(chan string, 1), make(chan struct{})
+		continueVerification := sync.OnceFunc(func() { close(continueCancel) })
+		t.Cleanup(continueVerification)
 		w.issueLocks.Waiting = func(issue string) {
-			select {
-			case waiting <- issue:
-			default:
-			}
+			waiting <- issue
+			<-continueCancel
 		}
 		unlock := sync.OnceFunc(w.issueLocks.Lock(original.Issue))
 		t.Cleanup(unlock)
@@ -125,15 +137,24 @@ func checkCancelDowngradeReconcilesLostRetirement(t *testing.T, lostReplies int,
 		case <-testwait.Context(t).Done():
 			t.Fatal("cancel did not select the abandoned successor and wait for the issue lock")
 		}
-		path := "/legion/v1/operator/claims/" + string(rig.implementer) + "/resume"
+		unlock()
+		path := "/legion/v1/operator/claims/" + string(rig.implementer) + "/retry"
+		before := roleStartRows(t, rig.pool, original.Issue, claim.RoleImplementer)
 		if answer := rig.operator(http.MethodPost, path, struct{}{}); answer.Code != http.StatusOK && answer.Code != http.StatusAccepted {
 			t.Fatalf("resuming the original held worker answered %d: %s", answer.Code, answer.Body)
+		}
+		after := roleStartRows(t, rig.pool, original.Issue, claim.RoleImplementer)
+		if len(after) != len(before)+1 {
+			t.Fatalf("the manual retry added %d implementer starts, want exactly one", len(after)-len(before))
+		}
+		if err := rig.runner.execute(ctx, after[len(before)].row); err != nil {
+			t.Fatalf("execute the manual retry before cancellation takes the issue lock: %v", err)
 		}
 		testwait.Returns(t, "the manual resume to write the successor's generation", rig.machine.Wait)
 		if c := rig.machine.Claim(); c.Generation != number || c.Session != original.Session {
 			t.Fatalf("the manually resumed worker did not take the candidate generation: %+v", c)
 		}
-		unlock()
+		continueVerification()
 		select {
 		case err := <-result:
 			if err == nil {
@@ -163,6 +184,38 @@ func checkCancelDowngradeReconcilesLostRetirement(t *testing.T, lostReplies int,
 			t.Fatal("the refused cancel reopened in-memory admission")
 		}
 	}
+	if returned {
+		if err := w.cancelReportDowngrade(ctx); err == nil || !strings.Contains(err.Error(), "owed a report return notice") {
+			t.Fatalf("cancellation with an unsettled successor return = %v, want the exact return to be held", err)
+		}
+		if closed, verified := readBack(); !closed || verified {
+			t.Fatalf("cancellation released admission before settling the return: closed=%t verified=%t", closed, verified)
+		}
+		rows, err := store.ReadOnly(ctx, rig.pool, "read the exact successor's return", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
+			return rig.records.DueRows(ctx, tx, "LEGION", original.Issue, []record.OutboxKind{record.OutboxKindReportReturn}, time.Now())
+		})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("found %d pending successor notices: %v", len(rows), err)
+		}
+		rig.runner.reportSender = func(_ context.Context, msg notify.Message) error {
+			t.Errorf("the original worker cannot receive a notice for its ungiven successor: %+v", msg)
+			return nil
+		}
+		err = rig.runner.execute(ctx, rows[0])
+		if !errors.Is(err, errReportReturnUndelivered) || !permanentRefusal(rows[0], err) {
+			t.Fatalf("the ungiven successor's notice = %v, want terminal non-delivery", err)
+		}
+		var logs bytes.Buffer
+		rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
+		if err := rig.runner.runRow(ctx, rows[0]); err != nil {
+			t.Fatalf("record non-delivery of the successor's notice: %v", err)
+		}
+		if left := outboxRowsOfKind(t, rig.pool, original.Issue, record.OutboxKindReportReturn); left != 0 ||
+			!strings.Contains(logs.String(), "undelivered") || !strings.Contains(logs.String(), remote.returnedSuccessor.ID) {
+			t.Fatalf("non-delivery left %d rows or did not record the exact receipt: %s", left, logs.String())
+		}
+		lostReplies++
+	}
 	if err := w.cancelReportDowngrade(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +224,7 @@ func checkCancelDowngradeReconcilesLostRetirement(t *testing.T, lostReplies int,
 	}
 	workReissueRows(t, rig)
 	if hold {
-		if c := rig.machine.Claim(); !c.HoldsSuspendedSession() || c.Generation != original.Launch ||
+		if c := rig.machine.Claim(); !c.HoldsStoppedReportSession() || c.Generation != original.Launch ||
 			len(resumesOf(rig.rt, rig.implementer)) != 0 || outboxRowsOfKind(t, rig.pool, original.Issue, record.OutboxKindReportRead) != 1 {
 			t.Fatalf("cancel displaced the held worker or discarded its queued reissue: %+v", c)
 		}
@@ -225,6 +278,7 @@ type lostSuccessorRetirement struct {
 	successorDeletes   int
 	retiredBinding     report.Binding
 	retiredBindReplays int
+	returnedSuccessor  *report.Receipt
 }
 
 func (d *lostSuccessorRetirement) BindReportLaunch(ctx context.Context, issue, run string, launch uint64, binding report.Binding) error {
@@ -238,25 +292,25 @@ func (d *lostSuccessorRetirement) BindReportLaunch(ctx context.Context, issue, r
 	return nil
 }
 
-func (d *lostSuccessorRetirement) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, launch uint64, obsolete string) (*report.Receipt, error) {
+func (d *lostSuccessorRetirement) RetireReportLaunchForDowngrade(ctx context.Context, issue, run string, launch uint64, obsolete string) (report.Retirement, error) {
 	if issue != d.launch.Issue || run != d.launch.Run || obsolete != "" {
-		return nil, fmt.Errorf("retirement did not name exact work: %s %s/%d obsolete=%q", issue, run, launch, obsolete)
+		return report.Retirement{}, fmt.Errorf("retirement did not name exact work: %s %s/%d obsolete=%q", issue, run, launch, obsolete)
 	}
 	if launch == d.launch.Launch {
 		return d.interruptedReissueProducer.RetireReportLaunchForDowngrade(ctx, issue, run, launch, obsolete)
 	}
 	if launch != d.retiredSuccessor {
 		d.retiredBinding = d.binding
-		if receipt, err := d.interruptedReissueProducer.RetireReportLaunchForDowngrade(ctx, issue, run, launch, obsolete); err != nil || receipt != nil {
-			return receipt, err
+		if answer, err := d.interruptedReissueProducer.RetireReportLaunchForDowngrade(ctx, issue, run, launch, obsolete); err != nil || !answer.Retired {
+			return answer, err
 		}
 	}
 	d.successorDeletes++
 	if d.lostReplies > 0 {
 		d.lostReplies--
-		return nil, errLostRetirementReply
+		return report.Retirement{}, errLostRetirementReply
 	}
-	return nil, nil
+	return report.Retirement{Retired: true, ReturnChecked: true, ReturnedReceipt: d.returnedSuccessor}, nil
 }
 
 var errGivenRetirementUnavailable = errors.New("the request did not reach Dispatch")
@@ -267,10 +321,10 @@ type unavailableGivenRetirement struct {
 	calls  int
 }
 
-func (d *unavailableGivenRetirement) RetireReportLaunchForDowngrade(_ context.Context, issue, run string, launch uint64, obsolete string) (*report.Receipt, error) {
+func (d *unavailableGivenRetirement) RetireReportLaunchForDowngrade(_ context.Context, issue, run string, launch uint64, obsolete string) (report.Retirement, error) {
 	if issue != d.launch.Issue || run != d.launch.Run || launch != d.launch.Launch || obsolete != "" {
-		return nil, errors.New("retirement reached a different binding")
+		return report.Retirement{}, errors.New("retirement reached a different binding")
 	}
 	d.calls++
-	return nil, errGivenRetirementUnavailable
+	return report.Retirement{}, errGivenRetirementUnavailable
 }
