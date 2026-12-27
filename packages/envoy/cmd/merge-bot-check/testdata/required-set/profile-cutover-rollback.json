@@ -134,6 +134,8 @@
       }
     ]
   },
+  "main_rules_scope": {"repo": "cybermonklabs/legion", "branch": "main"},
+  "main_protection_scope": {"repo": "cybermonklabs/legion", "branch": "main"},
   "main_rules": [
     {
       "type": "deletion",
@@ -195,6 +197,7 @@
     "message": "Branch not protected"
   },
   "ci_workflow": {
+    "repo": "cybermonklabs/legion",
     "path": ".github/workflows/ci.yaml",
     "ref": "main",
     "sha": "6cf76a90494465bc909eefd83adb9aa64044bcdc",

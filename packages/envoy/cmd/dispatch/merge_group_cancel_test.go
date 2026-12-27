@@ -21,8 +21,8 @@ import (
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)
-	if duty.LeasePoolSize != 46 || connectionsPerProcess() != 138 {
-		t.Errorf("duty.LeasePoolSize = %d and connectionsPerProcess() = %d, want 46 and 138: the cancel's worker takes no lease",
+	if duty.LeasePoolSize != 45 || connectionsPerProcess() != 137 {
+		t.Errorf("duty.LeasePoolSize = %d and connectionsPerProcess() = %d, want 45 and 137: the cancel's worker takes no lease",
 			duty.LeasePoolSize, connectionsPerProcess())
 	}
 	for _, name := range groupCancelProcesses {

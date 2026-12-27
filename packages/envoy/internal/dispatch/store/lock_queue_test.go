@@ -35,8 +35,6 @@ func singleConnection(t *testing.T, s *Store) (*Store, uint32) {
 	one := &Store{
 		Pool:                           NewPool(pool),
 		TextVersionsReachMargin:        s.TextVersionsReachMargin,
-		IssueSessionsFillRows:          s.IssueSessionsFillRows,
-		CursorFillBatchSize:            s.CursorFillBatchSize,
 		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
 		beforeBaseline:                 s.beforeBaseline,
 		inBaseline:                     s.inBaseline,

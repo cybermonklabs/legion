@@ -38,7 +38,7 @@ const LeasePoolName = "loop leases"
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The fourteen timer loops also record each pass in duty_passes
+// Thirty-two names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -74,14 +74,11 @@ const LeasePoolName = "loop leases"
 //     delivery-consumer-legion-state-events: one per durable for its intake's take-over
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
 //     legion-state-events.
-//   - embeddings-project-key-fill: the embeddings project_key fill
-//     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the search items fill (api.RunSearchItemsFill), then the BM25 counts fill
-//     (api.RunBM25CountsFill), which its caller runs once that fill's loop has returned.
+//   - search-items-fill: the BM25 counts fill (api.RunBM25CountsFill).
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), which
-//     the same caller runs once the BM25 counts fill has returned, so the one caller is inside one
-//     of the two names at a time.
+//     the BM25 counts fill's caller runs once that fill has returned, so the one caller is inside
+//     one of the two names at a time.
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
@@ -92,12 +89,12 @@ const LeasePoolName = "loop leases"
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
 // so each of them can be inside Exclusive at once.
-// The embeddings, meaning vector and search items fills are not loops of a cadence: each runs
-// until its progress row reads done. Each holds a connection for its pass and retries after a
-// failed or skipped pass; the meaning fill can pause while an operator takes a backup. Each
-// connection goes back once its pass is done, so each fill is counted like any other caller.
+// The meaning vector and BM25 counts fills are not loops of a cadence: each runs until its
+// progress row reads done. Each holds a connection for its pass and retries after a failed or
+// skipped pass; the meaning fill can pause while an operator takes a backup. Each connection goes
+// back once its pass is done, so each fill is counted like any other caller.
 // The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
-// lease, since the transaction lock each of its batches and each of the fill's batches takes
+// lease, since the transaction lock each of its batches and each of the counts fill's batches takes
 // serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
@@ -137,13 +134,13 @@ const LeasePoolName = "loop leases"
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
-// more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more, the HNSW freeze one more, the four sequential boot repairs one more, the three CI
-// intake holds and renewals six more, and the push sender's hold and renewal two more
-// (push.ReserveLeases). The parent status repair before a process serves uses issue owner locks
+// more, the BM25 counts fill and then the search word counts' walk one more, the meaning vector
+// fill one more, the check states settler one more, the HNSW freeze one more, the four sequential
+// boot repairs one more, the three CI intake holds and renewals six more, and the push sender's
+// hold and renewal two more (push.ReserveLeases). The parent status repair before a process serves uses issue owner locks
 // instead of a lease. The merge window readiness repair and sweep reserve two more leases. The
 // HNSW freeze also opens one direct work connection (hnswfreeze.Connections), so a serving process
-// opens at most 138 connections (testlimits.ConnectionsPerProcess, including the health probe's
+// opens at most 137 connections (testlimits.ConnectionsPerProcess, including the health probe's
 // retirement allowance, which store.SharedPoolSize gives up). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing a deployment's
 // replica or roll limits, as store.SharedPoolSize's note says.
@@ -160,7 +157,7 @@ const LeasePoolName = "loop leases"
 // pool, so a goroutine added inside a caller that has reserved already, and one reservation passed
 // to a second consumer, take a connection nothing counted, and the count still matches: each
 // caller that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 46
+const LeasePoolSize = 45
 
 // LeasePoolMinSize is the fewest connections the lease pool serves its callers with, the floor a
 // test process's connection budget scales it to (store.Purpose.MinSize): an intake's take-over

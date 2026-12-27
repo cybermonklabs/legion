@@ -15,7 +15,7 @@ import "fmt"
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess (cmd/dispatch) holds the two equal, so a pool
 // raised there fails until this is raised with it. A test process given a connection budget opens
 // at most that budget instead (store.NewBudget).
-const ConnectionsPerProcess = 138
+const ConnectionsPerProcess = 137
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
@@ -23,7 +23,7 @@ const ConnectionsPerProcess = 138
 // holds. For a process started without the hooks it is one more than it opens, an upper bound. It
 // is the smallest connection budget that keeps production's sizes (store.NewBudget). cmd/dispatch's
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess holds it to the server's own count.
-const ConnectionsPerTestProcess = 139
+const ConnectionsPerTestProcess = 138
 
 // MinBudget is the fewest connections a test process can be given (DISPATCH_TEST_POOL_BUDGET):
 // every pool a budget scales at its floor (store.Purpose.MinSize), beside the connections no
@@ -45,8 +45,8 @@ const MinBudget = 25
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 139 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1135 to run all eight processes without shrinking their pools.
+// A server needs 8 x 138 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1127 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (bazel/postgres/pg_server.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
@@ -59,7 +59,7 @@ const MaxProcessesAtOnce = 8
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget
 // (cmd/dispatch/connection_budget_test.go, untagged, so in every build of cmd/dispatch) starts
 // MaxProcessesAtOnce processes at once in a serial test, so the floor is MaxProcessesAtOnce and no
-// take lowers the processes: twobuild's priority-members row needs 4 and multiprocess's rows 3, and
+// take lowers the processes: twobuild's priority-members row needs 2 and multiprocess's rows 3, and
 // no test holds a process across t.Parallel. PoolBudget gives each process its share of a smaller
 // server, as little as MinBudget on the smallest a suite runs on, so all MaxProcessesAtOnce
 // processes still fit. A reservation above MaxProcessesAtOnce names that ceiling
@@ -88,7 +88,7 @@ const SuiteHeadroom = 20
 // ServerConnections gives the ceiling check a sizing reference for older builds that do not read
 // a pool budget: it leaves out the test hooks' listeners. A pod's legion-testpg sets
 // max_connections=1087 (packages/daemon/docker/legion-testpg), below FullSizeServerConnections plus
-// the superuser reserve (1135), so PoolBudget scales each process there to 133 connections.
+// the superuser reserve (1127), so PoolBudget scales each process there to 133 connections.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve
