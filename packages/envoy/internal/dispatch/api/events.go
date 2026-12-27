@@ -31,12 +31,20 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+const eventHeaderColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, `
+const eventColumns = eventHeaderColumns + `e.payload`
 
 const eventFrom = `
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+
+// Only the live feed needs the former parent's current chain for refreshing subtree
+// counts. Do not persist it in activity or send it through the outbox. Socket delivery
+// projects these keys for each viewer, including on replay and after an access change.
+var liveEventSelect = eventHeaderColumns + `case when e.type = '` + contracts.DispatchChildRemoved + `'
+	then e.payload || jsonb_build_object('ancestors', ` + refs.IssueAncestorsTerm("i.parent_key") + `)
+	else e.payload end` + eventFrom
 
 const eventSelect = eventColumns + eventFrom
 
@@ -339,7 +347,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 }
 
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
+	return s.readEventRows(ctx, who, liveEventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
 		order by e.id asc limit $3

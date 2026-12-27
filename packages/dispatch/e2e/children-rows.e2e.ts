@@ -343,4 +343,79 @@ for (const newPage of [false, true]) {
     await expectReads(root.key, right.key, target.key);
     expect((await getIssue(outside.key)).children?.map(({ key }) => key)).toEqual([moved.key]);
   });
+
+  // SLOW(>=2s): the closed and unread branches must not be opened to find a moved child.
+  test(`Children follows removals from closed and unread branches on the ${pageName} page @phone`, async ({
+    page,
+  }) => {
+    await createProject({ key: "MOVE", name: "Hidden moves" });
+    const add = (title: string, parent?: string) =>
+      createIssue({ project: "MOVE", title, ...(parent === undefined ? {} : { parent }) });
+    const root = await add("Root");
+    const left = await add("Left", root.key);
+    const source = await add("Source", left.key);
+    const moved = await add("Mobile leaf", source.key);
+    const right = await add("Right", root.key);
+    const target = await add("Never opened", right.key);
+    const outside = await add("Outside");
+    const folded = await add("Folded", left.key);
+    const hidden = await add("Hidden parent", folded.key);
+    const unseen = await add("Hidden leaf", hidden.key);
+    const many = await add("Paged", root.key);
+    const keys = [];
+    for (let n = 0; n < 21; n++) keys.push((await add(`Paged leaf ${n}`, many.key)).key);
+    const last = keys.sort().at(-1);
+    if (!last) throw new Error("No second page");
+
+    const { rootRow, reads, traffic } = await watchBranches(page, root.key, newPage);
+    const from = rootRow(left.key).locator(linkedRow(source.key));
+    const to = rootRow(right.key).locator(linkedRow(target.key));
+    const closed = rootRow(left.key).locator(linkedRow(folded.key));
+    const show = (key: string) =>
+      page.getByRole("button", { name: `Show the children of ${key}`, exact: true });
+    for (const key of [left.key, right.key, many.key, source.key]) await show(key).click();
+    await expect(from.locator(address(moved.key))).toBeVisible();
+    await from.getByRole("button", { name: `Hide the children of ${source.key}` }).click();
+    await expectNothingLater(page, traffic, () => expect(show(source.key)).toBeVisible());
+    await expect(to.getByText("0/1 done", { exact: true })).toBeVisible();
+    await expect(closed.getByText("0/3 done", { exact: true })).toBeVisible();
+    const more = rootRow(many.key).getByRole("button", { name: /Show more children/ });
+    await expect(more).toContainText("1 remaining");
+    await expect(rootRow(many.key).locator(address(last))).toHaveCount(0);
+    const only = (...branches: string[]) =>
+      expect(reads()).toEqual(
+        branches.sort((a, b) => a.localeCompare(b)).map((branch) => ({ branch, cursor: null }))
+      );
+
+    traffic.reset();
+    await patchIssue(moved.key, { parent: target.key });
+    await expectNothingLater(page, traffic, () => expect(show(target.key)).toBeVisible());
+    await expect(show(source.key)).toHaveCount(0);
+    await expect(from.getByText("0/1 done", { exact: true })).toBeVisible();
+    await expect(to.getByText("0/2 done", { exact: true })).toBeVisible();
+    only(root.key, left.key, right.key);
+
+    traffic.reset();
+    await patchIssue(moved.key, { parent: outside.key, status: "done" });
+    await expectNothingLater(page, traffic, () =>
+      expect(to.getByText("0/1 done", { exact: true })).toBeVisible()
+    );
+    await expect(show(target.key)).toHaveCount(0);
+    only(root.key, right.key);
+
+    traffic.reset();
+    await patchIssue(unseen.key, { parent: outside.key });
+    await expectNothingLater(page, traffic, () =>
+      expect(closed.getByText("0/2 done", { exact: true })).toBeVisible()
+    );
+    await expect(show(folded.key)).toHaveAttribute("aria-expanded", "false");
+    only(root.key, left.key);
+
+    traffic.reset();
+    await patchIssue(last, { parent: outside.key });
+    await expectNothingLater(page, traffic, () => expect(more).toHaveCount(0));
+    await expect(rootRow(many.key).getByRole("listitem")).toHaveCount(20);
+    await expect(page.locator(address(moved.key))).toHaveCount(0);
+    only(root.key, many.key);
+  });
 }

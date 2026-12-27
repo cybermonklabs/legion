@@ -56,16 +56,22 @@ function pagesHold(data: unknown, key: string): boolean {
   );
 }
 
-// A move names only the new ancestors. Collect the old edges before a refetch can replace them.
-// The same branch can be open under several owners with different pages loaded.
+// Older live removals name the former parent but not its ancestors. Ignore invalidated
+// branches: they can still contain a child from an earlier move.
 function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
   const chain = new Set([key]);
   const branches = client.getQueryCache().findAll({ queryKey: childBranchKey });
   for (const item of chain) {
-    // An emptied branch can unmount before its refetch lands. Its invalidated page
-    // still names the child, but a fresh copy at another parent supersedes it.
-    let previous: string | undefined;
+    const detail =
+      client.getQueryState<IssueDetails>(["issue", item]) ??
+      client.getQueryState<IssueDetails>(["issue", item, "full"]);
+    const above = detail?.data?.parent;
+    if (!detail?.isInvalidated && typeof above === "string") {
+      chain.add(above);
+      continue;
+    }
     for (const branch of branches) {
+      if (branch.state.isInvalidated) continue;
       const parent = branch.queryKey[childBranchKey.length];
       if (typeof parent !== "string" || chain.has(parent)) continue;
       const data = branch.state.data as { pages: IssueTreeRead[] } | undefined;
@@ -74,15 +80,16 @@ function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
         // The issue read can identify a child on an unread page. Its departure still
         // changes the remaining count.
         const issue =
-          client.getQueryData<IssueDetails>(["issue", parent]) ??
-          client.getQueryData<IssueDetails>(["issue", parent, "full"]);
-        holds = issue?.children?.some((child) => child.key === item) === true;
+          client.getQueryState<IssueDetails>(["issue", parent]) ??
+          client.getQueryState<IssueDetails>(["issue", parent, "full"]);
+        if (!issue?.isInvalidated) {
+          holds = issue?.data?.children?.some((child) => child.key === item) === true;
+        }
       }
       if (!holds) continue;
-      previous = parent;
-      if (!branch.state.isInvalidated) break;
+      chain.add(parent);
+      break;
     }
-    if (previous !== undefined) chain.add(previous);
   }
   return chain;
 }
@@ -94,25 +101,28 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
     (event.type !== "issue.created" &&
       event.type !== "issue.updated" &&
       event.type !== "issue.closed" &&
+      event.type !== "child.removed" &&
       event.type !== "issue.claimed" &&
       event.type !== "issue.released")
   ) {
     return [];
   }
-  // A move names the chain the issue now sits in. The branches it left are in no list here: the
-  // cache says which they are, read once at the first check, before any of their reads lands.
+  // A move also emits child.removed on the former parent, including a move that closes
+  // the child. No child page needs to contain the moved key for that event to reach us.
+  const removed = event.type === "child.removed";
   const moved =
-    event.type === "issue.updated" && event.payload.changed?.includes("parent") === true;
-  const ancestors = event.payload.ancestors;
-  if (!Array.isArray(ancestors)) return [{ queryKey: childBranchKey }];
+    (event.type === "issue.updated" || event.type === "issue.closed") &&
+    event.payload.changed?.includes("parent") === true;
+  const ancestors = Array.isArray(event.payload.ancestors) ? event.payload.ancestors : undefined;
+  if (!removed && ancestors === undefined) return [{ queryKey: childBranchKey }];
   const parents = new Set([
     key,
-    ...ancestors.filter((item): item is string => typeof item === "string"),
+    ...(ancestors ?? []).filter((item): item is string => typeof item === "string"),
   ]);
   const targets: RefreshTarget[] = [...parents].map((parent) => ({
     queryKey: [...childBranchKey, parent],
   }));
-  if (moved) {
+  if (moved || (removed && ancestors === undefined)) {
     let former: ReadonlySet<string> | undefined;
     targets.push({
       queryKey: childBranchKey,
@@ -122,7 +132,7 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
         const parent = query.queryKey[childBranchKey.length];
         return (
           (typeof parent === "string" && former.has(parent)) ||
-          (former.size === 1 && pagesHold(data, key))
+          (former.size === 1 && !query.state.isInvalidated && pagesHold(data, key))
         );
       },
     });

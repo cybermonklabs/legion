@@ -24,7 +24,39 @@ func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.V
 
 func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
 	if contracts.IsDispatchChildEvent(event.Type) {
-		return projectChildEventParent(event, viewer), nil
+		hidden := projectChildEventParent(event, viewer)
+		if event.Type != contracts.DispatchChildRemoved {
+			return hidden, nil
+		}
+		raw, ok := event.Payload.(json.RawMessage)
+		if !ok {
+			return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+		}
+		var removal struct {
+			Child     string   `json:"child_key"`
+			Ancestors []string `json:"ancestors,omitzero"`
+		}
+		if err := json.Unmarshal(raw, &removal); err != nil {
+			return false, fmt.Errorf("decode removal %d: %w", event.ID, err)
+		}
+		count := len(removal.Ancestors)
+		if hidden {
+			removal.Ancestors = nil
+		} else {
+			removal.Ancestors = slices.DeleteFunc(removal.Ancestors, func(key string) bool {
+				project, valid := contracts.IssueProject(key)
+				return !valid || !slices.Contains(viewer.Sees, project)
+			})
+		}
+		if len(removal.Ancestors) == count {
+			return hidden, nil
+		}
+		projected, err := json.Marshal(removal)
+		if err != nil {
+			return false, fmt.Errorf("project removal %d: %w", event.ID, err)
+		}
+		event.Payload = json.RawMessage(projected)
+		return true, nil
 	}
 	projection := contracts.ProjectableDispatchEvent(event.Type)
 	if !projection.Needed() {

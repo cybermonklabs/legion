@@ -19,6 +19,61 @@ function keysOf(event: DispatchEvent): string[] {
 }
 
 describe("the child branches a live event reads again", () => {
+  test("a legacy removal refreshes a never-opened parent and only its visible ancestors", () => {
+    const client = new QueryClient();
+    client.setQueryData([...childBranchKey, "ROOT-1", "ROOT-1"], {
+      pages: [{ nodes: [{ child: { key: "CORE-1" } }] }],
+    });
+    client.setQueryData([...childBranchKey, "OTHER-1", "ROOT-1"], {
+      pages: [{ nodes: [{ child: { key: "OTHER-2" } }] }],
+    });
+    client.setQueryData(["issue", "CORE-2"], { parent: "CORE-1" });
+    const removed = {
+      type: "child.removed",
+      issue_key: "CORE-2",
+      payload: { child_key: "CORE-3" },
+    } as DispatchEvent;
+    refreshQueries(client, refreshChildIssuePages(removed));
+    const changed = client.getQueryCache().getAll().filter((query) => query.state.isInvalidated);
+    expect(changed.map(({ queryKey }) => queryKey)).toEqual([
+      [...childBranchKey, "ROOT-1", "ROOT-1"],
+    ]);
+  });
+
+  test("the projected removal reaches hidden ancestors without following a stale previous home", () => {
+    const client = new QueryClient();
+    for (const parent of ["OLD-1", "OLD-2", "NEXT-1", "NEXT-2", "REST-1"]) {
+      client.setQueryData([...childBranchKey, parent, "ROOT-1"], {
+        pages: [{ nodes: [], remaining: 1 }],
+      });
+    }
+    const obsolete = [...childBranchKey, "OLD-2", "ROOT-1"];
+    client.setQueryData(obsolete, { pages: [{ nodes: [{ child: { key: "CORE-3" } }] }] });
+    client.setQueryData([...childBranchKey, "OLD-1", "ROOT-1"], {
+      pages: [{ nodes: [{ child: { key: "OLD-2" } }] }],
+    });
+    client.getQueryCache().find({ queryKey: obsolete })?.invalidate();
+    const removed = {
+      type: "child.removed",
+      issue_key: "NEXT-2",
+      payload: { child_key: "CORE-3", ancestors: ["NEXT-1"] },
+    } as unknown as DispatchEvent;
+    expect(refreshChildIssuePages({ ...removed, issue_key: null })).toEqual([]);
+    const closed = {
+      type: "issue.closed",
+      issue_key: "CORE-3",
+      payload: { changed: ["parent", "status"], ancestors: ["OUT-1"] },
+    } as unknown as DispatchEvent;
+    refreshQueries(client, [...refreshChildIssuePages(closed), ...refreshChildIssuePages(removed)]);
+    const stale = client
+      .getQueryCache()
+      .getAll()
+      .filter((query) => query.state.isInvalidated)
+      .map(({ queryKey }) => queryKey[1])
+      .sort();
+    expect(stale).toEqual(["NEXT-1", "NEXT-2", "OLD-2"]);
+  });
+
   test("a move reads the chain it joined and the branch whose pages still hold it", () => {
     const moved = issueUpdated({ ancestors: ["CORE-2"], changed: ["parent", "rank"] });
     const targets = refreshChildIssuePages(moved);

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,6 +18,67 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func TestLiveRemovalNamesOnlyVisibleAncestorsOfTheFormerParent(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			root := rig.issue(t, brokerTestProject, "Root", nil)
+			middle := rig.issue(t, privateTestProject, "Hidden middle", map[string]any{"parent": root})
+			parent := rig.issue(t, brokerTestProject, "Former parent", map[string]any{"parent": middle})
+			leaf := rig.issue(t, brokerTestProject, "Moving leaf", map[string]any{"parent": parent})
+			target := rig.issue(t, brokerTestProject, "Destination", nil)
+			requireTaken(t, "close and move", rig.asPerson(t, http.MethodPatch, "/api/"+version+"/issues/"+leaf,
+				map[string]any{"parent": target, "status": "done"}), http.StatusOK)
+			rig.makePrivate(t)
+			ctx := withHeldViewer(t.Context(), *model.ServerViewer)
+			rows, err := rig.served.readEventsAfterIDOnLog(ctx, model.Actor{}, 0, time.Time{}, 1<<62, maxEventReplay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var removed, closed int
+			for _, event := range rows {
+				if event.Type == "issue.closed" && event.IssueKey != nil && *event.IssueKey == leaf {
+					closed++
+				}
+				if event.Type != contracts.DispatchChildRemoved || event.IssueKey == nil || *event.IssueKey != parent {
+					continue
+				}
+				removed++
+				check := func(e model.Event, want ...string) {
+					t.Helper()
+					var payload struct {
+						Child     string   `json:"child_key"`
+						Ancestors []string `json:"ancestors"`
+					}
+					if err := json.Unmarshal(e.Payload.(json.RawMessage), &payload); err != nil {
+						t.Fatal(err)
+					}
+					if payload.Child != leaf || !slices.Equal(payload.Ancestors, want) {
+						t.Errorf("removal = %+v, want child %s and ancestors %v", payload, leaf, want)
+					}
+				}
+				check(event, middle, root)
+				limited := event
+				if _, err := projectEventRelationships(&limited, model.Viewer{Sees: []string{brokerTestProject}}, nil); err != nil {
+					t.Fatal(err)
+				}
+				check(limited, root)
+				if _, err := projectEventRelationships(&event, model.Viewer{Sees: []string{privateTestProject}}, nil); err != nil {
+					t.Fatal(err)
+				}
+				if event.IssueKey != nil || event.Project != "" {
+					t.Fatalf("hidden former parent still named: %+v", event)
+				}
+				check(event)
+			}
+			if removed != 1 || closed != 1 {
+				t.Fatalf("saw %d removals and %d closures, want one each", removed, closed)
+			}
+		})
+	}
+}
 
 func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 	t.Parallel()
