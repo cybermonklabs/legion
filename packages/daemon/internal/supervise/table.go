@@ -802,10 +802,8 @@ func fillTable(t *builder) {
 		processless...)
 
 	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateLaunching)
-	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
-		StateQueued, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
-		StateFailed)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
+	t.ignore(onPodStartTimer, "no process or launch holds a pod start slot", processless...)
 
 	t.ignore(onRereadTimer, "no read of the claim is owed: a read after a refused claim write that landed built the machine again over the row, which leaves this timer disarmed",
 		slices.Concat(live, processless)...)

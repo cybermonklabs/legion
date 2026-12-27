@@ -83,6 +83,10 @@ A running role keeps its current executable. Changing the file does not
 restart any role. On runtime-only images, a standalone Oh My Pi launch with
 neither selection variable uses the image's default version and digest.
 
+If the selected release requires a replacement pod while a sibling role is
+running, the daemon waits and checks again at the probe interval. The wait
+does not stop the sibling or charge a launch failure.
+
 When replacing a running role, the launcher holds the verified executable and
 checks the session store before stopping the old generation. If the replacement
 cannot start after that stop, the daemon can resume the same session on the held

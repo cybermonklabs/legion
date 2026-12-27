@@ -70,6 +70,7 @@ type launcherSession struct {
 	conn               net.Conn
 	write              *shimwire.Writer
 	state              shimwire.LauncherState
+	stateSequence      uint64
 	ready              chan struct{}
 	waiters            map[string]chan shimwire.Frame
 	closed             bool
@@ -122,6 +123,7 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		case shimwire.LauncherState:
 			s.mu.Lock()
 			s.state = value
+			s.stateSequence++
 			select {
 			case <-s.ready:
 			default:
@@ -132,13 +134,6 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 				s.owner.reported(s.token)
 			}
 		case shimwire.LauncherStartResult:
-			s.mu.Lock()
-			if value.OK && value.Challenge == "" && value.PreservedGeneration == 0 && value.Recovery == nil && value.StoppedGeneration == 0 && value.Error == "" && value.Session == "" &&
-				(s.state.LastExit == nil || s.state.LastExit.Generation < value.RunningGeneration) &&
-				(s.state.Child == nil || s.state.Child.Generation < value.RunningGeneration) {
-				s.state.Child = &shimwire.LauncherChild{Generation: value.RunningGeneration}
-			}
-			s.mu.Unlock()
 			s.deliver(value.ID, value)
 		case shimwire.LauncherPrepareHarnessResult:
 			s.deliver(value.ID, value)
@@ -591,6 +586,12 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 		}
 		command.AwaitCredential = true
 	}
+	var before uint64
+	if command.PreparedHarness != "" {
+		session.mu.Lock()
+		before = session.stateSequence
+		session.mu.Unlock()
+	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
 	published := false
 	if publish != nil && err == nil {
@@ -606,6 +607,24 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 			answer, _, err = d.requestSession(ctx, session, reply, command.ID)
 			if denied != nil && err != nil {
 				err = errors.Join(denied, err)
+			}
+		}
+	}
+	// A launcher may finish a start before its child waiter sends the
+	// independent state frame. Reconnect once for the saved result and
+	// process state; never send another start to discover what happened.
+	if result, ok := answer.(shimwire.LauncherStartResult); ok && err == nil && command.PreparedHarness != "" && (result.OK || result.Recovery != nil) {
+		session.mu.Lock()
+		fresh := session.stateSequence != before
+		session.mu.Unlock()
+		if !fresh {
+			observed, readErr := d.reconcilePrepared(ctx, token, session, command)
+			if readErr != nil {
+				return readErr
+			}
+			saved, ok := observed.(shimwire.LauncherStartResult)
+			if !ok || !samePreparedResult(result, saved) {
+				return runtime.ErrHarnessUnconfirmed
 			}
 		}
 	}
@@ -644,7 +663,23 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	if result.RunningGeneration != command.Generation {
 		return fmt.Errorf("launcher %s start generation %d: answered OK naming generation %d", token, command.Generation, result.RunningGeneration)
 	}
+	if command.PreparedHarness == "" {
+		// Older launchers can acknowledge before reporting their child.
+		session.mu.Lock()
+		if (session.state.LastExit == nil || session.state.LastExit.Generation < command.Generation) &&
+			(session.state.Child == nil || session.state.Child.Generation < command.Generation) {
+			session.state.Child = &shimwire.LauncherChild{Generation: command.Generation}
+		}
+		session.mu.Unlock()
+	}
 	return nil
+}
+
+func samePreparedResult(first, second shimwire.LauncherStartResult) bool {
+	if first.Recovery != nil && second.Recovery != nil && *first.Recovery == *second.Recovery {
+		first.Recovery, second.Recovery = nil, nil
+	}
+	return first == second
 }
 
 const leakCheckHopBound = 2 * time.Minute

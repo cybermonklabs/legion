@@ -375,7 +375,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if replace {
 		if r.selectedHarnessKeepsLivePod(l, pod, preflight) {
-			return fail("replace its pod", errors.New("a selected harness must be prepared in the replacement pod; the live pod still has a running generation"))
+			return fail("replace its pod", fmt.Errorf("a selected harness must be prepared in the replacement pod; %w", runtime.ErrSiblingInUse))
 		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err

@@ -6,7 +6,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,12 +19,64 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+func TestCancelledClientFetchDoesNotWaitForAnotherPublisher(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	h := shimwire.HarnessIdentity{Tool: "claude", Version: "2.1.311", SHA256: strings.Repeat("a", 64)}
+	dir := filepath.Join(root, h.Tool, h.Version, h.SHA256)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Create(filepath.Join(dir, ".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := fetchClient(ctx, h, []string{"LEGION_HARNESS_CACHE_DIR=" + root, "LEGION_HARNESS_CACHE_URL=http://127.0.0.1:1"}, io.Discard)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cache lock kept the launcher blocked after its deadline")
+	}
+}
+
 func TestPreparedVersionRunsWithoutSiblingCredentials(t *testing.T) {
 	t.Parallel()
+	for _, microVM := range []bool{false, true} {
+		t.Run(fmt.Sprintf("microvm=%t", microVM), func(t *testing.T) {
+			t.Parallel()
+			checkVersionIsolation(t, microVM)
+		})
+	}
+}
+
+func checkVersionIsolation(t *testing.T, microVM bool) {
+	t.Helper()
+	peer := exec.CommandContext(t.Context(), "/bin/sleep", "60")
+	peer.Env = []string{"PROBE=sentinel"}
+	if err := peer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Process.Kill(); _ = peer.Wait() }()
 	root := namespaceScratch(t, "")
 	layout, err := LayOutRole(root, "worker")
 	if err != nil {
@@ -38,10 +92,10 @@ func TestPreparedVersionRunsWithoutSiblingCredentials(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("sentinel"), 0600); err != nil {
+		if err := os.WriteFile(path, []byte("sentinel\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		body = fmt.Appendf(body, "if [ -r %q ] || [ -r %q ]; then seen=$((seen+1)); fi\n", path, "/proc/1/root"+path)
+		body = fmt.Appendf(body, "for f in %q %q %q; do if IFS= read -r value <\"$f\" && [ \"$value\" = sentinel ]; then seen=$((seen+1)); break;fi;done\n", path, "/proc/1/root"+path, fmt.Sprintf("/proc/%d/root%s", peer.Process.Pid, path))
 	}
 	body = append(body, "if [ \"$seen\" = 0 ]; then echo 2.1.311; else echo visible:$seen; fi\n"...)
 	h := shimwire.HarnessIdentity{Tool: "claude", Version: "2.1.311", SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
@@ -59,10 +113,49 @@ func TestPreparedVersionRunsWithoutSiblingCredentials(t *testing.T) {
 	if out, err := exec.CommandContext(t.Context(), "/bin/sh", path, "--version").Output(); err != nil || string(out) != "visible:3\n" {
 		t.Fatalf("unisolated control did not see all three probes: %q %v", out, err)
 	}
+	if microVM {
+		// The unisolated reader must be able to follow this same-uid
+		// process's root. A hidden /proc on the test host proves nothing.
+		viaPeer := fmt.Sprintf("/proc/%d/root%s", peer.Process.Pid, paths[2])
+		if data, err := os.ReadFile(viaPeer); err != nil || string(data) != "sentinel\n" {
+			t.Fatalf("same-uid probe control: %q %v", data, err)
+		}
+	}
 	m := manager{role: "worker", namespaced: true, guard: &pidGuard{}, stderr: os.Stderr, cfg: Config{
+		MicroVM:  microVM,
 		RolesDir: layout.RolesDir, roleHome: layout.Home, roleHomeMounts: layout.HomeMounts, roleFixedRoot: layout.FixedRoot,
 		roleInitLaunch: roleInitByTestBinary(t), harnessDefaults: root,
 	}}
+	if microVM {
+		// The guest's NS_GET_PARENT sweep is unavailable on a gVisor test
+		// host. Check the child's actual filesystem view in role-init itself.
+		var output bytes.Buffer
+		probe, err := newRoleProcess(RoleInitConfig{
+			RoleCover: layout, Role: "worker", Generation: 1, HarnessProbe: true,
+			MicroVM: true, launch: m.cfg.roleInitLaunch, Argv: []string{"/proc/self/fd/3", "--version"},
+		}, []string{fmt.Sprintf("%s=%d", shimwire.PreparedHarnessFDVariable, shimwire.RoleInitHarnessFD)}, &output, os.Stderr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.status.Close()
+		binary, _, err := sealHarness(path, h.SHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer binary.Close()
+		probe.cmd.ExtraFiles = append(probe.cmd.ExtraFiles, binary)
+		if err := probe.start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := probe.cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(probe.status)
+		if status := parseStatus(raw); err != nil || status == nil || status.ExitStatus() != 0 || output.String() != h.Version+"\n" {
+			t.Fatalf("microVM version probe saw %q, status %v (%v)", output.String(), status, err)
+		}
+		return
+	}
 	env := append(h.Environment(), "LEGION_HARNESS_CACHE_DIR="+root)
 	p, result := m.prepareHarness(t.Context(), shimwire.LauncherPrepareHarness{ID: "isolation", Generation: 2, Harness: h, Env: env}, nil)
 	defer p.close()

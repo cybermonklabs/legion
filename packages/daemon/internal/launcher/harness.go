@@ -266,7 +266,12 @@ func (p *preparedHarness) checkStart(command shimwire.LauncherStart) error {
 	if p == nil || command.PreparedHarness != p.request.ID || command.Generation != p.request.Generation {
 		return errors.New("the launcher holds no matching harness preparation for this generation")
 	}
-	if p.resume != (harnessResume{}) && (p.resume != harnessResumeOf(command) || command.Replace != nil) {
+	wantSession := p.resume
+	if wantSession.id != "" {
+		// A by-ID request carries no path on the wire. The launcher owns it.
+		wantSession.file = ""
+	}
+	if wantSession != (harnessResume{}) && (wantSession != harnessResumeOf(command) || command.Replace != nil) {
 		return errors.New("the recovery start does not name the prepared session")
 	}
 	tool := startHarnessTool(command.Env)

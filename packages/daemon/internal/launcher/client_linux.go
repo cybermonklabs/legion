@@ -281,8 +281,24 @@ func fetchClient(ctx context.Context, h shimwire.HarnessIdentity, env []string, 
 		return "", err
 	}
 	defer lock.Close()
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
-		return "", err
+	var retry *time.Ticker
+	for {
+		err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			return "", err
+		}
+		if retry == nil {
+			retry = time.NewTicker(50 * time.Millisecond)
+			defer retry.Stop()
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-retry.C:
+		}
 	}
 	if cached() {
 		return path, nil

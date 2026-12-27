@@ -65,6 +65,8 @@ var ErrProjectReleased = errors.New("the project release holds every pod of the 
 
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
+var ErrSiblingInUse = errors.New("the live pod still has a running generation")
+
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 
 var ErrHarnessUnconfirmed = errors.New("the serving launcher did not confirm the outcome of the client replacement")

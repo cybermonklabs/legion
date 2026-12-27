@@ -351,7 +351,7 @@ func TestPreparingTheReplacementLeavesTheOldProcessUntilVerifiedStart(t *testing
 
 //nolint:paralleltest // sessionDatabaseAt sets PGPASSWORD for this process.
 func TestAStoppedHarnessIsRecoveredFromItsRunningExecutable(t *testing.T) {
-	for _, fault := range []string{"startup", "socket", "credential", "installed", "wrong installed digest"} {
+	for _, fault := range []string{"startup", "socket", "credential", "installed", "wrong installed digest", "stale challenge", "newer journal"} {
 		t.Run(fault, func(t *testing.T) { recoverStoppedHarness(t, fault) })
 	}
 }
@@ -379,6 +379,10 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 	}
 	g := claudeRigOn(t, newSessionRig(t, Config{prepareClient: cachedClient(cache), harnessDefaults: dir, StopGrace: time.Second,
 		SessionDatabase: database, SessionDialer: dialer.build}), file)
+	byID := fault == "newer journal"
+	if byID {
+		g.transcript = "/home/legion/.omp/profiles/legion/agent/sessions/--original--/2026-11-19T22-12-27-829Z_" + claudeSession + ".jsonl"
+	}
 	if _, err := ompsessions.Import(t.Context(), g.conn, g.transcript, []byte("{}\n"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -398,10 +402,15 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 		return h
 	}
 	start := func(generation uint64, prepared string, h shimwire.HarnessIdentity) shimwire.LauncherStart {
-		return shimwire.LauncherStart{ID: fmt.Sprint(generation), Generation: generation, Argv: []string{exe, shimArgument},
+		command := shimwire.LauncherStart{ID: fmt.Sprint(generation), Generation: generation, Argv: []string{exe, shimArgument},
 			PreparedHarness: prepared, ResumeFile: g.transcript, Files: map[string]string{"boot": fmt.Sprint(generation)},
 			Env: append(h.Environment(), peerPlanEnv+`={"Sleep":true}`, ompsessions.StorageVariable+"="+ompsessions.SQLStorage,
 				ompsessions.DSNFileVariable+"="+filepath.Join(g.generationDir(generation), ompsessions.DSNFileName))}
+		if byID {
+			command.ResumeFile, command.ResumeSession = "", claudeSession
+			command.Argv = append(command.Argv, "--resume="+claudeSession)
+		}
+		return command
 	}
 	installed := fault == "installed" || fault == "wrong installed digest"
 	var prior shimwire.HarnessIdentity
@@ -461,11 +470,23 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 		candidate.GitHubCredential = credentialFor("ghs_fixture", 3*time.Second)
 		candidate.Env = append(candidate.Env, "LEGION_GH_OWNERS_DIR="+g.generationDir(1))
 		reason = "credential changed"
-	case "startup", "installed", "wrong installed digest":
+	case "startup", "installed", "wrong installed digest", "newer journal", "stale challenge":
 		candidate.AgentExecutable = shimwire.DefaultOMPExecutable
 		reason = "role exited"
 	}
+	candidate.AwaitCredential = byID || fault == "stale challenge"
 	got := g.start(candidate)
+	if candidate.AwaitCredential {
+		if got.OK || got.ID != candidate.ID || got.Challenge == "" || got.StoppedGeneration != 1 {
+			t.Fatalf("not a stopped-generation challenge: %+v", got)
+		}
+		response := shimwire.LauncherCredentialReady{ID: candidate.ID, Challenge: got.Challenge, Ready: true}
+		if fault == "stale challenge" {
+			response.Challenge += "-other"
+			reason = "did not publish"
+		}
+		got = g.answer(response).(shimwire.LauncherStartResult)
+	}
 	if fault == "wrong installed digest" {
 		if got.OK || got.PreservedGeneration != 1 || got.Recovery != nil || !running() {
 			t.Fatalf("unverified installed executable did not preserve the running generation: %+v", got)
@@ -488,8 +509,18 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 	if replay := g.start(candidate); replay.Recovery == nil || *replay.Recovery != *got.Recovery {
 		t.Fatalf("replay after reconnect: %+v", replay)
 	}
+	if byID {
+		newer := strings.Replace(g.transcript, "--original--", "--newer--", 1)
+		if _, err := ompsessions.Import(t.Context(), g.conn, newer, []byte("{}\n"), time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if found, ok, err := ompsessions.FindByID(t.Context(), g.conn, claudeSession); err != nil || !ok || found != newer {
+			t.Fatalf("an ordinary lookup should return %q, got %q (%v)", newer, found, err)
+		}
+	}
 	wrong := start(3, got.Recovery.ID, prior)
 	wrong.ID, wrong.ResumeFile = "wrong-session", g.transcript+".other"
+	wrong.ResumeSession = ""
 	if refused := g.start(wrong); refused.OK || !strings.Contains(refused.Error, "prepared session") {
 		t.Fatalf("recovery bound to a different transcript: %+v", refused)
 	}
@@ -497,6 +528,12 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 		t.Fatalf("recovery: %+v", result)
 	}
 	testwait.Eventually(t, "held executable to resume offline", running)
+	if byID {
+		argv, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", g.latest.Child.PID))
+		if err != nil || !slices.Contains(strings.Split(string(argv), "\x00"), "--resume="+g.transcript) {
+			t.Fatalf("recovery did not resume the exact original file: %q (%v)", argv, err)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(g.generationDir(3), ompsessions.SocketName)); err != nil {
 		t.Fatalf("the recovered role has no session socket: %v", err)
 	}

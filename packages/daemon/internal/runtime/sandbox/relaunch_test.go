@@ -195,6 +195,39 @@ func TestRoleStartsShareOneIssuePodAndDoNotReinitializeIt(t *testing.T) {
 	}
 }
 
+func TestASelectedClientWaitsForABusySiblingWithoutCharging(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	root := g.spawn(rootSpec(t))
+	spec := workerSpec(t)
+	r := secondRuntime(t, g, func(o *Options) {
+		moveStream(o)
+		o.Pod.Env = map[string]string{"LEGION_HARNESS_OMP_VERSION": "1.2.3", "LEGION_HARNESS_OMP_SHA256": strings.Repeat("a", 64)}
+	})()
+	g.connectRunning(root.Claim, root.Sandbox.Generation)
+	g.eventually("the sibling to report its running generation", func() bool {
+		state, connected := r.launchers.state(root.Claim, root.Sandbox.PodUID)
+		return connected && state.Child != nil && state.Child.Generation == root.Sandbox.Generation
+	})
+	g.clearActions()
+	c := supervise.Claim{Token: spec.Claim, Project: spec.Project, Issue: spec.Issue, Tree: spec.Tree, Role: spec.Role, State: supervise.StateQueued, Generation: 1}
+	machine, clock := sandboxRelaunchMachine(t, g, r, spec, c, time.Minute)
+	if err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: spec.Claim, By: supervise.AskedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		got := machine.Claim()
+		if got.Budgets.LaunchFailures != 0 || got.State != supervise.StateLaunching || got.Locator != nil || clock.fire == nil || clock.delay != time.Minute || !strings.Contains(got.LastStartFailure, "still has a running generation") {
+			t.Fatalf("busy sibling wait %d: state=%s failures=%d refusal=%s", i, got.State, got.Budgets.LaunchFailures, got.LastStartFailure)
+		}
+		state, connected := r.launchers.state(root.Claim, root.Sandbox.PodUID)
+		if !connected || state.Child == nil || state.Child.Generation != root.Sandbox.Generation || len(g.writes()) != 0 {
+			t.Fatal("the wait displaced a live sibling")
+		}
+		clock.fire()
+	}
+}
+
 func TestASelectedHarnessForcedReplacementLeavesTheLivePodAndRole(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -527,7 +560,7 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	spec.Tree = issue
 	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: issue,
 		Role: claim.RoleReviewer, State: supervise.StateQueued, Generation: 1}
-	machine, clock := sandboxRelaunchMachine(t, g, spec, c, probe)
+	machine, clock := sandboxRelaunchMachine(t, g, g.r, spec, c, probe)
 	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.AskedByOperator})
 	wantWaiting := func() {
 		t.Helper()
@@ -583,7 +616,7 @@ func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 		t.Fatalf("premise: the claim is launched (%t) or its launch is of the issue's current tree %s (%s): the store would not leave it on a stale tree",
 			c.Launched(), issue, spec.Tree)
 	}
-	machine, clock := sandboxRelaunchMachine(t, g, spec, c, time.Minute)
+	machine, clock := sandboxRelaunchMachine(t, g, g.r, spec, c, time.Minute)
 
 	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
 	after := machine.Claim()
@@ -609,11 +642,11 @@ func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	}
 }
 
-func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supervise.Claim, probe time.Duration) (*supervise.Machine, *sandboxRelaunchClock) {
+func sandboxRelaunchMachine(t *testing.T, g *rig, r *Runtime, spec runtime.SpawnSpec, c supervise.Claim, probe time.Duration) (*supervise.Machine, *sandboxRelaunchClock) {
 	t.Helper()
 	clock := &sandboxRelaunchClock{}
 	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
-		Runtime: g.r, Conns: g.conns, Store: &supervisedSandboxStore{claim: c}, Specs: &sandboxMachineSpecs{spec: spec},
+		Runtime: r, Conns: g.conns, Store: &supervisedSandboxStore{claim: c}, Specs: &sandboxMachineSpecs{spec: spec},
 		Clock: clock, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,

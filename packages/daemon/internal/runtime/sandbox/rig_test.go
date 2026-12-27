@@ -1751,10 +1751,13 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 			return []shimwire.Frame{shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d is still running", *running)}}, false
 		}
 		*running = command.Generation
-		return []shimwire.Frame{
-			shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation},
-			shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: command.Generation, PID: 42}},
-		}, true
+		state := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: command.Generation, PID: 42}}
+		result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
+		if command.PreparedHarness != "" {
+			state.LastStart = &result
+			return []shimwire.Frame{state, result}, true
+		}
+		return []shimwire.Frame{result, state}, true
 	case shimwire.LauncherStop:
 		if *running != 0 && *running != command.Generation {
 			return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", *running, command.Generation)}}, false

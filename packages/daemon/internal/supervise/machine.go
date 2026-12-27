@@ -1887,20 +1887,20 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	}
 	var serving *Claim
 	if releaseHarness != nil {
-		snapshot := copyClaim(m.claim)
+		snapshot := Claim{Generation: m.claim.Generation, Locator: cloneLocator(m.claim.Locator), Session: m.claim.Session, SessionFile: m.claim.SessionFile}
 		serving = &snapshot
 	}
 	intent := m.pluginRelaunch
-	m.commitPluginRelaunch()
 	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
 	if serving == nil {
+		m.commitPluginRelaunch()
 		m.awaitRecord(m.letGo(ctx, cause))
 	} else {
-		m.previous = cloneLocator(serving.Locator)
+		m.takePluginRelaunch()
 	}
 	m.awaitsPod, m.credentialSince = awaits, credentialSince
 	m.refusedEarlierRelease = 0
-	if !m.replaceEndedSession(ctx) {
+	if serving == nil && !m.replaceEndedSession(ctx) {
 		m.replaceAgedSession(ctx, exempt)
 	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
@@ -1986,24 +1986,52 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 	for {
 		var token string
 		var hold *podHold
-		if granted != nil {
+		if granted != nil && l.serving == nil {
 			token, hold, granted = granted.token, granted.hold, nil
 		} else {
+			if l.serving != nil {
+				// A queued request owns a prepared file, not a generation.
+				if granted != nil {
+					hold, granted = granted.hold, nil
+				} else if hold, parked = m.askPod(starting, l, ""); parked {
+					return nil
+				}
+				if m.claim.Generation != l.serving.Generation || m.claim.Locator == nil ||
+					l.serving.Locator == nil || m.claim.Locator.Incarnation != l.serving.Locator.Incarnation ||
+					m.claim.Session != l.serving.Session || m.claim.SessionFile != l.serving.SessionFile || m.processGone {
+					m.podStartFailed(hold)
+					return runtime.ErrHarnessUnconfirmed
+				}
+				// A refused start must preserve deliveries and enrollment
+				// recorded while the previous generation still held the slot.
+				*l.serving = copyClaim(m.claim)
+				m.previous = cloneLocator(l.serving.Locator)
+				if l.intent != nil {
+					m.claim.PluginRelaunchFor = l.intent.contract
+				}
+			}
 			var err error
 			if token, err = m.writeTry(starting, l); err != nil {
+				if l.serving != nil {
+					m.podStartFailed(hold)
+					return m.keepHarnessServing(ctx, &l, err)
+				}
 				return err
 			}
-			if l.charged {
+			if l.charged && l.serving == nil {
 				if left, err := m.startLeftWhileParked(ctx, l.intent.waitsUnder(), m.launchFromTop(l)); left {
 					return err
 				}
 			}
 			if pause, holds := m.pauseHolds(); holds {
+				m.podStartFailed(hold)
 				m.retireHarnessServing(ctx, &l)
 				return m.pauseHeldTry(starting, l, pause)
 			}
-			if hold, parked = m.askPod(starting, l, token); parked {
-				return nil
+			if l.serving == nil {
+				if hold, parked = m.askPod(starting, l, token); parked {
+					return nil
+				}
 			}
 			if l.stopFirst {
 				l.stopFirst, stopAsked = false, true
@@ -2163,8 +2191,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.recordStartFailure(starting, err)
 			return m.credentialRetry(ctx, starting, l, err, nil)
 		}
-		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
-			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
+		if errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrSiblingInUse) {
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for a busy Sandbox", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
@@ -2215,6 +2243,9 @@ func (m *Machine) heldTryWake(l launchTry, token string) *wake {
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
 		if held.park == nil {
+			if l.serving != nil {
+				return held.again(ctx)
+			}
 			return m.launchTries(ctx, l, nil)
 		}
 		return m.launchTries(ctx, l, &podGrant{token: token, hold: held.park})

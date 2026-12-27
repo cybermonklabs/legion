@@ -147,6 +147,7 @@ go_test(
         "gateway_class_launch_test.go",
         "gateway_class_template_test.go",
         "gateway_class_write_test.go",
+        "generated_handoff_order_test.go",
         "ghcredential_test.go",
         "ghmanaged_test.go",
         "ghrefused_test.go",

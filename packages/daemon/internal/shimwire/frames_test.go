@@ -194,11 +194,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			LauncherStartResult{ID: "start-1", OK: true, RunningGeneration: 7},
 		},
 		{
-			"launcher_credential_ready",
-			`{"type":"launcher_credential_ready","id":"start-1","challenge":"one-use","ready":true}`,
-			LauncherCredentialReady{ID: "start-1", Challenge: "one-use", Ready: true},
-		},
-		{
 			"launcher_stop",
 			`{"type":"launcher_stop","id":"stop-1","generation":7,"graceMs":10000}`,
 			LauncherStop{ID: "stop-1", Generation: 7, GraceMs: 10_000},

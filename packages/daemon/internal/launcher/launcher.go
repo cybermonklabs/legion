@@ -1017,12 +1017,20 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 		return abandon(err)
 	}
 	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
-		if err != nil {
-			return abandon(err)
+		var file string
+		if prepared != nil && prepared.resume.file != "" {
+			// The failed writer already resolved this ID. A newer row with
+			// the same ID must not redirect the held executable on recovery.
+			file = prepared.resume.file
+		} else {
+			file, err = sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
+			if err != nil {
+				return abandon(err)
+			}
 		}
 		command.Argv = resumeArgv(command.Argv, command.ResumeSession, file)
 		command.ResumeFile = file
+		resume.file = file
 	}
 	if keeper, err = newClaudeKeeper(env, command.ResumeFile, clientURL, m.stderr); err != nil {
 		return abandon(err)
