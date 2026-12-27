@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load(":defs.bzl", "CGROUP_PROBE_ENV", "CGROUP_PROBE_IMAGES")
+load(":defs.bzl", "CGROUP_PROBE_ENV", "CGROUP_PROBE_IMAGES", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 # gazelle:exclude slice_a_test.go
 # gazelle:exclude cgroup_probe_test.go
