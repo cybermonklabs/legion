@@ -16,9 +16,6 @@ func ghCallerDeadline(env map[string]string, now time.Time) (time.Time, bool) {
 	return deadline, true
 }
 
-// ghCallerBudget reads LEGION_GH_DEADLINE as the whole call's budget. A value that is set but
-// does not parse, or names a time that has come, is an error rather than no budget: the caller
-// asked for a bound, and a call run without one could outlast what the caller reserved for it.
 func ghCallerBudget(env map[string]string, now time.Time) (deadline time.Time, given bool, err error) {
 	written := env[ghDeadlineVar]
 	if written == "" {

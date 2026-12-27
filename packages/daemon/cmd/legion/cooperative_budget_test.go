@@ -9,12 +9,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -52,6 +55,17 @@ func TestCooperativeReadRefusesBeforeStartingAChild(t *testing.T) {
 	var notStarted *ghroute.NotStarted
 	if !errors.As(err, &notStarted) || !errors.Is(notStarted.Cause, context.DeadlineExceeded) || cmd.Process != nil {
 		t.Fatalf("expired read: error=%v, process=%v", err, cmd.Process)
+	}
+	if !strings.Contains(err.Error(), "deadline passed before the local read could start") {
+		t.Fatalf("expired read refusal = %q", err)
+	}
+	stopped, stop := context.WithCancelCause(context.Background())
+	stop(errors.New("interrupt signal received"))
+	cmd = exec.Command("/bin/sh", "-c", "exit 0")
+	cmd.Dir = t.TempDir()
+	err = ghroute.RunWaited(ghroute.Cooperative(stopped), "the local read", cmd)
+	if !errors.As(err, &notStarted) || !strings.Contains(err.Error(), "stopped (interrupt signal received) before the local read could start") || cmd.Process != nil {
+		t.Fatalf("stopped read: error=%v, process=%v", err, cmd.Process)
 	}
 }
 
@@ -93,28 +107,125 @@ func TestCooperativeReadWaitsForItsStartedChildAfterTheDeadline(t *testing.T) {
 	if err := testwait.Receive(t, "the already-started child to answer normally", ended); err != nil {
 		t.Fatal(err)
 	}
+	if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
+		t.Fatalf("the read returned before its child ended: %v", cmd.ProcessState)
+	}
 	if cmd.SysProcAttr != nil || cmd.Cancel != nil || cmd.WaitDelay != 0 {
 		t.Fatalf("cooperative child gained process control: attributes=%v cancel=%v delay=%v", cmd.SysProcAttr, cmd.Cancel != nil, cmd.WaitDelay)
 	}
 }
 
-func TestRelayReportsItsSpentBudgetOnceAndNotASignal(t *testing.T) {
+func standInWaitingForRelease(t *testing.T, dir, name, answer string) (started, release string) {
+	t.Helper()
+	started, release = filepath.Join(dir, name+".started"), filepath.Join(dir, name+".release")
+	script := "#!/bin/sh\n: > " + shellprefix.Literal(started) + "\nwhile [ ! -e " + shellprefix.Literal(release) + " ]; do sleep 0.05; done\nprintf '%s' " + shellprefix.Literal(answer) + "\n"
+	if err := execfile.Write(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return started, release
+}
+
+func TestCooperativeLocalReadsAnswerAfterTheDeadlinePassedWhileTheyRan(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, tc := range []struct {
+		name, program, answer string
+		read                  func(context.Context) error
+	}{
+		{"the remotes read", "git", "", func(ctx context.Context) error {
+			_, err := ghroute.ReadGitRemotes(ctx, os.Environ())
+			return err
+		}},
+		{"the branch read", "git", "refs/heads/main\n", func(ctx context.Context) error {
+			branch, err := ghroute.ReadGitBranch(ctx, os.Environ())
+			if err == nil && branch != "main" {
+				err = fmt.Errorf("branch %q", branch)
+			}
+			return err
+		}},
+		{"the configuration read", "git", "", func(ctx context.Context) error { return ghRepoGitConfigRefusal(ctx, os.Environ()) }},
+		{"the help read", "gh", "Usage: gh api <endpoint> [flags]\n", func(ctx context.Context) error {
+			_, err := ghroute.ReadHelp(ctx, filepath.Join(bin, "gh"), os.Environ(), []string{"api"})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started, release := standInWaitingForRelease(t, bin, tc.program, tc.answer)
+			defer os.Remove(started)
+			defer os.Remove(release)
+			deadline := newPassedDeadline()
+			defer deadline.pass()
+			answered := make(chan error, 1)
+			go func() { answered <- tc.read(ghroute.Cooperative(deadline)) }()
+			testwait.Eventually(t, "the stand-in "+tc.program+" to start", func() bool { _, err := os.Stat(started); return err == nil })
+			deadline.pass()
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, tc.name+" whose deadline passed while its child ran", answered); err != nil {
+				t.Fatalf("%s = %v, want the child's own answer", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestCooperativeBranchReadRefusesWithoutStartingGitOnceTheDeadlinePassed(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	started, _ := standInWaitingForRelease(t, bin, "git", "refs/heads/main\n")
+	deadline := newPassedDeadline()
+	deadline.pass()
+	_, err := ghroute.ReadGitBranch(ghroute.Cooperative(deadline), os.Environ())
+	if !errors.As(err, new(*ghroute.NotStarted)) {
+		t.Fatalf("branch read after the deadline = %v, want the not-started refusal", err)
+	}
+	if _, statErr := os.Stat(started); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("git started after the deadline had passed: %v", statErr)
+	}
+}
+
+func TestRelayBaseContextCarriesTheCallersDeadline(t *testing.T) {
+	t.Parallel()
+	free, cancel := ghRelayBase(time.Time{})
+	defer cancel()
+	if _, ok := free.Deadline(); ok {
+		t.Fatal("a relay with no budget has a deadline")
+	}
+	budget := time.Now().Add(time.Hour)
+	bounded, cancel := ghRelayBase(budget)
+	defer cancel()
+	if got, ok := bounded.Deadline(); !ok || !got.Equal(budget) {
+		t.Fatalf("relay deadline = %v, %v; want %v", got, ok, budget)
+	}
+}
+
+func TestRelayReportsOnlyAResponseItsBudgetCut(t *testing.T) {
 	t.Parallel()
 	deadline := time.Unix(1, 0)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	request := httptest.NewRequest("GET", "https://api.github.com/repos/example/project", nil).WithContext(ctx)
+	read := httptest.NewRequest("GET", "https://api.github.com/repos/example/project", nil).WithContext(ctx)
 	relays := &ghRelays{deadline: deadline}
-	relays.noteSpent(request)
-	relays.noteSpent(request)
-	if len(relays.failures) != 1 || !strings.Contains(relays.failures[0], "answer is incomplete") {
-		t.Fatalf("spent-budget reports = %v", relays.failures)
+	relays.noteSpent(read, true)
+	if len(relays.failures) != 0 {
+		t.Fatalf("an answered request was reported as cut: %v", relays.failures)
 	}
-	stopped, stop := context.WithCancel(context.Background())
+	relays.noteSpent(read, false)
+	relays.noteSpent(read, false)
+	if len(relays.failures) != 1 || !strings.Contains(relays.failures[0], "answer is incomplete") || strings.Contains(relays.failures[0], "write") {
+		t.Fatalf("cut read reports = %v", relays.failures)
+	}
+	write := httptest.NewRequest("POST", "https://api.github.com/graphql", nil).WithContext(ctx)
+	relays = &ghRelays{deadline: deadline}
+	relays.noteSpent(write, false)
+	if len(relays.failures) != 1 || !strings.Contains(relays.failures[0], "may or may not have taken effect") {
+		t.Fatalf("cut write reports = %v", relays.failures)
+	}
+	cancelled, stop := context.WithCancel(context.Background())
 	stop()
 	relays = &ghRelays{deadline: deadline}
-	relays.noteSpent(request.WithContext(stopped))
+	relays.noteSpent(read.WithContext(cancelled), false)
 	if len(relays.failures) != 0 {
-		t.Fatalf("cancellation was reported as a spent budget: %v", relays.failures)
+		t.Fatalf("a cancelled request was reported as a spent budget: %v", relays.failures)
 	}
 }

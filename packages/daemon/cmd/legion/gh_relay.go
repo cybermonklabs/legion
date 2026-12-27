@@ -52,8 +52,6 @@ type ghRelays struct {
 	cache  *ghRelayCache
 	call   *ghCallRecord
 	writes *ghKeyedWrites
-	// deadline, when set, ends every request the relays make, so a native gh whose request it
-	// ends sees that request fail and exits by itself; nothing signals gh.
 	deadline time.Time
 
 	mu       sync.Mutex
@@ -79,8 +77,7 @@ type ghRelay struct {
 }
 
 func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
-	deadline, _ := ghCallerDeadline(call.env, time.Now())
-	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr), deadline: deadline}
+	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr)}
 }
 
 func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
@@ -118,10 +115,7 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	if !r.deadline.IsZero() {
-		ctx, cancel = context.WithDeadline(context.Background(), r.deadline)
-	}
+	ctx, cancel := ghRelayBase(r.deadline)
 	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
 		configDir: dir, socket: socket, transport: transport, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
@@ -149,6 +143,13 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 func (r *ghRelay) environment() []string {
 	return append(slices.Clone(r.environ),
 		ghRoutedDirVar+"="+envValue(r.environ, "GH_CONFIG_DIR"), "GH_CONFIG_DIR="+r.configDir)
+}
+
+func ghRelayBase(deadline time.Time) (context.Context, context.CancelFunc) {
+	if deadline.IsZero() {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), deadline)
 }
 
 func ghRelayDirectory() (string, error) {
@@ -224,7 +225,8 @@ func ghRelayTransport(environ []string) (*http.Transport, error) {
 }
 
 func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
-	defer r.owner.noteSpent(request)
+	answered := false
+	defer func() { r.owner.noteSpent(request, answered) }()
 	upstream := request.Clone(request.Context())
 	upstream.RequestURI = ""
 	upstream.URL.Scheme, upstream.URL.Host = "https", request.Host
@@ -310,6 +312,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			panic(http.ErrAbortHandler)
 		}
 	}
+	answered = true
 	capture.store()
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
@@ -446,10 +449,8 @@ func (r *ghRelays) close() {
 	}
 }
 
-// noteSpent records once that the caller's deadline ended a request, which a failed request alone
-// does not say: gh prints only that its connection broke.
-func (r *ghRelays) noteSpent(request *http.Request) {
-	if r.deadline.IsZero() || !errors.Is(request.Context().Err(), context.DeadlineExceeded) {
+func (r *ghRelays) noteSpent(request *http.Request, answered bool) {
+	if answered || r.deadline.IsZero() || !errors.Is(request.Context().Err(), context.DeadlineExceeded) {
 		return
 	}
 	r.mu.Lock()
@@ -458,7 +459,11 @@ func (r *ghRelays) noteSpent(request *http.Request) {
 		return
 	}
 	r.spent = true
-	r.failures = append(r.failures, fmt.Sprintf("legion gh: %s passed during a request to %s, so gh's answer is incomplete", ghDeadlineVar, request.Host))
+	outcome := "so gh's answer is incomplete"
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		outcome = "so gh's answer is incomplete, and the write it sent may or may not have taken effect"
+	}
+	r.failures = append(r.failures, fmt.Sprintf("legion gh: %s passed during a request to %s, %s", ghDeadlineVar, request.Host, outcome))
 }
 
 func (r *ghRelays) reportFailures() {
