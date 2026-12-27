@@ -16,18 +16,29 @@ A change_base repository holds:
   state      one line: `base`; `none`, the no-base fact; or `unset`, neither variable, as in a
              local run that names no base or a job that runs no test (the targets job's
              bazel-diff, the repository-cache fill);
-  paths      the paths it reads, one a line: a file's, or a directory's, which ends in /;
+  paths      the paths it reads, one a line: a file's, a directory's ending in /, or . for the root;
   files/<p>  under `base`, the bytes the base holds at each path p that it holds as a file, and at
              each file below a directory's path, as read by bazel/change-base.sh.
   files.tar  with archive = True, in place of files/: those files packed by
-             bazel/change-base-archive.sh, sorted at their paths below files/, with mode 0644,
-             time 0 and owner 0. A directory that holds a BUILD file is a package of its own
+             bazel/change-base-archive.sh, sorted at their paths below files/, with mode 0644
+             by default, time 0 and owner 0. A directory that holds a BUILD file is a package of its own
              that :base's glob cannot read, so a test that compares it uses the archive;
   names      with names: the filename patterns, one per line;
   named      under `base`, with names: the byte-sorted, NUL-terminated paths of files anywhere
              in the base whose own names match one of the patterns (change-base.sh --name).
-The :base target holds state as its file and the other outputs as runfiles. None of the outputs
-holds the commit id, so changing to a base with the same contents preserves the test key.
+  blobs      with blobs = True, byte-sorted `<oid>\\t<path>\\n` for matching files, without their bytes;
+  suffixes   when nonempty, keep only files whose own names end with one of these suffixes before
+             checking their regular-file mode;
+  revision   with include_revision = True, the base commit, so an artifact that a test builds from
+             these bytes is bound to the revision it stands for; without it the outputs depend only
+             on the selected contents, so an unchanged selection keeps the test key.
+preserve_symlinks requires archive = True and retains tracked symbolic links and 0644/0755
+source modes instead of normalizing regular files to 0644. Its snapshot manifest records the
+opt-in; snapshots without it retain their existing format. Link targets must resolve within the
+selected tree. The historical source consumer also verifies protected target closure.
+exclude_paths drops a path, or a directory's whole subtree, from paths before any of this.
+Without preserve_symlinks, selected non-regular files still fail the run.
+The :base target holds state as its file and the other outputs as runfiles.
 
 A base without its snapshot, a snapshot from a different commit or selection,
 and any CI_COMPARISON_KIND other than none (or none together with a base) fail
@@ -61,17 +72,32 @@ def _extract_snapshot(rctx, commit):
         fail("change_base: %s has no snapshot.json" % archive)
     expected = {
         "archive": rctx.attr.archive,
+        "blobs": rctx.attr.blobs,
         "commit": commit,
         "name": name,
         "names": rctx.attr.names,
         "paths": rctx.attr.paths,
+        "suffixes": rctx.attr.suffixes,
     }
+    if rctx.attr.include_revision:
+        expected["include_revision"] = True
+    if rctx.attr.exclude_paths:
+        expected["exclude_paths"] = rctx.attr.exclude_paths
+    if rctx.attr.preserve_symlinks:
+        expected["preserve_symlinks"] = True
     actual = json.decode(rctx.read(manifest, watch = "no"))
     if actual != expected:
         fail("change_base: wrong snapshot in %s: expected %s, got %s" % (archive, expected, actual))
     rctx.delete(manifest)
 
 def _change_base_impl(rctx):
+    if rctx.attr.blobs and rctx.attr.archive:
+        fail("change_base: blobs and archive cannot both be True")
+    if rctx.attr.preserve_symlinks and not rctx.attr.archive:
+        fail("change_base: preserve_symlinks requires archive = True")
+    for suffix in rctx.attr.suffixes:
+        if not suffix or "/" in suffix or "\n" in suffix:
+            fail("change_base: suffixes holds %r: each suffix must be nonempty and hold no / or newline" % suffix)
     for pattern in rctx.attr.names:
         if not pattern or "/" in pattern or "\n" in pattern:
             fail("change_base: names holds %r: a pattern of a file's own name holds no / and no newline" % pattern)
@@ -91,8 +117,16 @@ def _change_base_impl(rctx):
     rctx.file("state", state + "\n", executable = False)
     rctx.file("paths", "".join([path + "\n" for path in rctx.attr.paths]), executable = False)
     data = ["paths"]
+    if rctx.attr.include_revision:
+        rctx.file("revision", (commit if state == "base" else "") + "\n", executable = False)
+        data.append("revision")
     if state == "base" and rctx.attr.archive:
         data.append("files.tar")
+    if state == "base" and rctx.attr.blobs:
+        data.append("blobs")
+    if rctx.attr.suffixes:
+        rctx.file("suffixes", "".join([suffix + "\n" for suffix in rctx.attr.suffixes]), executable = False)
+        data.append("suffixes")
     if rctx.attr.names:
         rctx.file("names", "".join([pattern + "\n" for pattern in rctx.attr.names]), executable = False)
         data.append("names")
@@ -104,8 +138,13 @@ change_base = repository_rule(
     implementation = _change_base_impl,
     attrs = {
         "archive": attr.bool(doc = "Hold the files as files.tar (bazel/change-base-archive.sh) in place of files/, for paths whose directories hold BUILD files."),
+        "blobs": attr.bool(doc = "Hold a sorted Git blob-OID and path listing in blobs, without fetching or materializing blob contents. Cannot combine with archive."),
+        "exclude_paths": attr.string_list(doc = "Relative file paths or directory prefixes ending in / to omit from paths."),
+        "include_revision": attr.bool(doc = "Include the exact base revision as a runfile for revision-bound artifacts; otherwise outputs depend only on selected file contents."),
         "names": attr.string_list(doc = "Patterns of a file's own name, as bash's [[ == ]] matches them, each with no / and no newline: the repository holds them in names and, under a base, named, the path of every file the base holds whose own name matches one. Empty: neither file."),
-        "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
+        "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, a directory's ending in /, or . for the complete root tree."),
+        "preserve_symlinks": attr.bool(doc = "Retain tracked symbolic links and regular-file source modes. Requires archive; default selections still refuse non-regular files."),
+        "suffixes": attr.string_list(doc = "When nonempty, keep only file names ending with one of these suffixes, before checking their regular-file mode."),
     },
     doc = "The bytes the change base, LEGION_BASE_SHA, holds at paths, or the no-base fact, as the target :base.",
 )
