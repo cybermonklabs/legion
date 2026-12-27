@@ -1203,6 +1203,66 @@ func TestTwoListsOfHeadersAreNeverOneName(t *testing.T) {
 	}
 }
 
+// go/build puts .s, .S and .sx in one list, and adds the two preprocessed names to it only for a
+// package that has a cgo file, "which means gcc will compile them" (build.go, after the file
+// walk). Each of the three can include a header from outside its module, so each must be read.
+func TestEachNameTheGoCommandGivesTheAssemblerIsReadForWhatItIncludes(t *testing.T) {
+	for _, name := range []string{"low.s", "low.S", "low.sx"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			header := filepath.Join(t.TempDir(), "value.h")
+			define := func(value string) {
+				t.Helper()
+				if err := os.WriteFile(header, []byte("#define VALUE "+value+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			define("1")
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", map[string]string{
+				"third.go": "package third\n\n/*\nstatic int read_value(void) { return 1; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.read_value()) }\n",
+				name:       "#include \"" + header + "\"\n",
+			})
+			checkout := newUser(t, proxy, nil)
+			checkout.set("CGO_ENABLED", "1")
+			e := engine()
+			e.NeedGraph = false
+			first := checkout.run(e)
+			for test, key := range byName(first) {
+				if len(key) != 64 {
+					t.Fatalf("%s has no key: %s", test, key)
+				}
+			}
+			define("2")
+			all := []string{"TestN", "TestNone"}
+			if got := changedTests(first, checkout.run(e)); !slices.Equal(got, all) {
+				t.Errorf("an edit to the header that %s includes changed the keys of %v, want %v", name, got, all)
+			}
+		})
+	}
+}
+
+// Every kind of file that the go command hands to a compiler, from fileListForExt in
+// $GOROOT/src/go/build/build.go. Each is either read for what it includes, or leaves the binary
+// no key at all. A header is neither: nothing compiles it on its own, and it is read through the
+// include that names it.
+func TestEveryKindOfFileTheGoCommandCompilesIsReadOrLeavesNoKey(t *testing.T) {
+	t.Parallel()
+	header := map[string]bool{".h": true, ".hh": true, ".hpp": true, ".hxx": true}
+	for _, ext := range []string{".c", ".cc", ".cpp", ".cxx", ".m", ".h", ".hh", ".hpp", ".hxx",
+		".f", ".F", ".for", ".f90", ".s", ".S", ".sx", ".swig", ".swigcxx", ".syso"} {
+		file := "name" + ext
+		switch {
+		case header[ext]:
+			if isCompiled(file) || isUnread(file) {
+				t.Errorf("%s is read on its own, but a header is read through the include that names it", ext)
+			}
+		case isCompiled(file) == isUnread(file):
+			t.Errorf("%s: read for its includes = %v, leaves no key = %v; want one of the two", ext, isCompiled(file), isUnread(file))
+		}
+	}
+}
+
 func TestTheAuditedTypeListerCountsOnlyWhereItsListingIsNamed(t *testing.T) {
 	t.Parallel()
 	const reason = "m/own can list the binary's types, and so reach code that nothing mentions"

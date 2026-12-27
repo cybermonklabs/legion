@@ -22,6 +22,23 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
+// auditedC is the module versions whose C, C++, assembly and header files a person has read.
+// Membership is what lets such a module be keyed at all, so an entry is added by this rule:
+//
+//   - Read every C, C++, assembly and header file of the module, and every cgo preamble, taking
+//     no side of any #if. Read a file whole where it is short; over a long one, search every line
+//     for what the audit below refuses: an include that a macro makes, an absolute or climbing
+//     include, .incbin, .include, a trigraph, a raw string literal.
+//   - Look as well for what the audit cannot see: a symbol of this repository, a call or jump out
+//     of the module, a linkname into the runtime that harmlessLinks does not hold, and a file the
+//     build reads at run time.
+//   - Write in the pull request which files were read whole and which were searched, with the
+//     counts, so a later reader can judge the entry by the same rule.
+//
+// The audit re-reads those same files on every run and refuses what it cannot follow, and the
+// checksum pins the bytes that were read, so a new version is unlisted until someone reads it.
+// An entry is one h1 line of a go.sum of this repository, with the space before the version
+// written as @.
 var auditedC = []string{
 	"github.com/1password/onepassword-sdk-go@v0.4.1 h1:My/Q2QXemep0I0qHgGrOs7EEzpPh2QZ1/II+S3YqOG0=",
 	"github.com/cespare/xxhash/v2@v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=",
