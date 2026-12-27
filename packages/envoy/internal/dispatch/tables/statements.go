@@ -45,7 +45,9 @@ type Declarations struct {
 	pieceSources   map[types.Object][]ast.Expr
 	pieceKeys      map[types.Object]string
 	pieceDeps      map[string]bool
-	fieldVisits    map[fieldVisit]bool
+	fieldValues    map[fieldVisit]*fieldValues
+	openFields     []*fieldValues
+	fieldDepth     int
 	resolving      map[types.Object]bool
 }
 
@@ -173,7 +175,7 @@ type SQLExpression struct {
 }
 
 type fieldVisit struct {
-	base  ast.Expr
+	base  any
 	field types.Object
 }
 
@@ -457,7 +459,9 @@ func (d *Declarations) readSQLPieces(files []*ast.File) {
 		if declarationFunction(d.info, call.Fun) != nil {
 			continue
 		}
-		d.functionSources(call.Fun, func(sig *types.Signature) {
+		var signatures []*types.Signature
+		d.functionSources(call.Fun, func(sig *types.Signature) { signatures = append(signatures, sig) })
+		for _, sig := range signatures {
 			for i, arg := range call.Args {
 				index := i
 				if sig.Variadic() && index >= sig.Params().Len()-1 {
@@ -465,9 +469,10 @@ func (d *Declarations) readSQLPieces(files []*ast.File) {
 				}
 				if index < sig.Params().Len() {
 					addSource(sig.Params().At(index), arg)
+					d.fieldValues = nil
 				}
 			}
-		})
+		}
 	}
 	d.pieceDeps = map[string]bool{}
 	for _, piece := range pieces {
@@ -514,16 +519,58 @@ func (d *Declarations) functionSources(expr ast.Expr, visit func(*types.Signatur
 	walk(expr)
 }
 
-func (d *Declarations) fieldSources(base ast.Expr, field types.Object, visit func(ast.Expr)) {
-	if d.fieldVisits == nil {
-		d.fieldVisits = map[fieldVisit]bool{}
-	}
-	key := fieldVisit{base, field}
-	if d.fieldVisits[key] {
+// fieldValues holds the values found for one field of one base expression. While the search that
+// found it runs, readers get each value that a cycle adds later.
+type fieldValues struct {
+	seen    map[ast.Expr]bool
+	values  []ast.Expr
+	readers []func(ast.Expr)
+	open    bool
+}
+
+func (v *fieldValues) add(value ast.Expr) {
+	if v.seen[value] {
 		return
 	}
-	d.fieldVisits[key] = true
-	defer delete(d.fieldVisits, key)
+	v.seen[value] = true
+	v.values = append(v.values, value)
+	for _, read := range v.readers {
+		read(value)
+	}
+}
+
+func (d *Declarations) fieldSources(base ast.Expr, field types.Object, visit func(ast.Expr)) {
+	if d.fieldValues == nil {
+		d.fieldValues = map[fieldVisit]*fieldValues{}
+	}
+	key := fieldVisit{base, field}
+	if id, ok := ast.Unparen(base).(*ast.Ident); ok {
+		key.base = d.info.ObjectOf(id)
+	}
+	if found := d.fieldValues[key]; found != nil {
+		if found.open {
+			found.readers = append(found.readers, visit)
+		}
+		for _, value := range found.values {
+			visit(value)
+		}
+		return
+	}
+	found := &fieldValues{seen: map[ast.Expr]bool{}, readers: []func(ast.Expr){visit}, open: true}
+	d.fieldValues[key] = found
+	d.openFields = append(d.openFields, found)
+	d.fieldDepth++
+	d.searchField(base, field, found.add)
+	d.fieldDepth--
+	if d.fieldDepth == 0 {
+		for _, done := range d.openFields {
+			done.open, done.readers = false, nil
+		}
+		d.openFields = nil
+	}
+}
+
+func (d *Declarations) searchField(base ast.Expr, field types.Object, visit func(ast.Expr)) {
 	seen := map[ast.Expr]bool{}
 	var walk func(ast.Expr)
 	walk = func(expr ast.Expr) {
