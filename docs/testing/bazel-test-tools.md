@@ -23,7 +23,7 @@ Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
-Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names` does.
+Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names_rest` does.
 With `checkout = True` and the tag `no-sandbox`, a harness runs from the checkout under `bazel/sh/checkout.sh`, as `step_test` and `tool_step_test` do.
 With `services`, `with_tools_test` runs through a private `<name>_run` executable.
 The service test starts the servers; when a deadline is set, the public test also bounds startup and cleanup.
@@ -142,7 +142,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `postgresql_server` declares the checksum-pinned PostgreSQL 18 server tree of `//bazel/postgres` (`bazel/postgres/extensions.bzl`: PostgreSQL 18.7 with pgvector and pg_textsearch merged in), for a test that starts its own server, as the launcher's `TestPGDisk` tests do.
   The wrapper puts the tree's `bin/` first on `PATH` and sets `PGBIN` to it, and the tree is in the test's data, so its files are inputs of the test's key.
-  It and `postgresql` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names both.
+  It, `postgresql` and `dispatch_script_postgres` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names two.
+
+- `dispatch_script_postgres` declares two server trees of `//bazel/postgres` for `aws_natslive_test`, which runs the bootstrap, the backup and the restore of `aws:Dispatch` as rendered.
+  `PGBIN` names PostgreSQL 17 with pgvector and `pg_textsearch`, whose control files are trusted, because the test's master login, like Aurora's, is no superuser.
+  `PGBIN16` names PostgreSQL 16, the server that the bootstrap must stop at.
 
 - `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
 

@@ -9,6 +9,7 @@ import {
   COMPLETE,
   expectOwedAnswers,
   expectRemindedOfNothing,
+  lastActivityReport,
   NEVER,
   OWES_NOTHING,
   PANE_ROW_GUARD_MS,
@@ -42,7 +43,7 @@ const UPDATE_ASK = [
   "",
   "This message can arrive while you are in a turn. Do these three steps now:",
   "",
-  "1. Push every commit that you want to keep to this issue's branch.",
+  "1. Push every commit that you want to keep to the branch of the working copy that holds it.",
   `2. Call the \`legion\` tool with op: "ready_for_update" and round: "${UPDATE_ROUND}".`,
   "3. End your turn.",
   "",
@@ -98,7 +99,7 @@ test.skipIf(skip)(
     ).toHaveLength(2);
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toHaveLength(1);
-    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   60_000
@@ -144,7 +145,7 @@ test.skipIf(skip)(
     ).toHaveLength(2);
     expect(pane.turns()).toHaveLength(5);
     expect(pane.completions()).toHaveLength(1);
-    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   60_000
@@ -176,7 +177,7 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toHaveLength(1);
-    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -219,7 +220,7 @@ test.skipIf(skip)(
     expect(pane.toolResults().map((result) => result.text)).toContainEqual(
       expect.stringContaining("The CI time")
     );
-    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -288,12 +289,11 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(1);
     expect(pane.completions()).toEqual([]);
-    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
-    const reports = pane.requests
-      .filter((request) => request.path === ACTIVITY_ROUTE)
-      .map((request) => request.body);
-    expect(reports.at(-1)).toMatchObject({ activity: { phase: { nextReminderAt: null } } });
+    expect(lastActivityReport(pane)).toMatchObject({
+      activity: { phase: { nextReminderAt: null } },
+    });
   },
   COLD_PANE_GUARD_MS
 );
@@ -315,7 +315,7 @@ test.skipIf(skip)(
       ],
       {
         record,
-        env: FRESH_LIMITS,
+        env: { ...FRESH_LIMITS, LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: SETTLED_WITH_NO_WAKE,
         answer: boot.answer,
         prompt: [() => boot.asked()],
@@ -329,7 +329,11 @@ test.skipIf(skip)(
     );
     expect(userText(turns[0] as Request)).toContain("repeats at the end of every turn");
     expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
-    expectOwedAnswers(pane, [owed, owed, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      0: { firstTimerRead: owed },
+      1: { turnEnd: [], firstTimerRead: owed },
+      3: { turnEnd: [OWES_NOTHING] },
+    });
     expect(pane.completions()).toHaveLength(1);
     expect(record.phase).toBe("testing");
     expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([1, 2]);
