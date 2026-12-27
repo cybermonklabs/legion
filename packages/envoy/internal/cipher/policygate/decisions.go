@@ -194,7 +194,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		convertedSource := convertedProfile.Credential
 		convertedServed := hasProfile && in.Served(convertedSource)
 		if convertedServed {
-			if err := compareDecisionScope(secret, convertedProfile, report); err != nil {
+			if err := compareDecisionScope(in, secret, convertedProfile, credentials[convertedSource], report); err != nil {
 				return err
 			}
 		}
@@ -260,6 +260,13 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		if _, known := legacy[name]; known || (in.controlCredential != "" && credential != in.controlCredential) || !in.Served(credential) {
 			continue
 		}
+		// The set does not serve a refused file entry, but its limits are converted all the same.
+		if entry := in.Profiles.Lookup(name); entry != nil {
+			c := Case{Credential: credential, Profile: name, Operation: string(policy.ActionUse)}
+			if err := compareProxyKind(in, c, policy.ProfileKind(entry, in.Sources[credential].Proxy), profiles[name], credentials[credential], report); err != nil {
+				return err
+			}
+		}
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -317,7 +324,7 @@ func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, 
 	return nil
 }
 
-func compareDecisionScope(legacy policy.Secret, converted policyrev.ProfileRow, report *Report) error {
+func compareDecisionScope(in Inputs, legacy policy.Secret, converted policyrev.ProfileRow, credential policyrev.CredentialAttributes, report *Report) error {
 	// Both paths pass the GitHub block to the same narrowing code. Comparing that input
 	// also checks targets outside the enumerated repository cases.
 	c := Case{Credential: legacy.Profile.Source, Profile: legacy.Name, Operation: string(policy.ActionUse)}
@@ -333,9 +340,8 @@ func compareDecisionScope(legacy policy.Secret, converted policyrev.ProfileRow, 
 		c.Variant = "github scope"
 		addDecisionDifference(report, c, string(before), string(converted.GitHub))
 	}
-	if legacy.Proxy != converted.ProxyKind {
-		c.Variant = "proxy kind"
-		addDecisionDifference(report, c, legacy.Proxy, converted.ProxyKind)
+	if err := compareProxyKind(in, c, legacy.Proxy, converted, credential, report); err != nil {
+		return err
 	}
 	var allow []proxyrules.Allow
 	if len(converted.Allow) != 0 {

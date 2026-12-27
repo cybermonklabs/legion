@@ -166,19 +166,36 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-func (r Report) Summary() ([]byte, error) {
+func (r Report) controlsCaught() int {
 	caught := 0
 	for _, control := range r.Controls {
 		if control.Caught {
 			caught++
 		}
 	}
+	return caught
+}
+
+// Receipt is the run's outcome as a fixed set of numbers, for a pod's termination message.
+// Kubernetes truncates that message after 4096 bytes, and Summary names profiles, groups and
+// unknown inputs, so its length grows with the deployment. Nothing here is a name or a list: every
+// run has the same keys, and the length depends on no input. What each number counts, and why the
+// exit code is what it is, stay in Summary and in the full report.
+func (r Report) Receipt() ([]byte, error) {
+	return policy.CanonicalJSON(map[string]int{
+		"exit_code": r.ExitCode(), "differences": len(r.Differences), "unknowns": len(r.Unknown),
+		"controls": len(r.Controls), "controls_caught": r.controlsCaught(),
+		"minted": r.Tokens.Minted, "revoked": r.Tokens.Revoked, "failed_revocations": len(r.Tokens.Failures),
+	})
+}
+
+func (r Report) Summary() ([]byte, error) {
 	return policy.CanonicalJSON(map[string]any{
 		"revision": r.Revision, "sources": r.Sources, "differences": len(r.Differences),
 		"expected_differences": len(r.ExpectedDifferences), "unserved": len(r.Unserved),
 		"not_compared": len(r.NotCompared), "controls": len(r.Controls),
 		"profile_cases": r.ProfileCases, "expected_cases": r.ExpectedCases,
-		"controls_caught": caught,
+		"controls_caught": r.controlsCaught(),
 		"owner_controls":  r.OwnerControls,
 		"tokens":          r.Tokens,
 		"unknown":         r.Unknown, "unread_groups": r.UnreadGroups,
@@ -270,10 +287,10 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	report.checkCounts()
 	if len(in.Unserved) != 0 {
 		blocking := make(map[string]bool)
-		credentialOnly := make(map[string]bool, len(in.Unserved))
+		credentialOnly := make(map[string]policyrev.CredentialRow, len(in.Unserved))
 		for _, row := range change.Put.Credentials {
 			if isCredentialOnly(in, row) {
-				credentialOnly[row.Name] = true
+				credentialOnly[row.Name] = row
 			}
 		}
 		for _, row := range change.Put.Profiles {
@@ -295,12 +312,13 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 				continue
 			}
 			reason := in.Unserved[name]
-			if !credentialOnly[name] {
+			app, ok := credentialOnly[name]
+			if !ok {
 				report.Differences = append(report.Differences, Difference{Gate: "unserved", Case: Case{Credential: name},
 					Before: reason, After: "unserved credential-only row missing or invalid"})
 				continue
 			}
-			differences, err := unservedApprovals(ctx, compiled, in.Groups, principals, name, reason)
+			differences, err := unservedApprovals(ctx, compiled, in.Groups, principals, app, reason)
 			if err != nil {
 				return report, err
 			}
@@ -331,7 +349,7 @@ func isCredentialOnly(in Inputs, row policyrev.CredentialRow) bool {
 	return unserved && row.Attributes.Kind == policy.TypeGitHubApp && row.Attributes.AppID == "" && !in.Served(row.Name)
 }
 
-func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, groups record.Groups, principals []policy.Requester, name, reason string) ([]Difference, error) {
+func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, groups record.Groups, principals []policy.Requester, app policyrev.CredentialRow, reason string) ([]Difference, error) {
 	var differences []Difference
 	for _, principal := range principals {
 		if err := ctx.Err(); err != nil {
@@ -340,16 +358,18 @@ func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, grou
 		if principal.Restricted {
 			continue
 		}
+		// The App's project stands open, so that it hides no permit the App should not have.
+		principal.Named, principal.ProjectStates = nil, map[string]policy.ProjectState{app.Attributes.Project: policy.ProjectPublic}
 		for _, kind := range []string{"automatic", "person", "judge"} {
 			for _, life := range []policy.Lifetime{{Seconds: 1}, {Session: true}} {
-				answer := compiled.Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: name, ResourceType: "Credential",
+				answer := compiled.Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: app.Name, ResourceType: "Credential",
 					Requester: principal, Groups: groups, Lifetime: life, Decision: kind})
 				if err := cedarAnswerError(answer); err != nil {
-					return nil, fmt.Errorf("unserved App %s: %w", name, err)
+					return nil, fmt.Errorf("unserved App %s: %w", app.Name, err)
 				}
 				if answer.Kind == kind {
 					differences = append(differences, Difference{Gate: "unserved", Case: Case{
-						Credential: name, Principal: principalLabel(principal), Operation: string(policy.ActionUse),
+						Credential: app.Name, Principal: principalLabel(principal), Operation: string(policy.ActionUse),
 					}, Before: reason, After: kind})
 					break
 				}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
 type Inputs struct {
@@ -164,7 +165,7 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 		if !moved {
 			continue
 		}
-		if err := c.addProfile(p, served.Proxy); err != nil {
+		if err := c.addProfile(p, served.Proxy, in.Profiles); err != nil {
 			return policyrev.PolicyChange{}, err
 		}
 		c.addUse(row, served)
@@ -179,12 +180,13 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 		if _, moved := c.servedCredentials[p.Source]; !moved {
 			continue
 		}
-		if err := c.addProfile(p, policy.ProfileKind(p, in.Sources[p.Source].Proxy)); err != nil {
+		if err := c.addProfile(p, policy.ProfileKind(p, in.Sources[p.Source].Proxy), in.Profiles); err != nil {
 			return policyrev.PolicyChange{}, err
 		}
 	}
 	for _, row := range c.rows.Credentials {
-		if _, served := c.servedCredentials[row.Name]; !served || isService(in.Sources[row.Name].Owner) {
+		// A served App a service owns has no approver to ask, so no permit the floor could stop.
+		if _, served := c.servedCredentials[row.Name]; served && isService(in.Sources[row.Name].Owner) {
 			continue
 		}
 		limit := floorLimit(row.Attributes.Tier, row.Attributes.Admin)
@@ -251,7 +253,7 @@ func credentialRow(name string, s policy.Secret, owner, appID string, unserved b
 	}}, nil
 }
 
-func (c *conversion) addProfile(p *policy.Profile, proxy string) error {
+func (c *conversion) addProfile(p *policy.Profile, proxy string, profiles policy.Profiles) error {
 	if _, exists := c.profiles[p.Name]; exists {
 		return duplicateProfile(p.Name)
 	}
@@ -263,27 +265,39 @@ func (c *conversion) addProfile(p *policy.Profile, proxy string) error {
 	if err != nil {
 		return fmt.Errorf("profile %s proxy allow: %w", p.Name, err)
 	}
-	c.profiles[p.Name] = policyrev.ProfileRow{Name: p.Name, Credential: p.Source, GitHub: github, Allow: allow, ProxyKind: proxy, Tier: p.Tier}
+	private, err := privateKind(proxy, profiles)
+	if err != nil {
+		return fmt.Errorf("profile %s: %w", p.Name, err)
+	}
+	c.profiles[p.Name] = policyrev.ProfileRow{Name: p.Name, Credential: p.Source, GitHub: github, Allow: allow, ProxyKind: proxy, PrivateKind: private, Tier: p.Tier}
 	return nil
+}
+
+// privateKind is the kind of name for the profile's own row, where profiles makes it from the
+// profile's proxy block, which leaves the file with the profile. It is nil for a declared kind,
+// which stays in the file, and for one the file does not hold, which policyrev.ProfileRow.Kind
+// refuses in the row as the load refuses it today.
+func privateKind(name string, profiles policy.Profiles) (json.RawMessage, error) {
+	if name == "" || slices.ContainsFunc(profiles.Kinds(), func(k proxyrules.Kind) bool { return k.Name == name }) {
+		return nil, nil
+	}
+	kind := profiles.FileRules().Kind(name)
+	if kind == nil {
+		return nil, nil
+	}
+	return policyrev.EncodePrivateKind(*kind)
 }
 
 func duplicateProfile(name string) error {
 	return fmt.Errorf("profile %q would replace another converted profile", name)
 }
 
+// addWithholdingFloor refuses an automatic use of any withheld credential. It names none, so it
+// also covers an App added or first served after the conversion.
 func (c *conversion) addWithholdingFloor() {
-	covered := slices.Sorted(maps.Keys(c.servedCredentials))
-	if len(covered) == 0 {
-		return
-	}
-	resources := make([]string, len(covered))
-	for i, name := range covered {
-		resources[i] = entity("Credential", name)
-	}
-	condition := "context.withheld && resource in [" + strings.Join(resources, ", ") + "]"
 	c.rows.Policies = append(c.rows.Policies, policyrev.PolicyRow{
-		ID: "converted/withheld-floor", Effect: "forbid", Credentials: covered,
-		Text: statement("forbid", "principal", "use", "resource", condition, "", judgeOrPerson),
+		ID: "converted/withheld-floor", Effect: "forbid", Credentials: []string{},
+		Text: statement("forbid", "principal", "use", "resource", "context.withheld", "", judgeOrPerson),
 	})
 }
 

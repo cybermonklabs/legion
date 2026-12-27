@@ -214,6 +214,11 @@ func writePolicyGateReport(stdout io.Writer, reportFile, termination string, req
 		return fmt.Errorf("encode the summary: %w", err)
 	}
 	line = append(line, '\n')
+	receipt, err := report.Receipt()
+	if err != nil {
+		return fmt.Errorf("encode the termination receipt: %w", err)
+	}
+	receipt = append(receipt, '\n')
 	if reportFile != "" {
 		receiptPath := cmp.Or(termination, policyGateTermination)
 		if filepath.Clean(reportFile) == filepath.Clean(receiptPath) {
@@ -239,13 +244,13 @@ func writePolicyGateReport(stdout io.Writer, reportFile, termination string, req
 		termination = policyGateTermination
 		file, err := os.OpenFile(termination, os.O_WRONLY|os.O_TRUNC, 0)
 		if err == nil {
-			if err := writeGateTermination(file, line); err != nil {
+			if err := writeGateTermination(file, receipt); err != nil {
 				return err
 			}
 		} else if err := gateTerminationOpenError(err, requireReceipt); err != nil {
 			return err
 		}
-	} else if err := os.WriteFile(termination, line, 0o600); err != nil {
+	} else if err := os.WriteFile(termination, receipt, 0o600); err != nil {
 		return fmt.Errorf("write the termination log: %w", err)
 	}
 	return nil
@@ -284,8 +289,8 @@ func gateTerminationOpenError(err error, required bool) error {
 	return fmt.Errorf("open the termination log: %w", err)
 }
 
-func writeGateTermination(file *os.File, line []byte) error {
-	_, writeErr := file.Write(line)
+func writeGateTermination(file *os.File, receipt []byte) error {
+	_, writeErr := file.Write(receipt)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return fmt.Errorf("write the termination log: %w", err)
 	}

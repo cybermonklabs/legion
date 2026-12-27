@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cedar-policy/cedar-go/types"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -301,14 +302,17 @@ func (staleDirectory) Membership(group, login string) (bool, bool) {
 
 func TestStaleGroupTwoEvaluations(t *testing.T) {
 	p := permit("group", `permit(principal in Group::"g@example.com",action == Action::"use",resource) when {context.decision == "automatic"};`)
-	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Person: true, Operator: "bob@example.com"}, Groups: staleDirectory{}}
-	c := compiledFor(t, appRows(p))
-	a := c.Authorize(r)
-	if a.Kind != "" || Label(a, LabelFacts{}) != policy.ReasonRequesterGroupUnread {
-		t.Fatalf("stale-only permission: %+v", a)
+	// A group nobody can read is unread, whether its reader failed or there is none.
+	for _, groups := range []record.Groups{staleDirectory{}, nil} {
+		r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Person: true, Operator: "bob@example.com"}, Groups: groups}
+		c := compiledFor(t, appRows(p))
+		a := c.Authorize(r)
+		if a.Kind != "" || !slices.Equal(a.StaleGroups, []string{"group:g@example.com"}) || Label(a, LabelFacts{}) != policy.ReasonRequesterGroupUnread {
+			t.Fatalf("stale-only permission from %T: %+v", groups, a)
+		}
+		c = compiledFor(t, appRows(p, permit("person", `permit(principal,action == Action::"use",resource) when {context.decision == "person"};`)))
+		checkAnswer(t, c, r, "person", "person")
 	}
-	c = compiledFor(t, appRows(p, permit("person", `permit(principal,action == Action::"use",resource) when {context.decision == "person"};`)))
-	checkAnswer(t, c, r, "person", "person")
 }
 
 func TestLabelOrder(t *testing.T) {
@@ -337,6 +341,47 @@ func TestLabelOrder(t *testing.T) {
 	f.Attributes.Proxied = true
 	if got := Label(a, f); got != policy.ReasonNoPolicyPermits {
 		t.Fatal(got)
+	}
+	// Who may ask is told before the project is: Open is the answer were the project no matter.
+	f.Requester.Projects = nil
+	for _, tc := range []struct {
+		open Answer
+		want string
+	}{
+		{Answer{Kind: "person"}, policy.ReasonProjectNotNamed},
+		{Answer{StaleWouldAllow: true}, policy.ReasonRequesterGroupUnread},
+		{Answer{}, policy.ReasonNoPolicyPermits},
+	} {
+		f.Open = &tc.open
+		if got := Label(a, f); got != tc.want {
+			t.Errorf("Label with the project open answering %+v = %q, want %q", tc.open, got, tc.want)
+		}
+	}
+}
+
+// TestAProfilesOwnTierIsNotItsApps asks one policy of an App, of a profile that sets its own tier
+// and of a sibling that takes the App's. The App's entity keeps its own tier in every request.
+func TestAProfilesOwnTierIsNotItsApps(t *testing.T) {
+	for _, tc := range []struct{ app, own string }{{policy.TierAgent, policy.TierHuman}, {policy.TierHuman, policy.TierAgent}} {
+		rows := appRows(permit("agent-tier", `permit(principal, action == Action::"use", resource) when { resource.tier == "agent" && context.decision == "automatic" };`))
+		rows.Credentials[0].Attributes.Tier = tc.app
+		rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: "github.a.review", Credential: "github.a", Tier: tc.own})
+		c := compiledFor(t, rows)
+		for name, tier := range map[string]string{"github.a": tc.app, "github.a.read": tc.app, "github.a.review": tc.own} {
+			r := Request{Action: policy.ActionUse, Name: name, Requester: policy.Requester{Holder: "workload"}}
+			if tier == policy.TierAgent {
+				checkAnswer(t, c, r, policy.Automatic, "agent-tier")
+			} else {
+				checkAnswer(t, c, r, "")
+			}
+			e, err := c.entities(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := e.entities[uid("Credential", "github.a")].Attributes.Get("tier"); got != types.String(tc.app) {
+				t.Errorf("asking for %s gave the App the tier %v, want %s", name, got, tc.app)
+			}
+		}
 	}
 }
 

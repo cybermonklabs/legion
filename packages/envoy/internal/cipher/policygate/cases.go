@@ -262,8 +262,9 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 	people, services, workloads := principalPopulations(in, rows)
 	keys := make(map[string]bool)
 	for _, row := range rows.Credentials {
-		if project := row.Attributes.Project; project != "" {
-			keys[project] = true
+		// Nobody is served an unserved App, so no comparison reads its project's state.
+		if _, unserved := in.Unserved[row.Name]; !unserved && row.Attributes.Project != "" {
+			keys[row.Attributes.Project] = true
 		}
 	}
 	for _, s := range in.Set.Secrets {

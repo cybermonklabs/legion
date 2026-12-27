@@ -44,5 +44,6 @@ go_test(
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/record",
+        "@com_github_cedar_policy_cedar_go//types",
     ],
 )

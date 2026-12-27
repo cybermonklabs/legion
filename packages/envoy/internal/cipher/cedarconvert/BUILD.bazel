@@ -43,6 +43,7 @@ go_library(
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/record",
     ],
 )

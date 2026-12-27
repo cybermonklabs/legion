@@ -34,6 +34,10 @@ func TestRowsRoundTrip(t *testing.T) {
 		}, {
 			Name: "github.acme.widgets.app-operations.dispatch", Credential: "github.acme.widgets", BindingAppID: "456",
 			GitHub: json.RawMessage("null"), Allow: json.RawMessage("null"),
+		}, {
+			Name: "github.acme.gadgets.read", Credential: "github.acme.widgets", ProxyKind: "githubqkacmeqkgadgetsqkread",
+			GitHub: json.RawMessage(`{"accounts":["acme"]}`), Allow: json.RawMessage("null"),
+			PrivateKind: json.RawMessage(`{"name":"githubqkacmeqkgadgetsqkread","hosts":["api.github.com"],"headers":["authorization"],"variables":[],"ways":["mint"],"allow":null}`),
 		}},
 		Policies: []PolicyRow{{
 			ID:          "acme/widgets-read",
@@ -57,6 +61,10 @@ func TestRowsRoundTrip(t *testing.T) {
 		},{
 			"name":"github.acme.widgets.app-operations.dispatch", "credential":"github.acme.widgets",
 			"github":null, "allow":null, "proxy_kind":"", "binding_app_id":"456"
+		},{
+			"name":"github.acme.gadgets.read", "credential":"github.acme.widgets",
+			"github":{"accounts":["acme"]}, "allow":null, "proxy_kind":"githubqkacmeqkgadgetsqkread",
+			"private_kind":{"name":"githubqkacmeqkgadgetsqkread","hosts":["api.github.com"],"headers":["authorization"],"variables":[],"ways":["mint"],"allow":null}
 		}],
 		"policies":[{
 			"id":"acme/widgets-read", "effect":"permit", "credentials":["github.acme.widgets"],

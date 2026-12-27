@@ -1,6 +1,7 @@
 package cedarpolicy
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -8,6 +9,26 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
+
+// TestSnapshotDigestsAPrivateKind: a row read back with a null kind is the row that was written with
+// none, and a changed limit is another revision.
+func TestSnapshotDigestsAPrivateKind(t *testing.T) {
+	digest := func(private string) string {
+		rows := appRows()
+		rows.Profiles[0].PrivateKind = json.RawMessage(private)
+		s, err := NewSnapshot(12, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Digest()
+	}
+	if digest("") != digest("null") {
+		t.Error("a null private kind has another digest than none")
+	}
+	if none, all, nothing := digest(""), digest(`{"allow":null}`), digest(`{"allow":[]}`); none == all || all == nothing {
+		t.Errorf("digests %s, %s, %s; want three", none, all, nothing)
+	}
+}
 
 func TestSnapshotWithholdsEveryNameOfTheCredential(t *testing.T) {
 	rows := appRows()

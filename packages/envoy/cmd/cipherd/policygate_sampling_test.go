@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,6 +97,55 @@ func TestPolicyGateRepositorySamplingHandlesSmallInstallationsAndFailures(t *tes
 			line := f.run(t, 0)
 			if !strings.Contains(line, `"GitHub installation repositories":1`) || listed.Load() != 1 || revoked.Load() != 1 {
 				t.Fatalf("one-repository installation was not sampled and revoked once: %s", line)
+			}
+		})
+	}
+}
+
+// A token request whose reply is lost may have left GitHub holding a token that nobody received. The
+// gate must not ask again, since a second token would hide the first, and it must not pass, on a
+// database with no records either. Its counts hold only tokens it saw created. The stand here would
+// grant the second request: the case that loses nothing shows it.
+func TestPolicyGateAsksOnceForATokenWhoseReplyIsLost(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		lose              bool
+		code              int
+		listings, revoked int32
+		tokens            string
+	}{
+		{lose: true, code: 3, tokens: `"tokens":{"minted":0,"revoked":0}`},
+		{lose: false, code: 0, listings: 1, revoked: 1, tokens: `"tokens":{"minted":1,"revoked":1}`},
+	} {
+		t.Run(fmt.Sprintf("lose-the-first-reply=%t", tc.lose), func(t *testing.T) {
+			f := policyGateFixture(t)
+			profiles := `{"generation":1,"profiles":[{"name":"WIDGETS_APP","github":{"accounts":["acme"],"permissions":{"metadata":"read","pull_requests":"read"}}}]}`
+			if err := os.WriteFile(f.env["BROKER_PROFILES_FILE"], []byte(profiles), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			app, listed, revoked := policyGateGitHubStand(t, http.StatusNoContent)
+			stand, err := url.Parse(app.Base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var created atomic.Int32
+			answer := httputil.NewSingleHostReverseProxy(stand)
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/access_tokens") && created.Add(1) == 1 && tc.lose {
+					// The request arrived whole, and the connection ends before any answer.
+					_, _ = io.Copy(io.Discard, r.Body)
+					panic(http.ErrAbortHandler)
+				}
+				answer.ServeHTTP(w, r)
+			}))
+			defer front.Close()
+			f.env["BROKER_AIRLOCK_TEST_GITHUB_API_BASE"] = front.URL
+			line := f.run(t, tc.code)
+			if created.Load() != 1 || listed.Load() != tc.listings || revoked.Load() != tc.revoked {
+				t.Errorf("%d token requests, %d listings, %d revocations; want 1, %d and %d", created.Load(), listed.Load(), revoked.Load(), tc.listings, tc.revoked)
+			}
+			if !strings.Contains(line, tc.tokens) || strings.Contains(line, "GitHub installation repositories for WIDGETS_APP on acme:") != tc.lose {
+				t.Errorf("summary %s, want %s, and the unread listing named only when the reply was lost", line, tc.tokens)
 			}
 		})
 	}

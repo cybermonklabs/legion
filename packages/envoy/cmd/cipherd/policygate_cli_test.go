@@ -236,8 +236,8 @@ func TestPolicyGateRequiresAnOwnerTable(t *testing.T) {
 				!strings.Contains(summary.Unknown[0], "BROKER_POLICY_GATE_OWNERS") {
 				t.Fatalf("summary = %s (%v); want one unknown owner table", &out, err)
 			}
-			if receipt, err := os.ReadFile(termination); err != nil || !bytes.Equal(receipt, out.Bytes()) {
-				t.Fatalf("termination receipt = %q (%v), want %q", receipt, err, out.Bytes())
+			if receipt, err := os.ReadFile(termination); err != nil || string(receipt) != gateReceipt(t, out.Bytes()) {
+				t.Fatalf("termination receipt = %q (%v), want the receipt of %q", receipt, err, out.Bytes())
 			}
 			if full, err := os.ReadFile(report); err != nil || !bytes.Contains(full, []byte("BROKER_POLICY_GATE_OWNERS")) {
 				t.Fatalf("full report did not name owner table: %s (%v)", full, err)
@@ -352,8 +352,78 @@ func TestPolicyGateStdoutReportPrecedesTerminationReceipt(t *testing.T) {
 				!json.Valid(full) || !bytes.Contains(full, []byte(`"duration_ns":0`)) {
 				t.Fatalf("stdout = %s, want a summary followed by the full report", &out.Buffer)
 			}
-			if got, err := os.ReadFile(termination); err != nil || !bytes.Equal(got, append(summary, '\n')) {
-				t.Errorf("termination log = %q (%v), want summary %s", got, err, summary)
+			if got, err := os.ReadFile(termination); err != nil || string(got) != gateReceipt(t, summary) {
+				t.Errorf("termination log = %q (%v), want the receipt of %s", got, err, summary)
+			}
+		})
+	}
+}
+
+// gateReceipt is the receipt a run must leave beside this summary line, worked out from that line
+// alone.
+func gateReceipt(t *testing.T, summary []byte) string {
+	t.Helper()
+	var s struct {
+		ExitCode    int               `json:"exit_code"`
+		Differences int               `json:"differences"`
+		Unknown     []string          `json:"unknown"`
+		Controls    int               `json:"controls"`
+		Caught      int               `json:"controls_caught"`
+		Tokens      policygate.Tokens `json:"tokens"`
+	}
+	if err := json.Unmarshal(summary, &s); err != nil {
+		t.Fatalf("summary %q: %v", summary, err)
+	}
+	return fmt.Sprintf(`{"controls":%d,"controls_caught":%d,"differences":%d,"exit_code":%d,"failed_revocations":%d,"minted":%d,"revoked":%d,"unknowns":%d}`+"\n",
+		s.Controls, s.Caught, s.Differences, s.ExitCode, len(s.Tokens.Failures), s.Tokens.Minted, s.Tokens.Revoked, len(s.Unknown))
+}
+
+// Kubernetes truncates a pod's termination message after 4096 bytes, so the receipt must be whole
+// however long the summary is. The summary on standard output stays whole as well.
+func TestPolicyGateReceiptIsWholeHoweverLongTheSummary(t *testing.T) {
+	t.Parallel()
+	const podMessage = 4096
+	cases := map[string]policygate.Count{}
+	var unknown, failures []string
+	for i := range 500 {
+		cases[fmt.Sprintf("requests/PROFILE_%03d", i)] = 14
+		unknown = append(unknown, fmt.Sprintf("group:team-%03d@example.com", i))
+		failures = append(failures, fmt.Sprintf("WIDGETS_APP: installation %d (acme): status 500", i))
+	}
+	for _, tc := range []struct {
+		name   string
+		code   int
+		long   bool
+		report policygate.Report
+	}{
+		{"every token revoked", 0, false, policygate.Report{Tokens: policygate.Tokens{Minted: 5, Revoked: 5}}},
+		{"one revocation failed", 1, false, policygate.Report{Tokens: policygate.Tokens{Minted: 5, Revoked: 4, Failures: failures[:1]}}},
+		{"a summary longer than the message", 1, true, policygate.Report{
+			ProfileCases: cases, ExpectedCases: cases, Unknown: unknown, Differences: make([]policygate.Difference, 300),
+			Controls: []policygate.ControlResult{{Name: "caught", Caught: true}, {Name: "missed"}},
+			Tokens:   policygate.Tokens{Minted: 600, Revoked: 100, Failures: failures},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			termination := filepath.Join(dir, "termination")
+			var out bytes.Buffer
+			if err := writePolicyGateReport(&out, filepath.Join(dir, "report.json"), termination, true, tc.report); err != nil {
+				t.Fatal(err)
+			}
+			summary, err := tc.report.Summary()
+			if err != nil || out.String() != string(summary)+"\n" {
+				t.Fatalf("standard output does not hold the whole summary (%v)", err)
+			}
+			if (out.Len() > podMessage) != tc.long {
+				t.Fatalf("the summary is %d bytes, so this case does not test what it names", out.Len())
+			}
+			receipt, err := os.ReadFile(termination)
+			if err != nil || len(receipt) > podMessage || string(receipt) != gateReceipt(t, out.Bytes()) {
+				t.Fatalf("the receipt is %d bytes (%v) and is not the whole receipt of this run", len(receipt), err)
+			}
+			if !strings.Contains(string(receipt), fmt.Sprintf(`"exit_code":%d,`, tc.code)) {
+				t.Errorf("receipt %s, want exit code %d", receipt, tc.code)
 			}
 		})
 	}

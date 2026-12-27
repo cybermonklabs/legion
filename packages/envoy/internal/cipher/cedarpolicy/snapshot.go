@@ -3,6 +3,7 @@ package cedarpolicy
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -167,16 +168,22 @@ func cloneRows(in policyrev.Rows) policyrev.Rows {
 	for i := range rows.Profiles {
 		p := &rows.Profiles[i]
 		p.GitHub = slices.Clone(p.GitHub)
-		if bytes.Equal(bytes.TrimSpace(p.Allow), []byte("null")) {
-			p.Allow = nil
-		} else {
-			p.Allow = slices.Clone(p.Allow)
-		}
+		p.Allow = cloneOptional(p.Allow)
+		p.PrivateKind = cloneOptional(p.PrivateKind)
 	}
 	for i := range rows.Policies {
 		rows.Policies[i].Credentials = append([]string{}, rows.Policies[i].Credentials...)
 	}
 	return rows
+}
+
+// cloneOptional is a copy of raw, and nil for a JSON null, so that a value read back from the
+// store as null has the digest of one that was never set.
+func cloneOptional(raw json.RawMessage) json.RawMessage {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil
+	}
+	return slices.Clone(raw)
 }
 
 func (s *Snapshot) Revision() int64      { return s.revision }
@@ -233,7 +240,14 @@ func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester,
 		}
 	default:
 		d.Outcome = policy.Deny
-		d.Reason = Label(a, LabelFacts{Requester: r, Attributes: row.Attributes})
+		facts := LabelFacts{Requester: r, Attributes: row.Attributes}
+		if projectReason(facts) != "" {
+			// An error here loses only the explanation, so the project's own reason stands.
+			if open := s.compiled.Authorize(openProjects(request, row.Attributes.Project)); open.Err == nil && len(open.Errors) == 0 {
+				facts.Open = &open
+			}
+		}
+		d.Reason = Label(a, facts)
 	}
 	return d, nil
 }

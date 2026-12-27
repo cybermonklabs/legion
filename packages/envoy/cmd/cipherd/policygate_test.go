@@ -140,8 +140,8 @@ func TestPolicyGateEquivalentControlsAndCanonicalReport(t *testing.T) {
 		t.Fatalf("stdout is not one canonical JSON line: %q (%v)", line, err)
 	}
 	termination, err := os.ReadFile(f.deps.termination)
-	if err != nil || string(termination) != line {
-		t.Fatalf("termination log = %q, %v; want %q", termination, err, line)
+	if err != nil || string(termination) != gateReceipt(t, []byte(line)) {
+		t.Fatalf("termination log = %q, %v; want the receipt of %q", termination, err, line)
 	}
 	full, err := os.ReadFile(report)
 	var receipt policygate.Report
@@ -562,6 +562,21 @@ func TestPolicyGateGroupPersonsAndConvertedGroup(t *testing.T) {
 	line := f.run(t, 0)
 	if people.Load() == 0 || reviewers.Load() == 0 || !strings.Contains(line, `"persons":1`) || !strings.Contains(line, `"groups":2`) {
 		t.Fatalf("read persons group %d times and converted group %d times: %s", people.Load(), reviewers.Load(), line)
+	}
+}
+
+// TestPolicyGateGroupRequesterWithoutADirectory: a deployment with no directory cannot say whom a
+// requesters group holds. Both sides refuse for that, which is an unknown and never a difference.
+func TestPolicyGateGroupRequesterWithoutADirectory(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	secret := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	secret.Tags[policy.TagRequesters] = "group:reviewers@example.com"
+	secret.Tags[policy.TagMaxGrant] = "1h"
+	f.secrets(t, secret)
+	f.record(t)
+	if line := f.run(t, 3); !strings.Contains(line, `"differences":0`) || !strings.Contains(line, `"group:reviewers@example.com"`) {
+		t.Fatalf("want the unread group named and no difference: %s", line)
 	}
 }
 

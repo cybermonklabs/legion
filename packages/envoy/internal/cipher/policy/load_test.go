@@ -29,6 +29,10 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	}
 	without := app("MISSING_APP", "", policy.TypeGitHubApp)
 	delete(without.Tags, policy.TagOwner)
+	maps.Copy(without.Tags, map[string]string{
+		policy.TagAdmin: policy.AdminTrue, policy.TagProject: "WIDGETS", policy.TagProjectChannels: policy.ProjectChannelsSlack,
+		policy.TagProxy: "github", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue,
+	})
 	store := memory.New(
 		without,
 		app("EMPTY_APP", "", policy.TypeGitHubAppKMS),
@@ -61,6 +65,9 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	}
 	if sources["SHARED_APP"].Owner != "shared" || sources["MISSING_APP"].Type() != policy.TypeGitHubApp {
 		t.Fatalf("conversion lost the legacy tags: %v", sources)
+	}
+	if got := sources["MISSING_APP"]; !got.Admin || got.Project != "WIDGETS" || got.ProjectChannels != policy.ProjectChannelsSlack || got.Proxy != "github" || !got.ProxyNarrowed {
+		t.Fatalf("a refused App lost its limits: %+v", got)
 	}
 	delete(sources, "SHARED_APP")
 	delete(unserved, "MISSING_APP")

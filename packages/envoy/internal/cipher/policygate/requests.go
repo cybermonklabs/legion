@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -139,20 +140,6 @@ func (r *Report) compare(route string, c Case, before, after routeAnswer, allowI
 	r.Differences = append(r.Differences, difference)
 }
 
-func requestRules(in Inputs, name, kindName string, allow []proxyrules.Allow) (proxyrules.Rules, error) {
-	if kindName == "" {
-		return proxyrules.Rules{}, nil
-	}
-	kind := in.Set.ProxyRules().Kind(kindName)
-	if kind == nil {
-		kind = in.Profiles.FileRules().Kind(kindName)
-	}
-	if kind == nil {
-		return proxyrules.Rules{}, fmt.Errorf("profile %s has no proxy kind %s", name, kindName)
-	}
-	return proxyrules.Rules{Names: []proxyrules.Binding{{Name: name, Inline: kind, Allow: allow}}}, nil
-}
-
 type requestCase struct {
 	req              ghrequest.Request
 	variant, account string
@@ -238,7 +225,12 @@ type grantClass struct {
 }
 
 func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
-	rows, ids := convertedRequestProfiles(snapshot.Rows())
+	converted := snapshot.Rows()
+	rows, ids := convertedRequestProfiles(converted)
+	credentials := make(map[string]policyrev.CredentialAttributes, len(converted.Credentials))
+	for _, row := range converted.Credentials {
+		credentials[row.Name] = row.Attributes
+	}
 	oldProfiles := legacyAppProfiles(in)
 	cache := map[[2]string][]string{}
 	groups := in.Groups
@@ -265,7 +257,7 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 			continue
 		}
 		before := requestProfile{name: name, source: app, appID: in.AppIDs[app], scope: secret.Profile.GitHub}
-		rules, err := requestRules(in, name, secret.Proxy, secret.Profile.Allow)
+		rules, err := todayRules(in, name, secret.Proxy, secret.Profile.Allow)
 		if err != nil {
 			return err
 		}
@@ -287,10 +279,7 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 					return fmt.Errorf("profile %s proxy rules: %w", name, err)
 				}
 			}
-			after.rules, err = requestRules(in, name, row.ProxyKind, allow)
-			if err != nil {
-				return err
-			}
+			after.rules = convertedRules(in, row, credentials[row.Credential], allow)
 		}
 		cases := requestCases(ctx, in, before, cache, report)
 		if len(cases) == 0 {

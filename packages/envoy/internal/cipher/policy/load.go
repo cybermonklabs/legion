@@ -446,9 +446,15 @@ func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[strin
 			}
 			continue
 		}
+		// The tags that limit the App are kept as written, though the load refused it: its row
+		// outlives the refusal, and a limit it does not carry holds no profile added to it later.
+		_, admin := observed.Tags[TagAdmin]
+		_, narrowed := observed.Tags[TagProxyNarrowed]
 		sources[name] = Secret{
 			Name: name, Source: TypeSource(kind, observed.Source),
-			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier],
+			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier], Admin: admin,
+			Project: observed.Tags[TagProject], ProjectChannels: observed.Tags[TagProjectChannels],
+			Proxy: observed.Tags[TagProxy], ProxyNarrowed: narrowed,
 		}
 		if _, pending := s.Pending[id]; pending {
 			unserved[name] = ReasonPendingValue

@@ -57,7 +57,11 @@ func (c *Compiled) entities(req Request) (requestEntities, error) {
 		credential := uid("Credential", row.Name)
 		e.add(credential, attributes)
 		if resource.Type == "Profile" {
+			// A record copies its attributes, so the credential keeps its own tier.
 			attributes["credential"] = types.String(row.Name)
+			if tier := c.profiles[req.Name].Tier; tier != "" {
+				attributes["tier"] = types.String(tier)
+			}
 			e.add(resource, attributes, credential)
 		}
 	} else {
@@ -184,10 +188,9 @@ func credentialAttributes(a policyrev.CredentialAttributes, state types.String, 
 	}
 }
 
+// memberships is which groups a policy names hold login, and which of them could not be read. No
+// group reader reads none, so each is stale: whom a group names is then unknown, never nobody.
 func (c *Compiled) memberships(groups record.Groups, login string) (fresh, stale []types.EntityUID) {
-	if groups == nil {
-		return nil, nil
-	}
 	for _, g := range c.groupIDs {
 		_, member, current, _ := record.GroupStanding(groups, g.address, login)
 		switch {

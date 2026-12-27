@@ -172,11 +172,13 @@ func TestPolicyGateReportsLegacyUnservedAppAndChecksItsAdministration(t *testing
 		t.Fatalf("the administration change did not change the legacy refusal: %+v", mutated.Unserved)
 	}
 
+	// The App's own project does not hide the permit, though no principal here holds a state for it.
+	control.Sources = map[string]policy.Secret{name: {Name: name, Source: policy.TypeSource(policy.TypeGitHubAppKMS, name), Project: "PRIVATE"}}
 	control.Convert = func(inputs cedarconvert.Inputs) (policyrev.PolicyChange, error) {
 		change, err := cedarconvert.Convert(inputs)
 		change.Put.Policies = append(change.Put.Policies, policyrev.PolicyRow{
 			ID: "control/unserved-use", Effect: "permit",
-			Text: `permit (principal, action == Action::"use", resource == Credential::"PENDING_APP") when { context.decision == "automatic" };`,
+			Text: `permit (principal, action == Action::"use", resource == Credential::"PENDING_APP") when { context.decision == "automatic" && resource.projectState == "public" };`,
 		})
 		return change, err
 	}

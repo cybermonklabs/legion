@@ -3407,7 +3407,9 @@ It also checks that removing an owner or replacing one with `shared` refuses con
 If a deployment has no case that can expose a fault, the gate adds a case to the copied inputs before it converts them.
 
 An evaluation prints one canonical JSON summary line.
-In Kubernetes, the gate requires `/dev/termination-log` and fails if it cannot write the line there.
+In Kubernetes, the gate also writes a receipt to `/dev/termination-log`, and fails if it cannot.
+The receipt is one JSON line of eight numbers, so it fits the pod's termination message whatever the deployment holds: `exit_code`, `differences`, `unknowns`, `controls`, `controls_caught`, `minted`, `revoked` and `failed_revocations`.
+The summary and the full report name what those numbers count.
 Run the gate in its own pod or Job, not with `kubectl exec` in a serving broker pod, because it writes that container's termination log.
 Local runs can proceed without a writable termination log.
 With `--report`, the gate writes the full report before it prints the summary.
@@ -3416,10 +3418,16 @@ Without `--report`, the full report follows the summary on standard output.
 The report counts the cases by route and profile, apart from the fault controls.
 It compares which requests can go, their App and installation slot, and the permissions and repositories requested from the minter.
 It compares the release evaluation of a pre-conversion grant without creating or releasing a live grant.
+It compares each limit of a profile's proxy kind: the hosts, headers, ways, methods and paths, as well as the kind's variables, placeholder prefix and longest grant.
+The converted side reads those limits from the converted profile, or from a kind that the profiles file declares, and never from the profile's old entry in the file.
+A limit that the conversion loses is then a difference, even where no compared request reaches it.
+A profile behind a proxy kind counts once under `proxy kinds` in `sources`.
 The full report names credentials the broker could not compare because it refused their stored value or binding.
 It reports pending or malformed App values as unknown, not as unchanged refusals.
 Both the summary and full report count installation tokens minted and revoked.
 If GitHub does not confirm a revocation, the report names the installation and the gate exits 1.
+The counts hold only the tokens GitHub confirmed creating.
+If a token request gets no answer, GitHub may hold a token that no count includes: the gate does not ask again, names the unread repository sample and exits 3.
 
 - Exit 0: no blocking difference.
 
@@ -3451,6 +3459,7 @@ The report lists two allowed differences: approval moving from anyone to the tab
 Other changes in credential use block conversion.
 The report names each App's owner and whether it came from its tag or from the table.
 An App the legacy broker refused stays refused and receives a credential row with no use permit.
+The row keeps the App's tier and its `admin`, project and proxy tags, so a profile added later is held to them.
 A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
 At a higher generation it reports the changed configuration members and uses its own configuration.
 

@@ -250,7 +250,8 @@ func TestLegacyUnservedAppGetsCredentialAndAdministrationOnly(t *testing.T) {
 			policies = append(policies, p.ID)
 		}
 	}
-	if len(rows.Profiles) != 0 || !slices.Equal(policies, []string{"converted/EXAMPLE_APP/administer"}) {
+	// Its human tier binds it though today's broker refuses it: a forbid, and no permit but its owner's.
+	if len(rows.Profiles) != 0 || !slices.Equal(policies, []string{"converted/EXAMPLE_APP/administer", "converted/EXAMPLE_APP/floor"}) {
 		t.Fatalf("refused App has profiles %+v and policies %v", rows.Profiles, policies)
 	}
 	snap, err := cedarpolicy.NewSnapshot(1, rows)
@@ -262,7 +263,11 @@ func TestLegacyUnservedAppGetsCredentialAndAdministrationOnly(t *testing.T) {
 			Action: action, Name: testApp, ResourceType: "Credential", Decision: "automatic", Withheld: true,
 			Requester: policy.Requester{Operator: "ada@example.com", Person: true},
 		})
-		if a.Err != nil || len(a.Errors) != 0 || len(a.Forbids) != 0 || (a.Kind == "automatic") != (action == "administer") {
+		var forbids []string
+		if action == policy.ActionUse {
+			forbids = []string{"converted/EXAMPLE_APP/floor", "converted/withheld-floor"}
+		}
+		if a.Err != nil || len(a.Errors) != 0 || !slices.Equal(a.Forbids, forbids) || (a.Kind == "automatic") != (action == "administer") {
 			t.Errorf("%s = %+v", action, a)
 		}
 	}
@@ -309,7 +314,7 @@ func TestConvertedByNameRules(t *testing.T) {
 					t.Fatalf("floor\n got %s\nwant %s", got, want)
 				}
 			}
-			if got := textFor(t, rows, "converted/withheld-floor"); got != `forbid (principal, action == Action::"use", resource) when { context.withheld && resource in [Credential::"EXAMPLE_APP"] } unless { context.decision == "judge" || context.decision == "person" };` {
+			if got := textFor(t, rows, "converted/withheld-floor"); got != `forbid (principal, action == Action::"use", resource) when { context.withheld } unless { context.decision == "judge" || context.decision == "person" };` {
 				t.Fatal(got)
 			}
 		})
@@ -398,6 +403,83 @@ func TestAccessWordsBecomeProfileRows(t *testing.T) {
 	}
 	if !reflect.DeepEqual(names, []string{"github.example.admin-read", "github.example.push", "github.example.read", "github.example.review", "github.example.write"}) {
 		t.Fatal(names)
+	}
+}
+
+// blockFixture is an App with one profile whose proxy block, the text proxy, is its own, in a file
+// that declares no kind.
+func blockFixture(t *testing.T, proxy string) Inputs {
+	t.Helper()
+	stored := policytest.TypeSecret(testApp, "ada@example.com", policy.TierAgent, policy.TypeGitHubAppKMS, kmsValue)
+	stored.Tags[policy.TagGitHubOwners] = "acme"
+	loader := policytest.Loader(memory.New(stored))
+	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
+		`{"name":"EXAMPLE_READ","source":"EXAMPLE_APP","github":{"accounts":["acme"],"permissions":{"metadata":"read"}},"proxy":`+proxy+`}`,
+		`{"name":"OTHER_TOKEN","proxy":{"hosts":["api.example.com"]}}`))
+	raw, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Inputs{
+		Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles, Sources: raw.Secrets,
+		Owners: map[string]string{testApp: "ada@example.com"}, AppIDs: map[string]string{testApp: testAppID},
+	}
+}
+
+// TestAProxyBlockMovesWithItsProfile: the block's limits leave the file with the profile's entry,
+// so the row holds each one, and what the block left out as what it means.
+func TestAProxyBlockMovesWithItsProfile(t *testing.T) {
+	for _, tc := range []struct{ name, proxy, want string }{
+		{
+			"hosts alone", `{"hosts":["api.github.com"]}`,
+			`{"name":"examplexread","hosts":["api.github.com"],"headers":["authorization"],"variables":[],"ways":["swap","mint"],"allow":null}`,
+		},
+		{
+			"nothing allowed", `{"hosts":["api.github.com"],"headers":[],"allow":[]}`,
+			`{"name":"examplexread","hosts":["api.github.com"],"headers":[],"variables":[],"ways":["swap","mint"],"allow":[]}`,
+		},
+		{
+			"every limit", `{"hosts":["uploads.github.com","api.github.com"],"headers":["Authorization"],"allow":[{"method":"GET","pathPrefix":"/repos/acme"}]}`,
+			`{"name":"examplexread","hosts":["uploads.github.com","api.github.com"],"headers":["Authorization"],"variables":[],"ways":["swap","mint"],"allow":[{"method":"GET","pathPrefix":"/repos/acme"}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := converted(t, blockFixture(t, tc.proxy))
+			if len(rows.Profiles) != 1 {
+				t.Fatalf("converted profiles %+v; want the App's one", rows.Profiles)
+			}
+			row := rows.Profiles[0]
+			if row.ProxyKind != "examplexread" || string(row.PrivateKind) != tc.want || string(row.Allow) != "null" {
+				t.Fatalf("kind %q %s, own allow %s; want %s and no allow of the profile's own", row.ProxyKind, row.PrivateKind, row.Allow, tc.want)
+			}
+		})
+	}
+}
+
+// TestWithholdingFloorCoversAnAppAddedLater: the floor names no App, so one added after the
+// conversion, with a permit that asks nothing of withholding, is withheld all the same.
+func TestWithholdingFloorCoversAnAppAddedLater(t *testing.T) {
+	none := converted(t, Inputs{Set: policy.NewSet(nil)})
+	if len(none.Policies) != 1 || none.Policies[0].ID != "converted/withheld-floor" || len(none.Policies[0].Credentials) != 0 {
+		t.Fatalf("a conversion of no App wrote %+v; want the floor alone", none.Policies)
+	}
+	rows := converted(t, fixture("ada@example.com"))
+	later := rows.Credentials[0]
+	later.Name, later.StoreID = "LATER_APP", "later-store-id"
+	rows.Credentials = append(rows.Credentials, later)
+	rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: "LATER_READ", Credential: "LATER_APP"})
+	rows.Policies = append(rows.Policies, policyrev.PolicyRow{ID: "later/use", Effect: "permit", Credentials: []string{"LATER_APP"},
+		Text: `permit (principal, action == Action::"use", resource == Profile::"LATER_READ") when { context.decision == "automatic" };`})
+	snapshot, err := cedarpolicy.NewSnapshot(1, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, withheld := range [][]string{nil, {"LATER_READ"}} {
+		r := policy.Requester{Holder: "session", Operator: "ada@example.com", Withheld: withheld}
+		d, err := snapshot.Decide(policy.ActionUse, "LATER_READ", r, policy.Lifetime{Seconds: 1}, policy.Target{}, false, nil)
+		if err != nil || (d.Outcome == policy.Automatic) != (withheld == nil) {
+			t.Errorf("withheld %v: %+v, %v", withheld, d, err)
+		}
 	}
 }
 
