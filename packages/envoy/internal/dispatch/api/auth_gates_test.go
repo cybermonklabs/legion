@@ -405,7 +405,7 @@ func planGateRows(t *testing.T, gates *gateReads) []gateRow {
 	approve := func() *httptest.ResponseRecorder {
 		asked := newDispatchRequest(t, http.MethodPut, path+"/plan-review", map[string]any{
 			"decision": "approve", "plan": plan.Number, "version": plan.Version,
-			"rows": []commandTick{{Row: 0, Tick: true}, {Row: 1, Tick: false}},
+			"rows": []commandTick{{Row: 0, Tick: true}, {Row: 1, Tick: true}},
 		}, "")
 		asked.Header.Set(contracts.IdempotencyKeyHeader, "one-approval")
 		response := httptest.NewRecorder()
@@ -428,13 +428,14 @@ func planGateRows(t *testing.T, gates *gateReads) []gateRow {
 			plan = decodeBody[goingplan.Plan](t, response)
 			return response
 		}},
-		{"a person's approval of a plan's rows", "api.(*server).ownGoingSignInStands", http.StatusOK, func() *httptest.ResponseRecorder {
+		{"a person's approval of a plan's rows", "api.(*planBackend).project", http.StatusOK, func() *httptest.ResponseRecorder {
 			response := approve()
-			applyCommandRows(t, client, plan.Run, []int{0})
+			applyCommandRows(t, client, plan.Run, []int{0, 1})
 			return response
 		}},
 		{"the same approval, sent again", "api.(*server).requireOwnGoingRun", http.StatusOK, approve},
 		{"what its rows name, read again", "api.(*planBackend).issue", http.StatusOK, approve},
+		{"their sign-in, read again", "api.(*server).ownGoingSignInStands", http.StatusOK, approve},
 		{"a person's stream of a run's events", "api.(*server).requireOwnGoingRun", http.StatusOK, func() *httptest.ResponseRecorder {
 			return dispatchRequest(t, w.alice, http.MethodGet, path+"/events", nil, "")
 		}},
