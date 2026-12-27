@@ -159,7 +159,7 @@ func (w *callerWriter) Flush() {
 // Hijack serves a socket's upgrade. The upgrader (gorilla/websocket, which the live socket and the
 // document service's ygo both use) takes the connection and writes its 101 answer on it in one
 // write, reading no header of the writer's, so the connection this hands out adds the caller's
-// line to that write (docs.UpgradeLineConn), as docs' processHeaderWriter adds the process's. A
+// line to that write (docs.UpgradeLineConn), as docs' upgradeHeaderWriter adds the process's. A
 // connection taken for a request that resolved no caller is handed out as it is.
 func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hijacker, ok := w.ResponseWriter.(http.Hijacker)
