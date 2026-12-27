@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -193,6 +194,20 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 	handler.ServeHTTP(wrongBearer, wrongBearerRequest)
 	if wrongBearer.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong bearer coverage: status=%d body=%s", wrongBearer.Code, wrongBearer.Body.String())
+	}
+}
+
+func TestSearchCoverageRefusesUntilTheNewCountsActivate(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	if _, err := database.Pool.Exec(t.Context(), kepttriggers.DropSQL); err != nil {
+		t.Fatalf("drop the kept count triggers: %v", err)
+	}
+	for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_COVERAGE_NOT_FILLED"`) {
+			t.Errorf("%s before activation: status=%d body=%s, want 503 SEARCH_COVERAGE_NOT_FILLED", path, response.Code, response.Body.String())
+		}
 	}
 }
 
