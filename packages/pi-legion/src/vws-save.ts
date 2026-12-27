@@ -13,6 +13,9 @@ const WORKSPACES_ROOT = "/vws/workspaces/";
 /** The detached request's bound before vwsd reports pending work. */
 export const SAVE_WAIT_MS = 2000;
 export const FINAL_SAVE_WAIT_MS = 120_000;
+// The shim gives the process 5s to exit. Leave time for the readiness read (500ms),
+// the activity receipt (up to 3s), and cleanup without shortening vwsd's save request.
+const FINAL_SAVE_REPLY_MS = 1_000;
 const MAX_REPLY_BYTES = 256 << 20; // vwsd's record socket answer limit
 
 /** The tools that only read: a read causes no save (R4.1). Every other tool can write. */
@@ -281,7 +284,7 @@ export class WorkspaceSaves {
   private unsavedSince?: number;
   private warned = false;
   private received?: SaveAnswer;
-  private reported?: SaveAnswer;
+  private completed?: SaveAnswer[];
   private running = false;
   private closing = false;
 
@@ -306,13 +309,13 @@ export class WorkspaceSaves {
     const now = Date.now();
     this.unsavedSince ??= now;
     const received = this.received;
-    if (received?.state === "superseded") return saveLine(received);
+    if (received?.state === "superseded") return this.withCompletedSaves(saveLine(received), received);
 
     this.pending = { sessionId, toolCallId, since: this.pending?.since ?? now };
     void this.drain(sessionId);
     if (this.availability === false) return undefined;
 
-    if (received?.permanentRefusal) return saveLine(received);
+    if (received?.permanentRefusal) return this.withCompletedSaves(saveLine(received), received);
     const since = this.unsavedSince;
     const at = new Date(since).toISOString();
     const warn = !this.warned && now - since >= 60_000;
@@ -320,9 +323,18 @@ export class WorkspaceSaves {
     const notice = warn
       ? `save warning: edits since ${at} may still be only on this pod`
       : `saving. Edits since ${at} may still be only on this pod`;
-    if (received === undefined || received === this.reported) return notice;
-    this.reported = received;
-    return `Previous ${saveLine(received)}\n${notice}`;
+    return this.withCompletedSaves(notice);
+  }
+
+  private withCompletedSaves(notice: string, current?: SaveAnswer): string {
+    const completed = this.completed;
+    this.completed = undefined;
+    if (completed === undefined) return notice;
+    for (let i = completed.length - 1; i >= 0; i--) {
+      const prior = completed[i];
+      if (prior !== current) notice = `Previous ${saveLine(prior)}\n${notice}`;
+    }
+    return notice;
   }
 
   async finalSave(sessionId: string): Promise<SaveAnswer | undefined> {
@@ -338,7 +350,7 @@ export class WorkspaceSaves {
         shutdown: true,
         reportProgress: true,
       },
-      FINAL_SAVE_WAIT_MS + 500
+      FINAL_SAVE_REPLY_MS
     );
   }
 
@@ -368,6 +380,8 @@ export class WorkspaceSaves {
           SAVE_WAIT_MS + 500
         );
         this.received = answer;
+        // There is at most one in-flight save and one queued write between tool results.
+        (this.completed ??= []).push(answer);
         if (answer.state === "recorded" && !hasWorkspaceOmissions(answer)) {
           this.unsavedSince = this.pending?.since;
           this.warned = false;

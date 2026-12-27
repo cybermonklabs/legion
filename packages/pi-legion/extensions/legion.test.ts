@@ -958,8 +958,9 @@ describe.skipIf(skip)("a final workspace save", () => {
   const recordedWithOmissions = "1210520e08032208656469742e7478742801"; // edit.txt and optional scratch
 
   async function recordSocket(
-    replies: readonly (string | null)[],
-    onRequest?: (request: Buffer) => void
+    replies: readonly (string | null | Promise<string>)[],
+    onRequest?: (request: Buffer) => void,
+    onClientClose?: (request: Buffer) => void
   ) {
     const dir = await mkdtemp(path.join(os.tmpdir(), "legion-vws-"));
     const socket = path.join(dir, "record.sock");
@@ -973,6 +974,7 @@ describe.skipIf(skip)("a final workspace save", () => {
         bytes = Buffer.concat([bytes, Buffer.from(chunk as Uint8Array)]);
         if (bytes.length < 4 || bytes.length < 4 + bytes.readUInt32BE(0)) return;
         const request = bytes.subarray(4);
+        if (onClientClose !== undefined) conn.once("end", () => onClientClose(request));
         const reply = request.includes(Buffer.from("last-write"))
           ? local
           : replies[requests.length];
@@ -983,10 +985,14 @@ describe.skipIf(skip)("a final workspace save", () => {
           conn.end();
           return;
         }
-        const body = Buffer.from(reply, "hex");
-        const length = Buffer.alloc(4);
-        length.writeUInt32BE(body.length);
-        conn.end(Buffer.concat([length, body]));
+        const send = (wire: string) => {
+          const body = Buffer.from(wire, "hex");
+          const length = Buffer.alloc(4);
+          length.writeUInt32BE(body.length);
+          conn.end(Buffer.concat([length, body]));
+        };
+        if (typeof reply === "string") send(reply);
+        else void reply.then(send);
       });
     });
     function stop() {
@@ -1105,6 +1111,14 @@ describe.skipIf(skip)("a final workspace save", () => {
     );
   }
 
+  async function writeResult(pane: ClaimPane, toolCallId: string) {
+    return Promise.all(
+      pane.handlersFor("tool_result").map((handler) =>
+        handler({ toolName: "write", toolCallId, content: [], isError: false }, pane.context)
+      )
+    );
+  }
+
   test("the next tool result names omitted paths without marking its own edit durable", async () => {
     const firstRequest = Promise.withResolvers<void>();
     const secondRequest = Promise.withResolvers<void>();
@@ -1116,21 +1130,14 @@ describe.skipIf(skip)("a final workspace save", () => {
     const started = Date.now();
     const clock = spyOn(Date, "now").mockReturnValue(started);
     onTestFinished(() => clock.mockRestore());
-    const write = (toolCallId: string) =>
-      Promise.all(
-        pane.handlersFor("tool_result").map((handler) =>
-          handler({ toolName: "write", toolCallId, content: [], isError: false }, pane.context)
-        )
-      );
-
-    await write("first-write");
+    await writeResult(pane, "first-write");
     await firstRequest.promise;
     clock.mockReturnValue(started + 30_000);
-    const second = await write("second-write");
+    const second = await writeResult(pane, "second-write");
     // The next request can only start after the first answer was processed.
     await secondRequest.promise;
     clock.mockReturnValue(started + 60_001);
-    const results = await write("third-write");
+    const results = await writeResult(pane, "third-write");
     expect([...second, ...results]).toContainEqual({
       additionalContext: expect.stringMatching(
         /not captured.*edit\.txt.*scratch directory was not saved/
@@ -1140,6 +1147,62 @@ describe.skipIf(skip)("a final workspace save", () => {
       additionalContext: expect.stringMatching(/save warning:.*only on this pod/),
     });
   });
+
+  test("two completed replies cannot hide an earlier incomplete save", async () => {
+    const firstRequest = Promise.withResolvers<void>();
+    const firstReply = Promise.withResolvers<string>();
+    const secondRequest = Promise.withResolvers<void>();
+    const secondProcessed = Promise.withResolvers<void>();
+    const { socket } = await recordSocket(
+      [enabled, firstReply.promise, recorded, null],
+      (request) => {
+        if (request.includes(Buffer.from("omitted-first"))) firstRequest.resolve();
+        if (request.includes(Buffer.from("clean-second"))) secondRequest.resolve();
+      },
+      (request) => {
+        if (request.includes(Buffer.from("clean-second"))) secondProcessed.resolve();
+      }
+    );
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    await writeResult(pane, "omitted-first");
+    await firstRequest.promise;
+    await writeResult(pane, "clean-second");
+    firstReply.resolve(recordedWithOmissions);
+    await secondRequest.promise;
+    // The client closes each record connection after reading its full reply.
+    await secondProcessed.promise;
+    const next = await writeResult(pane, "latest-write");
+    expect(next).toContainEqual({
+      additionalContext: expect.stringMatching(
+        /not captured.*edit\.txt.*scratch directory was not saved[\s\S]*Previous save: recorded[\s\S]*only on this pod/
+      ),
+    });
+  });
+
+  test("shutdown reports an unacknowledged save before the worker grace expires", async () => {
+    const { socket, requests, stop } = await recordSocket([enabled, null]);
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    const finished = hook(pane.handlers, "session_shutdown")({}, pane.context);
+    // Use the platform clock: a silent Unix socket must not consume the shim's real grace.
+    const expired = Promise.withResolvers<null>();
+    const timer = setTimeout(() => expired.resolve(null), 4_500);
+    let reports: unknown;
+    try {
+      reports = await Promise.race([finished.then(() => finalReports(pane)), expired.promise]);
+    } finally {
+      clearTimeout(timer);
+      stop();
+      await finished;
+    }
+    expect(requests).toHaveLength(2);
+    expect(requests[1].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
+    expect(reports).toEqual([
+      expect.objectContaining({
+        claimToken: pane.claimToken,
+        finalSave: { state: "local", detail: expect.stringContaining("no answer from vwsd") },
+      }),
+    ]);
+  }, 7_000);
 
   test("reports a recorded shutdown with an omitted workspace path as incomplete", async () => {
     const { socket } = await recordSocket([enabled, recordedWithOmissions]);
