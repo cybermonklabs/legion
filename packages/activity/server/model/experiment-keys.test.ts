@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ExperimentMembership } from "../sources/experiments";
+import { type ExperimentMembership, experimentKeyedSessions } from "../sources/experiments";
 import type { ReadCut, Sources } from "../sources/types";
 import { type Model, openModel } from "./index";
 
@@ -169,6 +169,35 @@ test("a change of the legacy experiment host makes the next refresh read every m
     const configured = store({ legacy: "legacy-host" });
     await model.refresh(configured.sources, c1, signal());
     expect(configured.asked).toEqual(["every member"]);
+  } finally {
+    model.close();
+  }
+});
+
+// A keyed read costs a fixed amount for each part of sessions, so past a number of sessions it costs
+// more than a read of every member. A refresh whose changed, held and waiting members pass that
+// number reads every member; one at the number reads by key. Fails if the writer reads by key
+// however many sessions it must read again, or reads every member at the number.
+test.each([
+  [experimentKeyedSessions, "by key"],
+  [experimentKeyedSessions + 1, "every member"],
+])("a refresh with %i changed members reads them %s", async (count, expected) => {
+  const model = openModel(":memory:");
+  const asked: (number | "every member")[] = [];
+  const sources: Sources = {
+    ...store().sources,
+    // biome-ignore lint/correctness/useYield: the test reads which sessions are asked for, so the store answers no row.
+    async *experiments(cut) {
+      asked.push(cut.sessions?.length ?? "every member");
+    },
+    async *changedSessions() {
+      for (let index = 0; index < count; index++) yield { host, sessionId: `changed-${index}` };
+    },
+  };
+  try {
+    await model.refresh(sources, c0, signal());
+    await model.refresh(sources, c1, signal());
+    expect(asked).toEqual(["every member", expected === "by key" ? count : "every member"]);
   } finally {
     model.close();
   }

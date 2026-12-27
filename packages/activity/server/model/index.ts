@@ -1,5 +1,6 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import { sessionsBeingAddedSource } from "../../shared/contract";
+import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId } from "../sources/queries";
 import {
   isRecoveryReadFailure,
@@ -1199,13 +1200,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const lastHosts = experimentSourceHosts.get();
           // After a generation whose writer kept its keys, from a source of the same hosts, the
           // read takes only the members the change read named, the held ones and those that wait
-          // to be added; every other member keeps its row while it overlaps the window.
-          const keyed =
+          // to be added; every other member keeps its row while it overlaps the window. With more
+          // of those than `experimentKeyedSessions`, a read of every member costs less.
+          const keyedSource =
             delta !== null &&
             experimentKeysReady.get()?.ready === 1 &&
             lastHosts?.modern === (hosts?.modern ?? null) &&
             lastHosts?.legacy === (hosts?.legacy ?? null);
-          const experimentCut = keyed ? { ...cut, sessions: rereadExperiments.all() } : cut;
+          const rereads = keyedSource ? rereadExperiments.all() : [];
+          const keyed = keyedSource && rereads.length <= experimentKeyedSessions;
+          const experimentCut = keyed ? { ...cut, sessions: rereads } : cut;
           if (keyed) keepExperiments.run(from, to);
           const rows =
             experimentCut.sessions?.length === 0 ? [] : sources.experiments(experimentCut, signal);

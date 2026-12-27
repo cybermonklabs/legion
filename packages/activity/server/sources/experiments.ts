@@ -59,6 +59,13 @@ const named =
 export const experimentPartSessions = 2_048;
 
 /**
+ * The most sessions the writer reads by key. Each part reads about 31 MB of the store and a read of
+ * every member about 325 MB, so ten parts cost as much as the whole read; past five parts the writer
+ * reads every member instead.
+ */
+export const experimentKeyedSessions = 5 * experimentPartSessions;
+
+/**
  * The experiment memberships of the window: of every session, or with `cut.sessions` of those
  * sessions only, each from the same newest row a whole read takes.
  */
