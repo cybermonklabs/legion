@@ -712,7 +712,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   ```
 
   If it answers `true`, run this release's `migrate`, or, with `DISPATCH_MIGRATE_STEP` off, start one process of it, so that its fill writes the missing records.
-  A version the fill cannot read keeps the answer `true`: the fill logs `dispatch: defer task run starts for an unreadable version` with the document and the first such version.
+  A version with no such record that the fill cannot read keeps the answer `true`: the fill logs `dispatch: defer task run starts for an unreadable version` with the document and the first such version.
   Repair the text of that version, and in the same transaction clear what the fill stored for the later versions of its document, which it counted from the unreadable version on:
 
   ```sql
@@ -721,6 +721,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
    where v.id = f.version_id and v.artifact_id = '<document>' and v.number >= <version>;
   ```
 
+  Where a later version of that document cannot be read either, repair it in the same transaction, since this statement clears its record too.
   Then run the fill again the same way, and repeat this for each version it still names, until the query answers `false`.
 
 - **NATS.**
