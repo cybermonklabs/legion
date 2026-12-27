@@ -347,11 +347,20 @@ func (p *owedPass) replayable(ctx context.Context, h *legionHandoff, route wakeR
 	if !slices.ContainsFunc(route.subjects[:route.n], func(subject string) bool { return !slices.Contains(stored, subject) }) {
 		return nil
 	}
-	if err := h.windowCoversOwedWakes(ctx); err != nil {
-		return fmt.Errorf("replay no owed wake: %w", err)
+	if cached, ok := mutantPassWindow.Load(p); ok {
+		return cached.(windowAnswer).err
 	}
-	return nil
+	err := h.windowCoversOwedWakes(ctx)
+	if err != nil {
+		err = fmt.Errorf("replay no owed wake: %w", err)
+	}
+	mutantPassWindow.Store(p, windowAnswer{err})
+	return err
 }
+
+type windowAnswer struct{ err error }
+
+var mutantPassWindow sync.Map
 
 func (h *legionHandoff) windowCoversOwedWakes(ctx context.Context) error {
 	return duplicateWindowCovers(ctx, h.client, h.bound())
