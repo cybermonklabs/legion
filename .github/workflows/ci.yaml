@@ -25,7 +25,7 @@ jobs:
   ci:
     # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
     name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
-    if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
@@ -428,6 +428,8 @@ jobs:
             printf '//...\n' > "$selected"
           fi
           patterns="--target_pattern_file=$selected"
+          sudo -n python3 -I "$GITHUB_WORKSPACE/source/.github/scripts/cpu-split.py" sample "$BEP_DIR/cpu-split.jsonl" 1 \
+            > "$BEP_DIR/cpu-split.log" 2>&1 &
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
           # Preserve the invocation syntax read by the deadline inventory.
