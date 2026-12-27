@@ -127,6 +127,7 @@ func (edge referenceRowsEdge) source() string {
 type referenceRowsSource struct {
 	Key   string `json:"key"`
 	Nodes int    `json:"nodes"`
+	Rows  int    `json:"rows"`
 }
 
 type referenceRowsList struct {
@@ -164,7 +165,7 @@ func referenceRowsOracle(whole []referenceRowsEdge, issue, surface string, withh
 	for _, key := range order {
 		for _, edge := range groups[key] {
 			list.edges = append(list.edges, edge)
-			list.sources = append(list.sources, referenceRowsSource{Key: key, Nodes: len(nodes[key])})
+			list.sources = append(list.sources, referenceRowsSource{Key: key, Nodes: len(nodes[key]), Rows: len(groups[key])})
 		}
 	}
 	return list

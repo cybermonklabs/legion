@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Dispatch reference-rows answer's `ReferencedBySourceRead` requires `rows`, the rows of the
+  whole source the reader may read, beside `nodes`.
+time: 2026-12-27T03:05:00Z
+custom:
+    Issue: INFRA-7284

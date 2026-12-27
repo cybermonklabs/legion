@@ -188,7 +188,7 @@ function referencedByPanelState(panel: Locator, more: string | undefined): Promi
         rows: [...rows].map((row) => ({
           body: [...row.children].slice(1).map(words).join(" | "),
           line: words(row.firstElementChild),
-          links: hrefs(row.firstElementChild),
+          links: hrefs(row),
         })),
         source: words(head),
       };
@@ -364,11 +364,30 @@ test("today's header draws main's rows once every page is open, for each reader,
       const reference = await referenceOf(both.main, seeded, "header", login);
       const panel = await openList(both.head, seeded, "header");
       await openEveryPage(panel, "header", what);
+      const atMain = { cards: reference.cards, control: reference.control, more: null, unnamed: 0 };
       await expect
         .poll(() => referencedByPanelState(panel, LIST_SHOW_MORE.header), {
           message: `${what} is not drawn as the merge base draws it, less the withheld rows`,
         })
-        .toEqual({ cards: reference.cards, control: reference.control, more: null, unnamed: 0 });
+        .toEqual(atMain);
+      const excerptLink = drawnRows(panel).locator(":scope > :not(:first-child) a").first();
+      await expect(excerptLink, `${what} draws no link in a row's excerpt`).toBeAttached();
+      const href = (await excerptLink.getAttribute("href")) ?? "";
+      const elsewhere = `${href}-elsewhere`;
+      await excerptLink.evaluate((link, to) => link.setAttribute("href", to), elsewhere);
+      const moved = await settledState(panel, LIST_SHOW_MORE.header, `${what}, one link moved`);
+      const words = (state: ListState) =>
+        state.cards.map((card) => [card.source, ...card.rows.map((row) => [row.line, row.body])]);
+      expect(words(moved), `${what}: the moved link changed a row's words`).toEqual(words(atMain));
+      expect(moved, `${what} reads as at main with one excerpt's link moved`).not.toEqual(atMain);
+      expect(moved.cards.flatMap((card) => card.rows.flatMap((row) => row.links))).toContain(
+        elsewhere
+      );
+      await excerptLink.evaluate((link, to) => link.setAttribute("href", to), href);
+      expect(
+        await settledState(panel, LIST_SHOW_MORE.header, `${what}, the link put back`),
+        `${what} is not drawn as the merge base draws it once the link is put back`
+      ).toEqual(atMain);
     } finally {
       await both.close();
     }

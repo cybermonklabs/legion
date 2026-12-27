@@ -118,7 +118,7 @@ export function standInSummary(issue: StandInReport): string {
       : ` (short: ${shortDocuments
           .map(
             (document) =>
-              `${document.document ?? `no stand-in document in ${document.project}`} with ${document.preview ?? 0} of ${document.production ?? document.links} blocks`
+              `${document.document ?? `no stand-in document in ${document.project}`} with ${document.preview ?? 0} of ${document.production ?? "unread"} blocks`
           )
           .join(", ")})`
   }`;

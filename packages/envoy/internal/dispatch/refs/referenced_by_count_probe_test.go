@@ -256,12 +256,12 @@ func TestACountOfKindsWhoseRuleReadsNoViewerAnswers(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByArmsFixture(t)
 	query := referencedByQueryFor(fixture.issue, ReferencedByHeader, referencedByBob)
-	query.NodeKinds = []string{ResultNodeKind}
+	query.NodeKinds = drawnKinds(ReferencedByNodeKinds, []string{ResultNodeKind})
 	count, err := ReferencedByCount(context.Background(), fixture.database.Pool, referencedByBob.who, query)
 	if err != nil {
-		t.Fatalf("count the list of %s drawing %v: %v", fixture.issue, query.NodeKinds, err)
+		t.Fatalf("count the list of %s drawing %s: %v", fixture.issue, ResultNodeKind, err)
 	}
 	if count != 0 {
-		t.Errorf("the list of %s drawing %v holds %d rows; the seed writes none of that kind", fixture.issue, query.NodeKinds, count)
+		t.Errorf("the list of %s drawing %s holds %d rows; the seed writes none of that kind", fixture.issue, ResultNodeKind, count)
 	}
 }

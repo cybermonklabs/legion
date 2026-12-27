@@ -62,8 +62,9 @@ export interface ListPages<E extends Element> {
 
 export interface ListMore {
   readonly entry?: (index: number) => Element | null | undefined;
-  readonly next?: () => Promise<number | false>;
+  readonly next?: () => Promise<boolean>;
   readonly counted?: boolean;
+  readonly retryTarget?: () => Element | null | undefined;
 }
 
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
@@ -77,21 +78,26 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
     reveal,
     more: (
       count,
-      { counted = true, entry = (index: number) => list.current?.children[index], next } = {}
+      {
+        counted = true,
+        entry = (index: number) => list.current?.children[index],
+        next,
+        retryTarget,
+      } = {}
     ) => {
       if (count <= drawn && next === undefined) return null;
       return {
         held: busy,
         left: counted && count > drawn ? count - drawn : undefined,
         onMore: () => {
-          let available: number | false = next === undefined ? drawn + LIST_PAGE : false;
+          let available = next === undefined;
           void press({
             draw: () => {
-              if (available !== false) {
-                reveal(Math.min(drawn + LIST_PAGE, available));
+              if (available) {
+                reveal(drawn + LIST_PAGE);
               }
             },
-            focusTarget: () => (available === false ? undefined : entry(drawn)),
+            focusTarget: () => (available ? entry(drawn) : retryTarget?.()),
             read:
               next === undefined
                 ? undefined

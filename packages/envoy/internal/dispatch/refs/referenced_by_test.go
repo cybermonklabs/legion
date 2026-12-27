@@ -70,8 +70,20 @@ var (
 func referencedByQueryFor(issue string, surface ReferencedBySurface, reader referencedByReader) ReferencedByQuery {
 	return ReferencedByQuery{
 		Origins: referencedByOrigins, Issue: issue, Surface: surface,
-		EdgeKinds: referencedByDrawnEdgeKinds, NodeKinds: referencedByDrawnNodeKinds, Viewer: reader.viewer,
+		EdgeKinds: drawnKinds(ReferencedByEdgeKinds, referencedByDrawnEdgeKinds), NodeKinds: drawnKinds(ReferencedByNodeKinds, referencedByDrawnNodeKinds),
+		Viewer: reader.viewer,
 	}
+}
+
+func drawnKinds(parse func([]string) (ReferencedByKinds, bool), listed []string, without ...string) ReferencedByKinds {
+	drawn := slices.DeleteFunc(slices.Clone(listed), func(kind string) bool { return slices.Contains(without, kind) })
+	kinds, _ := parse(drawn)
+	for _, kind := range drawn {
+		if !kinds.held[kind] {
+			panic("the test draws " + kind + ", which this build does not read")
+		}
+	}
+	return kinds
 }
 
 // The pages of the header surface, read one after the other until one says no row follows, join
@@ -101,7 +113,7 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 	requireSurfacePagesJoin(t, fixture, ReferencedByHeader, referencedByFirstReaders)
 	t.Run("fewer edge kinds", func(t *testing.T) {
 		query := referencedByQueryFor(fixture.issue, ReferencedByHeader, referencedByBob)
-		query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "child_of" || kind == "attached_to" })
+		query.EdgeKinds = drawnKinds(ReferencedByEdgeKinds, referencedByDrawnEdgeKinds, "child_of", "attached_to")
 		want := fixture.oracle(t, referencedByBob, query)
 		for _, edge := range want.edges {
 			if edge.Kind == "child_of" || edge.Kind == "attached_to" {
@@ -509,7 +521,7 @@ const (
 // interleaved in time with every other's, ReferencedByRows' first page of 20 rows checks at most
 // the candidates of the sources its page holds and one batch (referencedByFirstChecks) on each
 // surface, counted from the candidates each check names to the whole read's statement
-// (Query.onlyEdges) as the statement recorder sees them; and ReferencedByCount's plan, run, reads
+// (checkRead) as the statement recorder sees them; and ReferencedByCount's plan, run, reads
 // each link table and graph_tuples through an index keyed by the link's target, but for the tuple
 // arm's probe of block_refs, which is keyed by the block's node, the probes of a tuple's writers
 // (addressWriters), keyed by the link's own source, and the reads of the block_refs rows that name
@@ -765,7 +777,7 @@ func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, qu
 	}
 	var listed []Edge
 	for _, edge := range edges {
-		if !slices.Contains(query.EdgeKinds, edge.Kind) || !slices.Contains(query.NodeKinds, edge.Node.Kind) {
+		if !query.EdgeKinds.held[edge.Kind] || !query.NodeKinds.held[edge.Node.Kind] {
 			continue
 		}
 		if query.Surface == ReferencedByDetails {
@@ -796,7 +808,7 @@ func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, qu
 	for _, key := range order {
 		for _, edge := range groups[key] {
 			list.edges = append(list.edges, edge)
-			list.sources = append(list.sources, ReferencedBySource{Key: key, Nodes: len(nodes[key])})
+			list.sources = append(list.sources, ReferencedBySource{Key: key, Nodes: len(nodes[key]), Rows: len(groups[key])})
 		}
 	}
 	return list

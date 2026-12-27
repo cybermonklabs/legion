@@ -107,6 +107,19 @@ export function figures(values: readonly number[]): Figures | undefined {
   };
 }
 
+export function p90Failure(
+  check: string,
+  subject: string,
+  values: readonly number[],
+  limitMs: number
+): string | undefined {
+  const held = figures(values);
+  if (held === undefined || values.some((ms) => !Number.isFinite(ms) || ms < 0)) {
+    return `${check}-UNTIMED ${subject} elapsed_ms=${values.join(",") || "none"}`;
+  }
+  return held.p90 > limitMs ? `${check}-OVER-${limitMs} ${subject} p90=${held.p90}` : undefined;
+}
+
 export function readUserAgent(
   run: string,
   route: Route,
@@ -176,6 +189,7 @@ export function surfaceRows<E extends GraphEdge>(
 export interface PageSource {
   readonly key: string;
   readonly nodes: number;
+  readonly rows: number;
 }
 
 export function expectedFirstPage<E extends GraphEdge>(
@@ -187,6 +201,7 @@ export function expectedFirstPage<E extends GraphEdge>(
   const sources = [...new Set(items.map(sourceKey))].map((key) => ({
     key,
     nodes: groups.get(key)?.nodes.size ?? 0,
+    rows: groups.get(key)?.edges.length ?? 0,
   }));
   return { count: rows.length, items, more: rows.length > limit, sources };
 }
@@ -751,6 +766,11 @@ async function main(argv: readonly string[]): Promise<number> {
       });
       for (const { elapsed_ms, n } of slow)
         console.log(`SLOW ${key} ${surface} #${n} elapsed_ms=${elapsed_ms}`);
+      const firstPageFailure = p90Failure("FIRST-PAGE", `${key} ${surface}`, elapsed, SLOW_MS);
+      if (firstPageFailure !== undefined) {
+        failed = true;
+        console.log(firstPageFailure);
+      }
       issueReport[surface] = {
         answered_200: answered,
         figures: figures(elapsed) ?? null,
@@ -773,8 +793,10 @@ async function main(argv: readonly string[]): Promise<number> {
       .flatMap((read) => elapsedOf(read) ?? []);
     const countFigures = figures(countElapsed);
     console.log(`COUNT-READ ${key} ${figureWords(countElapsed)}`);
-    if (countFigures !== undefined && countFigures.p90 > COUNT_READ_LIMIT_MS) {
-      console.log(`COUNT-READ-OVER-${COUNT_READ_LIMIT_MS} ${key} p90=${countFigures.p90}`);
+    const countFailure = p90Failure("COUNT-READ", key, countElapsed, COUNT_READ_LIMIT_MS);
+    if (countFailure !== undefined) {
+      failed = true;
+      console.log(countFailure);
     }
     const wholeReads = reads.filter((read) => read.route === "references" && read.n >= 1);
     const wholeElapsed = wholeReads.flatMap((read) => elapsedOf(read) ?? []);

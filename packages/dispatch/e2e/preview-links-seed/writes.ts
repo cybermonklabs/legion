@@ -177,7 +177,11 @@ export async function specCount(
   production: number | null
 ): Promise<SpecCount> {
   const held = await preview.blocks(createdSpec(await preview.send("GET", `issues/${standIn}`)));
-  return { preview: held, production, verdict: held >= (production ?? 0) ? "met" : "short" };
+  return {
+    preview: held,
+    production,
+    verdict: production !== null && held >= production ? "met" : "short",
+  };
 }
 
 const ASK_OPTIONS = 8;
@@ -358,7 +362,8 @@ export async function documentCounts(
       preview: held,
       production: document.blocks,
       project: document.project,
-      verdict: held !== null && held >= (document.blocks ?? document.links) ? "met" : "short",
+      verdict:
+        held !== null && document.blocks !== null && held >= document.blocks ? "met" : "short",
     });
   }
   return counts;
@@ -420,8 +425,8 @@ export async function topUpDocuments(options: {
   const toppedUp: TopUp[] = [];
   let n = options.from;
   for (const [index, count] of options.counts.entries()) {
-    if (count.verdict === "met") continue;
-    const wanted = Math.max(count.production ?? count.links, count.links);
+    if (count.verdict === "met" || count.production === null) continue;
+    const wanted = Math.max(count.production, count.links);
     const mirror = mirrors[index];
     try {
       if (mirror?.document !== undefined) {
@@ -456,8 +461,8 @@ export async function topUpSpec(
   standIn: string,
   spec: SpecCount
 ): Promise<TopUp | undefined> {
-  if (spec.verdict === "met") return undefined;
-  const added = (spec.production ?? 0) - spec.preview;
+  if (spec.verdict === "met" || spec.production === null) return undefined;
+  const added = spec.production - spec.preview;
   const id = createdSpec(await preview.send("GET", `issues/${standIn}`));
   await appendBlocks(preview, id, added);
   return { added, document: `dispatch://${standIn}/spec`, written: false };

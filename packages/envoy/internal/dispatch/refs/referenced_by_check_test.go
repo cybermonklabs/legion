@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The check of a batch of candidates (onlyEdges) answers, of the whole read's rows, those whose
+// The check of a batch of candidates (checkRead) answers, of the whole read's rows, those whose
 // keys the batch names, whatever the source's kind: over the arms' seed, a source of each arm
 // of graph_edges that points at an issue (newReferencedByArmsFixture), and a document's
 // changed_by_run into the issue, which the view names by the document's ref_key and the batch by
@@ -51,7 +51,7 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixture, query ReferencedByQuery, only []inEdgeKey) []string {
 	t.Helper()
 	edges, err := resolveEdges(ctx, fixture.database.Pool, referencedByBob.who, Query{
-		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, onlyEdges: only, viewer: &query.Viewer,
+		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, list: checkRead(query.Viewer, only, nil),
 	})
 	if err != nil {
 		t.Fatalf("read the rows of %d named edges: %v", len(only), err)
@@ -86,7 +86,7 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 			keys = append(keys, candidate.key)
 		}
 	}
-	sql, args, _, _, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice"}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", onlyEdges: keys, viewer: &viewer})
+	sql, args, _, _, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice"}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", list: checkRead(viewer, keys, nil)})
 	if err != nil {
 		t.Fatalf("write the check's statement: %v", err)
 	}

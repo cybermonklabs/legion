@@ -69,11 +69,13 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a to that names no issue", Change: refusalQueryReplaced("to", "dispatch://NOPE-404"), Code: apicode.NotFound},
 		{Name: "a surface no page draws", Change: refusalQueryReplaced("surface", "margin"), Code: apicode.InvalidQuery},
 		{Name: "no node kind", Change: refusalQueryReplaced("node_kind", ""), Code: apicode.InvalidQuery},
+		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
 	"GET /api/v2/reference-row-count": {
 		{Name: "a to that names a document, not an issue", Change: refusalQueryReplaced("to", "dispatch://NOPE-1/spec"), Code: apicode.InvalidReference},
 		{Name: "a to that names no issue", Change: refusalQueryReplaced("to", "dispatch://NOPE-404"), Code: apicode.NotFound},
 		{Name: "no edge kind", Change: refusalQueryReplaced("kind", ""), Code: apicode.InvalidQuery},
+		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
 	"GET /api/v2/search-results": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},

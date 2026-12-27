@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import type { Server } from "bun";
 
 import type { GraphEdge } from "../../web/src/api/types";
-import { seededLine, standInSummary } from "../preview-links-seed";
+import { allMet, seededLine, standInSummary } from "../preview-links-seed";
 import { parseReferencesAnswer } from "../referenced-by-reading";
 import {
   compareCounts,
@@ -624,7 +624,7 @@ describe("the seeder's record of each stand-in against production", () => {
     );
   });
 
-  test("a document production refused this pod is held to its linking blocks, and one with no stand-in document is short", async () => {
+  test("a document production refused this pod is short whatever its stand-in holds and gets no blocks, and one with no stand-in document is short", async () => {
     held.blocks = { "pv-plan": 2 };
     const documents = await documentCounts(
       stand(),
@@ -643,9 +643,37 @@ describe("the seeder's record of each stand-in against production", () => {
         verdict,
       }))
     ).toEqual([
-      { document: OWN_DOCUMENT, preview: 2, production: null, verdict: "met" },
+      { document: OWN_DOCUMENT, preview: 2, production: null, verdict: "short" },
       { document: null, preview: null, production: 4, verdict: "short" },
     ]);
+    const issue = {
+      documents: documents.slice(0, 1),
+      kinds: compareCounts(RERUN_COUNTS, RERUN_COUNTS, RERUN_COUNTS),
+      private_excerpt_mentions: 1,
+      spec: null,
+      stand_in: "ACME-12",
+      topped_up: [],
+      tuples: { before: null, last: null, rounds: [], target: 0 },
+    };
+    expect(allMet([issue])).toBe(false);
+    expect(standInSummary(issue)).toContain(
+      `documents 0 of 1 met (short: ${OWN_DOCUMENT} with 2 of unread blocks)`
+    );
+    seen.length = 0;
+    expect(
+      await topUpDocuments({
+        counts: issue.documents,
+        documents: [{ blocks: null, links: 2, own: true, project: "ACME" }],
+        edges: edges(),
+        from: 0,
+        preview: stand(),
+        run: "20261219T060000Z",
+        say: () => undefined,
+        sourceIssue: async () => "ACME-90",
+        standIn: "ACME-12",
+      })
+    ).toEqual([]);
+    expect(seen).toEqual([]);
   });
 
   test("a first run's documents leave out the issue's own spec, which a new stand-in holds already, so the stand-in's documents pair with production's", async () => {
@@ -757,7 +785,7 @@ describe("the seeder's record of each stand-in against production", () => {
     held.blocks = { "pv-spec": 30 };
     const spec = await specCount(stand(), "ACME-12", 49);
     expect(spec).toEqual({ preview: 30, production: 49, verdict: "short" });
-    expect((await specCount(stand(), "ACME-12", null)).verdict).toBe("met");
+    expect((await specCount(stand(), "ACME-12", null)).verdict).toBe("short");
     const issue = {
       documents: [],
       kinds: compareCounts(RERUN_COUNTS, RERUN_COUNTS, RERUN_COUNTS),
@@ -899,10 +927,13 @@ describe("the seeder's record of each stand-in against production", () => {
     expect(seen.filter(({ method }) => method !== "GET")).toEqual([]);
   });
 
-  test("a stand-in's own spec short of production's spec blocks gets the blocks it lacks, and a met one nothing", async () => {
+  test("a stand-in's own spec short of production's spec blocks gets the blocks it lacks, and a met one or one whose production size is unread nothing", async () => {
     held.specs = { "ACME-12": "pv-spec" };
     expect(
       await topUpSpec(stand(), "ACME-12", { preview: 49, production: 49, verdict: "met" })
+    ).toBeUndefined();
+    expect(
+      await topUpSpec(stand(), "ACME-12", { preview: 30, production: null, verdict: "short" })
     ).toBeUndefined();
     expect(seen).toEqual([]);
     const toppedUp = await topUpSpec(stand(), "ACME-12", {

@@ -74,7 +74,7 @@ interface Held<T> {
   readonly resolve: (value: T) => void;
 }
 
-interface Reads {
+export interface Reads {
   readonly count: Mock<typeof api.getReferencedByCount>;
   readonly page: Mock<typeof api.getReferencedByPage>;
   rows: readonly GraphEdge[];

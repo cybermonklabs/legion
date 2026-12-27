@@ -296,6 +296,10 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
   }
 }
 
+export function removeReaderReads(client: QueryClient): void {
+  client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+}
+
 export function replaceQueryData<T>(
   client: QueryClient,
   queryKey: QueryKey,

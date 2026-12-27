@@ -502,7 +502,7 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 }
 
 func readPlacedParents(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, issue string, keys []inEdgeKey, kinds []string) (map[string]placedParents, error) {
-	query := Query{Direction: "in", Kind: "issue", ID: issue, onlyEdges: keys, viewer: &viewer}
+	query := Query{Direction: "in", Kind: "issue", ID: issue, list: checkRead(viewer, keys, nil)}
 	rows, args, seen, reader, err := edgeRowsStatement(who, query)
 	if err != nil {
 		return nil, err

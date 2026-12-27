@@ -59,10 +59,7 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
-	onlyEdges      []inEdgeKey
-	viewer         *model.Viewer
-	blocks         *listScope
-	heldFor        *model.Viewer
+	list           listRead
 }
 
 type inEdgeKey struct {
@@ -497,10 +494,10 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			lookups = append(lookups, edgeRow{otherKind: atKind, otherID: *row.atBlock})
 		}
 	}
-	registry := query.blocks.registry()
+	registry := query.list.scope.registry()
 	scopes := allScopes
-	if query.blocks != nil {
-		scopes.viewer = query.blocks.viewer
+	if query.list.scope != nil {
+		scopes.viewer = query.list.scope.viewer
 	}
 	nodes, err := resolveNodesWith(ctx, q, who, query.Direction == "out", scopes, lookups, registry)
 	if err != nil {
@@ -638,7 +635,7 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	if err != nil {
 		return nil, err
 	}
-	if len(query.onlyEdges) > 0 {
+	if len(query.list.keys) > 0 {
 		rows, err := q.Query(ctx, statement+edgeRowsOrder, plannedWithValues(args)...)
 		if err != nil {
 			return nil, fmt.Errorf("read graph edges: %w", err)
@@ -678,15 +675,11 @@ func scanEdgeRows(rows pgx.Rows) ([]edgeRow, error) {
 const edgeRowsOrder = " order by created_at desc, kind, other_kind, other_id, at_block"
 
 func edgeRowsStatement(who model.Actor, query Query) (statement string, args []any, seen string, reader func() string, err error) {
-	heldFor := query.viewer
-	if heldFor == nil {
-		heldFor = query.heldFor
-	}
-	if heldFor != nil && query.Direction != "in" {
+	if query.list.mode != wholeEdgeRead && query.Direction != "in" {
 		return "", nil, "", nil, errors.New("read graph edges: the reader's access rule holds the sources of an in read alone")
 	}
 	writers, noWriters := "", ""
-	if query.viewer == nil && heldFor != nil {
+	if query.list.mode == countedEdgeRead {
 		writers, noWriters = `, artifact_ids, block_ids`, `, null::uuid[], null::text[]`
 	}
 	kind := `'` + query.Kind + `'`
@@ -706,8 +699,8 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	switch {
 	case query.Direction == "in":
 		held := heldByABlock("g")
-		if heldFor != nil {
-			reader = readerArgument(binder(&args), *heldFor)
+		if query.list.mode != wholeEdgeRead {
+			reader = readerArgument(binder(&args), query.list.viewer)
 			held = heldByAReadableBlock("g", seen, reader)
 		}
 		source := `not ` + held
@@ -721,15 +714,15 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 		from := edgeFrom("g")
 		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
 		own := source
-		if heldFor != nil {
+		if query.list.mode != wholeEdgeRead {
 			own += ` and g.from_kind <> '` + BlockNodeKind + `'`
 		}
 		if itemBlocks {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
-		if len(query.onlyEdges) > 0 {
-			ids := make([]string, len(query.onlyEdges))
-			for index, edge := range query.onlyEdges {
+		if len(query.list.keys) > 0 {
+			ids := make([]string, len(query.list.keys))
+			for index, edge := range query.list.keys {
 				ids[index] = edge.fromID
 			}
 			args = append(args, ids)
@@ -754,8 +747,8 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 			union all
 			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), source+` and `+gatedKind(item.BlockKind(), "g.to_id", seen))
 		}
-		if heldFor != nil {
-			if links := heldBlockLinks(query, kind, id, seen, reader, binder(&args), writers); links != "" {
+		if query.list.mode != wholeEdgeRead {
+			if links := heldBlockLinks(query.list, kind, id, seen, reader, binder(&args), writers); links != "" {
 				arms += `
 			union all
 			` + links
@@ -796,7 +789,7 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	}
 	var sql strings.Builder
 	distinct := ""
-	if heldFor != nil {
+	if query.list.mode != wholeEdgeRead {
 		distinct = " distinct"
 	}
 	sql.WriteString(`select ` + EdgesTag + distinct + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind` + writers + ` from (` + arms + `)
@@ -836,13 +829,13 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
 	}
 	bind := binder(&args)
-	if query.viewer != nil {
+	if query.list.mode == checkedEdgeRead {
 		sql.WriteString(" and " + edgeSourceReadable("e", everyRowTrue, seen, reader))
 	}
-	if len(query.onlyEdges) > 0 {
-		kinds, fromKinds, fromIDs, named := make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges)),
-			make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges))
-		for index, edge := range query.onlyEdges {
+	if len(query.list.keys) > 0 {
+		kinds, fromKinds, fromIDs, named := make([]string, len(query.list.keys)), make([]string, len(query.list.keys)),
+			make([]string, len(query.list.keys)), make([]string, len(query.list.keys))
+		for index, edge := range query.list.keys {
 			kinds[index], fromKinds[index], fromIDs[index] = edge.kind, edge.fromKind, edge.fromID
 			named[index] = edge.kind + " " + edge.fromKind + " " + edge.fromID
 		}
@@ -852,13 +845,13 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	return sql.String(), args, seen, reader, nil
 }
 
-func heldBlockLinks(query Query, kind, id, seen string, reader func() string, bind func(any) string, writers string) string {
+func heldBlockLinks(list listRead, kind, id, seen string, reader func() string, bind func(any) string, writers string) string {
 	var links string
 	switch {
-	case query.viewer == nil:
+	case list.mode == countedEdgeRead:
 		links = blockLinkRows(kind, id, seen, reader)
-	case len(query.onlyEdges) > 0:
-		links = namedLinks(bind, query.onlyEdges, seen, reader)
+	case len(list.keys) > 0:
+		links = namedLinks(bind, list.keys, seen, reader)
 	default:
 		links = readableLinks(kind, id, seen, reader)
 	}
@@ -1283,7 +1276,7 @@ func (scopes nodeScopes) reader(args *[]any) func() string {
 	return readerArgument(binder(args), *scopes.viewer)
 }
 
-func (scopes nodeScopes) column(column func() string, _ func() string, accessible func() string) string {
+func (scopes nodeScopes) column(column func() string, accessible func() string) string {
 	if !scopes.include {
 		return `null::text`
 	}
@@ -1803,7 +1796,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("ask", "k.id::text", "$1::uuid[]::text[]", "$2")
 	args := []any{itemIDs(ids), VisibilityArg(who)}
 	viewer := scopes.reader(&args)
-	scope := scopes.column(askNodeScope, viewer, func() string {
+	scope := scopes.column(askNodeScope, func() string {
 		return loaderScopeColumn("ask", "k.id", "$2", viewer)
 	})
 	rows, err := q.Query(ctx, storedWith+`
@@ -1871,10 +1864,10 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
 	args := []any{itemIDs(ids), VisibilityArg(who)}
 	viewer := scopes.reader(&args)
-	scope := scopes.column(commentNodeScope, viewer, func() string {
+	scope := scopes.column(commentNodeScope, func() string {
 		return loaderScopeColumn("comment", "c.id", "$2", viewer)
 	})
-	parentScope := scopes.column(commentParentScope, viewer, func() string {
+	parentScope := scopes.column(commentParentScope, func() string {
 		return `case
 			when c.replies_to_block is not null then ` + loaderReplyBlockScopeColumn("c.replies_to_block", "$2", viewer) + `
 			when c.reply_to is not null then ` + loaderScopeColumn("comment", "c.reply_to", "$2", viewer) + `
@@ -1943,10 +1936,10 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")
 	args := []any{itemIDs(ids), VisibilityArg(who)}
 	viewer := scopes.reader(&args)
-	scope := scopes.column(messageNodeScope, viewer, func() string {
+	scope := scopes.column(messageNodeScope, func() string {
 		return loaderScopeColumn("message", "m.id", "$2", viewer)
 	})
-	parentScope := scopes.column(messageParentScope, viewer, func() string {
+	parentScope := scopes.column(messageParentScope, func() string {
 		return `case when m.in_reply_to is not null then ` + loaderScopeColumn("message", "m.in_reply_to", "$2", viewer) + ` end`
 	})
 	rows, err := q.Query(ctx, storedWith+`

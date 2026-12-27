@@ -14,8 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "How many rows an issue's Referenced by list holds on one surface of the dashboard, {count}: the rows the " +
 			"pages of GET /api/v2/reference-rows hold joined, read with the same to, surface, kind and node_kind, which mean what " +
 			"they mean there and are refused as they are there (400 INVALID_REFERENCE for a target that is no issue, 400 " +
-			"INVALID_QUERY for a surface, a kind or a node_kind missing). It counts the list in one statement, from each link's " +
-			"ids, with every check GET /api/v1/references?to=<the issue> makes, less each edge whose source belongs to a project " +
+			"INVALID_QUERY for a surface, a kind or a node_kind missing). It tests the issue's own row, as the page tests " +
+			"the issue, and counts the list in one statement, from each link's ids, with every check " +
+			"GET /api/v1/references?to=<the issue> makes, less each edge whose source belongs to a project " +
 			"or a conversation the caller may not read, or that is a person, a session or a role the caller may not read, or a " +
 			"page of such a role or session, and " +
 			"no read of a node, so it costs about what that read's statement " +
@@ -23,8 +24,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"caller may not see, or of a project the caller may not read.",
 		Handler:  s.getReferenceRowCountV2,
 		Resource: "reference-row-count", Kind: kindReport,
-		Query:    referencedByCountV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: referencedByCountV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, referenceInvalidRefusal, {Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}},
+		Query: referencedByCountV2Query{},
+		Shape: routeShape{Status: http.StatusOK, Response: referencedByCountV2{}},
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, referenceInvalidRefusal, actingSessionMismatchRefusal,
+			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
+		},
 	}
 })

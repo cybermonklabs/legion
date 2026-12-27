@@ -1,12 +1,11 @@
 import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
@@ -23,7 +22,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { staysOnControl, watchFocusLeaving } from "../shell/roving";
 import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -44,7 +42,9 @@ import {
   REFERENCED_BY_PAGE_ROWS,
   referencedByCountQuery,
   referencedByPagesQuery,
+  type SourceSize,
   useListedCount,
+  useRefillAfterRefresh,
 } from "./referenced-by-pages";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
@@ -134,21 +134,24 @@ interface SourceGroup {
   readonly edges: ReadEdge[];
   readonly key: string;
   readonly label: string;
+  readonly labelRows: boolean;
   readonly nodes: number;
   readonly path: SourcePath | undefined;
 }
 
 export function groupBySource(
   edges: readonly ReadEdge[],
-  nodesOf?: (key: string) => number | undefined
+  sizeOf?: (key: string) => SourceSize | undefined
 ): SourceGroup[] {
   return [...edgesBySource(edges)].map(([key, { edges: grouped, nodes: held }]) => {
     const [first] = grouped as [ReadEdge, ...ReadEdge[]];
-    const nodes = nodesOf?.(key) ?? held.size;
+    const size = sizeOf?.(key);
+    const nodes = size?.nodes ?? held.size;
     return {
       edges: grouped,
       key,
       label: sourceLabel(first),
+      labelRows: (size?.rows ?? 0) > 1 || grouped.length > 1,
       nodes,
       path:
         nodes === 1 ? referencePath(first.node.ref, first.excerpt?.block_id) : referencePath(key),
@@ -303,8 +306,9 @@ interface ReferencedByProps {
       count: number,
       options: {
         readonly entry: RowAt;
-        readonly next?: () => Promise<number | false>;
+        readonly next?: () => Promise<boolean>;
         readonly counted?: boolean;
+        readonly retryTarget?: () => Element | null | undefined;
       }
     ) => ListMoreValue | null;
     readonly reveal?: (count: number) => void;
@@ -359,7 +363,8 @@ function PagedList({
 }: ReferencedByProps & { count: number | undefined }): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const queryClient = useQueryClient();
-  const pagesRead = referencedByPagesQuery(reference, page ? "details" : "header");
+  const surface = page ? "details" : "header";
+  const pagesRead = referencedByPagesQuery(reference, surface);
   const query = useInfiniteQuery({ ...pagesRead, ...freshness });
   const edges = heldReferencedByRows(query.data);
   const sources = heldReferencedBySources(query.data);
@@ -368,19 +373,10 @@ function PagedList({
   const paged = page ? pages : undefined;
   const [ownDrawn, setOwnDrawn] = useState(REFERENCED_BY_PAGE_ROWS);
   const drawn = paged?.drawn ?? ownDrawn;
-  const previousRows = useRef<{ readonly reference: string; readonly held: number } | null>(null);
-  const reveal = paged?.reveal;
-  const loaded = query.data !== undefined;
-  useLayoutEffect(() => {
-    if (!loaded) return;
-    const before = previousRows.current;
-    previousRows.current = { held, reference };
-    if (before !== null && before.reference === reference && held >= before.held) return;
-    const available = Math.max(REFERENCED_BY_PAGE_ROWS, held);
-    if (drawn <= available) return;
-    if (reveal === undefined) setOwnDrawn(available);
-    else reveal(available);
-  }, [drawn, held, loaded, reference, reveal]);
+  useRefillAfterRefresh(reference, surface, drawn, async () => {
+    const answer = await query.fetchNextPage({ cancelRefetch: false });
+    return answer.isFetchNextPageError ? undefined : answer.data;
+  });
   const { busy, press } = usePressAndFocus();
   const nextRetry = useRef<HTMLButtonElement>(null);
   const [failedAt, setFailedAt] = useState<number>();
@@ -388,59 +384,34 @@ function PagedList({
   const pageFailed = failedAt !== undefined && more && pagesHeld <= failedAt;
   if (!pageFailed && failedAt !== undefined) setFailedAt(undefined);
 
-  const readNext = async (wanted: number): Promise<number | false> => {
-    const owned = pressOfWrite();
-    const pressedFrom = document.activeElement;
-    let left = false;
-    const stopWatching = watchFocusLeaving(
-      (into) => staysOnControl(pressedFrom, into),
-      () => {
-        left = true;
-      }
-    );
-    try {
-      const before = queryClient.getQueryData(pagesRead.queryKey)?.pages.length ?? 0;
-      let answer = await query.fetchNextPage({ cancelRefetch: false });
-      if (
-        !answer.isFetchNextPageError &&
-        (answer.data?.pages.length ?? 0) <= before &&
-        answer.hasNextPage &&
-        (heldReferencedByRows(answer.data)?.length ?? 0) < wanted
-      ) {
-        answer = await query.fetchNextPage({ cancelRefetch: false });
-      }
-      stopWatching();
-      if (!answer.isFetchNextPageError) {
-        return (
-          answer.data?.pages.reduce((slots, page) => slots + (page.items?.length ?? 0), 0) ?? 0
-        );
-      }
-      flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
-      if (
-        !left &&
-        pressLive(owned) &&
-        pressedFrom instanceof HTMLElement &&
-        !pressedFrom.isConnected
-      ) {
-        nextRetry.current?.focus();
-      }
-      return false;
-    } finally {
-      stopWatching();
+  const readNext = async (wanted: number): Promise<boolean> => {
+    const before = queryClient.getQueryData(pagesRead.queryKey)?.pages.length ?? 0;
+    let answer = await query.fetchNextPage({ cancelRefetch: false });
+    if (
+      !answer.isFetchNextPageError &&
+      (answer.data?.pages.length ?? 0) <= before &&
+      answer.hasNextPage &&
+      (heldReferencedByRows(answer.data)?.length ?? 0) < wanted
+    ) {
+      answer = await query.fetchNextPage({ cancelRefetch: false });
     }
+    if (!answer.isFetchNextPageError) return true;
+    flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
+    return false;
   };
   const pressOwn = (rowAt: RowAt) => {
     const first = ownDrawn;
     const wanted = first + REFERENCED_BY_PAGE_ROWS;
     const reading = held < wanted && more;
-    let answer: number | false | undefined;
+    let answer: boolean | undefined;
     return press({
       draw: () => {
-        if (!reading) setOwnDrawn(Math.min(wanted, held));
-        else if (typeof answer === "number") setOwnDrawn(Math.min(wanted, answer));
+        if (!reading || answer === true) setOwnDrawn(wanted);
       },
-      focusTarget: () =>
-        !reading || typeof answer === "number" ? rowAt(Math.min(first, held)) : undefined,
+      focusTarget: (read) => {
+        if (read === false) return nextRetry.current;
+        return !reading || read === true ? rowAt(Math.min(first, held)) : undefined;
+      },
       read: reading
         ? async () => {
             answer = await readNext(wanted);
@@ -451,15 +422,17 @@ function PagedList({
   };
   const retryNext = (rowAt: RowAt) => {
     const wanted = drawn + REFERENCED_BY_PAGE_ROWS;
-    let answer: number | false | undefined;
+    let answer: boolean | undefined;
     return press({
       draw: () => {
-        if (typeof answer !== "number") return;
-        const next = Math.min(wanted, answer);
-        if (paged === undefined) setOwnDrawn(next);
-        else paged.reveal?.(next);
+        if (answer !== true) return;
+        if (paged === undefined) setOwnDrawn(wanted);
+        else paged.reveal?.(wanted);
       },
-      focusTarget: () => (typeof answer === "number" ? rowAt(Math.min(drawn, held)) : undefined),
+      focusTarget: (read) => {
+        if (read === false) return nextRetry.current;
+        return read === true ? rowAt(Math.min(drawn, held)) : undefined;
+      },
       read: async () => {
         answer = await readNext(wanted);
         return answer;
@@ -475,9 +448,9 @@ function PagedList({
       edges={edges}
       empty={query.data !== undefined && !more && held === 0}
       failedLast={query.isError && !query.isFetchNextPageError}
-      nodesOf={(key) => sources.get(key)}
       page={page}
       read={query}
+      sizeOf={(key) => sources.get(key)}
       under={(_rowCount, rowAt) => {
         if (pageFailed) {
           return {
@@ -497,6 +470,7 @@ function PagedList({
                 more && held < paged.drawn + REFERENCED_BY_PAGE_ROWS
                   ? () => readNext(paged.drawn + REFERENCED_BY_PAGE_ROWS)
                   : undefined,
+              retryTarget: () => nextRetry.current,
             }),
           };
         }
@@ -572,11 +546,11 @@ function ListDrawing({
   edges,
   empty,
   failedLast,
-  nodesOf,
   page,
   read,
   retried,
   retryRef,
+  sizeOf,
   toggle,
   under,
 }: Pick<ReferencedByProps, "className" | "retried" | "retryRef" | "toggle"> & {
@@ -585,12 +559,12 @@ function ListDrawing({
   edges: readonly ReadEdge[] | undefined;
   empty: boolean;
   failedLast: boolean;
-  nodesOf?: (key: string) => number | undefined;
   page: boolean;
   read: ListRead;
+  sizeOf?: (key: string) => SourceSize | undefined;
   under: (rowCount: number, rowAt: RowAt) => ListFooter;
 }): ReactNode {
-  const groups = groupBySource(edges ?? [], nodesOf);
+  const groups = groupBySource(edges ?? [], sizeOf);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
   let rowCount = 0;
   if (drawn !== undefined) {
@@ -678,7 +652,7 @@ function ListDrawing({
                       key={referencedByRowKey(edge)}
                     >
                       <div className={`flex flex-wrap items-center gap-x-1 text-xs ${tokens.line}`}>
-                        {group.edges.length === 1 ? null : (
+                        {(page ? group.edges.length === 1 : !group.labelRows) ? null : (
                           <>
                             <span>{edgeLabel(edge)}</span>
                             <span aria-hidden="true">·</span>

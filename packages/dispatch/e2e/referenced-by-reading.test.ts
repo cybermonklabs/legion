@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { GraphEdge } from "../web/src/api/types";
@@ -8,6 +17,7 @@ import {
   expectedFirstPage,
   figures,
   linesByUserAgent,
+  p90Failure,
   parseAccessLogLine,
   parseReferencesAnswer,
   readUserAgent,
@@ -283,7 +293,11 @@ describe("the reading of GET /api/v1/references' answer", () => {
     expect(nodesOf(page.items)).toEqual(HEADER_ROWS.slice(0, 7));
     expect(page.more).toBe(true);
     expect(page.count).toBe(11);
-    expect(page.sources.at(-1)).toEqual({ key: "dispatch://ACME-481/artifact/plan-md", nodes: 2 });
+    expect(page.sources.at(-1)).toEqual({
+      key: "dispatch://ACME-481/artifact/plan-md",
+      nodes: 2,
+      rows: 2,
+    });
     expect(page.sources.map((source) => source.nodes)).toEqual([1, 1, 1, 1, 1, 1, 2]);
     expect(expectedFirstPage(rows, 20).more).toBe(false);
   });
@@ -303,4 +317,140 @@ describe("the reading of GET /api/v1/references' answer", () => {
     expect(() => parseReferencesAnswer({ ...ANSWER, edges: [{ kind: "mentions" }] })).toThrow();
     expect(parseReferencesAnswer({ ...ANSWER, edges: null })).toEqual([]);
   });
+});
+
+describe("the reading's timing verdict", () => {
+  test("accepts a p90 at the bound despite a slower last read, and rejects a p90 just over it", () => {
+    const atBound = [10, 10, 10, 10, 10, 10, 10, 10, 200, 900];
+    expect(p90Failure("FIRST-PAGE", "ACME-12 header", atBound, 200)).toBeUndefined();
+    expect(p90Failure("FIRST-PAGE", "ACME-12 details", [199.5], 200)).toBeUndefined();
+    expect(
+      p90Failure("COUNT-READ", "ACME-12", [10, 10, 10, 10, 10, 10, 10, 10, 201, 900], 200)
+    ).toBe("COUNT-READ-OVER-200 ACME-12 p90=201");
+    expect(p90Failure("COUNT-READ", "ACME-12", [200.5], 200)).toBe(
+      "COUNT-READ-OVER-200 ACME-12 p90=200.5"
+    );
+  });
+
+  test("rejects missing, negative and non-finite timings rather than qualifying them", () => {
+    for (const values of [[], [-1], [Number.NaN], [Number.POSITIVE_INFINITY]]) {
+      expect(p90Failure("COUNT-READ", "ACME-12", values, 200)).toMatch(
+        /^COUNT-READ-UNTIMED ACME-12 /
+      );
+    }
+  });
+
+  for (const row of [
+    { header: 200, details: 200, count: 200, failure: null },
+    {
+      header: 201,
+      details: 200,
+      count: 200,
+      failure: "FIRST-PAGE-OVER-200 ACME-12 header p90=201",
+    },
+    {
+      header: 200,
+      details: 201,
+      count: 200,
+      failure: "FIRST-PAGE-OVER-200 ACME-12 details p90=201",
+    },
+    { header: 200, details: 200, count: 201, failure: "COUNT-READ-OVER-200 ACME-12 p90=201" },
+  ]) {
+    test(row.failure === null
+      ? "the command qualifies all required p90s at 200 ms and still names slower reads"
+      : `the command fails its aggregate verdict and exit for ${row.failure}`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), "referenced-by-reading-"));
+      const logPath = join(directory, "access.log");
+      writeFileSync(logPath, "");
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request) {
+          const url = new URL(request.url);
+          if (url.pathname === "/auth/_dev/signin") {
+            return new Response(null, {
+              headers: { "Set-Cookie": "dsession=reader; Path=/", Location: "/" },
+              status: 302,
+            });
+          }
+          const agent = request.headers.get("User-Agent") ?? "";
+          const n = Number(agent.slice(agent.lastIndexOf("#") + 1));
+          const timed: Record<string, number> = {
+            "/api/v1/reference-row-count": row.count,
+            "/api/v1/reference-rows":
+              url.searchParams.get("surface") === "header" ? row.header : row.details,
+          };
+          const bound = timed[url.pathname];
+          const elapsed = bound === undefined ? 10 : n === 10 ? 900 : n === 9 ? bound : 10;
+          appendFileSync(
+            logPath,
+            `time=2026-12-18T12:00:01.000Z level=INFO msg="dispatch: request" method=GET route=${url.pathname} path=${url.pathname} user_agent="${agent}" status=200 elapsed_ms=${elapsed} bytes=100 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0\n`
+          );
+          if (url.pathname === "/api/v1/reference-row-count") {
+            return Response.json({ count: 0 });
+          }
+          if (url.pathname === "/api/v1/reference-rows") {
+            return Response.json({ items: [], more: false, sources: [] });
+          }
+          if (url.pathname === "/api/v1/references") return Response.json({ edges: [] });
+          return new Response(null, { status: 404 });
+        },
+      });
+      try {
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            join(import.meta.dir, "referenced-by-reading.ts"),
+            server.url.origin,
+            "ACME-12",
+            "--warmups",
+            "0",
+            "--reads",
+            "10",
+            "--log-wait",
+            "5",
+            "--",
+            process.execPath,
+            "-e",
+            `process.stdout.write(require("node:fs").readFileSync(${JSON.stringify(logPath)}, "utf8"))`,
+          ],
+          { stderr: "pipe", stdout: "pipe" }
+        );
+        const [stdout, stderr, exit] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        const lines = stdout.split("\n");
+        const closing = lines.find((line) => line.startsWith("REFERENCED-BY-READING "));
+        expect(closing, `${stdout}\n${stderr}`).toBeDefined();
+        const report = JSON.parse((closing ?? "").slice("REFERENCED-BY-READING ".length));
+        expect(exit, `${stdout}\n${stderr}`).toBe(row.failure === null ? 0 : 1);
+        expect(report.ok).toBe(row.failure === null);
+        expect(lines.filter((line) => line.includes("-OVER-"))).toEqual(
+          row.failure === null ? [] : [row.failure]
+        );
+        expect(report.issues["ACME-12"].header.figures).toEqual({
+          max: 900,
+          median: 10,
+          p90: row.header,
+        });
+        expect(report.issues["ACME-12"].details.figures).toEqual({
+          max: 900,
+          median: 10,
+          p90: row.details,
+        });
+        expect(report.issues["ACME-12"].count.figures).toEqual({
+          max: 900,
+          median: 10,
+          p90: row.count,
+        });
+        expect(lines).toContain("SLOW ACME-12 header #10 elapsed_ms=900");
+        expect(lines).toContain("SLOW ACME-12 details #10 elapsed_ms=900");
+      } finally {
+        server.stop(true);
+        rmSync(directory, { force: true, recursive: true });
+      }
+    }, 30_000);
+  }
 });

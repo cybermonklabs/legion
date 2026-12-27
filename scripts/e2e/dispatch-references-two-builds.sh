@@ -68,12 +68,12 @@ references_prerequisites() {
 }
 
 sql_exec() {
-  psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null ||
+  psql_env database_url -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null ||
     fail "SQL failed: $1"
 }
 
 sql_value() {
-  psql "$database_url" -X -q -v ON_ERROR_STOP=1 -tAc "$1" || fail "SQL query failed: $1"
+  psql_env database_url -X -q -v ON_ERROR_STOP=1 -tAc "$1" || fail "SQL query failed: $1"
 }
 
 read_sample() {
@@ -129,7 +129,7 @@ call_alice() { cookie_jar=$work/cookies-alice call_person "$@"; }
 
 reserve_node() {
   local kind=$1 id=$2 supertag=$3 login=$4 project=${5:-}
-  psql "$database_url" -X -q -v ON_ERROR_STOP=1 \
+  psql_env database_url -X -q -v ON_ERROR_STOP=1 \
     -v kind="$kind" -v id="$id" -v supertag="$supertag" -v login="$login" -v project="$project" <<'SQL' >/dev/null ||
 insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
 values (:'kind', :'id', :'supertag', 'author', 'live', now(), jsonb_build_object('kind', 'user', 'id', (:'login')::text), 0, nullif(:'project', ''))

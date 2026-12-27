@@ -68,7 +68,7 @@ test("the document attached to the issue and a block of it that cites the issue 
 test("a page that holds the block alone links the source to the document by the count the page answer gives under the source's key", () => {
   const { block } = fixture.same_source;
   const document = attachedDocument();
-  const answered = new Map([[document.reference, 2]]);
+  const answered = new Map([[document.reference, { nodes: 2, rows: 2 }]]);
   const [group] = groupBySource([readEdge(block)], (key) => answered.get(key));
   expect({ href: group?.path?.href, nodes: group?.nodes }).toEqual({
     href: document.href,

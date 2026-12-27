@@ -40,8 +40,8 @@ const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true)
 
 const jitOff = "set local jit = off"
 
-func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.Tx) error) error {
-	return s.inSettingsRead(ctx, pgx.TxOptions{}, tag+jitOff, read)
+func (s *server) inJITOffRead(ctx context.Context, read func(tx pgx.Tx) error) error {
+	return s.inSettingsRead(ctx, pgx.TxOptions{}, jitOff, read)
 }
 
 func (s *server) inSettingsRead(ctx context.Context, options pgx.TxOptions, settings string, read func(tx pgx.Tx) error) error {

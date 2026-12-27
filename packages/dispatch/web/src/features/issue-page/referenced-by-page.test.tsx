@@ -591,7 +591,7 @@ test.each(["refused", "rejected"] as const)(
                   ? async () => {
                       const available = await answer.promise;
                       if (available !== false) setHeld(available);
-                      return available;
+                      return available !== false;
                     }
                   : undefined,
             })}

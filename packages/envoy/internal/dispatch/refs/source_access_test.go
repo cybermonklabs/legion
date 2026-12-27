@@ -54,7 +54,7 @@ type accessSource struct {
 // kind the candidate arms can make a source of a link into an issue links ACME-1, through the arm
 // that makes it - a child issue, a document's mention, a document's block, an ask's, a comment's
 // and a message's mention, their blocks, and the store's part_of out of a lens, a constraint and a
-// finding of a lens - and is read through readEdgeRows with Query.viewer set; each other kind,
+// finding of a lens - and is read through readEdgeRows with checkRead; each other kind,
 // which no arm makes a source of an issue's link, is read through sourceReadable's SQL directly,
 // over a row of its own. In each: a source of ACME is kept for every reader of ACME and withheld
 // from the zero viewer, which reads no project; a source of PRIV is withheld from bob, who does
@@ -216,7 +216,7 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	covered := map[string]bool{}
 	for name, viewer := range accessReaders {
 		viewer := viewer
-		rows, err := readEdgeRows(ctx, database.Pool, privateAuthor, Query{Direction: "in", Kind: "issue", ID: "ACME-1", viewer: &viewer})
+		rows, err := readEdgeRows(ctx, database.Pool, privateAuthor, Query{Direction: "in", Kind: "issue", ID: "ACME-1", list: checkRead(viewer, nil, nil)})
 		if err != nil {
 			t.Fatalf("read the edges into ACME-1 for %s: %v", name, err)
 		}

@@ -280,7 +280,7 @@ func movedDocumentOracle(t *testing.T, seed movedDocumentSeed, reader referenced
 }
 
 func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
-	query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "depends_on" })
+	query.EdgeKinds = drawnKinds(ReferencedByEdgeKinds, referencedByDrawnEdgeKinds, "depends_on")
 	return query
 }
 
@@ -514,7 +514,7 @@ func requireMovedDocumentCountsAreTheRowsTheirPagesHold(t *testing.T, surface Re
 
 // A page of a list with a moved document (everyMovedDocumentSeed) probes its blocks for one once
 // (movedBlocksStatement) and never sends the whole read's statement unrestricted, which the count
-// alone reads: each of its reads over graph_edges names the keys it reads (Query.onlyEdges), so the
+// alone reads: each of its reads over graph_edges names the keys it reads (checkRead), so the
 // moved document's scope (readBlockScope) costs a read of a few keys, not one of the whole list.
 func TestAPageOfAListWithAMovedDocumentReadsNoWholeStatement(t *testing.T) {
 	t.Parallel()

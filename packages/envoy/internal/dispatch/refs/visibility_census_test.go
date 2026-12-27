@@ -584,10 +584,20 @@ func graphReads(ctx context.Context, database *store.Store, linked, listed strin
 		viewer := model.Viewer{Person: who.ID, Open: true, Sees: []string{"LIST"}}
 		var document string
 		for surface, rows := range map[ReferencedBySurface]int{ReferencedByHeader: 2, ReferencedByDetails: 1} {
-			query := ReferencedByQuery{Issue: listed, Surface: surface, EdgeKinds: blockwire.GraphEdgeKinds, NodeKinds: []string{"artifact", "comment"}, Viewer: viewer}
+			query := ReferencedByQuery{
+				Issue: listed, Surface: surface, EdgeKinds: drawnKinds(ReferencedByEdgeKinds, blockwire.GraphEdgeKinds),
+				NodeKinds: drawnKinds(ReferencedByNodeKinds, []string{"artifact", "comment"}), Viewer: viewer,
+			}
 			record("ReferencedByIssue", "ReferencedByIssue of "+listed+" on the "+string(surface), func() error {
 				_, found, err := ReferencedByIssue(ctx, recorder, who, query)
 				if err == nil && !found {
+					err = fmt.Errorf("the read finds no issue %s", listed)
+				}
+				return err
+			})
+			record("ReferencedByIssueReadable", "ReferencedByIssueReadable of "+listed+" on the "+string(surface), func() error {
+				readable, err := ReferencedByIssueReadable(ctx, recorder, who, query)
+				if err == nil && !readable {
 					err = fmt.Errorf("the read finds no issue %s", listed)
 				}
 				return err

@@ -35,6 +35,7 @@ type referencedByCountV2Query struct {
 type referencedBySourceRead struct {
 	Key   string `json:"key"`
 	Nodes int    `json:"nodes"`
+	Rows  int    `json:"rows"`
 }
 
 type referencedByRowsV2 struct {
@@ -104,7 +105,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		logPage: logPage[graphEdgeRead]{Items: items, Limit: query.Limit, Offset: query.Offset},
 	}
 	for index, source := range page.Sources {
-		answer.Sources[index] = referencedBySourceRead{Key: source.Key, Nodes: source.Nodes}
+		answer.Sources[index] = referencedBySourceRead{Key: source.Key, Nodes: source.Nodes, Rows: source.Rows}
 	}
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
@@ -142,7 +143,7 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 	found, count := false, 0
 	_, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if _, found, err = refs.ReferencedByIssue(ctx, tx, who, listing); err != nil || !found {
+		if found, err = refs.ReferencedByIssueReadable(ctx, tx, who, listing); err != nil || !found {
 			return err
 		}
 		count, err = refs.ReferencedByCount(ctx, tx, who, listing)
@@ -164,6 +165,13 @@ func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, fil
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return nil, refs.ReferencedByQuery{}, model.Actor{}, false
+	}
+	if credential := actor.Credential; credential != nil && credential.Session != "" {
+		if named := requestSession(r); named != "" && named != credential.Session {
+			writeError(w, r, apicode.ActorSessionMismatch,
+				"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+			return nil, refs.ReferencedByQuery{}, model.Actor{}, false
+		}
 	}
 	listing, err := referencedByListingOf(filter, s.deps.Origins)
 	if err != nil {
@@ -192,12 +200,12 @@ func referencedByListingOf(filter referencedByFilter, origins text.Origins) (ref
 	if filter.Surface == "" {
 		return refs.ReferencedByQuery{}, errorf(apicode.InvalidQuery, "surface is required: header or details")
 	}
-	edgeKinds := listedKinds(filter.Kind)
-	if len(edgeKinds) == 0 {
+	edgeKinds, named := refs.ReferencedByEdgeKinds(filter.Kind)
+	if !named {
 		return refs.ReferencedByQuery{}, errorf(apicode.InvalidQuery, "kind is required: the edge kinds the page draws")
 	}
-	nodeKinds := listedKinds(filter.NodeKind)
-	if len(nodeKinds) == 0 {
+	nodeKinds, named := refs.ReferencedByNodeKinds(filter.NodeKind)
+	if !named {
 		return refs.ReferencedByQuery{}, errorf(apicode.InvalidQuery, "node_kind is required: the citing node kinds the page draws")
 	}
 	target, _ := refs.TargetOf(ref)
@@ -205,16 +213,6 @@ func referencedByListingOf(filter referencedByFilter, origins text.Origins) (ref
 		Origins: origins, Issue: target.ID, Surface: refs.ReferencedBySurface(filter.Surface),
 		EdgeKinds: edgeKinds, NodeKinds: nodeKinds,
 	}, nil
-}
-
-func listedKinds(values []string) []string {
-	kinds := make([]string, 0, len(values))
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			kinds = append(kinds, value)
-		}
-	}
-	return kinds
 }
 
 func footnotedEdges(ctx context.Context, q refs.BatchQueryer, who model.Actor, listing refs.ReferencedByQuery, edges []refs.Edge) ([]refs.Edge, error) {

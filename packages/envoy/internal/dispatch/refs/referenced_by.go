@@ -14,8 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -36,18 +38,62 @@ const (
 type ReferencedByQuery struct {
 	Issue                string
 	Surface              ReferencedBySurface
-	EdgeKinds, NodeKinds []string
+	EdgeKinds, NodeKinds ReferencedByKinds
 	Viewer               model.Viewer
 	Origins              text.Origins
 }
 
-// ReferencedBySource is a source a page holds rows of: its key, by sourceKey's rule
-// (packages/dispatch/web/src/features/refs/referenced-by-keys.ts, referencedBySourceKey), and
-// how many distinct citing nodes (kind and id) all of its listed rows name, the page's and the
-// rest.
+// ReferencedByKinds is a set of the kinds a Referenced by list draws, its edge kinds or its citing
+// node kinds: each a kind this build reads, held once, so a set holds no more members than the
+// build reads kinds however long the list it was parsed from (ReferencedByEdgeKinds,
+// ReferencedByNodeKinds).
+type ReferencedByKinds struct {
+	held map[string]bool
+}
+
+// ReferencedByEdgeKinds is the set of the edge kinds listed names that this build reads: a
+// structural edge kind (blockwire.GraphEdgeKinds) or a link kind of the installed block schema
+// (pmdoc.LinkKinds), the kinds GET /api/v1/references reads. A blank member is skipped, and so is
+// a member of any other kind, which names no edge: a page of another build can name a kind this
+// one does not read. named is whether listed holds a member that is not blank.
+func ReferencedByEdgeKinds(listed []string) (kinds ReferencedByKinds, named bool) {
+	links := pmdoc.LinkKinds()
+	return referencedByKindsOf(listed, func(kind string) bool {
+		return slices.Contains(blockwire.GraphEdgeKinds, kind) || slices.Contains(links, kind)
+	})
+}
+
+// ReferencedByNodeKinds is the set of the citing node kinds listed names that a loader of the
+// registry resolves. A blank member is skipped, and so is a member of any other kind, which names
+// no node. named is whether listed holds a member that is not blank.
+func ReferencedByNodeKinds(listed []string) (kinds ReferencedByKinds, named bool) {
+	return referencedByKindsOf(listed, func(kind string) bool {
+		_, found := slices.BinarySearch(nodeKinds, kind)
+		return found
+	})
+}
+
+func referencedByKindsOf(listed []string, known func(string) bool) (ReferencedByKinds, bool) {
+	kinds, named := ReferencedByKinds{held: map[string]bool{}}, false
+	for _, kind := range listed {
+		if kind = strings.TrimSpace(kind); kind == "" {
+			continue
+		}
+		named = true
+		if !kinds.held[kind] && known(kind) {
+			kinds.held[kind] = true
+		}
+	}
+	return kinds, named
+}
+
+// ReferencedBySource is a source a page holds rows of: its key, by the rule of sourceKey
+// (packages/dispatch/web/src/features/refs/referenced-by-keys.ts), its total listed rows and how
+// many distinct citing nodes (kind and id) those rows name, the page's and the rest.
 type ReferencedBySource struct {
 	Key   string
 	Nodes int
+	Rows  int
 }
 
 // ReferencedByPage is one page of a surface's list.
@@ -64,10 +110,56 @@ type ReferencedByPage struct {
 // not exist.
 func ReferencedByIssue(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery) (model.GraphNode, bool, error) {
 	node, found, err := Node(ctx, q, who, "issue", query.Issue, true)
-	if err != nil || !found || !(query.Viewer.All || slices.Contains(query.Viewer.Sees, node.Project)) {
+	if err != nil || !found || !query.readsProject(node.Project) {
 		return model.GraphNode{}, false, err
 	}
 	return node, true, nil
+}
+
+// ReferencedByIssueReadable is whether ReferencedByIssue finds query's issue, read from the issue's
+// row alone and loading no node: the issue's own predicate (VisibleKind) for who, and its project
+// among those the reader may read (query.Viewer).
+func ReferencedByIssueReadable(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery) (bool, error) {
+	var project string
+	err := q.QueryRow(ctx, referencedByIssueRowStatement(), query.Issue, VisibilityArg(who)).Scan(&project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the issue %s is readable: %w", query.Issue, err)
+	}
+	return query.readsProject(project), nil
+}
+
+var referencedByIssueRowStatement = sync.OnceValue(func() string {
+	return `select i.project_key from issues i where i.key = $1 and ` + VisibleKind(graphstore.KindIssue, "i.key", "$2")
+})
+
+func (query ReferencedByQuery) readsProject(project string) bool {
+	return query.Viewer.All || slices.Contains(query.Viewer.Sees, project)
+}
+
+type edgeReadMode uint8
+
+const (
+	wholeEdgeRead edgeReadMode = iota
+	countedEdgeRead
+	checkedEdgeRead
+)
+
+type listRead struct {
+	mode   edgeReadMode
+	viewer model.Viewer
+	keys   []inEdgeKey
+	scope  *listScope
+}
+
+func countRead(viewer model.Viewer) listRead {
+	return listRead{mode: countedEdgeRead, viewer: viewer}
+}
+
+func checkRead(viewer model.Viewer, keys []inEdgeKey, scope *listScope) listRead {
+	return listRead{mode: checkedEdgeRead, viewer: viewer, keys: keys, scope: scope}
 }
 
 // ReferencedByRows is the page of limit rows at offset of the surface's list of query's issue,
@@ -118,7 +210,7 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 			case at >= offset:
 				page.Edges = append(page.Edges, edge)
 				if len(page.Sources) == 0 || page.Sources[len(page.Sources)-1].Key != source.key {
-					page.Sources = append(page.Sources, ReferencedBySource{Key: source.key, Nodes: source.nodes})
+					page.Sources = append(page.Sources, ReferencedBySource{Key: source.key, Nodes: source.nodes, Rows: len(source.edges)})
 				}
 			}
 			at++
@@ -132,17 +224,16 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 
 // ReferencedByCount is how many rows the surface's list of query's issue holds for who: the rows
 // its pages hold joined, for an issue ReferencedByIssue finds. It neither reads nor tests the issue
-// itself, so a caller tests it first (ReferencedByIssue); for an issue it does not find, the count
-// is of rows no page holds. It is one statement, which reads no node (referencedByCountStatement):
-// the distinct rows of the whole read's own statement that the surface lists, its document blocks'
-// rows read as the reader's (blockLinkRows) in their place, held to the reader's access rule,
-// counted, each decided from the row's kind and its source's kind and id where a page decides it
+// itself, so a caller tests it first (ReferencedByIssueReadable); for an issue it does not find,
+// the count is of rows no page holds. It is one statement, which reads no node
+// (referencedByCountStatement): the distinct rows of the whole read's own statement that the
+// surface lists, its document blocks' rows read as the reader's (blockLinkRows) in their place,
+// held to the reader's access rule, counted, each decided from the row's kind and its source's
+// kind and id where a page decides it
 // from the node the row resolves to (resolveEdges, ReferencedByQuery.lists), and a document block's
 // row from its writers and from its address's blocks the reader may read. It reads those rows
 // once, for the count and for the scope of the blocks they name (block_scope). Every row of that
-// statement is a candidate of the walk the pages take
-// (TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates), so the count reads no
-// candidates; TestReferencedByCountIsTheRowsItsPagesHold holds it to the pages joined.
+// statement is a candidate of the walk the pages take, so the count reads no candidates.
 //
 // q is a pool, one connection or the caller's transaction. On a pool or a connection the count
 // reads in a read-only transaction of its own, which opens, sets its plan, counts and rolls back in
@@ -154,10 +245,7 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 // rollback after a failed statement: the pool closes such a connection as it takes it back, and a
 // caller that passes one connection rolls it back. The statement is pgx's cached one, planned once
 // for each connection under force_generic_plan and read again under that plan until an analyze
-// invalidates it. Planning it with its values took 25 of the count's 133 ms on every request on a
-// preview seeded to production's links, for a plan no better: the issue's id is read behind
-// `(select $1::text)` in either plan, and the generic plan of this statement held after each of 8
-// analyzes there.
+// invalidates it.
 func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery) (int, error) {
 	if err := query.valid(); err != nil {
 		return 0, err
@@ -190,7 +278,7 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 }
 
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
-	rows, args, seen, viewer, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, heldFor: &query.Viewer})
+	rows, args, seen, viewer, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, list: countRead(query.Viewer)})
 	if err != nil {
 		return "", nil, err
 	}
@@ -208,8 +296,8 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
 // the edges of the issue's whole read (refs.Edges for Query{Direction: "in", Kind: "issue", ID:
 // query.Issue}: every kind, whatever the surface and the kinds the page draws) held to the
-// reader's access rule (Query.viewer), whose excerpt is cut from a document's block and calls a
-// footnote (FootnotedDocumentBlock): a block node whose parent is a document, and a document's own
+// reader's access rule, whose excerpt is cut from a document's block and calls a footnote
+// (FootnotedDocumentBlock): a block node whose parent is a document, and a document's own
 // mention whose stored excerpt names a block the reader may read (SetPageMentionExcerpts). These
 // are the documents today's whole read gives footnotes to (api's readGraphFootnotes and
 // footnoteDocumentsMax), each counted at the first such edge of it, but for a document of a source
@@ -254,7 +342,7 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who mode
 		}
 		start, batch = end, min(2*batch, referencedByMostChecks)
 		checked := whole
-		checked.onlyEdges, checked.viewer, checked.blocks = only, &query.Viewer, &listScope{viewer: &query.Viewer, moved: scope}
+		checked.list = checkRead(query.Viewer, only, &listScope{viewer: &query.Viewer, moved: scope})
 		edges, err := Edges(ctx, q, who, checked)
 		if err != nil {
 			return nil, err
@@ -458,7 +546,7 @@ func referencedByBlockItem(node model.GraphNode) *model.NodeParent {
 }
 
 func (query ReferencedByQuery) lists(edge model.GraphEdge) bool {
-	if !slices.Contains(query.EdgeKinds, edge.Kind) || !slices.Contains(query.NodeKinds, edge.Node.Kind) {
+	if !query.EdgeKinds.held[edge.Kind] || !query.NodeKinds.held[edge.Node.Kind] {
 		return false
 	}
 	if query.Surface != ReferencedByDetails {
@@ -481,7 +569,7 @@ func resolvedNodeKind(fromKind string) string {
 }
 
 type countedRows struct {
-	edgeKinds   []string
+	edgeKinds   ReferencedByKinds
 	sourceKinds []string
 	ownIssue    string
 }
@@ -489,7 +577,7 @@ type countedRows struct {
 func (query ReferencedByQuery) counted() *countedRows {
 	counted := &countedRows{edgeKinds: query.EdgeKinds}
 	for _, kind := range nodeKinds {
-		if slices.Contains(query.NodeKinds, resolvedNodeKind(kind)) {
+		if query.NodeKinds.held[resolvedNodeKind(kind)] {
 			counted.sourceKinds = append(counted.sourceKinds, kind)
 		}
 	}
@@ -517,7 +605,7 @@ func (c *countedRows) condition(bind func(value any) string, seen string, viewer
 		return issue
 	}
 	var condition strings.Builder
-	condition.WriteString(`e.kind = any(` + bind(c.edgeKinds) + `) and case e.other_kind`)
+	condition.WriteString(`e.kind = any(` + bind(slices.Sorted(maps.Keys(c.edgeKinds.held))) + `) and case e.other_kind`)
 	for _, kind := range tested {
 		condition.WriteString(`
 			when '` + kind + `' then ` + nodeRegistry[kind].countTest(own, seen, viewer))
@@ -581,7 +669,7 @@ func newReferencedByWalk(ctx context.Context, q BatchQueryer, who model.Actor, q
 	}
 	var checkable []inEdgeKey
 	for at, candidate := range candidates {
-		if !slices.Contains(query.EdgeKinds, candidate.key.kind) || !drawnSourceKinds[candidate.key.fromKind] {
+		if !query.EdgeKinds.held[candidate.key.kind] || !drawnSourceKinds[candidate.key.fromKind] {
 			walk.checked[at] = true
 			continue
 		}
@@ -769,7 +857,7 @@ func (w *referencedByWalk) check(places []int) error {
 		return err
 	}
 	edges, err := resolveEdges(w.ctx, w.q, w.who, Query{
-		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, onlyEdges: only, viewer: &w.query.Viewer, blocks: &w.scope,
+		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, list: checkRead(w.query.Viewer, only, &w.scope),
 	})
 	if err != nil {
 		return err

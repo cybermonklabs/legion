@@ -60,7 +60,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	}
 	args := []any{ids, includeRemoved, VisibilityArg(who)}
 	viewer := scopes.reader(&args)
-	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] }, viewer, func() string {
+	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] }, func() string {
 		return loaderScopeColumn(string(kind), "t.id", "$3", viewer)
 	})
 	rows, err := q.Query(ctx, `
@@ -130,7 +130,7 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")
 	args := []any{ids, VisibilityArg(who)}
 	viewer := scopes.reader(&args)
-	scope := scopes.column(messageBlockNodeScope, viewer, func() string {
+	scope := scopes.column(messageBlockNodeScope, func() string {
 		return loaderScopeColumn("message", "m.id", "$2", viewer)
 	})
 	rows, err := q.Query(ctx, `

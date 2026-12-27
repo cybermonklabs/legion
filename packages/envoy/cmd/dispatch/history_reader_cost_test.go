@@ -51,9 +51,8 @@ const (
 //
 // It prints, for each arm, the count of each status and the nearest-rank p50, p95 and p99. It fails
 // unless every reading of this build's arm answers 200, none REFERENCES_TIMEOUT, with p95 at most
-// 300 ms and p99 at most 1 s. The base arm is the check's negative control and is held to nothing:
-// the run prints whether it fails the same rule, and a base arm that passes it means the run proves
-// nothing of this build's change.
+// 300 ms and p99 at most 1 s. The base arm must fail the same rule; otherwise the run records no
+// pass, because it proves nothing of this build's change.
 func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 	if os.Getenv(historyReaderCostEnv) != "1" {
 		t.Skipf("set %s=1 to run it: it builds the base commit, writes 50,000 blocks into each of two databases and takes 400 timed readings", historyReaderCostEnv)
@@ -108,25 +107,91 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 	})
 	costTableOf(t, []costReading{taken[head], taken[base]})
 
-	passes := func(arm *costArm) (bool, string) {
-		reading := taken[arm]
-		ok := statuses[arm]["200"] == len(reading.runs) && reading.percentile(0.95) <= historyReaderP95 && reading.p99() <= historyReaderP99
-		return ok, fmt.Sprintf("%s (%s): statuses %s; p50 %.1f ms, p95 %.1f ms, p99 %.1f ms over %d readings",
-			arm.name, commits[arm], statusCounts(statuses[arm]), costMilliseconds(reading.p50()),
-			costMilliseconds(reading.percentile(0.95)), costMilliseconds(reading.p99()), len(reading.runs))
+	result := func(arm *costArm) historyReaderArm {
+		return historyReaderArm{name: arm.name, commit: commits[arm], reading: taken[arm], statuses: statuses[arm]}
 	}
-	headPasses, headLine := passes(head)
-	basePasses, baseLine := passes(base)
-	t.Log(headLine)
-	t.Log(baseLine)
-	rule := fmt.Sprintf("every reading 200 with no %s, p95 at most %s and p99 at most %s", historyReaderTimeout, historyReaderP95, historyReaderP99)
-	if basePasses {
-		t.Logf("the negative control does not hold: %s passes the rule (%s), so this run proves nothing of this build's change", base.name, rule)
-	} else {
-		t.Logf("the negative control holds: %s fails the rule (%s)", base.name, rule)
+	headResult, baseResult := result(head), result(base)
+	t.Log(headResult.line())
+	t.Log(baseResult.line())
+	if !baseResult.passes() {
+		t.Logf("the negative control holds: %s fails the rule (%s)", base.name, historyReaderRule)
 	}
-	if !headPasses {
-		t.Errorf("%s fails the rule (%s): %s", head.name, rule, headLine)
+	for _, failure := range historyReaderFailures(headResult, baseResult) {
+		t.Error(failure)
+	}
+}
+
+var historyReaderRule = fmt.Sprintf("every reading 200 with no %s, p95 at most %s and p99 at most %s",
+	historyReaderTimeout, historyReaderP95, historyReaderP99)
+
+type historyReaderArm struct {
+	name, commit string
+	reading      costReading
+	statuses     map[string]int
+}
+
+func (a historyReaderArm) passes() bool {
+	return a.statuses["200"] == len(a.reading.runs) && a.reading.percentile(0.95) <= historyReaderP95 && a.reading.p99() <= historyReaderP99
+}
+
+func (a historyReaderArm) line() string {
+	return fmt.Sprintf("%s (%s): statuses %s; p50 %.1f ms, p95 %.1f ms, p99 %.1f ms over %d readings",
+		a.name, a.commit, statusCounts(a.statuses), costMilliseconds(a.reading.p50()),
+		costMilliseconds(a.reading.percentile(0.95)), costMilliseconds(a.reading.p99()), len(a.reading.runs))
+}
+
+func historyReaderFailures(head, base historyReaderArm) []string {
+	var failures []string
+	if !head.passes() {
+		failures = append(failures, fmt.Sprintf("%s fails the rule (%s): %s", head.name, historyReaderRule, head.line()))
+	}
+	if base.passes() {
+		failures = append(failures, fmt.Sprintf("the negative control does not hold: %s passes the rule (%s), so this run proves nothing of this build's change and records no pass: %s",
+			base.name, historyReaderRule, base.line()))
+	}
+	return failures
+}
+
+func TestTheHistoryReaderRunQualifiesOnlyWithAPassingHeadAndAFailingBase(t *testing.T) {
+	const headCommit, baseCommit = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	arm := func(name, commit, status string, runs []time.Duration) historyReaderArm {
+		return historyReaderArm{name: name, commit: commit, reading: costReading{runs: runs}, statuses: map[string]int{status: len(runs)}}
+	}
+	headArm := func(status string, runs []time.Duration) historyReaderArm {
+		return arm("this build", headCommit, status, runs)
+	}
+	baseArm := func(status string, runs []time.Duration) historyReaderArm {
+		return arm("the base build", baseCommit, status, runs)
+	}
+	readings := func(p95, p99 time.Duration) []time.Duration {
+		return slices.Concat(slices.Repeat([]time.Duration{p95}, 190), slices.Repeat([]time.Duration{p99}, 10))
+	}
+	timedOut := "503 " + historyReaderTimeout
+	passingHead := headArm("200", readings(10*time.Millisecond, 10*time.Millisecond))
+	failingBase := baseArm(timedOut, readings(3*time.Second, 3*time.Second))
+	for _, test := range []struct {
+		name       string
+		head, base historyReaderArm
+		blamed     []string
+	}{
+		{name: "a base arm that fails the rule qualifies the run", head: passingHead, base: failingBase},
+		{name: "a base arm that passes the rule fails the run", head: passingHead, base: baseArm("200", readings(10*time.Millisecond, 10*time.Millisecond)), blamed: []string{baseCommit}},
+		{name: "a head arm at the rule's bounds qualifies the run", head: headArm("200", readings(300*time.Millisecond, time.Second)), base: failingBase},
+		{name: "a head arm answering REFERENCES_TIMEOUT fails the run", head: headArm(timedOut, readings(10*time.Millisecond, 10*time.Millisecond)), base: failingBase, blamed: []string{headCommit}},
+		{name: "a head arm over the p95 bound fails the run", head: headArm("200", readings(301*time.Millisecond, 301*time.Millisecond)), base: failingBase, blamed: []string{headCommit}},
+		{name: "a head arm over the p99 bound fails the run", head: headArm("200", readings(10*time.Millisecond, time.Second+time.Millisecond)), base: failingBase, blamed: []string{headCommit}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			failures := historyReaderFailures(test.head, test.base)
+			if len(failures) != len(test.blamed) {
+				t.Fatalf("failures %q, want one naming each of %q", failures, test.blamed)
+			}
+			for index, commit := range test.blamed {
+				if !strings.Contains(failures[index], commit) {
+					t.Errorf("failure %d is %q, want it to name the arm at %s", index, failures[index], commit)
+				}
+			}
+		})
 	}
 }
 

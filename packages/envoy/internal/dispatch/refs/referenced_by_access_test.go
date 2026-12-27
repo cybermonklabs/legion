@@ -555,3 +555,49 @@ func TestReferencedByFootnoteDocumentsLeaveOutAProjectTheReaderMayNotRead(t *tes
 		}
 	}
 }
+
+func TestReferencedBySourceRowsCountOnlyTheRowsTheReaderMayRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seed := beginReferencedBySeed(t, database)
+	createReferenceProject(t, seed.tx, "ACME")
+	seed.issue("ACME-1", nil, seed.at(0))
+	document, _ := seed.indexedDocument("", "rows-md", seed.at(1), "A reserved note on dispatch://ACME-1.\n", "A readable note on dispatch://ACME-1.\n")
+	reserved := seed.blockNode(document, "b1")
+	seed.reserveBlock(document, "b1")
+	seed.commit()
+	for _, surface := range referencedBySurfaces {
+		for _, read := range []struct {
+			reader referencedByReader
+			rows   int
+		}{{referencedByAlice, 2}, {referencedByBob, 1}} {
+			t.Run(string(surface)+"/"+read.reader.name, func(t *testing.T) {
+				query := referencedByQueryFor("ACME-1", surface, read.reader)
+				page, err := ReferencedByRows(ctx, database.Pool, read.reader.who, query, 0, 1)
+				if err != nil {
+					t.Fatalf("read the first page of one row: %v", err)
+				}
+				if len(page.Edges) != 1 || len(page.Sources) != 1 || page.Sources[0].Rows != read.rows || page.Sources[0].Nodes != read.rows ||
+					page.More != (read.rows > 1) {
+					t.Fatalf("the first page of one row holds %s, names the sources %+v and says more %t; want one row of one source of %d rows and %d nodes",
+						edgeNames(page.Edges), page.Sources, page.More, read.rows, read.rows)
+				}
+				joined, _ := joinPages(t, ctx, database.Pool, read.reader.who, query, 1)
+				if len(joined) != read.rows {
+					t.Errorf("the pages of one row joined hold %s; want %d rows", edgeNames(joined), read.rows)
+				}
+				if hidden := slices.ContainsFunc(joined, func(edge Edge) bool { return edge.Node.ID == reserved }); hidden != (read.rows == 2) {
+					t.Errorf("the pages of one row joined hold the reserved block %s %t; want %t", reserved, hidden, read.rows == 2)
+				}
+				count, err := ReferencedByCount(ctx, database.Pool, read.reader.who, query)
+				if err != nil {
+					t.Fatalf("count the list: %v", err)
+				}
+				if count != read.rows {
+					t.Errorf("the count is %d; the source's rows are %d", count, read.rows)
+				}
+			})
+		}
+	}
+}

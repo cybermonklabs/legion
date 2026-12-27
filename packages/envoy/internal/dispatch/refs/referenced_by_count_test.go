@@ -134,18 +134,16 @@ var (
 	referencedByCountDrawn = []referencedByDrawn{
 		everyKindDrawn,
 		{"fewer edge kinds", func(query ReferencedByQuery) ReferencedByQuery {
-			query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "child_of" || kind == "attached_to" })
+			query.EdgeKinds = drawnKinds(ReferencedByEdgeKinds, referencedByDrawnEdgeKinds, "child_of", "attached_to")
 			return query
 		}},
 		noDependsOnDrawn,
 		{"fewer node kinds", func(query ReferencedByQuery) ReferencedByQuery {
-			query.NodeKinds = slices.DeleteFunc(slices.Clone(query.NodeKinds), func(kind string) bool { return kind == "block" || kind == "comment" })
+			query.NodeKinds = drawnKinds(ReferencedByNodeKinds, referencedByDrawnNodeKinds, "block", "comment")
 			return query
 		}},
 		{"no node kind of an item", func(query ReferencedByQuery) ReferencedByQuery {
-			query.NodeKinds = slices.DeleteFunc(slices.Clone(query.NodeKinds), func(kind string) bool {
-				return kind == "ask" || kind == "comment" || kind == "message" || kind == "block"
-			})
+			query.NodeKinds = drawnKinds(ReferencedByNodeKinds, referencedByDrawnNodeKinds, "ask", "comment", "message", "block")
 			return query
 		}},
 	}

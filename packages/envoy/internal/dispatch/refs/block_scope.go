@@ -131,7 +131,7 @@ func readBlockScope(ctx context.Context, q store.Queryer, who model.Actor, viewe
 const referencedByScopeChecks = 32
 
 func readableScope(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, issue string, keys []inEdgeKey) (int, []string, error) {
-	query := Query{Direction: "in", Kind: "issue", ID: issue, onlyEdges: keys, viewer: &viewer}
+	query := Query{Direction: "in", Kind: "issue", ID: issue, list: checkRead(viewer, keys, nil)}
 	rows, args, _, _, err := edgeRowsStatement(who, query)
 	if err != nil {
 		return 0, nil, err

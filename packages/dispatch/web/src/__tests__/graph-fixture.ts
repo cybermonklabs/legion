@@ -50,6 +50,7 @@ export function referencedByPageAt(
     sources: [...edgesBySource(items).keys()].map((key) => ({
       key,
       nodes: nodes.get(key)?.nodes.size ?? 0,
+      rows: nodes.get(key)?.edges.length ?? 0,
     })),
     total: null,
   };

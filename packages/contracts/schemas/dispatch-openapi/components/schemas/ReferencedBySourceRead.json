@@ -5,11 +5,15 @@
     },
     "nodes": {
       "type": "integer"
+    },
+    "rows": {
+      "type": "integer"
     }
   },
   "required": [
     "key",
-    "nodes"
+    "nodes",
+    "rows"
   ],
   "type": "object"
 }

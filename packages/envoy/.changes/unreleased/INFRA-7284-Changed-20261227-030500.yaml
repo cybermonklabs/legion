@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `GET /api/v1/reference-rows` and `/api/v2/reference-rows` name each source's `rows`, the rows of
+  the whole source the reader may read, beside `nodes`. Both reference-row routes read their `kind`
+  and `node_kind` lists as a set of the kinds this build reads, each once, and skip a member they do
+  not read, so a tab of another build keeps its list during a rolling release. The count route tests
+  the issue's own row and loads no node, and a credential that proves a session and names another
+  session in `session` gets `403 ACTOR_SESSION_MISMATCH`, as the routes declared.
+time: 2026-12-27T03:05:00Z
+custom:
+    Issue: INFRA-7284

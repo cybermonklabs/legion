@@ -7,7 +7,7 @@ import {
   queryOptions,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
 import { referencedByRowKey } from "./referenced-by-keys";
@@ -97,6 +97,59 @@ export function useListedCount(reference: string): number | undefined {
   return useSyncExternalStore(subscribe, () => listedCount(client, reference));
 }
 
+async function readUpTo(
+  asked: number,
+  held: InfiniteData<ReferencedByPage> | undefined,
+  next: () => Promise<InfiniteData<ReferencedByPage> | undefined>
+): Promise<void> {
+  let pages = held?.pages ?? [];
+  let last = pages.at(-1);
+  while (last?.more === true && last.offset + last.limit < asked) {
+    const read = (await next().catch(() => undefined))?.pages ?? [];
+    if (read.length <= pages.length) return;
+    pages = read;
+    last = pages.at(-1);
+  }
+}
+
+export function useRefillAfterRefresh(
+  reference: string,
+  surface: ReferencedBySurface,
+  asked: number,
+  next: () => Promise<InfiniteData<ReferencedByPage> | undefined>
+): void {
+  const client = useQueryClient();
+  const latest = useRef({ asked, next });
+  latest.current = { asked, next };
+  useEffect(() => {
+    const { queryKey } = referencedByPagesQuery(reference, surface);
+    const hash = hashKey(queryKey);
+    let refreshing = false;
+    let active = true;
+    const stop = client.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.query.queryHash !== hash) return;
+      const { action } = event;
+      if (action.type === "fetch") {
+        refreshing = action.meta?.fetchMore === undefined && event.query.state.data !== undefined;
+      } else if (action.type === "error") {
+        refreshing = false;
+      } else if (action.type === "success" && action.manual !== true && refreshing) {
+        refreshing = false;
+        queueMicrotask(() => {
+          if (!active) return;
+          void readUpTo(latest.current.asked, client.getQueryData(queryKey), () =>
+            active ? latest.current.next() : Promise.resolve(undefined)
+          );
+        });
+      }
+    });
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [client, reference, surface]);
+}
+
 type HeldEdge = NonNullable<ReferencedByPage["items"]>[number];
 
 export function heldReferencedByRows(
@@ -114,14 +167,19 @@ export function heldReferencedByRows(
   );
 }
 
+export interface SourceSize {
+  readonly nodes: number;
+  readonly rows: number;
+}
+
 export function heldReferencedBySources(
   pages: InfiniteData<ReferencedByPage> | undefined
-): ReadonlyMap<string, number> {
-  const nodes = new Map<string, number>();
+): ReadonlyMap<string, SourceSize> {
+  const sizes = new Map<string, SourceSize>();
   for (const page of pages?.pages ?? []) {
     for (const source of page.sources ?? []) {
-      if (!nodes.has(source.key)) nodes.set(source.key, source.nodes);
+      if (!sizes.has(source.key)) sizes.set(source.key, source);
     }
   }
-  return nodes;
+  return sizes;
 }

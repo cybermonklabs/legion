@@ -36,6 +36,7 @@ import {
   openList,
   panel,
   REFERENCE,
+  type Reads,
   rows,
   rowWords,
   stubReads,
@@ -95,6 +96,37 @@ const readCountAlone = (client: QueryClient) =>
 
 const readPagesAgain = (client: QueryClient) =>
   act(async () => void client.refetchQueries({ exact: true, queryKey: pagesKey(DETAILS) }));
+
+async function readShortLastPage(
+  form: Form,
+  total: number,
+  recovery: "Show more" | "Retry" = "Show more"
+) {
+  const user = userEvent.setup();
+  const reads = stubReads(comments(1, total));
+  const { client } = openList(form, reads);
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  if (recovery === "Retry") reads.page.mockRejectedValueOnce(new Error("the next page is down"));
+  await user.click(controlOf(form));
+  if (recovery === "Retry") {
+    await user.click(await within(panel()).findByRole("button", { name: "Retry" }));
+  }
+  await waitFor(() => expect(rows()).toHaveLength(total));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(control(form)).toBeNull();
+  return { client, reads };
+}
+
+async function eventLeavesRows(
+  list: { client: QueryClient; reads: Reads },
+  count: number
+): Promise<void> {
+  list.reads.rows = comments(1, count);
+  const sent = list.reads.page.mock.calls.length;
+  act(() => refreshQueries(list.client, eventRefreshTargets(CITATION, "alice")));
+  await waitFor(() => expect(list.reads.page.mock.calls.length).toBeGreaterThan(sent));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+}
 
 for (const form of FORMS) {
   test(`${form.name}: opened, it reads the first page, draws the loading line while that page is out, and then the page's rows`, async () => {
@@ -661,6 +693,22 @@ for (const dialog of [false, true]) {
   }
 }
 
+for (const form of FORMS) {
+  test(`${form.name}: a press that moves no focus hands it to Retry when its next page fails`, async () => {
+    const reads = stubReads();
+    openList(form, reads);
+    await waitFor(() => expect(rows()).toHaveLength(20));
+    const second = reads.hold(20);
+
+    act(() => controlOf(form).click());
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => second.reject(new Error("the next page is down")));
+    const retry = await within(panel()).findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  });
+}
+
 for (const dialog of [false, true]) {
   for (const form of FORMS) {
     const surface = `${form.name}${dialog ? " in a dialog" : ""}`;
@@ -809,6 +857,70 @@ for (const form of FORMS) {
 }
 
 for (const form of FORMS) {
+  for (const recovery of ["Show more", "Retry"] as const) {
+    test(`${form.name}: after ${recovery} reads a short last page, an event that adds a row draws every row`, async () => {
+      const list = await readShortLastPage(form, 21, recovery);
+
+      await eventLeavesRows(list, 22);
+      await waitFor(() => expect(rowWords().at(-1)).toBe("Comment 22"));
+      expect(rows()).toHaveLength(22);
+      expect(control(form)).toBeNull();
+    });
+  }
+}
+
+for (const form of FORMS) {
+  test(`${form.name}: after Show more reads a short last page, an event that leaves one page and one that adds a row back draw every row without a press or a focus move`, async () => {
+    const list = await readShortLastPage(form, 21);
+
+    await eventLeavesRows(list, 20);
+    await waitFor(() => expect(rows()).toHaveLength(20));
+    expect(control(form)).toBeNull();
+    const drawn = rows();
+    const focused = document.activeElement;
+
+    await eventLeavesRows(list, 21);
+    await waitFor(() => expect(rowWords().at(-1)).toBe("Comment 21"));
+    expect(rows()).toHaveLength(21);
+    expect(control(form)).toBeNull();
+    for (const [index, row] of drawn.entries()) expect(rows()[index]).toBe(row);
+    expect(document.activeElement).toBe(focused);
+  });
+}
+
+for (const form of FORMS) {
+  test(`${form.name}: after Show more reads a short last page, an event that removes a row from it and one that adds the row back draw every row`, async () => {
+    const list = await readShortLastPage(form, 22);
+
+    await eventLeavesRows(list, 21);
+    await waitFor(() => expect(rows()).toHaveLength(21));
+    expect(control(form)).toBeNull();
+
+    await eventLeavesRows(list, 22);
+    await waitFor(() => expect(rowWords().at(-1)).toBe("Comment 22"));
+    expect(rows()).toHaveLength(22);
+    expect(control(form)).toBeNull();
+  });
+}
+
+for (const form of FORMS) {
+  test(`${form.name}: an event that leaves fewer rows held than were asked for reads the pages up to them and no page after`, async () => {
+    const list = await readShortLastPage(form, 21);
+    await eventLeavesRows(list, 20);
+    await waitFor(() => expect(rows()).toHaveLength(20));
+
+    await eventLeavesRows(list, 45);
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await waitFor(() =>
+      expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more")
+    );
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(rows()).toHaveLength(40);
+    expect(list.reads.offsets()).toEqual([0, 20, 0, 0, 20]);
+  });
+}
+
+for (const form of FORMS) {
   test(`${form.name}: an event that adds a link to a drawn source draws each row once, the new one in its source's card`, async () => {
     const user = userEvent.setup();
     const before = [notesBlock("b1"), ...comments(1, 44)];
@@ -921,14 +1033,17 @@ for (const form of FORMS) {
 }
 
 for (const form of FORMS) {
-  test(`${form.name}: a source cut by the page's end links itself and its rows by its node count`, async () => {
+  test(`${form.name}: a source cut by the page's end links itself and its rows by its node count, and the header labels its rows by its row count`, async () => {
     const user = userEvent.setup();
     const reads = stubReads([
       ...comments(1, 19),
       notesBlock("b1"),
       notesBlock("b2"),
       notesBlock("b3"),
-      ...comments(20, 42),
+      ...comments(20, 36),
+      comment(37),
+      { ...comment(37), kind: "anchored_to" },
+      ...comments(38, 42),
     ]);
     openList(form, reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
@@ -943,7 +1058,8 @@ for (const form of FORMS) {
     expect(within(cut).getByRole("link").getAttribute("href")).toBe(
       "/issues/CORE-3/artifacts/notes-md#b-b1"
     );
-    expect(cut.textContent).not.toContain("Artifact");
+    if (form.page) expect(cut.textContent).not.toContain("Artifact");
+    else expect(cut.textContent).toStartWith("Artifact·");
 
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(40));
@@ -952,6 +1068,11 @@ for (const form of FORMS) {
       ["b1", "b2", "b3"].map((block) => `/issues/CORE-3/artifacts/notes-md#b-${block}`)
     );
     expect(drawn.every((row) => row.textContent?.startsWith("Artifact·"))).toBe(true);
+
+    const linkedTwice = rows()[39] as HTMLElement;
+    expect(rowWords()[39]).toBe("Comment 37");
+    if (form.page) expect(linkedTwice.textContent).not.toStartWith("Comment·");
+    else expect(linkedTwice.textContent).toStartWith("Comment·");
   });
 }
 

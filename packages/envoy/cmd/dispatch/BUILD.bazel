@@ -953,6 +953,26 @@ go_tagged_inner(
     tag = "basebuild",
 )
 
+# keep
+go_test_part(
+    name = "history_reader_qualification_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheHistoryReaderRunQualifiesOnlyWithAPassingHeadAndAFailingBase"]),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    env_inherit = [],
+    gotags = ["basebuild"],
+    package_test_files = False,
+    services = [],
+    tags = ["no-test-services"],
+)
+
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
 
 # keep

@@ -1012,7 +1012,7 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 
 func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
 	list := graphEdgeList{edges: []refs.Edge{}}
-	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
+	err := s.inJITOffRead(ctx, func(tx pgx.Tx) error {
 		var err error
 		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
