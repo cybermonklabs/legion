@@ -157,9 +157,6 @@ func (p *poolLink) serve(ctx context.Context, address string) (acknowledged bool
 	return p.converse(ctx, conn, address)
 }
 
-// converse is one pool connection: the pool hello, its acknowledgement, then adoptions, each answered
-// once handled, until the connection ends. It reports whether the daemon acknowledged the hello,
-// and why the connection ended.
 func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) (acknowledged bool, err error) {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: true}

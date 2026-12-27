@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -328,16 +329,25 @@ func (d *fakePoolDaemon) serve(conn net.Conn) {
 	}
 }
 
+// The pool launcher becomes ready, which starts its roles, only once the daemon has read all of the
+// adoption's answer. A write to a net.Pipe returns only when its last byte is read, so a launcher
+// that became ready before its answer was written is ready when the answer's first byte arrives.
 func TestPoolLauncherIsReadyOnlyOnceItsAnswerIsRead(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
 	link := newTestPoolLink(t, dir)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	daemon, launcher := net.Pipe()
-	ended := make(chan error, 1)
+	context.AfterFunc(ctx, func() { _, _ = daemon.Close(), launcher.Close() })
+	ended := make(chan struct{})
 	go func() {
-		_, err := link.converse(testwait.Context(t), launcher, "pipe")
-		ended <- err
+		defer close(ended)
+		_, _ = link.converse(ctx, launcher, "pipe")
 	}()
+	t.Cleanup(func() {
+		cancel()
+		<-ended
+	})
 	writer := shimwire.NewWriter(daemon)
 	if frame, err := readFrame(shimwire.NewReader(daemon)); err != nil {
 		t.Fatalf("the pool hello: %v", err)
@@ -365,9 +375,24 @@ func TestPoolLauncherIsReadyOnlyOnceItsAnswerIsRead(t *testing.T) {
 	if answer, ok := frame.(shimwire.LauncherAdoptResult); !ok || !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", frame)
 	}
-	<-link.ready
-	_ = daemon.Close()
-	<-ended
+	select {
+	case <-link.ready:
+	case <-ctx.Done():
+		t.Fatal("the pool launcher is not ready though the daemon has read its answer")
+	}
+}
+
+func received[T any](ctx context.Context, t *testing.T, frames <-chan T, done <-chan error, what string) T {
+	t.Helper()
+	select {
+	case frame := <-frames:
+		return frame
+	case err := <-done:
+		t.Fatalf("Run returned before %s: %v", what, err)
+	case <-ctx.Done():
+		t.Fatalf("no sign of %s before the test's context ended: %v", what, context.Cause(ctx))
+	}
+	panic("unreachable")
 }
 
 // A warm pod's launcher run as `legion launcher --pool` says hello with the pod's pool token and
@@ -386,16 +411,11 @@ func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg) }()
-	var pool shimwire.LauncherHello
-	select {
-	case pool = <-d.hellos:
-	case err := <-done:
-		t.Fatalf("Run returned before its pool hello: %v", err)
-	}
+	pool := received(ctx, t, d.hellos, done, "the pool hello")
 	if !pool.Pool || pool.Role != "" || pool.Token != "pool-token" || pool.Sandbox != cfg.Sandbox {
 		t.Fatalf("the first hello is %+v, want the pool hello with the pod's pool token and no role", pool)
 	}
-	if answer := <-d.answers; !answer.OK {
+	if answer := received(ctx, t, d.answers, done, "the adoption's answer"); !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", answer)
 	}
 	if body, err := os.ReadFile(filepath.Join(dir, "provisioned")); err != nil || string(body) != "provisioned ACME-7\n" {
@@ -403,7 +423,7 @@ func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	}
 	tokens := map[string]string{}
 	for len(tokens) < len(poolRoles) {
-		hello := <-d.hellos
+		hello := received(ctx, t, d.hellos, done, fmt.Sprintf("a role's hello, after those of %v", slices.Sorted(maps.Keys(tokens))))
 		if hello.Pool {
 			continue
 		}

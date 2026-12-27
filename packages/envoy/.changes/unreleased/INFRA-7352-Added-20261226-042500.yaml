@@ -4,9 +4,7 @@ body: |-
   The read-only tokens of the `dispatch-judge` and `legion-full-suite-publisher` services can call the caller-introspection routes, `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`, beside the reads each already has.
   The new issue page's Dashboard, header and outline share one coverage read; today's tabs keep their plain read.
   Numbered browser shards start only the stacks their selected rows can use and retain each listener's logs for one-stack runs.
-  The API suite preserves the expected skip of its corpus-only search measurement without accepting unrelated skips or failures.
   The timeline memory fixture measures representative alternating claim histories on existing first-batch issues, preserving its causal load control and memory ceiling.
-  The issue page's screenshot baselines match the merged page: no Steps tab, run disclosures in Plan and no Children map.
   The broker's concurrent-migration test gives each store it opens the test's own deadline.
   A question that grows as the reader stops scrolling no longer moves the Inbox reading pane.
   The Spec suggestion browser row waits for its seeded ask to be indexed before a reader opens the page.
