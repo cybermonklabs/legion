@@ -2001,7 +2001,10 @@ go_test(
     name = "loadtest_campaign_recall_private_test",
     size = "small",
     srcs = ["campaign_recall_private_test.go"],
-    data = ["cluster/recall.sh"],
+    data = [
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+    ],
     embed = [":loadtest_lib"],
     deps = ["//packages/envoy/internal/testwait"],
 )
