@@ -62,9 +62,15 @@ func countedWalkBinary(t *testing.T) string {
 			return
 		}
 		build.dir = dir
+		stamp, err := testgo.Output(exec.CommandContext(t.Context(), "bash", "../../../scripts/nats-server-stamp.sh"))
+		if err != nil {
+			build.failed = fmt.Sprintf("the flags of nats-server's stamp: %v", err)
+			return
+		}
 		binary := filepath.Join(dir, "api.test")
-		err = countedWalkGo(testwait.Context(t), "test", "-c", "-o", binary, "-vet=off",
-			"-covermode=atomic", "-coverpkg="+strings.Join(countedWalkPackages, ","), ".")
+		args := append([]string{"test"}, strings.Split(strings.TrimSpace(string(stamp)), "\n")...)
+		err = countedWalkGo(testwait.Context(t), append(args, "-c", "-o", binary, "-vet=off",
+			"-covermode=atomic", "-coverpkg="+strings.Join(countedWalkPackages, ","), ".")...)
 		if err != nil {
 			build.failed = fmt.Sprintf("the build of the counted test binary: %v", err)
 			return

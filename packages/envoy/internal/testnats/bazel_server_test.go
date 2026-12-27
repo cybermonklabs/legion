@@ -10,8 +10,8 @@ import (
 const bazelServerURLEnv = "LEGION_TEST_NATS_URL"
 
 // The nats-server every //bazel/nats service runs, //bazel/tools:nats_server_2_15_4, announces
-// the release Envoy's go.mod requires and the start of the commit its replace names, as the stamp
-// rule stamps the module's server library through MODULE.bazel's patch.
+// the release Envoy's go.mod requires and the start of the commit it links that release at, as the
+// stamp rule stamps the module's server library through MODULE.bazel's patch.
 func TestTheBazelServerAnnouncesTheReplacedRelease(t *testing.T) {
 	url := os.Getenv(bazelServerURLEnv)
 	if url == "" {
@@ -20,7 +20,7 @@ func TestTheBazelServerAnnouncesTheReplacedRelease(t *testing.T) {
 	version, commit := replacedRelease(t)
 	announcedVersion, announcedCommit := serverAnnounces(t, url)
 	if announcedVersion != version || announcedCommit != commit[:7] {
-		t.Errorf("the //bazel/nats server at %s announces version %q and git_commit %q in its INFO; %s requires nats-server v%s and replaces it with the fork at %s",
+		t.Errorf("the //bazel/nats server at %s announces version %q and git_commit %q in its INFO; %s links nats-server v%s at %s",
 			url, announcedVersion, announcedCommit, envoyGoMod, version, commit)
 	}
 }

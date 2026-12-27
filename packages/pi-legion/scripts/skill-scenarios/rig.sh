@@ -1558,14 +1558,15 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied flags=()
+  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied helper flags=()
   supplied=${!name:-}
   [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
-  [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || mapfile -t flags < <("$checkout/packages/envoy/scripts/nats-server-stamp.sh")
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf -v "$into" '%s' "$supplied"
   else
+    helper=$checkout/packages/envoy/scripts/nats-server-stamp.sh
+    [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || [ ! -f "$helper" ] || mapfile -t flags < <("$helper")
     if [ "$locked" = locked ]; then
       (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") 2>>"$log" || return 1
     else

@@ -765,6 +765,7 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
+    links_nats_server = True,
     memory = 8500,
 )
 

@@ -34,6 +34,9 @@ const (
 	// RuleRecordsInvalid: the records of asks are out of their form (asks.Invalid), an -RC build
 	// as a FirstFixed among them.
 	RuleRecordsInvalid Rule = "records-invalid"
+	// RuleHubRuleInvalid: the hub rule is one no release may carry (natsversion.HubRule.Invalid), a
+	// minimum that is no release among them, so no plan of the head is made.
+	RuleHubRuleInvalid Rule = "hub-rule-invalid"
 	// RuleReplaceElsewhere: go.work or a used module's go.mod names a nats-server replace that
 	// Envoy's go.mod does not name.
 	RuleReplaceElsewhere Rule = "replace-elsewhere"
@@ -74,8 +77,8 @@ type Finding struct {
 // statement agrees with the cut's VERSION compared with its FirstFixed. The line is the cut's
 // VERSION's, never the require's, and each comparison reads that line's record alone.
 //
-// Inside the window (Head.Plan), the files declare a second build of every package that holds
-// fault cases.
+// The hub rule is one a release may carry, since no plan is made on any other. Inside the window
+// (Head.Plan), the files declare a second build of every package that holds fault cases.
 //
 // From the pull request that first lists a cut that carries the fix, until General or the
 // minimum is set, which by the files is while the hub rule lists a patched build and sets
@@ -108,6 +111,9 @@ func (h Head) Judge(r Records, p Placement) []Finding {
 	recordsErr := asks.Invalid(r.Asks)
 	if recordsErr != nil {
 		add(RuleRecordsInvalid, "the records of asks are out of their form: %v", recordsErr)
+	}
+	if err := r.Hub.Invalid(); err != nil {
+		add(RuleHubRuleInvalid, "the hub's rule is one no release may carry: %v", err)
 	}
 	if h.Replace != nil {
 		commit, record, err := h.cut()

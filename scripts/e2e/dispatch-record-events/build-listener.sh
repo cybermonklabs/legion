@@ -10,6 +10,8 @@ fail() {
 source_arg=$1
 out=$2
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=../lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
@@ -17,7 +19,7 @@ out=$(cd -- "$out" && pwd -P)
 build() {
   local envoy=$1
   (cd -- "$envoy" && GOTOOLCHAIN=auto go build -o "$out/" ./cmd/listener &&
-    GOTOOLCHAIN=auto go build $(scripts/nats-server-stamp.sh) -o "$out/" ./internal/testnats/cmd/fixturebuckets) ||
+    GOTOOLCHAIN=auto go build $(nats_server_stamp .) -o "$out/" ./internal/testnats/cmd/fixturebuckets) ||
     fail "go build of the listener and fixturebuckets in $envoy failed"
 }
 

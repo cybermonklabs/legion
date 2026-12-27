@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lastseqfault/window"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const cut = "v2.0.0-20261224093000-abc1234def56"
@@ -32,14 +34,30 @@ func planted(t *testing.T, record string) (root, source string) {
 }
 
 // plan prints the plan of the head at -root, reading the cut's VERSION in -source, and with
-// -without-fix answers whether the plan takes that module as its build (2); it exits 1 where the
-// head's files decide no plan or the plan refuses the module, and 2 on a usage error.
+// -without-fix answers whether the plan takes that module as its build (2); with -records it reads
+// that file's records and hub rule in place of this build's. It exits 1 where the head's files
+// decide no plan or the plan refuses the module, and 2 on a usage error or a records file it cannot
+// read.
 func TestPlanPrintsThePlanAndRefusesOtherBuildsWithoutTheFix(t *testing.T) {
 	t.Parallel()
 	root, source := planted(t, "member: yes\nbase: no\n")
 	unrecorded, unrecordedSource := planted(t, "member: yes\nbase: no\n")
 	if err := os.Remove(filepath.Join(unrecorded, window.CutRecords, "abc1234")); err != nil {
 		t.Fatal(err)
+	}
+	recordsFile := func(text string) string {
+		path := filepath.Join(t.TempDir(), "records.json")
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	recordsOf := func(hub natsversion.HubRule) string {
+		data, err := json.Marshal(window.Records{Hub: hub})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recordsFile(string(data))
 	}
 	for _, row := range []struct {
 		name         string
@@ -61,6 +79,14 @@ func TestPlanPrintsThePlanAndRefusesOtherBuildsWithoutTheFix(t *testing.T) {
 			"", "no record of the cut abc1234"},
 		{"no root", []string{"-source", source}, 2,
 			"", "-root"},
+		{"that cut under a records file whose minimum closes the window", []string{"-root", root, "-source", source, "-records", recordsOf(natsversion.HubRule{Minimum: "2.15.5"})}, 0,
+			"window: closed\n", ""},
+		{"a records file whose minimum is no release", []string{"-root", root, "-source", source, "-records", recordsOf(natsversion.HubRule{Minimum: "2.15.x"})}, 1,
+			"", `the minimum "2.15.x" is no NATS release`},
+		{"a records file that is no JSON", []string{"-root", root, "-source", source, "-records", recordsFile("{")}, 2,
+			"", "records.json"},
+		{"a records file that is missing", []string{"-root", root, "-source", source, "-records", filepath.Join(root, "no-such-records.json")}, 2,
+			"", "no-such-records.json"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

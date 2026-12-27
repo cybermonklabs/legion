@@ -76,6 +76,7 @@ At the Dispatch commit it builds what CI's browser jobs run:
 - the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`, each with cgo off by a `CGO_ENABLED=0` line with `-ldflags='-s -w'`, as `//packages/envoy:dispatch_e2e_binaries` and `//packages/envoy:dispatch_e2e_verified_github_binaries` build them:
   `dispatch` with `go build -tags testhooks`, the test server, as `//packages/envoy/cmd/dispatch:dispatch_test_plain` is built; `dev-oidc-issuer` and `natsd` with `go build`, untagged as Bazel builds them; `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c -tags testhooks ./cmd/dispatch`; and `fixturebuckets` where the commit holds `internal/testnats/cmd/fixturebuckets`.
   A commit without it predates `e2e/run-github-listener.sh`'s provisioning of the stack's bus, and the run builds none there.
+  Where the commit holds `scripts/nats-server-stamp.sh`, `natsd`, `fixturebuckets` and `dispatch-iap-e2e` also take the flags it prints, in the same `-ldflags`; so does the ordinary profile's `natsd`.
 
 - the ordinary profile's binaries, with cgo off as `//packages/envoy:dispatch_e2e_binaries` builds them, by three `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch` with `-tags testhooks`, then `dev-oidc-issuer`, `requestseed` and `natsd` untagged, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, the one directory a commit's `e2e/run-broker.sh` may serve its broker from
 
@@ -139,6 +140,7 @@ Each spec runs under its check's profile:
 - ordinary, the `shard` job's profile: the static `dispatch` and `dev-oidc-issuer`, `DISPATCH_E2E_BROKER_BIN_DIR` naming `packages/envoy/out/dispatch-e2e-broker`, and the file store as `DISPATCH_E2E_FILE_STORE_ENDPOINT` (`http://127.0.0.1:15092`) and `DISPATCH_E2E_FILE_STORE_BUCKET` (`dispatch-e2e-files`)
 
 Every browser spec also gets `DISPATCH_E2E_PG_BIN` and `DISPATCH_E2E_PG_CONNECTIONS`.
+Each `go test` below also takes the flags that the commit's `scripts/nats-server-stamp.sh` prints, where the commit holds it.
 The steps, by check:
 
 - `c-snippet`

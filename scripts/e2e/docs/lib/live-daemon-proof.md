@@ -26,8 +26,8 @@ It looks for the key's first 8 characters, or, where the key is a JWT (three bas
 It turns the shell's xtrace off for itself (`local -`) before it reads the file, so a run under `bash -x` traces no part of the key, and it fails, printing no count, where the key file cannot be read or holds nothing.
 [`approved-version-news.sh`](../approved-version-news.md#approved-version-newssh) calls it in its `key-leak` check, for a key file's key alone.
 
-`build_daemon_driver OUT [STAMP]` builds every proof's driver, the daemon package's `-tags e2e` test binary, from `root`'s `packages/daemon` into `OUT` (`go test -c -tags e2e ./internal/daemon`).
-With a `STAMP`, the merge order `scripts/daemon-contract-order.sh --stamp` prints, it adds `-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=<STAMP>"`; with none, or an empty one, it adds no flag and the binary numbers its entries by id.
+`build_daemon_driver OUT [STAMP]` builds every proof's driver, the daemon package's `-tags e2e` test binary, from `root`'s `packages/daemon` into `OUT` (`go test -c -tags e2e ./internal/daemon` with the flags of `packages/envoy/scripts/nats-server-stamp.sh`).
+With a `STAMP`, the merge order `scripts/daemon-contract-order.sh --stamp` prints, it adds `-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=<STAMP>` to the same `-ldflags`; with none, or an empty one, it adds nothing and the binary numbers its entries by id.
 The `driver` check builds with it, and so does a caller that builds the driver before the run and hands it over as `DRIVER`.
 
 `require_test_pg_dsn` and `require_nats_server` are the two parts of `prerequisites` that [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)'s run makes too, so both runs make them in the same words.

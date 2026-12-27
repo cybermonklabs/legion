@@ -4,13 +4,16 @@
 # replace) a fixture nats-server, with fixture hook sets, cut records and the probe package
 # (testdata/forced-order), and builds the probe's test binary with forced-order.sh -build-only,
 # then runs it with -binaries, where it prints the hook set and the source digest it was built
-# with and the build values the run hands it.
+# with and the build values the run hands it. The hook fixtures of 2.15.6 and 2.15.7 keep the
+# member's diff, and 2.15.6-rc.1 has a hook set, so only the script's own rules skip the source
+# read of the first two and refuse the third as build (2).
 #
 # Run from anywhere: packages/envoy/scripts/forced-order.test.sh [<planner>]
-# <planner> is testdata/forced-order/plan built already, window/cmd/plan with the records and hub
-# rule a fixture file gives; without one the harness builds it with go from packages/envoy. The
-# fixture builds read their modules from a module cache the harness writes, with GOPROXY=off, so
-# no case reaches the network. It needs go, jq and GNU patch.
+# <planner> is internal/lastseqfault/window/cmd/plan built already; without one the harness builds
+# it with go from packages/envoy. Its -records reads the shipped-fix records and hub rule a case
+# gives, in place of the ones the planner compiles in. The fixture builds read their modules from
+# a module cache the harness writes, with GOPROXY=off, so no case reaches the network. It needs
+# go, jq and GNU patch.
 # CI runs it as //packages/envoy/scripts:forced_order_script_test.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -26,7 +29,7 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 planner=${1:-}
 if [ -z "$planner" ]; then
   planner=$work/plan
-  (cd "$here/.." && go build -o "$planner" ./scripts/testdata/forced-order/plan)
+  (cd "$here/.." && go build -o "$planner" ./internal/lastseqfault/window/cmd/plan)
 fi
 planner=$(readlink -f "$planner")
 
@@ -46,7 +49,6 @@ h1() {
   printf "h1:%s\n" "$(printf "$(sed 's/../\\x&/g' <<<"$hex")" | base64)"
 }
 
-# Lays out <path>@<version> as go mod download leaves a module in the cache.
 module() {
   local path=$1 version=$2 release=$3 source=$4 dir download
   dir=$GOMODCACHE/$path@$version
@@ -87,16 +89,12 @@ module "$fork" "$(pseudo $changed)" 2.15.4 changed
 module "$fork" "$(pseudo $fixedbase)" 2.15.6 fixed
 module "$fork" "$(pseudo $laterbase)" 2.15.7 fixed
 
-# stock hooks the read without the fix, fixed the read the fix's member changes.
 set_of() {
   mkdir -p "$2/$3"
   cp "$fixtures/sets/$1/server.patch" "$fixtures/sets/$1/zz_measure_write.go" "$2/$3/"
   sed -i "s|^const measureSet = .*|const measureSet = \"$1@$3\"|" "$2/$3/zz_measure_write.go"
 }
 
-# Laid out as internal/testnats/testdata/hooked. The fixed bases 2.15.6 and 2.15.7 keep the
-# member's diff too, so a source read made there would find the fix's hunk, and the pre-release
-# 2.15.6-rc.1 has a set, so only the refusal of build (2) keeps it from a build.
 hooks() {
   local dir=$1
   mkdir -p "$dir/cuts"
@@ -116,6 +114,10 @@ hooks() {
   echo "$reverted_commit" >"$dir/v2.16.0/revert.commits"
 }
 
+hooked() { echo "$1/packages/envoy/internal/testnats/testdata/hooked"; }
+
+drift() { sed -i '$s|$| // drifted|' "$1"; }
+
 checkout() {
   local root=$work/$1 require=$2 commit=${3:-}
   local envoy=$root/packages/envoy
@@ -132,19 +134,15 @@ checkout() {
   echo "$root"
 }
 
-shipped_fix() { # the JSON form of an asks.Asks entry
+shipped_fix() {
   printf '"https://github.com/nats-io/nats-server/releases/tag/v%s": {"Answer": "the check'"'"'s minimum", "Kinds": ["two_holders", "skipped", "lost"], "Line": "%s", "FirstFixed": "%s"}' "$2" "$1" "$2"
 }
 
-# The planner reads this file as window.Records in JSON.
 records() {
   printf '{"Asks": {%s}, "Hub": {%s}}\n' "$2" "${3:-}" >"$work/$1.json"
   echo "$work/$1.json"
 }
 
-# With a module, the planner prints that module as the plan's build without the fix while it still
-# refuses, with the plan's own rule, each module forced-order.sh hands it: a forged build (2)
-# candidate.
 planner() {
   local wrapper
   wrapper=$(mktemp "$work/plan.XXXXXX")
@@ -158,11 +156,17 @@ planner() {
   echo "$wrapper"
 }
 
+forced() {
+  local root=$1 plan=$2
+  shift 2
+  if out=$(FORCED_ORDER_PLAN=$plan bash "$root/packages/envoy/scripts/forced-order.sh" -C "$root/packages/envoy" \
+    "$@" 2>&1); then status=0; else status=$?; fi
+}
+
 build() {
   local root=$1 plan=$2 dir=$3
   shift 3
-  if out=$(FORCED_ORDER_PLAN=$plan bash "$root/packages/envoy/scripts/forced-order.sh" -C "$root/packages/envoy" \
-    -norace "$@" -build-only "$dir" ./probe/ 2>&1); then status=0; else status=$?; fi
+  forced "$root" "$plan" -norace "$@" -build-only "$dir" ./probe/
 }
 
 probe() {
@@ -181,6 +185,29 @@ said() { sed -n "/probe $1=/{s/.*probe $1=\([^ \"]*\).*/\1/p;q}" <<<"$out"; }
 
 refused() { [ "$status" -ne 0 ] && echo true || echo false; }
 
+unidentified() {
+  local root=$1 dir=$2 file
+  shift 2
+  for file in "$@"; do
+    mv "$dir/$file" "$work/kept"
+    probe "$root" "$dir"
+    check "${dir##*/} runs no test without its $file" "$( [ "$status" -ne 0 ] && [ -z "$(said set)" ] && echo true || echo false)"
+    mv "$work/kept" "$dir/$file"
+  done
+}
+
+unreversed() {
+  local root=$1 plan=$2 path state dir=$work/${1##*/}.2
+  path=$(hooked "$root")/$3
+  for state in missing empty; do
+    rm -f -- "$path"
+    [ "$state" = missing ] || : >"$path"
+    build "$root" "$plan" "$dir" -build without-fix
+    check "build (2) is refused where $3 is $state" "$(refused)"
+    check "build (2) is not built where $3 is $state" "$(is "$(value "$dir" manifest)" absent)"
+  done
+}
+
 fix_sha256=$(sha256sum <"$fixtures/fix.patch" | cut -d' ' -f1)
 none=$(records none "")
 
@@ -192,16 +219,23 @@ check "the refusal names the differing copy" "$(contains "$out" "lastSeqLocked c
 check "the refused cut builds nothing" "$(is "$(value "$work/changed.out" manifest)" absent)"
 
 root=$(checkout twosets v2.15.4 "$nofix" no no)
-set_of stock "$root/packages/envoy/internal/testnats/testdata/hooked" v2.15.4/again
+set_of stock "$(hooked "$root")" v2.15.4/again
 build "$root" "$(planner "$none")" "$work/twosets.out"
 check "a module that two sets fit is refused" "$(refused)"
 check "the refusal says more than one set fits" "$(contains "$out" "more than one hook set")"
 
 root=$(checkout nocopy v2.15.4 "$nofix" no no)
-sed -i '/^\/\*lastSeqLocked$/,/^lastSeqLocked\*\/$/d' "$root/packages/envoy/internal/testnats/testdata/hooked/v2.15.4/zz_measure_write.go"
+sed -i '/^\/\*lastSeqLocked$/,/^lastSeqLocked\*\/$/d' "$(hooked "$root")/v2.15.4/zz_measure_write.go"
 build "$root" "$(planner "$none")" "$work/nocopy.out"
 check "a set that hooks lastSeqLocked with no copy of it is refused" "$(refused)"
 check "the refusal names the missing copy" "$(contains "$out" "holds no copy of it")"
+
+root=$(checkout driftedset v2.15.4 "$nofix" no no)
+set_of stock "$(hooked "$root")" v2.15.4/drifted
+drift "$(hooked "$root")/v2.15.4/drifted/server.patch"
+mkdir "$work/driftedset.out"
+forced "$root" "$(planner "$none")" -prepare "$work/driftedset.out"
+check "a set that applies only with fuzz does not fit beside the set that applies exactly" "$(is "$status" 0)"
 
 echo "case: a cut whose record says that it carries the member runs two builds"
 root=$(checkout member v2.15.4 "$member" yes no)
@@ -237,6 +271,8 @@ check "the run of build (2) is handed without-fix" "$(is "$(said ENVOY_FORCED_OR
 check "the run of build (2) is handed the patch hash" "$(is "$(said ENVOY_FORCED_ORDER_PATCH_SHA256)" "$fix_sha256")"
 check "build (1) and build (2) differ by their source digest" "$( [ -n "$(said digest)" ] && [ "$(said digest)" != "$digest1" ] && echo true || echo false)"
 check "build (2)'s directory records the digest its server was built with" "$(is "$(value "$work/member.2" source-digest)" "$(said digest)")"
+unidentified "$root" "$work/member.1" plan build
+unidentified "$root" "$work/member.2" plan build patch-sha256
 
 build "$root" "$plan" "$work/member.0"
 check "with no -build, the cut builds once" "$(is "$status" 0)"
@@ -244,7 +280,7 @@ check "with no -build, no build value is recorded" "$(is "$(value "$work/member.
 
 echo "case: a cut whose record says no runs one build, with no build value"
 root=$(checkout nofix v2.15.4 "$nofix" no no)
-plan=$(planner "$none")
+plan=$planner
 build "$root" "$plan" "$work/nofix.1" -build linked
 check "the cut is built" "$(is "$status" 0)"
 check "it records no build value" "$(is "$(value "$work/nofix.1" build)" absent)"
@@ -269,6 +305,21 @@ root=$(checkout saysyes v2.15.4 "$nofix" yes no)
 build "$root" "$(planner "$none")" "$work/saysyes.1" -build linked
 check "a record that says yes for a module without the member is refused" "$(refused)"
 check "the refusal names the member the module lacks" "$(contains "$out" "says that it carries the fix's member")"
+root=$(checkout unread v2.15.4 "$member" no no)
+rm "$(hooked "$root")/v2.15.4/loadlastseq-fix.patch"
+build "$root" "$(planner "$none")" "$work/unread.1" -build linked
+check "a record that says no is refused where no member's patch is there to read the source with" "$(refused)"
+check "the cut whose source was not read is not built" "$(is "$(value "$work/unread.1" manifest)" absent)"
+echo "no diff" >"$(hooked "$root")/v2.15.4/loadlastseq-fix.patch"
+build "$root" "$(planner "$none")" "$work/unread.1" -build linked
+check "a record that says no is refused where the member's patch is no diff" "$(refused)"
+root=$(checkout driftedmember v2.15.4 "$member" yes no)
+drift "$(hooked "$root")/v2.15.4/loadlastseq-fix.patch"
+build "$root" "$(planner "$none")" "$work/driftedmember.1" -build linked
+check "a member's patch that reverses only with fuzz does not show the member in the source" "$(refused)"
+build "$root" "$(planner "$none")" "$work/driftedmember.2" -build without-fix
+check "a member's patch that reverses only with fuzz makes no build (2)" "$(refused)"
+check "the refused reversal builds nothing" "$(is "$(value "$work/driftedmember.2" manifest)" absent)"
 
 echo "case: go.mod names NATS's first fixed release"
 first=$(records first "$(shipped_fix 2.15 2.15.6)")
@@ -282,6 +333,7 @@ probe "$root" "$work/first.2"
 check "the run of build (2) is handed that release's version" "$(is "$(said ENVOY_FORCED_ORDER_NATS_VERSION)" v2.15.5)"
 check "the run of build (2) is handed its module sum" "$(is "$(said ENVOY_FORCED_ORDER_MODULE_SUM)" "$(h1 "$nats@v2.15.5")")"
 check "build (2) takes the set of the release it copies" "$(is "$(said set)" stock@v2.15.5)"
+unidentified "$root" "$work/first.2" module-sum
 build "$root" "$(planner "$first")" "$work/first.1" -build linked
 check "build (1) of the fixed release carries its own version" "$(is "$(value "$work/first.1" nats-version)" v2.15.6)"
 check "build (1) of the fixed release is linked" "$(is "$(value "$work/first.1" build)" linked)"
@@ -329,28 +381,47 @@ check "build (2) is without-fix" "$(is "$(value "$work/reverted.2" build)" witho
 probe "$root" "$work/reverted.2"
 check "the reverted build takes the stock set" "$(is "$(said set)" stock@v2.16.0)"
 check "its run is handed the reverted commits" "$(is "$(said ENVOY_FORCED_ORDER_REVERTED)" "$reverted_commit")"
+unidentified "$root" "$work/reverted.2" module-sum reverted
 build "$root" "$(planner "$reverted")" "$work/reverted.1" -build linked
 check "build (1) of that release is built" "$(is "$status" 0)"
 probe "$root" "$work/reverted.1"
 check "build (1) of that release takes the ported set" "$(is "$(said set)" fixed@v2.16.0/loadlastseq-fix)"
 
+echo "case: build (2) is refused without a file its reversal reads"
+unreversed "$(checkout nomember v2.15.4 "$member" yes no)" "$(planner "$none")" v2.15.4/loadlastseq-fix.patch
+unreversed "$(checkout norevert v2.16.0)" "$(planner "$reverted")" v2.16.0/revert.patch
+unreversed "$(checkout nocommits v2.16.0)" "$(planner "$reverted")" v2.16.0/revert.commits
+
 echo "case: General or the minimum ends the window"
-for rule in '"General": true' '"Minimum": "2.15.6"'; do
+for rule in "\"General\": true, \"Patched\": [{\"Version\": \"2.15.4\", \"GitCommit\": \"${member:0:7}\"}]" '"Minimum": "2.15.6"'; do
   ended=$(records ended "" "$rule")
   root=$(checkout "ended${rule:1:7}" v2.15.4 "$member" yes no)
   build "$root" "$(planner "$ended")" "$work/ended.2" -build without-fix
-  check "with $rule, build (2) of a cut that carries the member builds nothing" "$( [ "$status" -eq 0 ] && [ "$(value "$work/ended.2" manifest)" = absent ] && echo true || echo false)"
+  check "with ${rule%%,*}, build (2) of a cut that carries the member builds nothing" "$( [ "$status" -eq 0 ] && [ "$(value "$work/ended.2" manifest)" = absent ] && echo true || echo false)"
   build "$root" "$(planner "$ended")" "$work/ended.1" -build linked
-  check "with $rule, the cut runs one build with no build value" "$( [ "$status" -eq 0 ] && [ "$(value "$work/ended.1" build)" = absent ] && echo true || echo false)"
+  check "with ${rule%%,*}, the cut runs one build with no build value" "$( [ "$status" -eq 0 ] && [ "$(value "$work/ended.1" build)" = absent ] && echo true || echo false)"
   rm -rf "$work/ended.1" "$work/ended.2"
 done
 
-echo "case: -build takes linked or without-fix, and no -server"
-root=$(checkout usage v2.15.4 "$nofix" no no)
-build "$root" "$(planner "$none")" "$work/usage.1" -build fixed
+echo "case: -build takes linked or without-fix, and no -server, -compile or -prepare"
+root=$(checkout usage v2.15.4)
+plan=$(planner "$none")
+build "$root" "$plan" "$work/usage.1" -build fixed
 check "-build fixed is refused" "$(refused)"
 check "the refusal names the two builds" "$(contains "$out" "linked or without-fix")"
-build "$root" "$(planner "$none")" "$work/usage.2" -build linked -server 2.15.4
+build "$root" "$plan" "$work/usage.2" -build linked -server 2.15.4
 check "-build with -server is refused" "$(refused)"
+check "-build with -server builds nothing" "$(is "$(value "$work/usage.2" manifest)" absent)"
+forced "$root" "$plan" -norace -build linked -compile "$work/usage.3" ./probe/
+check "-build with -compile is refused" "$(refused)"
+check "-build with -compile writes nothing" "$( [ ! -e "$work/usage.3" ] && echo true || echo false)"
+forced "$root" "$plan" -norace -compile "$work/usage.3" ./probe/
+check "-compile alone writes the test binary" "$( [ "$status" -eq 0 ] && [ -x "$work/usage.3/probe.test" ] && echo true || echo false)"
+mkdir "$work/usage.4"
+forced "$root" "$plan" -build linked -prepare "$work/usage.4"
+check "-build with -prepare is refused" "$(refused)"
+check "-build with -prepare writes nothing" "$(is "$(find "$work/usage.4" -mindepth 1 -print -quit)" "")"
+forced "$root" "$plan" -prepare "$work/usage.4"
+check "-prepare alone writes the workspace" "$( [ "$status" -eq 0 ] && [ -f "$work/usage.4/go.work" ] && echo true || echo false)"
 
 summary "forced-order.sh picks one hook set by base version and lastSeqLocked, and runs build (2) only inside the window"

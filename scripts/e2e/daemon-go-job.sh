@@ -541,11 +541,14 @@ if [ "$dry" = false ]; then
     nats_tree=$work/nats-tree
     GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- packages/envoy/go.mod packages/envoy/go.sum ||
       refuse 'the tree the Job tests holds no packages/envoy/go.mod and go.sum to build its nats-server from'
+    mapfile -t nats_stamp < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- packages/envoy/scripts/nats-server-stamp.sh bazel/go/nats_server_stamp.bzl)
+    GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- "${nats_stamp[@]}" ||
+      refuse "could not write the tested tree's nats-server stamp"
     nats_recipe=$({ declare -f daemon_go_nats_copy; bash -c '. "$1" && declare -f daemon_go_nats_build' _ "$here/lib/daemon-go-job-run.sh"; }) ||
       refuse "lib/daemon-go-job-run.sh defines no daemon_go_nats_build"
     nats_go=$(GOWORK=off go -C "$nats_tree/packages/envoy" env GOVERSION) ||
       refuse "go could not name the Go release that builds nats-server from the tested tree's packages/envoy/go.mod (go's error is above)"
-    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/packages/envoy/go.mod" "$nats_tree/packages/envoy/go.sum"; } | sha256sum | cut -d ' ' -f1)
+    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/packages/envoy/go.mod" "$nats_tree/packages/envoy/go.sum" "${nats_stamp[@]/#/$nats_tree/}"; } | sha256sum | cut -d ' ' -f1)
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_key/nats-server"
     nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" fixed daemon_go_nats_copy) ||
       refuse "no copy of nats-server at $nats_object"

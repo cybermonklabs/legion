@@ -68,7 +68,9 @@
 // build (1) and on build (2), set LASTSEQFAULT_REQUIRE=1, which makes a skip fail.
 // Each build's census target runs no trial and fails unless its targets hold each trial of each
 // case once and the kinds a case's planted controls state include the harm the case names
-// (window.Census). A run of a package's TestForcedOrder rows never selects them.
+// (window.Census). It selects every test of the prefix TestLastSeqFault on both builds, so only a
+// case and the head's own judgement (TestLastSeqFaultTheHead) carry it. A run of a package's
+// TestForcedOrder rows never selects them.
 package lastseqfault
 
 import (
@@ -419,6 +421,8 @@ type Contender struct {
 
 // Outcome is what one run of a case recorded.
 type Outcome struct {
+	// Test is the full name of the test that ran the trial, its subtest path included.
+	Test   string `json:"test"`
 	Row    string `json:"row"`
 	Writer string `json:"writer"`
 	Record string `json:"record"`
@@ -439,8 +443,9 @@ type Outcome struct {
 	NATSServer  string `json:"nats_server"`
 	HeadRelease string `json:"head_release"`
 	// NATSVersion is the module version the run's build links, as forced-order.sh names it
-	// (window.EnvNATSVersion), and NATSCommit its commit, in the 7 hex digits a server's INFO gives
-	// as git_commit (linkedCommit), "" where none is readable.
+	// (window.EnvNATSVersion), since the test binary names only the hooked copy's directory, and
+	// NATSCommit its commit, in the 7 hex digits a server's INFO gives as git_commit
+	// (linkedCommit), "" where none is readable.
 	NATSVersion string `json:"nats_version,omitempty"`
 	NATSCommit  string `json:"nats_commit,omitempty"`
 	// Build is the run's build in the two-build window (window.EnvBuild): window.BuildLinked, build
@@ -460,14 +465,15 @@ type Outcome struct {
 	FirstContender  string            `json:"first_contender"`
 	SecondContender string            `json:"second_contender"`
 	Answers         map[string]string `json:"answers"`
-	// WroteNothing is set where the second writer of an AfterLanding case read the first record
-	// and wrote nothing, so no fault at the seam met its write.
+	// WroteNothing is set where the second writer of an AfterLanding case, by what it read, wrote
+	// nothing, so no fault at the seam met its write. A fault that landed before its reads must
+	// still have failed one of them.
 	WroteNothing bool `json:"wrote_nothing,omitempty"`
 	// FaultedCalls are the loads of a block's per-subject state that failed during the run.
 	FaultedCalls []FaultedCall `json:"faulted_calls"`
 	// FaultedTheCheck is set where the transient fault's failure was taken by the leader's
 	// expected-last-subject-sequence check of the subject, and FaultedTheRead where the faulted
-	// read's failure was taken by the read of a message get by subject.
+	// read's failure was taken by the second writer's own message get by subject.
 	FaultedTheCheck bool `json:"faulted_the_check"`
 	FaultedTheRead  bool `json:"faulted_the_read"`
 	// Outage is what the fault looked like before it cleared: the servers that turned
@@ -517,7 +523,9 @@ type Outcome struct {
 // A FaultedCall is one load of a block's per-subject state that failed during a run: the hook
 // point that reported it, the member it failed on, the block, the subject whose last message the
 // load read, the name of the client whose call made the load, "" where the run cannot tell, and
-// the load's error.
+// the load's error. The leader's check runs under no client's name, and is the second writer's
+// where it reads the case's subject after that writer started, since no other writes the subject
+// while the fault stands.
 type FaultedCall struct {
 	Point   string `json:"point"`
 	Server  string `json:"server"`
@@ -549,12 +557,10 @@ func linkedCommit(version string) string {
 	return ""
 }
 
-// The test binary names the hooked copy's directory as nats-server's replacement, so no version of
-// it is read from the binary itself.
-func (c Case) outcome(run Trial, head string, files window.Head) Outcome {
+func (c Case) outcome(test string, run Trial, head string, files window.Head) Outcome {
 	version := os.Getenv(window.EnvNATSVersion)
 	return Outcome{
-		Row: c.Row, Writer: c.Writer, Record: c.Record, Owner: c.Owner,
+		Test: test, Row: c.Row, Writer: c.Writer, Record: c.Record, Owner: c.Owner,
 		NamedOutcome: c.NamedOutcome, NamedOutcomeSource: c.NamedOutcomeSource,
 		Fault: run.Fault, Placement: string(run.Placement), Variant: string(run.Variant),
 		Head: head, Subject: c.Subject, Reads: c.Reads,

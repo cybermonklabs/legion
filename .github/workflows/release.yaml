@@ -719,7 +719,9 @@ jobs:
           tags: ${{ env.ENVOY_SMOKE_IMAGE }}
       - name: Container smoke test (testcontainers)
         # The test reads GITHUB_SHA to check the revision embedded in the image.
-        run: GITHUB_SHA="$RELEASE_SHA" go test -tags smoke -v -timeout 5m ./internal/smoke/
+        run: |
+          # shellcheck disable=SC2046
+          GITHUB_SHA="$RELEASE_SHA" go test $(scripts/nats-server-stamp.sh) -tags smoke -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -972,7 +974,9 @@ jobs:
         run: go -C packages/envoy/infra vet -tags pulumilive,natslive ./...
       - name: Unit test envoy-infra
         if: steps.version.outputs.skip != 'true'
-        run: go -C packages/envoy/infra test ./...
+        run: |
+          # shellcheck disable=SC2046
+          go -C packages/envoy/infra test $(packages/envoy/scripts/nats-server-stamp.sh) ./...
       - uses: ./.github/actions/install-pulumi
         if: steps.version.outputs.skip != 'true'
       - name: Build and smoke-test the infrastructure archives

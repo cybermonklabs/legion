@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -639,8 +640,15 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 		rankZeroRowForeignKeyWriteTest,
 	}
 	pattern := "^(" + strings.Join(tests, "|") + ")$"
-	test := exec.CommandContext(t.Context(), "go", "test", "-tags", "twobuild", "-count=1", "-timeout", "15m", "-v", "-run", pattern, "./cmd/dispatch")
-	test.Dir = filepath.Join(p.root, "packages/envoy")
+	envoy := filepath.Join(p.root, "packages/envoy")
+	stamp, err := testbuild.NATSServerStamp(envoy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{"test"}, stamp...)
+	args = append(args, "-tags", "twobuild", "-count=1", "-timeout", "15m", "-v", "-run", pattern, "./cmd/dispatch")
+	test := exec.CommandContext(t.Context(), "go", args...)
+	test.Dir = envoy
 	test.Env = append(os.Environ(), "DISPATCH_PREVIOUS_BUILD="+dir, "DISPATCH_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"))
 	raw, err := testgo.Output(test)
 	out := string(raw)

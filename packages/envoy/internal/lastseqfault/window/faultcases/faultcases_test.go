@@ -1,4 +1,4 @@
-package window
+package faultcases_test
 
 import (
 	"bytes"
@@ -12,9 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/lastseqfault/window"
 )
 
-const root = "../../../../.."
+const root = "../../../../../.."
 
 const lastseqfaultImport = "github.com/sjawhar/envoy/internal/lastseqfault"
 
@@ -53,7 +55,6 @@ func declaresACase(t *testing.T, path string, data []byte) bool {
 	return found
 }
 
-// Each package is named as forced-order.sh names it from its directory (./<dir>/).
 func faultCasePackages(t *testing.T, envoy string) []string {
 	t.Helper()
 	found := map[string]bool{}
@@ -94,22 +95,24 @@ func faultCasePackages(t *testing.T, envoy string) []string {
 	return packages
 }
 
-// FAULT_CASE_PACKAGES names exactly the packages of Envoy's module whose Go files declare a
-// lastseqfault.Case, so a package that adds fault cases cannot leave the merge group's builds, the
-// second build's included, without failing here.
+// FAULT_CASE_PACKAGES, from which lastseqfault_tests makes the fault targets of each package it
+// names, names exactly the packages of Envoy's module whose Go files declare a lastseqfault.Case,
+// each as forced-order.sh names it from its directory (./<dir>/). So a package that adds fault
+// cases cannot leave CI's builds without failing here. The test reads every Go file of the module,
+// so it has a target of its own, which each change to one of them reaches.
 func TestFaultCasePackagesAreThePackagesThatDeclareACase(t *testing.T) {
 	t.Parallel()
-	placement, err := ReadPlacement(root)
+	placement, err := window.ReadPlacement(root)
 	if err != nil {
 		t.Fatalf("read the declaration: %v", err)
 	}
 	declared := slices.Sorted(slices.Values(placement.FaultCases))
-	found := faultCasePackages(t, filepath.Join(root, EnvoyModule))
+	found := faultCasePackages(t, filepath.Join(root, window.EnvoyModule))
 	if len(found) == 0 {
-		t.Fatalf("no Go file of %s declares a lastseqfault.Case", EnvoyModule)
+		t.Fatalf("no Go file of %s declares a lastseqfault.Case", window.EnvoyModule)
 	}
 	if !slices.Equal(declared, found) {
-		t.Errorf("%s's FAULT_CASE_PACKAGES are %v; the packages that declare a lastseqfault.Case are %v", Declaration, declared, found)
+		t.Errorf("%s's FAULT_CASE_PACKAGES are %v; the packages that declare a lastseqfault.Case are %v", window.Declaration, declared, found)
 	}
 }
 

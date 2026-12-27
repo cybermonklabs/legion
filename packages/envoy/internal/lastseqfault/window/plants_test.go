@@ -12,6 +12,8 @@ import (
 	"testing"
 )
 
+const root = "../../../../.."
+
 type ledgerLine struct {
 	plant, control, test, row string
 }
@@ -37,11 +39,15 @@ func readLedger(t *testing.T, path string) []ledgerLine {
 	return ledger
 }
 
-func testLiterals(t *testing.T, dir string) map[string][]string {
+func testLiterals(t *testing.T, dirs ...string) map[string][]string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
-	if err != nil {
-		t.Fatal(err)
+	var paths []string
+	for _, dir := range dirs {
+		found, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, found...)
 	}
 	literals := map[string][]string{}
 	for _, path := range paths {
@@ -90,18 +96,18 @@ func checkLedger(t *testing.T, ledger []ledgerLine, tests map[string][]string, s
 	}
 }
 
-// Each plant of part 5 of storage-v-fault-merge-group that this package's tests or
-// forced-order.test.sh hold has a line in testdata/plants/ledger.tsv naming the plant and its
-// control by the check's words, and the test and row, by a prefix of the row's name, that fails
-// under that control, so a tester maps each plant to its row by name; a line whose row no test
-// runs, or two do, fails.
+// Each plant of part 5 of storage-v-fault-merge-group that this package's tests, cmd/secondbuild's
+// or forced-order.test.sh hold has a line in testdata/plants/ledger.tsv naming the plant and its
+// control by the check's words, and its test and row, by a prefix of the row's name, so a tester
+// maps each plant to its row by name. This test reads the names alone: it fails a line whose row
+// no test names, or two do, and shows neither that a row runs nor that its control fails it.
 func TestThePlantsLedgerNamesTheRowOfEachPlant(t *testing.T) {
 	t.Parallel()
 	script, err := os.ReadFile(filepath.Join(root, "packages/envoy/scripts/forced-order.test.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkLedger(t, readLedger(t, "testdata/plants/ledger.tsv"), testLiterals(t, "."), "forced-order.test.sh", string(script))
+	checkLedger(t, readLedger(t, "testdata/plants/ledger.tsv"), testLiterals(t, ".", "cmd/secondbuild"), "forced-order.test.sh", string(script))
 }
 
 // Internal/lastseqfault's ledger, its testdata/plants/ledger.tsv, does the same for the plants that

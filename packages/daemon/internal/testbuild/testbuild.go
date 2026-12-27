@@ -118,7 +118,7 @@ func buildEnvoy(command string) (string, error) {
 	case dispatchCommand:
 		args = append(args, "-tags", dispatchTestTag)
 	case "./internal/testnats/cmd/natsd", "./internal/testnats/cmd/fixturebuckets":
-		stamp, err := natsServerStamp(module)
+		stamp, err := NATSServerStamp(module)
 		if err != nil {
 			return "", fmt.Errorf("build %s: %w", command, err)
 		}
@@ -132,8 +132,13 @@ func buildEnvoy(command string) (string, error) {
 	return binary, nil
 }
 
-func natsServerStamp(module string) ([]string, error) {
+// NATSServerStamp returns the go flags of the stamp rule in the Envoy module at module. A tree from
+// before the rule, which LEGION_E2E_REPO_ROOT may name, holds no helper and takes no flags.
+func NATSServerStamp(module string) ([]string, error) {
 	helper := filepath.Join(module, "scripts", "nats-server-stamp.sh")
+	if _, err := os.Stat(helper); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	out, err := exec.Command("bash", helper).Output()
 	if err != nil {
 		var exit *exec.ExitError

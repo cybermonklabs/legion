@@ -58,7 +58,18 @@ go_library(
 go_test(
     name = "cmdtest_test",
     size = "small",  # keep
-    srcs = ["process_output_test.go"],
+    srcs = [
+        "process_output_test.go",
+        "stamped_flags_test.go",
+    ],
+    data = [
+        "//bazel/go:nats_server_stamp.bzl",
+        "//packages/envoy/scripts:nats-server-stamp.sh",
+    ],  # keep
     embed = [":cmdtest"],
-    deps = ["//packages/envoy/internal/testwait"],
+    tools = ["source_tree"],  # keep
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+    ],
 )

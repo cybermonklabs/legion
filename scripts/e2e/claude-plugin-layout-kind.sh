@@ -112,7 +112,7 @@ pass
 
 begin build
 mkdir -p "$work/bin" "$work/tmp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/claude-plugin-layout.test" ./internal/daemon || fail "build the static driver"
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/claude-plugin-layout.test" ./internal/daemon || fail "build the static driver"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "build the static Envoy listener"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" || fail "build nats-server $nats_version"

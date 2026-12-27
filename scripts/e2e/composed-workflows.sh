@@ -147,6 +147,8 @@ if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_du
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its own databases' ||
@@ -161,10 +163,11 @@ evidence=$(cd "$evidence" && pwd -P)
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
 build_holds_driver() {
-  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=()
+  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=() stamp=()
   [[ "${LEGION_E2E_RACE:-}" != 1 ]] || race=(-race)
-  go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" \
-    -ldflags "-X github.com/sjawhar/legion/daemon/internal/daemon.obsoleteHoldsLoadedRevision=$revision" \
+  mapfile -t stamp < <(nats_server_stamp "$checkout/packages/envoy" \
+    "-X github.com/sjawhar/legion/daemon/internal/daemon.obsoleteHoldsLoadedRevision=$revision")
+  go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" "${stamp[@]}" \
     -o "$output" ./internal/daemon
 }
 

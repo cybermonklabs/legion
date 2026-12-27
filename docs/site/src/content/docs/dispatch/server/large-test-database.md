@@ -133,7 +133,7 @@ From the repository root, run:
 ```sh
 DISPATCH_EXPERT_PRESS_DATABASE_URL='postgres://legion_test@127.0.0.1:5433/dispatch_press_trace?sslmode=disable' \
 DISPATCH_EXPERT_PRESS_SCALE=1 \
-go test -v -count=1 -run '^TestExpertPressRoutesOnSeededCorpus$' ./packages/envoy/internal/dispatch/api
+go test $(packages/envoy/scripts/nats-server-stamp.sh) -v -count=1 -run '^TestExpertPressRoutesOnSeededCorpus$' ./packages/envoy/internal/dispatch/api
 ```
 
 Use `DISPATCH_EXPERT_PRESS_SCALE=0.001` for a clone of the reduced seed.
@@ -160,7 +160,7 @@ Run the statement-count regression test separately on a small fixture; it does n
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
+go test $(packages/envoy/scripts/nats-server-stamp.sh) -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
 ```
 
 Each of the nine route subtests checks an exact SQL statement count, every statement of a batch included, and an exact round-trip count, a batch counting once.
@@ -171,7 +171,7 @@ Check the same nine response bodies against the bytes the server answered at the
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
+go test $(packages/envoy/scripts/nats-server-stamp.sh) -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
 ```
 
 For the negative control, add `-args -expert-press-drop-claimant`.

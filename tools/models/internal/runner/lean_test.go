@@ -359,6 +359,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			m.Inputs = []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: "lean/input"}}
 			m.Faults = []manifest.Fault{{Name: "example-fault", Patch: "lean/fault.patch", Violates: "agrees"}}
 			file(t, r.Root, "lean/input", "")
+			file(t, r.Root, stampHelper, "")
 			cache := t.TempDir()
 			corpus := filepath.Join("fuzz", goPackage, "FuzzComparison")
 			file(t, cache, filepath.Join(corpus, "entry"), "abc")
@@ -375,6 +376,9 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 				calls = append(calls, c.Args)
 				if c.Args[0] == "lake" {
 					return lakeOutput(t, c)
+				}
+				if c.Args[0] == "bash" {
+					return checker.Output{Text: "-stamp-of-the-tree\n"}
 				}
 				if c.Env["LEGION_TEST_PG_DSN"] != "test-dsn" || !manifest.RegularFile(c.Env["MODEL_EXE"]) || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(c.Dir, "input") || c.Env["LEGION_MODEL_SEEDS"] != "1,42" || c.Env["LEGION_MODEL_CASES"] != "7" {
 					t.Fatalf("env: %+v", c.Env)
@@ -399,7 +403,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			}
 			o := Options{Depth: "ci", EnforceLimit: true, Report: filepath.Join(r.Root, "report.jsonl")}
 			run(t, r, []selection.Model{m}, o, test.status)
-			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "-parallel", workers, "."}}
+			want := [][]string{{"lake", "build"}, {"bash", filepath.Join(r.Root, stampHelper)}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-stamp-of-the-tree", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "-parallel", workers, "."}}
 			if !slices.EqualFunc(calls, want, slices.Equal[[]string, string]) {
 				t.Fatalf("%v, want %v", calls, want)
 			}

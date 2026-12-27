@@ -108,6 +108,7 @@ daemon_go_nats_server() {
 
 daemon_go_nats_build() {
   local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from
+  local -a stamp=()
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   copy=$(mktemp -d) || return 1
   cp packages/envoy/go.mod "$copy/go.mod" &&
@@ -119,7 +120,9 @@ daemon_go_nats_build() {
       | ([.Require[]? | select(.Path == $module) | .Version] | first // "none")
       | select(if . == "none" then true else release < ($stock | release) end)') &&
     { [ -z "$older" ] || go mod edit -require="$module@$stock" "$copy/go.mod"; } &&
-    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C packages/envoy build -modfile="$copy/go.mod" \
+    { [ -n "$older" ] || [ ! -f packages/envoy/scripts/nats-server-stamp.sh ] ||
+      mapfile -t stamp < <(packages/envoy/scripts/nats-server-stamp.sh); } &&
+    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C packages/envoy build "${stamp[@]}" -modfile="$copy/go.mod" \
       -o "$dir/nats-server" "$module" 2>&1) ||
     status=$?
   rm -rf "$copy"
@@ -477,7 +480,7 @@ daemon_go_step_record() {
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status port nats_pid='' server postgresql
   local database_kind database_from
-  local -a race=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
+  local -a race=() stamp=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
   # shellcheck disable=SC1091
   source "$(dirname "${BASH_SOURCE[0]}")/report-port.sh"
@@ -554,7 +557,7 @@ daemon_go_main() {
       release=$("$scratch/bin/nats-server" --version)
       release=${release##* v}
       go_helper="$scratch/bin/natsimage-go"
-      go -C packages/envoy build $(packages/envoy/scripts/nats-server-stamp.sh) -o "$go_helper" ./internal/testnats/cmd/natsimage || return 3
+      go -C packages/envoy build -o "$go_helper" ./internal/testnats/cmd/natsimage || return 3
       [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid nats-server release: $release" >&2; return 3; }
       export "TESTNATS_SERVER_${release//./_}=$scratch/bin/nats-server"
       echo "NATS image helper: $go_helper, running nats-server $release as a process"
@@ -566,7 +569,8 @@ daemon_go_main() {
     to_entries[] | "\(.key)=\(.value)\u0000"' "$config")
   step_env=(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${caller_env[@]}")
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
-  go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
+  [ ! -f packages/envoy/scripts/nats-server-stamp.sh ] || mapfile -t stamp < <(packages/envoy/scripts/nats-server-stamp.sh)
+  go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" "${stamp[@]}")
   : >"$scratch/step-records.ndjson"
   : >"$scratch/subtest-skips.tsv"
   : >"$scratch/verdict-rows.tsv"

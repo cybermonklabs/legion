@@ -5,7 +5,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
 hooked="$envoy/internal/testnats/testdata/hooked"
 nats_server='github.com/nats-io/nats-server/v2'
-# The variables are internal/lastseqfault/window's EnvBuild, EnvPatchSHA256, EnvModuleSum and EnvReverted.
 build_files=(build patch-sha256 module-sum reverted)
 build_vars=(ENVOY_FORCED_ORDER_BUILD ENVOY_FORCED_ORDER_PATCH_SHA256 ENVOY_FORCED_ORDER_MODULE_SUM ENVOY_FORCED_ORDER_REVERTED)
 
@@ -13,6 +12,9 @@ die() {
   echo "forced-order.sh: $*" >&2
   exit 1
 }
+
+plan=""
+plan_value() { sed -n "s/^$1: //p" <<<"$plan"; }
 
 go_seconds() {
   local rest=$1 seconds=0
@@ -157,12 +159,31 @@ if [ -n "$binaries" ]; then
     unset RUNNER_TEMP
   fi
   binaries="$(cd "$binaries" && pwd)" || die "-binaries $binaries names no directory"
-  if [ ! -f "$binaries/manifest" ] && [ -f "$binaries/plan" ] && grep -qx 'window: closed' "$binaries/plan"; then
-    echo "forced-order.sh: $binaries holds no build: the head is outside the two-build window ($(sed -n 's/^why: //p' "$binaries/plan")), so no build without the fix runs" >&2
+  if [ -f "$binaries/plan" ]; then plan="$(cat "$binaries/plan")"; fi
+  if [ ! -f "$binaries/manifest" ] && [ "$(plan_value window)" = closed ]; then
+    echo "forced-order.sh: $binaries holds no build: the head is outside the two-build window ($(plan_value why)), so no build without the fix runs" >&2
     exit 0
   fi
   [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
     die "-binaries $binaries holds no manifest, nats-version and test2json: build them with -build-only"
+  [ -n "$plan" ] || [ ! -f "$binaries/build" ] ||
+    die "-binaries $binaries holds a build value and no plan, which says what identity its build records: build it again with -build-only"
+  recorded=()
+  if [ "$(plan_value window)" = open ]; then
+    recorded=(build)
+    if grep -qx without-fix "$binaries/build" 2>/dev/null; then
+      case "$(plan_value without-fix)" in
+        reverse-member) recorded+=(patch-sha256) ;;
+        last-release) recorded+=(module-sum) ;;
+        reverted-release) recorded+=(module-sum reverted) ;;
+        *) die "-binaries $binaries holds a build without the fix made by $(plan_value without-fix), which forced-order.sh does not make" ;;
+      esac
+    fi
+  fi
+  for file in ${recorded[@]+"${recorded[@]}"}; do
+    [ -s "$binaries/$file" ] ||
+      die "-binaries $binaries holds no $file, which the build its plan decides records: build it again with -build-only"
+  done
 fi
 top_pattern="^$tests"
 run_pattern="^$tests"
@@ -422,7 +443,6 @@ if [ "$listed" != "$linked" ]; then
   esac
 fi
 
-# A module the cache holds has its h1: sum beside its go.mod there (.ziphash).
 fetch() {
   local listing gomod
   fetched_dir=""
@@ -459,8 +479,6 @@ run_plan() {
     (cd "$envoy" && go run ./internal/lastseqfault/window/cmd/plan -root "$root" "$@") 2>"$work/plan.err"
   fi
 }
-
-plan_value() { sed -n "s/^$1: //p" <<<"$plan"; }
 
 reverse() {
   patch "${@:2}" --batch --forward --reverse --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$1" >/dev/null 2>&1
@@ -518,7 +536,6 @@ copy_module="$source_module"
 copy_dir="$fetched_dir"
 copy_sum="$fetched_sum"
 
-plan=""
 plan_window=""
 without_fix=""
 if [ -n "$which_build" ]; then
@@ -563,8 +580,8 @@ member_patch="$hooks_dir/loadlastseq-fix.patch"
 case "$without_fix" in
   "") ;;
   reverse-member)
-    [ -f "$member_patch" ] ||
-      die "build (2) of the cut $(plan_value cut) is the cut with the fix's member reversed, and $member_patch, the member's own diff, is missing"
+    [ -s "$member_patch" ] ||
+      die "build (2) of the cut $(plan_value cut) is the cut with the fix's member reversed, and $member_patch, the member's own diff, is missing or empty"
     reverse "$member_patch" ||
       die "the reverse of $member_patch does not apply with --fuzz=0 to $copy_module, so the cut is refused until its pull request updates the patch"
     ENVOY_FORCED_ORDER_PATCH_SHA256="$(sha256sum <"$member_patch")"
@@ -574,8 +591,8 @@ case "$without_fix" in
     [ -n "$copy_sum" ] || die "neither the module cache nor go mod download gives the module sum of $copy_module, which build (2) records"
     export ENVOY_FORCED_ORDER_MODULE_SUM="$copy_sum"
     if [ "$without_fix" = reverted-release ]; then
-      [ -f "$hooks_dir/revert.patch" ] && [ -s "$hooks_dir/revert.commits" ] ||
-        die "build (2) of nats-server $base reverts the commits its tag brings the fix in, and $hooks_dir holds no revert.patch and revert.commits"
+      [ -s "$hooks_dir/revert.patch" ] && [ -s "$hooks_dir/revert.commits" ] ||
+        die "build (2) of nats-server $base reverts the commits its tag brings the fix in, and $hooks_dir holds no revert.patch and revert.commits, or an empty one"
       ! grep -qvxE '[0-9a-f]{40}' "$hooks_dir/revert.commits" ||
         die "$hooks_dir/revert.commits holds a line that is no commit's 40 hex digits"
       reverse "$hooks_dir/revert.patch" ||
@@ -588,11 +605,15 @@ case "$without_fix" in
 esac
 
 if [ "$which_build" = linked ] && [ "$(plan_value source-read)" = yes ]; then
-  carries=no
-  if [ -f "$member_patch" ] && reverse "$member_patch" --dry-run; then carries=yes; fi
-  case "$(plan_value member):$carries" in
-    no:yes) die "the record of the cut $(plan_value cut) says that it does not carry the fix's member, and $copy_module carries it: the reverse of $member_patch applies with --fuzz=0" ;;
-    yes:no) die "the record of the cut $(plan_value cut) says that it carries the fix's member, and $copy_module does not: the reverse of $member_patch, the member's own diff, does not apply with --fuzz=0" ;;
+  [ -s "$member_patch" ] ||
+    die "the record of the cut $(plan_value cut) is read against the source of $copy_module, and $member_patch, the fix member's own diff that reads it, is missing or empty"
+  reversed=0
+  reverse "$member_patch" --dry-run || reversed=$?
+  case "$(plan_value member):$reversed" in
+    no:1 | yes:0) ;;
+    no:0) die "the record of the cut $(plan_value cut) says that it does not carry the fix's member, and $copy_module carries it: the reverse of $member_patch applies with --fuzz=0" ;;
+    yes:1) die "the record of the cut $(plan_value cut) says that it carries the fix's member, and $copy_module does not: the reverse of $member_patch, the member's own diff, does not apply with --fuzz=0" ;;
+    *) die "patch could not read $member_patch (exit $reversed), so nothing holds the record of the cut $(plan_value cut) to the source of $copy_module" ;;
   esac
 fi
 

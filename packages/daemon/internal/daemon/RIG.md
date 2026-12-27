@@ -333,9 +333,9 @@ that parent starts no phase while they are open (dispatch://INFRA-3320 R9): the 
 stand in `awaiting_children` on them, with no pod or role process, instead of waiting for its pod.
 
 ```sh
-go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
+go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) -count=1 -v -timeout 15m ./internal/daemon \
   -run '^TestAWaitingCheckersPodIsNotTornDownBetweenLooks$'
-go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
+go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) -count=1 -v -timeout 15m ./internal/daemon \
   -run '^TestA(Waiting|Lingering|Verifying)ProductionCheckerReceivesMessagesAndRunsEachLook$'
 ```
 

@@ -100,7 +100,6 @@ func shippedFix(firstFixed map[string]string) map[string]asks.Ask {
 	return records
 }
 
-// The why line says in words what the rest states.
 func withoutWhy(t *testing.T, p Plan) string {
 	t.Helper()
 	var kept []string
@@ -228,6 +227,58 @@ source-read: no
 without-fix: last-release
 without-fix-module: github.com/nats-io/nats-server/v2@v2.15.4
 `},
+		{"General closes the window of NATS's first fixed release: one build",
+			headOf([]string{requires("v2.15.5")}, nil, nil),
+			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{General: true, Patched: held.Patched}}, `window: closed
+linked: github.com/nats-io/nats-server/v2@v2.15.5
+release: 2.15.5
+line: 2.15
+cut: none
+member: none
+first-fixed: 2.15.5
+source-read: no
+without-fix: none
+without-fix-module: none
+`},
+		{"the minimum closes the window of NATS's first fixed release: one build",
+			headOf([]string{requires("v2.15.5")}, nil, nil),
+			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{Minimum: "2.15.5"}}, `window: closed
+linked: github.com/nats-io/nats-server/v2@v2.15.5
+release: 2.15.5
+line: 2.15
+cut: none
+member: none
+first-fixed: 2.15.5
+source-read: no
+without-fix: none
+without-fix-module: none
+`},
+		{"General closes the window of a later fixed release than the record's first: one build",
+			headOf([]string{requires("v2.15.7")}, nil, nil),
+			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{General: true, Patched: held.Patched}}, `window: closed
+linked: github.com/nats-io/nats-server/v2@v2.15.7
+release: 2.15.7
+line: 2.15
+cut: none
+member: none
+first-fixed: 2.15.5
+source-read: no
+without-fix: none
+without-fix-module: none
+`},
+		{"the minimum closes the window of a later fixed release than the record's first: one build",
+			headOf([]string{requires("v2.15.7")}, nil, nil),
+			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{Minimum: "2.15.5"}}, `window: closed
+linked: github.com/nats-io/nats-server/v2@v2.15.7
+release: 2.15.7
+line: 2.15
+cut: none
+member: none
+first-fixed: 2.15.5
+source-read: no
+without-fix: none
+without-fix-module: none
+`},
 		{"go.mod below its line's first fixed release: one build",
 			headOf([]string{requires("v2.15.4")}, nil, nil),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"})}, `window: closed
@@ -334,8 +385,9 @@ without-fix-module: github.com/nats-io/nats-server/v2@v2.16.0
 }
 
 // No plan is made where the head's files cannot decide one: records out of asks' form, a
-// FirstFixed that names an -RC build among them; a replace that names no cut, as a directory does;
-// a cut with no record, or a record that lacks a statement.
+// FirstFixed that names an -RC build among them; a hub rule no release may carry, whose minimum
+// would otherwise close the window; a replace that names no cut, as a directory does; a cut with no
+// record, or a record that lacks a statement.
 func TestAHeadWhoseFilesDecideNoPlanIsRefused(t *testing.T) {
 	t.Parallel()
 	rc := shippedFix(nil)
@@ -348,6 +400,12 @@ func TestAHeadWhoseFilesDecideNoPlanIsRefused(t *testing.T) {
 	}{
 		{"a FirstFixed that names an -RC build",
 			headOf([]string{requires("v2.15.5")}, nil, nil), Records{Asks: rc}, "pre-release"},
+		{"a minimum whose patch is no number, over a cut that carries the member",
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, map[string]string{"abc1234": "member: yes\nbase: no\n"}).at(laterCut, "2.15.4"), Records{Asks: shippedFix(nil), Hub: natsversion.HubRule{Minimum: "2.15.x"}}, `the minimum "2.15.x" is no NATS release`},
+		{"a minimum that is a pre-release, over a fixed release",
+			headOf([]string{requires("v2.15.5")}, nil, nil), Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{Minimum: "2.15.5-RC.1"}}, `the minimum "2.15.5-RC.1" is no NATS release`},
+		{"a general value on no patched build, over a fixed release",
+			headOf([]string{requires("v2.15.5")}, nil, nil), Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{General: true}}, "rests on no patched build"},
 		{"a cut with no record",
 			headOf([]string{requires("v2.15.4"), forkAt(thirdCut)}, nil, nil).at(thirdCut, "2.15.4"), Records{Asks: shippedFix(nil)}, "no record of the cut def5678"},
 		{"a cut record that lacks its base statement",
@@ -364,6 +422,58 @@ func TestAHeadWhoseFilesDecideNoPlanIsRefused(t *testing.T) {
 				t.Errorf("plan answered %v, want an error naming %q", err, row.fails)
 			}
 		})
+	}
+}
+
+// The head judge fails a head whose hub rule no release may carry, since the head has no plan, and
+// so no window whose second build the judge could ask for.
+func TestTheHeadJudgeFailsAHubRuleNoReleaseMayCarry(t *testing.T) {
+	t.Parallel()
+	h := headOf([]string{requires("v2.15.5")}, nil, nil).head(t)
+	for _, row := range []struct {
+		name string
+		hub  natsversion.HubRule
+		want string
+	}{
+		{"a minimum whose patch is no number", natsversion.HubRule{Minimum: "2.15.x"}, "[hub-rule-invalid]"},
+		{"a minimum that is a pre-release", natsversion.HubRule{Minimum: "2.15.5-RC.1"}, "[hub-rule-invalid]"},
+		{"a minimum that is a release", natsversion.HubRule{Minimum: "2.15.5"}, "[]"},
+	} {
+		var broken []Rule
+		for _, f := range h.Judge(Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: row.hub}, Placement{}) {
+			broken = append(broken, f.Rule)
+		}
+		if got := fmt.Sprint(broken); got != row.want {
+			t.Errorf("%s: the judge found %s, want %s", row.name, got, row.want)
+		}
+	}
+}
+
+// A release is fixed where it is at or above the first fixed release that its own line's
+// shipped-fix record names: a record of another line, and the release a record's Build names,
+// decide nothing.
+func TestAReleaseIsFixedByItsOwnLinesRecord(t *testing.T) {
+	t.Parallel()
+	line215 := shippedFix(map[string]string{"2.15": "2.15.5"})
+	laterBuild := map[string]asks.Ask{asks.ReleasePage("2.15.7"): {Answer: asks.AnswerMinimum, Build: natsversion.HubBuild{Version: "2.15.7"}, Line: "2.15", FirstFixed: "2.15.5"}}
+	for _, row := range []struct {
+		name, release string
+		records       map[string]asks.Ask
+		want          string
+	}{
+		{"the first fixed release", "2.15.5", line215, "2.15.5"},
+		{"a later release of the line", "2.15.7", line215, "2.15.5"},
+		{"the release before the first fixed one", "2.15.4", line215, ""},
+		{"a pre-release of the first fixed release", "2.15.5-RC.1", line215, ""},
+		{"a release between the first fixed one and the record's build", "2.15.6", laterBuild, "2.15.5"},
+		{"a release of a line with no record", "2.16.0", line215, ""},
+		{"a release of a line whose own record names a later release", "2.16.1", shippedFix(map[string]string{"2.15": "2.15.5", "2.16": "2.16.2"}), ""},
+		{"no release, against a record that names no line", "", map[string]asks.Ask{"no line": {Answer: asks.AnswerMinimum, FirstFixed: "2.15.5"}}, ""},
+		{"no record", "2.15.7", nil, ""},
+	} {
+		if got := FixedRelease(row.release, row.records); got != row.want {
+			t.Errorf("%s: FixedRelease(%q) = %q, want %q", row.name, row.release, got, row.want)
+		}
 	}
 }
 

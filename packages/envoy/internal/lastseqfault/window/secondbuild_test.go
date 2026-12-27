@@ -1,6 +1,9 @@
 package window
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,8 +48,9 @@ func secondBuildPlans(t *testing.T) (closed, open, minimum Plan) {
 func TestATargetOfBuildTwoTakesOnlyTheBuildOfTheHeadsPlan(t *testing.T) {
 	t.Parallel()
 	closed, open, minimum := secondBuildPlans(t)
+	h := Head{Root: fixture{files: map[string]string{HookedDir + "/v2.15.4/loadlastseq-fix.patch": "the member's patch\n"}}.write(t)}
 	built := func(p Plan, build string) map[string]string {
-		return map[string]string{"plan": p.String(), "manifest": "lastseqfault.test\tx\tinternal/lastseqfault\n", "build": build + "\n", "source-digest": strings.Repeat("a", 64) + "\n"}
+		return map[string]string{"plan": p.String(), "manifest": "lastseqfault.test\tx\tinternal/lastseqfault\n", "build": build + "\n", "source-digest": strings.Repeat("a", 64) + "\n", "nats-version": p.WithoutFixModule.Version + "\n", "patch-sha256": memberHash() + "\n"}
 	}
 	for _, row := range []struct {
 		name  string
@@ -73,10 +77,77 @@ func TestATargetOfBuildTwoTakesOnlyTheBuildOfTheHeadsPlan(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			err := CheckWithoutFixBuild(row.plan, buildDir(t, row.dir))
+			_, err := h.CheckWithoutFixBuild(row.plan, buildDir(t, row.dir))
 			switch {
 			case row.fails == "" && err != nil:
 				t.Errorf("the build is refused: %v", err)
+			case row.fails != "" && (err == nil || !strings.Contains(err.Error(), row.fails)):
+				t.Errorf("the check answered %v, want a refusal naming %q", err, row.fails)
+			}
+		})
+	}
+}
+
+func memberHash() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("the member's patch\n")))
+}
+
+// Each kind of build (2) records its own identity, and none of another kind's: the cut's version
+// and the hash of the patch it reversed, or the stock release's version and module sum, with the
+// reverted commits where its line has no release before its first fixed one. The patch's hash and
+// the commits are those of the head's own files.
+func TestBuildTwoRecordsTheIdentityItsKindNeeds(t *testing.T) {
+	t.Parallel()
+	h := Head{Root: fixture{files: map[string]string{
+		HookedDir + "/v2.15.4/loadlastseq-fix.patch": "the member's patch\n",
+		HookedDir + "/v2.16.0/revert.commits":        strings.Repeat("a", 40) + "\n" + strings.Repeat("b", 40) + "\n",
+	}}.write(t)}
+	plan := func(release string) Plan {
+		p, err := headOf([]string{requires("v" + release)}, nil, nil).head(t).Plan(Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5", "2.16": "2.16.0"})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	_, reversed, _ := secondBuildPlans(t)
+	last, reverted := plan("2.15.7"), plan("2.16.0")
+	digest, commits := strings.Repeat("a", 64), strings.Repeat("a", 40)+","+strings.Repeat("b", 40)
+	reversedFiles := map[string]string{"nats-version": laterCut, "patch-sha256": memberHash()}
+	lastFiles := map[string]string{"nats-version": "v2.15.4", "module-sum": "h1:c3Vt"}
+	revertedFiles := map[string]string{"nats-version": "v2.16.0", "module-sum": "h1:c3Vt", "reverted": commits}
+	but := func(files map[string]string, name, text string) map[string]string {
+		files = maps.Clone(files)
+		files[name] = text
+		return files
+	}
+	for _, row := range []struct {
+		name  string
+		plan  Plan
+		files map[string]string
+		want  Identity
+		fails string
+	}{
+		{"the linked cut with the member reversed", reversed, reversedFiles, Identity{NATSVersion: laterCut, NATSCommit: "abc1234", PatchSHA256: memberHash(), SourceDigest: digest}, ""},
+		{"the release before the first fixed one", last, lastFiles, Identity{NATSVersion: "v2.15.4", ModuleSum: "h1:c3Vt", SourceDigest: digest}, ""},
+		{"the first fixed release with its commits reverted", reverted, revertedFiles, Identity{NATSVersion: "v2.16.0", ModuleSum: "h1:c3Vt", Reverted: commits, SourceDigest: digest}, ""},
+
+		{"a cut that records no patch", reversed, but(reversedFiles, "patch-sha256", ""), Identity{}, `its sha256 of the member's patch is ""`},
+		{"a cut that reversed another patch than the head's", reversed, but(reversedFiles, "patch-sha256", strings.Repeat("b", 64)), Identity{}, "its sha256 of the member's patch is"},
+		{"a cut that records a module sum, a release's identity", reversed, but(reversedFiles, "module-sum", "h1:c3Vt"), Identity{}, "its module sum is"},
+		{"a release that records no module sum", last, but(lastFiles, "module-sum", ""), Identity{}, `records "" as the module sum`},
+		{"a release that records a patch, a cut's identity", last, but(lastFiles, "patch-sha256", memberHash()), Identity{}, "its sha256 of the member's patch is"},
+		{"a release of another version than the plan's", last, but(lastFiles, "nats-version", "v2.15.5"), Identity{}, `its nats-server version is "v2.15.5"`},
+		{"a reverted release that records no commit", reverted, but(revertedFiles, "reverted", ""), Identity{}, `its reverted commits is ""`},
+		{"a reverted release that reverted other commits than the head's", reverted, but(revertedFiles, "reverted", strings.Repeat("c", 40)), Identity{}, "its reverted commits is"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{"plan": row.plan.String(), "manifest": "a build\n", "build": BuildWithoutFix, "source-digest": digest}
+			maps.Copy(files, row.files)
+			got, err := h.CheckWithoutFixBuild(row.plan, buildDir(t, files))
+			switch {
+			case row.fails == "" && (err != nil || got != row.want):
+				t.Errorf("the build's identity is %+v, %v; want %+v", got, err, row.want)
 			case row.fails != "" && (err == nil || !strings.Contains(err.Error(), row.fails)):
 				t.Errorf("the check answered %v, want a refusal naming %q", err, row.fails)
 			}
@@ -90,6 +161,12 @@ func reportLine(fault, placement, variant, build, digest string, harm bool, expe
 		h = "true"
 	}
 	var parts []string
+	path := fault + "/"
+	if placement != "" {
+		path += placement + "/"
+	}
+	parts = append(parts, `"test":"TestLastSeqFaultTheCase/`+path+variant+`"`)
+	parts = append(parts, `"nats_version":"`+laterCut+`"`, `"nats_commit":"abc1234"`, `"patch_sha256":"`+memberHash()+`"`)
 	parts = append(parts, `"row":"A4"`, `"fault":"`+fault+`"`, `"placement":"`+placement+`"`, `"variant":"`+variant+`"`, `"nats_server":"2.15.4"`)
 	if build != "" {
 		parts = append(parts, `"build":"`+build+`"`)
@@ -104,15 +181,15 @@ func reportLine(fault, placement, variant, build, digest string, harm bool, expe
 	return "{" + strings.Join(parts, ",") + "}\n"
 }
 
-// Each target of build (2) checks its own report once its trials ran: a report with no line is a
-// target that ran no trial, and a selection no line answers is a trial that never ran; each trial
-// ran on build (2), told by its build value and by the source tree its server was built from,
-// which must be the one build (2)'s directory records, the build its case's planted controls ran
-// on; and each planted control shows harm, but one that states its plant shows none. Each row is a
-// planted report.
+// Each target of build (2) checks its own report once its trials ran: every selected trial, by its
+// actual test name, ran once, and no other did; each ran on build (2), told by its build value and
+// identity and by the source tree its server was built from, which must be the one build (2)'s
+// directory records, the build its case's planted controls ran on; and each planted control shows
+// harm, but one that states its plant shows none. Each row is a planted report.
 func TestATargetOfBuildTwoChecksItsReport(t *testing.T) {
 	t.Parallel()
 	controls, other := strings.Repeat("c", 64), strings.Repeat("d", 64)
+	build := Identity{NATSVersion: laterCut, NATSCommit: "abc1234", PatchSHA256: memberHash(), SourceDigest: controls}
 	const envoyTrial, controlTrial = "TestLastSeqFaultTheCase/leader-copy/before-reads/envoy", "TestLastSeqFaultTheCase/transient/planted-no-gate"
 	const expectsHarm, expectsNone = `{"shows":"harm","harms":["two_holders","lost"]}`, `{"shows":"none-on-every-build"}`
 	for _, row := range []struct {
@@ -127,9 +204,23 @@ func TestATargetOfBuildTwoChecksItsReport(t *testing.T) {
 			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "control outcome: none, on every build: the second claim writes nothing", expectsNone), nil},
 		{"a control that expects none keeps its verdict whatever its expectation's words say", controlTrial,
 			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "harm: two_holders, lost", expectsNone), nil},
-		{"a fault-wide selection's trials", "TestLastSeqFaultTheCase/transient",
+		{"a fault-wide selection's fixed set", "TestLastSeqFaultTheCase/transient",
 			reportLine("transient", "", "envoy", BuildWithoutFix, controls, false, "no harm", "") +
+				reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "none", expectsNone) +
 				reportLine("transient", "", "faulted-read", BuildWithoutFix, controls, false, "no harm", ""), nil},
+		{"a fault-wide selection whose control never ran", "TestLastSeqFaultTheCase/transient",
+			reportLine("transient", "", "envoy", BuildWithoutFix, controls, false, "no harm", "") +
+				reportLine("transient", "", "faulted-read", BuildWithoutFix, controls, false, "no harm", ""),
+			[]string{"no trial of " + controlTrial + " ran"}},
+		{"a trial of another case with the selected fault placement and variant", envoyTrial,
+			strings.ReplaceAll(reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, controls, false, "no harm", ""), "TestLastSeqFaultTheCase/", "TestLastSeqFaultTheOtherCase/"),
+			[]string{"the report holds TestLastSeqFaultTheOtherCase/leader-copy/before-reads/envoy", "no trial of " + envoyTrial + " ran"}},
+		{"the same trial twice", envoyTrial,
+			strings.Repeat(reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, controls, false, "no harm", ""), 2),
+			[]string{"the report holds 2 lines of " + envoyTrial}},
+		{"a trial whose actual name is missing", envoyTrial,
+			strings.ReplaceAll(reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, controls, false, "no harm", ""), `"test":"`+envoyTrial+`"`, `"test":""`),
+			[]string{"a trial whose line names no test", "no trial of " + envoyTrial + " ran"}},
 
 		{"the other-build plant: a trial whose server was built from another source tree", envoyTrial,
 			reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, other, true, "harm: lost", ""),
@@ -143,7 +234,7 @@ func TestATargetOfBuildTwoChecksItsReport(t *testing.T) {
 		{"the never-ran plant: the selected trial has no line", envoyTrial,
 			reportLine("leader-copy", "after-reads", "envoy", BuildWithoutFix, controls, true, "harm: lost", ""),
 			[]string{"no trial of " + envoyTrial + " ran", "TestLastSeqFaultTheCase/leader-copy/after-reads/envoy, which the target does not select"}},
-		{"the no-trial wrapper plant: an empty report", envoyTrial, "",
+		{"an empty report", envoyTrial, "",
 			[]string{"no trial ran: the report holds no line"}},
 		{"a control that shows no harm where it states one", controlTrial,
 			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, false, "harm: two_holders, lost", expectsHarm),
@@ -154,10 +245,32 @@ func TestATargetOfBuildTwoChecksItsReport(t *testing.T) {
 		{"a control whose line records no expectation", controlTrial,
 			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, true, "harm: two_holders, lost", ""),
 			[]string{"the planted control " + controlTrial + " records no expectation"}},
+		{"a control that records a fixed build's free expectation", controlTrial,
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, true, "harm or none", `{"shows":"harm-or-none"}`),
+			[]string{`records the expectation "harm-or-none"`}},
+		{"a control that records an empty expectation", controlTrial,
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, true, "harm", `{}`),
+			[]string{`records the expectation ""`}},
+		{"a control that expects harm and names no kind", controlTrial,
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, true, "harm", `{"shows":"harm"}`),
+			[]string{`records the expectation "harm"`}},
+		{"a control that expects none and shows harm", controlTrial,
+			reportLine("transient", "", "planted-no-gate", BuildWithoutFix, controls, true, "none", expectsNone),
+			[]string{"shows harm on build (2), and expects none"}},
+		{"a trial with no patch identity", envoyTrial,
+			strings.ReplaceAll(reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, controls, true, "harm", ""), `"patch_sha256":"`+memberHash()+`"`, `"patch_sha256":""`),
+			[]string{"sha256 of the member's patch"}},
+		{"a trial of another cut", envoyTrial,
+			strings.ReplaceAll(reportLine("leader-copy", "before-reads", "envoy", BuildWithoutFix, controls, true, "harm", ""), `"nats_commit":"abc1234"`, `"nats_commit":"def5678"`),
+			[]string{"nats-server commit"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			found, err := CheckReport([]byte(row.report), row.selection, controls)
+			trials := []string{row.selection}
+			if row.selection == "TestLastSeqFaultTheCase/transient" {
+				trials = []string{row.selection + "/envoy", row.selection + "/planted-no-gate", row.selection + "/faulted-read"}
+			}
+			found, err := CheckReport([]byte(row.report), trials, build)
 			if err != nil {
 				t.Fatalf("read the report: %v", err)
 			}
@@ -175,7 +288,7 @@ func TestATargetOfBuildTwoChecksItsReport(t *testing.T) {
 			}
 		})
 	}
-	if _, err := CheckReport([]byte("{not json\n"), envoyTrial, controls); err == nil {
+	if _, err := CheckReport([]byte("{not json\n"), []string{envoyTrial}, build); err == nil {
 		t.Errorf("a report line that is no JSON is read")
 	}
 }

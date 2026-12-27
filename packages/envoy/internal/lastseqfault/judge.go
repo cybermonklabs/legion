@@ -2,7 +2,6 @@ package lastseqfault
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -60,14 +59,15 @@ func observedOrder(first int, subject string, acked int) (Shape, string) {
 }
 
 // takenBy is who took a failure the run armed: check where the expected-last-subject-sequence
-// check took it on the stream leader's member, read where the read of a message get by subject
-// took it on any member. taken is whether any load took it, and atCheck, atRead and onLeader where
-// that load was: the check's point, the read's point, and the leader's member.
-func takenBy(taken, atCheck, atRead, onLeader bool) (check, read bool) {
+// check took it on the stream leader's member, read where the second writer's own message get by
+// subject took it on any member. taken is whether any load took it, atCheck, atRead and onLeader
+// where that load was: the check's point, the read's point, and the leader's member, and bySecond
+// whether the second writer's client made it.
+func takenBy(taken, atCheck, atRead, onLeader, bySecond bool) (check, read bool) {
 	if !taken {
 		return false, false
 	}
-	return atCheck && onLeader, atRead
+	return atCheck && onLeader, atRead && bySecond
 }
 
 // A standing is what a run's outcome reads of one contender once the fault cleared: its name,
@@ -265,8 +265,9 @@ func (f *finding) Error() string { return f.text }
 // code. And at a build with the fix, by the nats-server the run itself linked (Outcome.NATSServer
 // and Outcome.NATSCommit) and never by a record's release, every declared harm fails: a patched
 // build hub lists, a release at or above hub's Minimum, or, while it has none, at or above the
-// release of a minimum record in records (fixedBuild). Every trial, a control's too, fails where
-// its hook events show it ran another shape than its case's (Outcome.ObservedShape).
+// first fixed release of its own line's record in records (fixedBuild). Every trial, a control's
+// too, fails where its hook events show it ran another shape than its case's
+// (Outcome.ObservedShape).
 func problems(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, hub natsversion.HubRule) []finding {
 	var found []finding
 	add := func(id rule, format string, args ...any) {
@@ -294,7 +295,7 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 		}
 		if len(want.Varies) > 0 {
 			wanted = sortedHarms(want.Varies)
-			if out.WroteNothing {
+			if !couldMeetFault(run, out) {
 				add(ruleVariesNotLanded, "under %s the case declares Envoy's code varies, and the fault did not land: its second writer wrote nothing, so no fault met a write", run)
 			}
 			if extra := slices.DeleteFunc(slices.Clone(got), func(h string) bool { return slices.Contains(wanted, h) }); len(extra) > 0 {
@@ -332,7 +333,7 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 				}
 			}
 		}
-		if !out.WroteNothing && !landed(run, out) {
+		if couldMeetFault(run, out) && !landed(run, out) {
 			add(ruleNotLanded, "under %s the fault did not land on a call of Envoy's second writer %s, which made one: no failed load of a subject it reads (%v) by its own client, and under the transient fault the check must take it (taken: %t); the record's failed loads: %v",
 				run, out.SecondContender, out.Reads, out.FaultedTheCheck, out.FaultedCalls)
 		}
@@ -372,8 +373,6 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 
 const noAnswer = "no answer"
 
-// Every declaration applies to build (2) only, so on build (1) Envoy's code expects no harm,
-// whatever asks.Declared says.
 func onBuild(run Trial, want Expectation, build string) Expectation {
 	if run.Variant == Envoy && build == window.BuildLinked {
 		return Expectation{Writer: want.Writer}
@@ -395,8 +394,12 @@ func controlExpects(run Trial, want Expectation, fixed string) *window.ControlEx
 	return &window.ControlExpectation{Shows: window.ControlHarm, Harms: sortedHarms(want.Harms)}
 }
 
+func couldMeetFault(run Trial, out Outcome) bool {
+	return run.Placement == BeforeReads || !out.WroteNothing
+}
+
 func landed(run Trial, out Outcome) bool {
-	if out.WroteNothing || run.Fault == Transient && !out.FaultedTheCheck {
+	if run.Fault == Transient && !out.FaultedTheCheck {
 		return false
 	}
 	return slices.ContainsFunc(out.FaultedCalls, func(call FaultedCall) bool {
@@ -404,8 +407,6 @@ func landed(run Trial, out Outcome) bool {
 	})
 }
 
-// The first build is held to the head's release, which catches a raise that no file names; the
-// release alone is compared, since a hooked build announces no git_commit.
 func announcedRelease(out Outcome) (string, string) {
 	switch {
 	case out.Build == window.BuildWithoutFix && out.NATSCommit == "":
@@ -416,10 +417,6 @@ func announcedRelease(out Outcome) (string, string) {
 	return out.HeadRelease, "the head's release, which the first build's servers announce, is " + out.HeadRelease
 }
 
-// fixedBuild names how out's build carries the fix, "" where it does not: a patched build hub
-// lists, by version and commit both; at or above hub's Minimum where it is set; and otherwise at or
-// above the release of any minimum record in records, a shipped fix the hub's rule has not taken as
-// its minimum yet.
 func fixedBuild(out Outcome, hub natsversion.HubRule, records map[string]asks.Ask) string {
 	switch out.Build {
 	case window.BuildLinked:
@@ -431,23 +428,18 @@ func fixedBuild(out Outcome, hub natsversion.HubRule, records map[string]asks.As
 	if build.GitCommit != "" && slices.Contains(hub.Patched, build) {
 		return "the hub rule's listed patched build " + build.Version + " at " + build.GitCommit
 	}
-	release := natsversion.HubBuild{Version: build.Version}
 	if hub.Minimum != "" {
-		if (natsversion.HubRule{Minimum: hub.Minimum}).Passes(release) {
+		if (natsversion.HubRule{Minimum: hub.Minimum}).Passes(natsversion.HubBuild{Version: build.Version}) {
 			return "at or above the hub rule's minimum " + hub.Minimum
 		}
 		return ""
 	}
-	for _, link := range slices.Sorted(maps.Keys(records)) {
-		ask := records[link]
-		if strings.EqualFold(ask.Answer, asks.AnswerMinimum) && (natsversion.HubRule{Minimum: ask.Build.Version}).Passes(release) {
-			return fmt.Sprintf("at or above the shipped fix's release %s (%s)", ask.Build.Version, link)
-		}
+	if first := window.FixedRelease(build.Version, records); first != "" {
+		return "at or above the shipped fix's release " + first + ", its line's first fixed release"
 	}
 	return ""
 }
 
-// Each control states its own kind, and only together must the controls show c's.
 func controlsProblems(c Case, outs []Outcome, records map[string]asks.Ask, hub natsversion.HubRule) []finding {
 	if c.ControlsShow == "" {
 		return nil

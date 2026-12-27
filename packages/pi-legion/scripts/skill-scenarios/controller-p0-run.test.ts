@@ -98,16 +98,12 @@ function natsServerStamp(): string[] {
 }
 
 function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
-  const flags =
-    pkg === "./cmd/dispatch"
-      ? ["-tags", "testhooks"]
-      : pkg === "./internal/testnats/cmd/fixturebuckets"
-        ? natsServerStamp()
-        : [];
+  const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
+  const stamp = pkg === "./internal/testnats/cmd/fixturebuckets" ? natsServerStamp : () => [];
   return {
     name,
     wait: {
-      part: `building ${name} before the rows (go build ${[...flags, pkg].join(" ")} in packages/envoy)`,
+      part: `building ${name} before the rows (go build ${[...tags, pkg].join(" ")} in packages/envoy)`,
       boundMs: COLD_BUILD_ROOM * slowestMs,
     },
     cwd: path.join(root, "packages/envoy"),
@@ -116,7 +112,8 @@ function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
       "build",
       "-o",
       path.join(programs, path.basename(pkg)),
-      ...flags,
+      ...tags,
+      ...stamp(),
       pkg,
     ],
     program: (programs) => path.join(programs, path.basename(pkg)),
@@ -146,6 +143,7 @@ const rigBuilds: readonly RigBuild[] = [
       "go",
       "test",
       "-c",
+      ...natsServerStamp(),
       "-tags",
       "e2e",
       "-o",

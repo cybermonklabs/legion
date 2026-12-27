@@ -18,6 +18,11 @@ go_test(
     name = "secondbuild_test",
     size = "small",
     srcs = ["main_test.go"],
+    data = ["//packages/envoy/scripts:lastseqfault-without-fix.sh"],  # keep
     embed = [":secondbuild_lib"],
-    deps = ["//packages/envoy/internal/lastseqfault/window"],
+    deps = [
+        "//packages/envoy/internal/lastseqfault/asks",
+        "//packages/envoy/internal/lastseqfault/window",
+        "//packages/envoy/natsversion",
+    ],
 )

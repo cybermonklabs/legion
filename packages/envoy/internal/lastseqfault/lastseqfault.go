@@ -230,7 +230,7 @@ func runOnce(t *testing.T, c Case, run Trial, files window.Head) Outcome {
 		defer cancel()
 		finish(who, wctx)
 	}
-	out := c.outcome(run, os.Getenv(headEnv), files)
+	out := c.outcome(t.Name(), run, os.Getenv(headEnv), files)
 	out.SourceDigest = natsserver.MeasureSourceDigest()
 	out.FirstContender, out.SecondContender = first.Name, second.Name
 	var readings []string
@@ -476,9 +476,6 @@ func (r *Rig) breakBlock(t *testing.T, c Case, i int) {
 // blockMode is the mode nats-server writes a block's file with (defaultFilePerms).
 const blockMode = 0o600
 
-// The check runs on the stream's leader under no contender's client, and after the second writer
-// started only that writer writes c's subject while a fault stands, the first having landed before
-// it, so a failed check of c's subject after started is the second writer's.
 func (r *Rig) faultedCalls(c Case, mark, started int, second string, failure *testnats.Failure) (calls []FaultedCall, check, read bool) {
 	for _, point := range []testnats.Point{testnats.LastSeqCheck, testnats.LastSeqRead} {
 		for _, e := range r.Hooks.Events(point, testnats.After(mark), testnats.Stream(c.Stream)) {
@@ -496,7 +493,7 @@ func (r *Rig) faultedCalls(c Case, mark, started int, second string, failure *te
 		return calls, false, false
 	}
 	e, taken := failure.Taken()
-	check, read = takenBy(taken, e.Point == testnats.LastSeqCheck, e.Point == testnats.LastSeqRead, r.serverOf(e.Store) == r.Cluster.Name(leaderMember))
+	check, read = takenBy(taken, e.Point == testnats.LastSeqCheck, e.Point == testnats.LastSeqRead, r.serverOf(e.Store) == r.Cluster.Name(leaderMember), e.Client == second)
 	return calls, check, read
 }
 

@@ -72,10 +72,10 @@ refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 build_daemon_driver() {
-  local ldflags=() race=()
-  [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
+  local stamp=() race=()
+  mapfile -t stamp < <(nats_server_stamp "$root/packages/envoy" ${2:+"-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2"})
   [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
-  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
+  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${stamp[@]}" -o "$1" ./internal/daemon
 }
 
 require_test_pg_dsn() {

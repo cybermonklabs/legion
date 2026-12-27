@@ -1,12 +1,33 @@
-"""lastseqfault_tests: the targets that run one package's LoadLastSeq fault trials
-(internal/lastseqfault's Run) through forced-order.sh -binaries, each target one trial on build
-(1) and on build (2), the hooked build without the fix, and on each build the census target that
-checks the targets hold each trial of each case once."""
+"""lastseqfault_tests: the targets that run the LoadLastSeq fault trials (internal/lastseqfault's
+Run) of the packages FAULT_CASE_PACKAGES names on build (1), the hooked build of the release go.mod
+links, and of those SECOND_BUILD_PACKAGES names on build (2), the hooked build without the fix:
+each target one trial, and for each build the census target that checks the targets hold each
+trial of each case once.
+
+The two lists are the one declaration of what CI runs. lastseqfault_tests makes the targets from
+them, and the head judge fails a head inside the two-build window whose SECOND_BUILD_PACKAGES leaves
+out a package of FAULT_CASE_PACKAGES. The judge builds nothing, so it reads them as text
+(window.ReadPlacement): each stays an assignment at a line's start whose value is a list of strings
+alone. A test of internal/lastseqfault/window/faultcases holds FAULT_CASE_PACKAGES to the packages
+whose Go files declare a lastseqfault.Case.
+"""
 
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":hooked_binaries.bzl", "hooked_test_binaries")
+
+FAULT_CASE_PACKAGES = [
+    "./cmd/listener/",
+    "./internal/lastseqfault/",
+]
+
+SECOND_BUILD_PACKAGES = [
+    "./cmd/listener/",
+    "./internal/lastseqfault/",
+]
 
 _SERVER_SRCS_ENV = "LASTSEQFAULT_NATS_SERVER_SRCS"
+_SECOND_BUILD = "//packages/envoy/internal/lastseqfault/window/cmd/secondbuild"
 
 def _words(text):
     out = ""
@@ -35,60 +56,38 @@ def _fault_test(name, binaries, package, data, tests, env):
         tools = ["jq"],
     )
 
-def _without_fix_test(name, binaries, listing, package, data, tests, env):
+def _without_fix_test(name, binaries, listing, package, data, tests, trials, env):
     with_tools_test(
         name = name,
         size = "small",
         args = [
-            "$(rootpath //packages/envoy/internal/lastseqfault/window/cmd/secondbuild)",
-            "$(rootpath %s)" % listing,
+            "-build",
             "$(rootpath %s)" % binaries,
-            tests,
+            "-listing",
+            "$(rootpath %s)" % listing,
+            "-wrapper",
+            "$(rootpath :lastseqfault-without-fix.sh)",
+            "-package",
             package,
-        ],
-        data = [
-            binaries,
-            listing,
-            "//packages/envoy/internal/lastseqfault/window/cmd/secondbuild",
-        ] + data,
+            "-tests",
+            tests,
+        ] + trials,
+        data = [binaries, listing] + data,
         env = env,
         tags = ["block-network"],
-        test = ":lastseqfault-without-fix.sh",
+        test = _SECOND_BUILD,
         tools = ["jq"],
     )
 
-def lastseqfault_tests(name, binaries, without_fix_binaries, package, srcs, data, cases):
-    """One target per trial on each build, and each build's census target.
-
-    A trial target runs `forced-order.sh -tests <case>/<trial>`; it is named for the case, without
-    its TestLastSeqFaultThe prefix, and the trial: `<name>_role_claim_leader_copy_after_reads_envoy_test`
-    on build (1), `<name>_without_fix_role_claim_leader_copy_after_reads_envoy_test` on build (2).
-    The census targets, `<name>_census_test` and `<name>_without_fix_census_test`, run every case
-    with LASTSEQFAULT_SLICES naming every trial of their build. A trial that none of them holds,
-    or two hold, fails it, and so does a case whose planted controls do not state together the
-    harm it names for them.
-
-    A target of build (2) runs lastseqfault-without-fix.sh: outside the two-build window by the
-    head's files it asks no trial and passes; inside it, it fails where its runfiles lack an input
-    of build (2), where without_fix_binaries is not the build without the fix the head's files
-    decide, and where its report shows a trial on another build or source tree, or a planted
-    control without the harm it states.
-
-    Every target reads the head's files from declared runfiles, a census through the head judge's
-    test among the package's TestLastSeqFault tests, and the linked nats-server's server/const.go
-    from the runfiles LASTSEQFAULT_NATS_SERVER_SRCS names.
-
-    Args:
-      name: the prefix of the targets' names.
-      binaries: the package's hooked_test_binaries target of build (1).
-      without_fix_binaries: the package's hooked_test_binaries target of build (2), build =
-        "without-fix".
-      package: the package, as forced-order.sh takes it (./cmd/listener/).
-      srcs: the srcs both binaries targets are built from, which each target holds.
-      data: the files the trials read beside the binaries and this package's files.
-      cases: each TestLastSeqFault test of the package mapped to its trials, each the path of a
-        fault, placement where it has one, and variant (leader-copy/before-reads/envoy).
-    """
+def _package_tests(name, package, srcs, data, cases, second_build):
+    binaries = ":" + name + "_binaries"
+    hooked_test_binaries(
+        name = name + "_binaries",
+        testonly = True,
+        srcs = srcs,
+        module = "packages/envoy",
+        packages = [package],
+    )
     server_srcs = name + "_nats_server_srcs"
     go_srcs(
         name = server_srcs,
@@ -96,22 +95,8 @@ def lastseqfault_tests(name, binaries, without_fix_binaries, package, srcs, data
         external_importpaths = ["github.com/nats-io/nats-server/v2/server"],
         deps = ["//packages/envoy/internal/lastseqfault"],
     )
-    planner_srcs = name + "_planner_srcs"
-    go_srcs(
-        name = planner_srcs,
-        testonly = True,
-        deps = ["//packages/envoy/internal/lastseqfault/window/cmd/plan"],
-    )
-    listing = name + "_without_fix_listing"
-    native.filegroup(
-        name = listing,
-        testonly = True,
-        srcs = [without_fix_binaries],
-        output_group = "listing",
-    )
     server_env = {_SERVER_SRCS_ENV: "$(rlocationpaths :%s)" % server_srcs}
     trial_data = data + srcs + [":lastseqfault.bzl", ":" + server_srcs]
-
     slices = []
     for case, paths in cases.items():
         for path in paths:
@@ -138,7 +123,31 @@ def lastseqfault_tests(name, binaries, without_fix_binaries, package, srcs, data
             tests,
             server_env | {"LASTSEQFAULT_REQUIRE": "1"},
         )
+    if not second_build:
+        return
 
+    without_fix_binaries = ":" + name + "_without_fix_binaries"
+    hooked_test_binaries(
+        name = name + "_without_fix_binaries",
+        testonly = True,
+        srcs = srcs,
+        build = "without-fix",
+        module = "packages/envoy",
+        packages = [package],
+    )
+    listing = name + "_without_fix_listing"
+    native.filegroup(
+        name = listing,
+        testonly = True,
+        srcs = [without_fix_binaries],
+        output_group = "listing",
+    )
+    planner_srcs = name + "_planner_srcs"
+    go_srcs(
+        name = planner_srcs,
+        testonly = True,
+        deps = ["//packages/envoy/internal/lastseqfault/window/cmd/plan"],
+    )
     without_fix_data = trial_data + [
         ":" + planner_srcs,
         "hooked_binaries.bzl",
@@ -152,6 +161,7 @@ def lastseqfault_tests(name, binaries, without_fix_binaries, package, srcs, data
         package,
         without_fix_data,
         "TestLastSeqFault",
+        [],
         census_env | server_env,
     )
     for slice, tests in slices:
@@ -162,22 +172,59 @@ def lastseqfault_tests(name, binaries, without_fix_binaries, package, srcs, data
             package,
             without_fix_data,
             tests,
+            [tests],
             server_env | {"LASTSEQFAULT_REQUIRE": "1"},
         )
 
-# FAULT_CASE_PACKAGES are the packages whose Go files declare a lastseqfault.Case, each run on the
-# hooked build of the release go.mod links (build (1)); a test of internal/lastseqfault/window holds
-# the list to the packages that declare one. SECOND_BUILD_PACKAGES are the packages whose cases
-# ci also runs on build (2), the hooked build without the fix, inside the two-build window:
-# the head judge fails a head inside the window where this list is missing, empty or leaves out a
-# package of FAULT_CASE_PACKAGES. The judge reads both lists as text, so each stays an assignment at
-# a line's start whose value is a list of strings alone.
-FAULT_CASE_PACKAGES = [
-    "./cmd/listener/",
-    "./internal/lastseqfault/",
-]
+def lastseqfault_tests(name, packages):
+    """One target per trial of each listed package on each of its builds, and each build's census.
 
-SECOND_BUILD_PACKAGES = [
-    "./cmd/listener/",
-    "./internal/lastseqfault/",
-]
+    A trial target of build (1) runs `forced-order.sh -tests <case>/<trial>`. It is named for the
+    package's prefix, the case, without its TestLastSeqFaultThe, and the trial:
+    `lastseqfault_role_claim_leader_copy_after_reads_envoy_test`, and
+    `lastseqfault_without_fix_role_claim_leader_copy_after_reads_envoy_test` on build (2). The census
+    targets, `<prefix>_census_test` and `<prefix>_without_fix_census_test`, run every case with
+    LASTSEQFAULT_SLICES naming every trial of their build. A trial that none of them holds, or two
+    hold, fails it, and so does a case whose planted controls do not state together the harm it
+    names for them.
+
+    A target of build (2) is internal/lastseqfault/window/cmd/secondbuild. Outside the two-build
+    window by the head's files it asks no trial and passes. Inside it, it checks its inputs and its
+    build directory, runs lastseqfault-without-fix.sh as its child, and then judges what that run
+    left, so a wrapper that returns before its trial or its census fails.
+
+    Every target reads the head's files from declared runfiles, a census through the head judge's
+    test among the package's TestLastSeqFault tests, and the linked nats-server's server/const.go
+    from the runfiles LASTSEQFAULT_NATS_SERVER_SRCS names.
+
+    The load fails where a list names a package that packages gives no cases for, and where packages
+    gives cases for a package FAULT_CASE_PACKAGES does not name. This macro alone exports this file
+    to the tests that read the lists, so a build file that no longer calls it leaves those tests no
+    declaration to read, and they fail to build.
+
+    Args:
+      name: the start of every target's name.
+      packages: each package, as forced-order.sh takes it (./cmd/listener/), mapped to a dict:
+        suffix, which follows name in the names of the package's targets; srcs, what both of its
+        hooked_test_binaries are built from, which each target holds; data, the files the trials
+        read beside the binaries and this package's files; and cases, each TestLastSeqFault test of
+        the package mapped to its trials, each the path of a fault, placement where it has one, and
+        variant (leader-copy/before-reads/envoy).
+    """
+    for package in FAULT_CASE_PACKAGES:
+        if package not in packages or not packages[package]["cases"]:
+            fail("lastseqfault_tests: FAULT_CASE_PACKAGES names %s, and packages gives no cases for it" % package)
+    for package in packages:
+        if package not in FAULT_CASE_PACKAGES:
+            fail("lastseqfault_tests: packages gives cases for %s, which FAULT_CASE_PACKAGES does not name" % package)
+    for package in SECOND_BUILD_PACKAGES:
+        if package not in FAULT_CASE_PACKAGES:
+            fail("lastseqfault_tests: SECOND_BUILD_PACKAGES names %s, which FAULT_CASE_PACKAGES does not name" % package)
+    native.exports_files(
+        ["lastseqfault.bzl"],
+        visibility = ["//packages/envoy/internal/lastseqfault:__subpackages__"],
+    )
+    for package in FAULT_CASE_PACKAGES:
+        config = dict(packages[package])
+        suffix = config.pop("suffix")
+        _package_tests(name + suffix, package, second_build = package in SECOND_BUILD_PACKAGES, **config)

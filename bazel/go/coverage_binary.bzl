@@ -26,6 +26,10 @@ modules emits the go list mapping of every non-standard dependency to its module
 list selects the instrumented packages, so counts grouped by module cannot drift from the build.
 """
 
+load(":nats_server_stamp.bzl", "NATS_SERVER_GIT_COMMIT")
+
+_NATS_SERVER_STAMP = "-X=github.com/nats-io/nats-server/v2/server.gitCommit=" + NATS_SERVER_GIT_COMMIT
+
 def _memory_1500(_os, _inputs_size):
     return {"cpu": 2, "memory": 1500}
 
@@ -60,6 +64,7 @@ def _go_coverage_test_binary_impl(ctx):
     args.add(ctx.attr.covermode)
     args.add(",".join(ctx.attr.coverpkg))
     args.add(modules.path if modules else "")
+    args.add(_NATS_SERVER_STAMP if ctx.attr.links_nats_server else "")
 
     sources = ctx.actions.args()
     sources.set_param_file_format("multiline")
@@ -87,6 +92,7 @@ go_coverage_test_binary = rule(
     attrs = {
         "covermode": attr.string(default = "atomic", values = ["atomic", "count"], doc = "The Go coverage counter mode."),
         "coverpkg": attr.string_list(doc = "The packages whose statements the binary counts, go test's -coverpkg."),
+        "links_nats_server": attr.bool(doc = "Whether the test links nats-server, whose gitCommit the build then stamps: go test -c reads the module's own source, without the patch that stamps Bazel's go_library of it."),
         "memory": attr.int(
             default = 1500,
             values = sorted(_MEMORY.keys()),

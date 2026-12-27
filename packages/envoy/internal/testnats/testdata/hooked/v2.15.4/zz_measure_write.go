@@ -125,10 +125,6 @@ const (
 	measureLastSeqRead  = "lastseq.read"
 )
 
-// lastSeqLocked as nats-server v2.15.4 declares it (server/filestore.go), unchanged:
-// forced-order.sh applies this set only to a module whose own lastSeqLocked is the same, byte for
-// byte, so a cut that changes the function the hooks below copy is refused until its pull request
-// ports them.
 /*lastSeqLocked
 func (fs *fileStore) lastSeqLocked(subj string) (*msgBlock, uint64, error) {
 	if fs.isClosed() || fs.lmb == nil {
@@ -280,10 +276,6 @@ func measureLastSeqLoad(fs *fileStore, mb *msgBlock, subject, client string, err
 	return ev.Err
 }
 
-// measureLoadLastMsg is store's LoadLastMsg for a message get by subject, which server.patch calls
-// in place of it at the get of the JetStream API (jsMsgGetRequest) and at the direct get
-// (getDirectRequest): a file store's read of the subject's last sequence then reports, at
-// lastseq.read, the name of the client whose get it serves.
 func measureLoadLastMsg(store StreamStore, subject string, smv *StoreMsg, client string) (*StoreMsg, error) {
 	if fs, ok := store.(*fileStore); ok {
 		return fs.measureLoadLastMsg(subject, smv, client)
@@ -291,10 +283,6 @@ func measureLoadLastMsg(store StreamStore, subject string, smv *StoreMsg, client
 	return store.LoadLastMsg(subject, smv)
 }
 
-// measureRequestClient is the name of the client whose direct get c delivered: the name the
-// request's Nats-Request-Info header carries where it has one, and otherwise c's own where c is a
-// client of this server; a get that a route, a gateway or a leafnode delivered without that header
-// names no client, "".
 func measureRequestClient(c *client, hdr []byte) string {
 	if MeasureHook.Load() == nil {
 		return ""

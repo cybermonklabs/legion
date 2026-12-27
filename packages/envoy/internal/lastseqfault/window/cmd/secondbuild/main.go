@@ -1,124 +1,127 @@
-// Command secondbuild is the check a target of build (2), the hooked build without the fix, runs
-// around its trials (packages/envoy/scripts/lastseqfault-without-fix.sh):
+// Command secondbuild is the test of a target of build (2), the hooked build without the fix
+// (packages/envoy/scripts/lastseqfault.bzl):
 //
-//	secondbuild inputs -build <dir> -listing <file> [-root <checkout>] [-runfiles <dir>]
-//	secondbuild report -build <dir> -tests <selection> -report <file>
+//	secondbuild -build <dir> -listing <file> -wrapper <script> -package <package> -tests <selection> [-root <checkout>] [-runfiles <dir>] [<trial>...]
 //
-// inputs reads the head at -root (the working directory by default), fails where the runfiles
+// It reads the head at -root (the working directory by default) and fails where the runfiles
 // (TEST_SRCDIR's _main by default) lack an input of build (2) (window.Head.SecondBuildInputs), the
-// files -listing names among them, or where the build directory -build is not the build without the
-// fix that the head's files decide (window.CheckWithoutFixBuild), and otherwise prints open or
-// closed, the window. report checks the report a target wrote (window.CheckReport) against the
-// source digest -build records. Each exits 1 on a finding and 2 on a usage error.
+// files -listing names among them, or where the build directory -build is not the build without
+// the fix that the head's files decide (window.Head.CheckWithoutFixBuild). Outside the two-build
+// window it then passes and runs nothing. Inside it, it runs -wrapper
+// (packages/envoy/scripts/lastseqfault-without-fix.sh) with -build, -tests and -package, fails
+// where the wrapper does, and judges what the wrapper's run left, since a wrapper that returns
+// early exits 0: the report must hold each <trial>, the full names of the trials that -tests
+// selects, once and on build (2) (window.CheckReport). A census target names no <trial>: its
+// LASTSEQFAULT_SLICES names the trials it counts, and the wrapper's output must show the pass of
+// each of their cases (window.CheckCensus). It exits 1 on a finding and 2 on a usage error.
 package main
 
 import (
+	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/lastseqfault/window"
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], window.CurrentRecords(), os.Stdout, os.Stderr))
 }
 
-const usage = "usage: secondbuild inputs -build <dir> -listing <file> [-root <checkout>] [-runfiles <dir>]\n       secondbuild report -build <dir> -tests <selection> -report <file>"
+const usage = "usage: secondbuild -build <dir> -listing <file> -wrapper <script> -package <package> -tests <selection> [-root <checkout>] [-runfiles <dir>] [<trial>...]\n       give each <trial> that -tests selects, or, for the census, none and LASTSEQFAULT_SLICES"
 
-func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
+type target struct {
+	build, listing, wrapper, pkg, tests string
+	root, runfiles                      string
+	trials, counted                     []string
+}
+
+func run(args []string, records window.Records, stdout, stderr io.Writer) int {
+	var t target
+	flags := flag.NewFlagSet("secondbuild", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&t.build, "build", "", "the build directory of build (2)")
+	flags.StringVar(&t.listing, "listing", "", "the file listing the files the build directory was built from")
+	flags.StringVar(&t.wrapper, "wrapper", "", "the script that runs the trials on the build directory")
+	flags.StringVar(&t.pkg, "package", "", "the package of the trials, as forced-order.sh takes it")
+	flags.StringVar(&t.tests, "tests", "", "the target's forced-order.sh -tests")
+	flags.StringVar(&t.root, "root", ".", "the checkout's root")
+	flags.StringVar(&t.runfiles, "runfiles", filepath.Join(os.Getenv("TEST_SRCDIR"), "_main"), "the runfiles' directory of this repository")
+	err := flags.Parse(args)
+	t.trials, t.counted = flags.Args(), strings.Fields(os.Getenv("LASTSEQFAULT_SLICES"))
+	if err != nil || slices.Contains([]string{t.build, t.listing, t.wrapper, t.pkg, t.tests}, "") || (len(t.trials) == 0) == (len(t.counted) == 0) {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	flags := flag.NewFlagSet("secondbuild "+args[0], flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	build := flags.String("build", "", "the build directory of build (2)")
-	switch args[0] {
-	case "inputs":
-		listing := flags.String("listing", "", "the file listing the files the build directory was built from")
-		root := flags.String("root", ".", "the checkout's root")
-		runfiles := flags.String("runfiles", filepath.Join(os.Getenv("TEST_SRCDIR"), "_main"), "the runfiles' directory of this repository")
-		if flags.Parse(args[1:]) != nil || *build == "" || *listing == "" || flags.NArg() > 0 {
-			fmt.Fprintln(stderr, usage)
-			return 2
-		}
-		return inputs(*root, *runfiles, *build, *listing, stdout, stderr)
-	case "report":
-		tests := flags.String("tests", "", "the target's forced-order.sh -tests")
-		report := flags.String("report", "", "the report the target wrote")
-		if flags.Parse(args[1:]) != nil || *build == "" || *tests == "" || *report == "" || flags.NArg() > 0 {
-			fmt.Fprintln(stderr, usage)
-			return 2
-		}
-		return reportCheck(*build, *tests, *report, stderr)
-	}
-	fmt.Fprintln(stderr, usage)
-	return 2
-}
-
-func inputs(root, runfiles, build, listing string, stdout, stderr io.Writer) int {
-	head, err := window.ReadHead(root, window.LinkedConstGo)
-	if err != nil {
-		fmt.Fprintf(stderr, "secondbuild: read the head: %v\n", err)
-		return 1
-	}
-	plan, err := head.Plan(window.CurrentRecords())
-	if err != nil {
-		fmt.Fprintf(stderr, "secondbuild: plan the head's builds: %v\n", err)
-		return 1
-	}
-	listed, err := os.ReadFile(listing)
-	if err != nil {
+	if err := t.check(records, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "secondbuild: %v\n", err)
 		return 1
+	}
+	return 0
+}
+
+func (t target) check(records window.Records, stdout, stderr io.Writer) error {
+	head, err := window.ReadHead(t.root, window.LinkedConstGo)
+	if err != nil {
+		return fmt.Errorf("read the head: %w", err)
+	}
+	plan, err := head.Plan(records)
+	if err != nil {
+		return fmt.Errorf("plan the head's builds: %w", err)
+	}
+	listed, err := os.ReadFile(t.listing)
+	if err != nil {
+		return err
 	}
 	required, err := head.SecondBuildInputs(strings.Fields(string(listed)))
 	if err != nil {
-		fmt.Fprintf(stderr, "secondbuild: read the second build's inputs: %v\n", err)
-		return 1
+		return fmt.Errorf("read the second build's inputs: %w", err)
 	}
-	if missing := window.MissingInputs(runfiles, required); len(missing) > 0 {
-		fmt.Fprintf(stderr, "secondbuild: the target does not declare these inputs of build (2), each of which decides the window, the build without the fix or a trial it runs:\n%s\n", strings.Join(missing, "\n"))
-		return 1
+	if missing := window.MissingInputs(t.runfiles, required); len(missing) > 0 {
+		return fmt.Errorf("the target does not declare these inputs of build (2), each of which decides the window, the build without the fix or a trial it runs:\n%s", strings.Join(missing, "\n"))
 	}
-	if err := window.CheckWithoutFixBuild(plan, build); err != nil {
-		fmt.Fprintf(stderr, "secondbuild: %v\n", err)
-		return 1
+	build, err := head.CheckWithoutFixBuild(plan, t.build)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(stderr, "secondbuild: %s\n", plan.Why)
-	if plan.Window {
-		fmt.Fprintln(stdout, "open")
-	} else {
-		fmt.Fprintln(stdout, "closed")
+	if !plan.Window {
+		fmt.Fprintf(stderr, "secondbuild: the head is outside the two-build window (%s), so no trial runs on build (2)\n", plan.Why)
+		return nil
 	}
-	return 0
+	return t.runTrials(build, stdout, stderr)
 }
 
-func reportCheck(build, tests, report string, stderr io.Writer) int {
-	digest, err := window.ReadSourceDigest(build)
-	if err != nil {
-		fmt.Fprintf(stderr, "secondbuild: %v\n", err)
-		return 1
+func (t target) runTrials(build window.Identity, stdout, stderr io.Writer) error {
+	report := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "lastseqfault-report.jsonl")
+	if err := os.Remove(report); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove an earlier run's report, which each run appends to: %w", err)
 	}
-	data, err := os.ReadFile(report)
-	if err != nil {
-		fmt.Fprintf(stderr, "secondbuild: no trial ran: %v\n", err)
-		return 1
+	var output bytes.Buffer
+	wrapper := exec.Command(t.wrapper, t.build, t.tests, t.pkg)
+	wrapper.Stdout, wrapper.Stderr = io.MultiWriter(stdout, &output), stderr
+	if err := wrapper.Run(); err != nil {
+		return fmt.Errorf("the run of %s failed: %w", t.wrapper, err)
 	}
-	found, err := window.CheckReport(data, tests, digest)
-	if err != nil {
-		fmt.Fprintf(stderr, "secondbuild: %v\n", err)
-		return 1
-	}
-	for _, f := range found {
-		fmt.Fprintf(stderr, "secondbuild: %s\n", f)
+	found := window.CheckCensus(output.Bytes(), t.counted)
+	if len(t.trials) > 0 {
+		data, err := os.ReadFile(report)
+		if err != nil {
+			return fmt.Errorf("no trial ran: %w", err)
+		}
+		if found, err = window.CheckReport(data, t.trials, build); err != nil {
+			return err
+		}
 	}
 	if len(found) > 0 {
-		return 1
+		return errors.New(strings.Join(found, "\n"))
 	}
-	return 0
+	return nil
 }

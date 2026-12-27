@@ -404,8 +404,6 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 	})
 }
 
-// Each planted reader hands the pass a record moved past role messages that no pass copied, so they
-// stay off the role's kept lane with no gap told: a skipped message.
 func afterLandingExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
 	expect := map[lastseqfault.Trial]lastseqfault.Expectation{}
 	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.AfterLanding}).Trials() {

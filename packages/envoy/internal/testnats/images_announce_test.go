@@ -14,7 +14,7 @@ func TestTheHubImageAnnouncesTheReplacedRelease(t *testing.T) {
 	version, commit := replacedRelease(t)
 	announcedVersion, announcedCommit := serverAnnounces(t, startImage(t, hubImage(t), "port: 4222\n", nil))
 	if announcedVersion != version || announcedCommit != commit[:7] {
-		t.Errorf("%s's server announces version %q and git_commit %q in its INFO; %s requires nats-server v%s and replaces it with the fork at %s",
+		t.Errorf("%s's server announces version %q and git_commit %q in its INFO; %s links nats-server v%s at %s",
 			HubImage, announcedVersion, announcedCommit, envoyGoMod, version, commit)
 	}
 }

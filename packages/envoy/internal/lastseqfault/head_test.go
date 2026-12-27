@@ -83,7 +83,6 @@ func plantedRecords(services []natsversion.Service, firstFixed map[string]string
 	return records
 }
 
-// thisHead is shaped as this repository's head.
 func thisHead() plantedHead {
 	return plantedHead{
 		envoy:     []string{plantedRequire("v2.15.4"), plantedReplace(plantedFirstCut)},
@@ -95,7 +94,6 @@ func thisHead() plantedHead {
 	}
 }
 
-// listedHead is a head at T, the pull request that first lists a cut that carries the fix.
 func listedHead(hold, services []natsversion.Service, declared ...asks.Declaration) plantedHead {
 	p := thisHead()
 	p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
@@ -171,7 +169,7 @@ func plantedModFile(path string, lines []string) string {
 // the answered patch ask's record, and a record whose Services name fewer services than the
 // declarations against that patch; a declaration against a decline needs neither. Each row is a
 // planted head beside the rules it must break, none for a head that passes.
-func TestLastSeqFaultTheHeadJudge(t *testing.T) {
+func TestTheHeadJudge(t *testing.T) {
 	pair := []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut}
 	all := []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut, natsversion.ServiceRoleService}
 	for _, row := range []struct {

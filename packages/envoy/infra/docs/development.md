@@ -8,10 +8,10 @@ Run Go commands from `packages/envoy/infra`. The root `go.work` includes this mo
 ```bash
 gofmt -l .
 go vet -tags pulumilive,natslive ./...
-go test ./...                                   # unit tests
-go test -count=1 -run '<name>' ./gcp/           # one test
-go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
-go test -count=1 -tags pulumilive -v -timeout 15m ./host/
+go test $(../scripts/nats-server-stamp.sh) ./...                          # unit tests
+go test $(../scripts/nats-server-stamp.sh) -count=1 -run '<name>' ./gcp/  # one test
+go test $(../scripts/nats-server-stamp.sh) -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
+go test $(../scripts/nats-server-stamp.sh) -count=1 -tags pulumilive -v -timeout 15m ./host/
 ```
 
 The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered shell scripts

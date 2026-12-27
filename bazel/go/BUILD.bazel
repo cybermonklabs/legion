@@ -80,7 +80,12 @@ test_suite(
 
 exports_files(
     ["nats_server_stamp.bzl"],
-    visibility = ["//packages/envoy/internal/testnats:__pkg__"],
+    visibility = [
+        "//bazel/images/nats-hub:__pkg__",
+        "//packages/envoy/internal/cmdtest:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
+        "//tests/models:__pkg__",
+    ],
 )
 
 alias(

@@ -20,11 +20,12 @@
 //
 // CI runs each fault case one trial a target, on each build, and the census of each build (Census)
 // holds those targets to every trial of each case once, and each case's planted controls to the
-// harm the case names for them. A target of build (2) asks no trial where the head's files put it
-// outside the window, and otherwise fails where its runfiles lack an input of build (2)
-// (Head.SecondBuildInputs), where its build directory is not the build the head's plan decides
-// (CheckWithoutFixBuild), and where its report shows a trial on another build or source tree,
-// or a planted control without the harm it states (CheckReport).
+// harm the case names for them. A target of build (2) is cmd/secondbuild. It asks no trial where
+// the head's files put it outside the window, and otherwise fails where its runfiles lack an input
+// of build (2) (Head.SecondBuildInputs), where its build directory is not the build the head's plan
+// decides (Head.CheckWithoutFixBuild), and where the run of its wrapper left no report of exactly
+// the trials it selects, each on that build, its planted controls showing the harm they state
+// (CheckReport), or, for the census, no pass of each case it counts (CheckCensus).
 package window
 
 import (
@@ -127,11 +128,15 @@ type Plan struct {
 }
 
 // Plan is the plan h's files decide with r's records and hub rule. It refuses records out of
-// asks' form, an -RC build as a FirstFixed among them, a replace that names no cut, and a cut
-// whose record is missing or lacks a statement: none of them decides a plan.
+// asks' form, an -RC build as a FirstFixed among them, a hub rule no release may carry
+// (natsversion.HubRule.Invalid), a replace that names no cut, and a cut whose record is missing or
+// lacks a statement: none of them decides a plan.
 func (h Head) Plan(r Records) (Plan, error) {
 	if err := asks.Invalid(r.Asks); err != nil {
 		return Plan{}, fmt.Errorf("the records of asks are out of their form: %w", err)
+	}
+	if err := r.Hub.Invalid(); err != nil {
+		return Plan{}, fmt.Errorf("the hub's rule is one no release may carry: %w", err)
 	}
 	p := Plan{Linked: module.Version{Path: NATSServer, Version: h.Require}, Release: h.Release, Line: lineOf(h.Release)}
 	p.FirstFixed = firstFixed(r.Asks, p.Line)
@@ -142,7 +147,7 @@ func (h Head) Plan(r Records) (Plan, error) {
 		}
 		p.Linked, p.Cut, p.Member = h.Replace.New, cut, record.Member
 	}
-	fixedBase := p.FirstFixed != "" && atOrAbove(p.Release, p.FirstFixed)
+	fixedBase := FixedRelease(p.Release, r.Asks) != ""
 	p.SourceRead = p.Cut != "" && !fixedBase
 	below := fmt.Sprintf("line %s has no shipped-fix record", p.Line)
 	if p.FirstFixed != "" {
@@ -245,7 +250,18 @@ func atOrAbove(release, first string) bool {
 	return semver.Compare("v"+release, "v"+first) >= 0
 }
 
-// Each comparison with the fixed releases reads the record of the release's own line alone.
+// FixedRelease is the first fixed release of release's own line, as records' shipped-fix record of
+// that line names it (asks.Ask.FirstFixed), where release is at or above it, and "" where release
+// is below it or its line has no such record: a release's fix is judged by its own line's record
+// alone, never by another line's or by the release a record's Build names.
+func FixedRelease(release string, records map[string]asks.Ask) string {
+	first := firstFixed(records, lineOf(release))
+	if first == "" || !atOrAbove(release, first) {
+		return ""
+	}
+	return first
+}
+
 func firstFixed(records map[string]asks.Ask, line string) string {
 	for _, link := range slices.Sorted(maps.Keys(records)) {
 		ask := records[link]

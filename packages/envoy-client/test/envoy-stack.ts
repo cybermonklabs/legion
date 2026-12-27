@@ -83,8 +83,6 @@ export interface GoBuild {
   readonly signal?: AbortSignal;
 }
 
-// The commands that link nats-server's server package take the stamp rule's flags, whose
-// -buildvcs=false would drop the VCS settings a caller's build environment asks of the others.
 const NATS_SERVER_COMMANDS = new Set([STACK_COMMANDS.natsd, STACK_COMMANDS.fixturebuckets]);
 
 function natsServerStamp(module: string): string[] {

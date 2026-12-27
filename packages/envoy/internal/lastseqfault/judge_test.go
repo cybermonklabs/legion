@@ -34,8 +34,9 @@ import (
 // the run's nats-server passes the row of a record below the minimum, one that let a varying trial
 // vary there passes the varying row, and one that read the run's version alone fails the row at
 // stock 2.15.4's commit while a cut of 2.15.4 is listed.
-func TestLastSeqFaultTheJudge(t *testing.T) {
+func TestTheJudge(t *testing.T) {
 	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
+	seam := Trial{Fault: LeaderCopy, Placement: AfterReads, Variant: Envoy}
 	control := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
 	faultedRead := Trial{Fault: Transient, Variant: FaultedRead}
 	readMet := Outcome{FaultedTheRead: true}
@@ -53,7 +54,7 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 		open:         {Kinds: all},
 		patched:      {Answer: asks.AnswerPatch, Kinds: all},
 		patchedBelow: {Answer: asks.AnswerPatch, Kinds: all, Build: patchedBuild},
-		minimum:      {Answer: asks.AnswerMinimum, Kinds: all, Build: release},
+		minimum:      {Answer: asks.AnswerMinimum, Kinds: all, Build: release, Line: "2.15", FirstFixed: "2.15.5"},
 		below:        {Answer: asks.AnswerMinimum, Kinds: all, Build: natsversion.HubBuild{Version: "2.15.4", GitCommit: "def5678"}},
 		misKeyed:     {Answer: asks.AnswerMinimum, Kinds: all, Build: release},
 		labelled:     {Answer: "Patch", Kinds: all},
@@ -159,8 +160,13 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 		{name: "a varying trial fails where its fault did not land", run: envoy,
 			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{FaultedCalls: []FaultedCall{}},
 			fails: "the fault did not land"},
-		{name: "a varying trial whose second writer wrote nothing fails, since no fault met a write", run: envoy,
+		{name: "a varying trial whose second writer wrote nothing fails, since no fault met a write", run: seam,
 			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{WroteNothing: true, FaultedCalls: []FaultedCall{plantedRead(plantedSubject, plantedSecond)}},
+			fails: "the fault did not land"},
+		{name: "a varying trial whose second writer wrote nothing passes where the fault, in place before its reads, met one", run: envoy,
+			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{WroteNothing: true, FaultedCalls: []FaultedCall{plantedRead(plantedSubject, plantedSecond)}}},
+		{name: "a varying trial whose second writer wrote nothing fails where the fault, in place before its reads, met none", run: envoy,
+			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{WroteNothing: true, FaultedCalls: []FaultedCall{}},
 			fails: "the fault did not land"},
 		{name: "a varying trial's kinds still need its record", run: envoy,
 			want: Expectation{Varies: []string{"lost"}, Ask: twoKinds, Writer: fanOut}, out: landedNoHarm, rule: &held,
@@ -255,7 +261,7 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 // plant produces nor None, a control marked to show no harm on every build that gives no None, and
 // a harm for the controls to show together that is none of the three, missing while a control
 // states a harm, or given while every control shows none.
-func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
+func TestTheExpectationsOfACase(t *testing.T) {
 	const ask = "dispatch://EXAMPLE-1/ask/a"
 	const named, source = "a value lost", "dispatch://EXAMPLE-1/spec#b-a9"
 	declare := func(row, shape string, fault Fault, placement Placement) asks.Declaration {
@@ -377,7 +383,7 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 // A run's record names the nats-server it linked by its version and the commit read from the
 // version forced-order.sh hands the run, so a run linked at a listed cut is judged as one: a harm
 // it declares fails there, and passes in the same run at the stock release.
-func TestLastSeqFaultRecordsTheLinkedBuild(t *testing.T) {
+func TestRecordsTheLinkedBuild(t *testing.T) {
 	const ask = "dispatch://EXAMPLE-1/ask/a"
 	trial := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	c := Case{Row: "A9", Writer: asks.WriterListener, Owner: "EXAMPLE-1", Shape: AfterLanding, Subject: plantedSubject, Reads: []string{plantedSubject}}
@@ -393,7 +399,7 @@ func TestLastSeqFaultRecordsTheLinkedBuild(t *testing.T) {
 		t.Run(r.name, func(t *testing.T) {
 			t.Setenv(window.EnvNATSVersion, r.version)
 			t.Setenv(window.EnvBuild, "")
-			out := c.outcome(trial, "head", window.Head{Release: natsserver.VERSION})
+			out := c.outcome(t.Name(), trial, "head", window.Head{Release: natsserver.VERSION})
 			out.ObservedShape, out.Lost, out.Harm = AfterLanding, true, true
 			found := joined(problems(trial, want, asRecorded(out), records, rule))
 			if (r.fails == "") != (found == "") || !strings.Contains(found, r.fails) {
@@ -403,11 +409,59 @@ func TestLastSeqFaultRecordsTheLinkedBuild(t *testing.T) {
 	}
 }
 
+// The judge reads the first fixed release of the run's own release line, as the head's plan does:
+// another line's shipped-fix record says nothing of a release, and a release at or above its line's
+// FirstFixed carries the fix whatever later release the record's Build names. A judge that compares
+// every record's Build with the run's release takes 2.16.0 as fixed and 2.15.6 as not.
+func TestTheFixedReleaseIsOfTheRunsOwnLine(t *testing.T) {
+	const declined = "dispatch://EXAMPLE-1/ask/declined"
+	all := []string{"two_holders", "skipped", "lost"}
+	records := map[string]asks.Ask{
+		declined:                   {Answer: asks.AnswerDecline, Kinds: all},
+		asks.ReleasePage("2.15.7"): {Answer: asks.AnswerMinimum, Kinds: all, Build: natsversion.HubBuild{Version: "2.15.7"}, Line: "2.15", FirstFixed: "2.15.5"},
+	}
+	unset := natsversion.HubRule{}
+	general := natsversion.HubRule{General: true, Patched: []natsversion.HubBuild{{Version: "2.15.4", GitCommit: "abc1234"}}}
+	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
+	control := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
+	declaredLost := Expectation{Harms: []string{"lost"}, Ask: declined, Writer: asks.WriterListener}
+	showsLost := func(release string) Outcome { return Outcome{NATSServer: release, Lost: true, Harm: true} }
+	for _, c := range []struct {
+		name  string
+		run   Trial
+		want  Expectation
+		out   Outcome
+		rule  natsversion.HubRule
+		fails string
+	}{
+		{"on 2.16.0, with a shipped-fix record of line 2.15 alone, a planted control that shows no harm fails",
+			control, Expectation{Harms: []string{"lost"}}, Outcome{NATSServer: "2.16.0"}, unset, "so the case cannot fail"},
+		{"on 2.16.0, with a shipped-fix record of line 2.15 alone, a declared harm passes",
+			envoy, declaredLost, showsLost("2.16.0"), unset, ""},
+		{"on 2.15.6, above its line's FirstFixed 2.15.5 and below the record's Build 2.15.7, a declared harm fails once General is set",
+			envoy, declaredLost, showsLost("2.15.6"), general, "is at or above the shipped fix's release 2.15.5"},
+		{"on 2.15.5, its line's FirstFixed, a declared harm fails",
+			envoy, declaredLost, showsLost("2.15.5"), general, "is at or above the shipped fix's release 2.15.5"},
+		{"on 2.15.4, below its line's FirstFixed, a declared harm passes",
+			envoy, declaredLost, showsLost("2.15.4"), general, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			found := joined(problems(c.run, c.want, asRecorded(c.out), records, c.rule))
+			switch {
+			case c.fails == "" && found != "":
+				t.Errorf("the judge fails it: %s", found)
+			case c.fails != "" && !strings.Contains(found, c.fails):
+				t.Errorf("the judge does not fail it for %q; it found: %q", c.fails, found)
+			}
+		})
+	}
+}
+
 // A planted control's record says, in structure beside its words (Outcome.Expected), what its
 // expectation has it show on the run's build: the harms it states, none, none on every build, or,
 // on a build with the fix, harm or none, except a control marked to show none on every build;
 // Envoy's code and the faulted read record no such expectation.
-func TestLastSeqFaultRecordsWhatAControlExpects(t *testing.T) {
+func TestRecordsWhatAControlExpects(t *testing.T) {
 	success := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
 	noGate := Trial{Fault: Transient, Variant: PlantedNoGate}
 	const fixed = "build (1) of the two-build window"
@@ -441,7 +495,7 @@ func TestLastSeqFaultRecordsWhatAControlExpects(t *testing.T) {
 // The commit a run's nats-server is linked at is read from the version forced-order.sh hands the
 // run (window.EnvNATSVersion): a pseudo-version gives its commit, in the 7 hex digits a server's
 // INFO gives, and a release tag or no version gives none, so that build is listed nowhere.
-func TestLastSeqFaultReadsTheLinkedCommit(t *testing.T) {
+func TestReadsTheLinkedCommit(t *testing.T) {
 	for _, c := range []struct {
 		name, version, want string
 	}{
@@ -453,7 +507,7 @@ func TestLastSeqFaultReadsTheLinkedCommit(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv(window.EnvNATSVersion, c.version)
-			if got := (Case{}).outcome(Trial{}, "", window.Head{}).NATSCommit; got != c.want {
+			if got := (Case{}).outcome("", Trial{}, "", window.Head{}).NATSCommit; got != c.want {
 				t.Errorf("with %s=%q the run's commit is %q, want %q", window.EnvNATSVersion, c.version, got, c.want)
 			}
 		})
@@ -469,7 +523,7 @@ func TestLastSeqFaultReadsTheLinkedCommit(t *testing.T) {
 // each trial's record holds both contenders' answers. Each row is a planted record, named by the
 // plant it is and by the change of the judge, its control, that would pass a breaking row or fail a
 // keeping one.
-func TestLastSeqFaultTheTwoBuilds(t *testing.T) {
+func TestTheTwoBuilds(t *testing.T) {
 	const declined, patched = "dispatch://EXAMPLE-1/ask/declined", "dispatch://EXAMPLE-1/ask/patched"
 	const nothing = "the second claim reads the first one and writes nothing"
 	all := []string{"two_holders", "skipped", "lost"}
@@ -554,7 +608,7 @@ func TestLastSeqFaultTheTwoBuilds(t *testing.T) {
 		{name: "on build (2) a second writer answered success passes",
 			run: envoy, out: answeredBy(Outcome{Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4"}, "success", "success"), rule: unlisted},
 		{name: "on build (1) a second writer that wrote nothing, answered by its read, passes",
-			run: envoy, out: answeredBy(Outcome{Build: linked, WroteNothing: true}, "success", "role's claim is at revision 1, not the 0 this claim required"), rule: unlisted},
+			run: Trial{Fault: LeaderCopy, Placement: AfterReads, Variant: Envoy}, out: answeredBy(Outcome{Build: linked, WroteNothing: true}, "success", "role's claim is at revision 1, not the 0 this claim required"), rule: unlisted},
 		{name: "on build (1) an A4 trial whose record lacks the second contender's answer fails",
 			run: envoy, out: Outcome{Row: "A4", Build: linked, FirstContender: plantedFirst, SecondContender: plantedSecond, Answers: map[string]string{plantedFirst: "success"}}, rule: unlisted,
 			fails: "lacks the answer of " + plantedSecond},
@@ -579,9 +633,6 @@ func TestLastSeqFaultTheTwoBuilds(t *testing.T) {
 		{name: "with a shipped-fix record naming the release go.mod names and no minimum set, a late service's build (2) harm declared against the minimum fails (control: a judge that accepts the window's declaration before General or the minimum)",
 			run: envoy, want: Expectation{Harms: []string{"lost"}, Ask: asks.ReleasePage("2.15.5"), Writer: asks.WriterFanOut}, out: Outcome{Build: withoutFix, NATSVersion: "v2.15.4", NATSServer: "2.15.4", HeadRelease: "2.15.5", Lost: true, Harm: true}, rule: unlisted,
 			fails: "does not pass"},
-		{name: "the same holds at a second planted head whose go.mod names a later fixed release than the record's FirstFixed",
-			run: envoy, want: Expectation{Harms: []string{"lost"}, Ask: asks.ReleasePage("2.15.5"), Writer: asks.WriterFanOut}, out: Outcome{Build: withoutFix, NATSVersion: "v2.15.4", NATSServer: "2.15.4", HeadRelease: "2.15.6", Lost: true, Harm: true}, rule: unlisted,
-			fails: "does not pass"},
 		{name: "with the minimum set, build (2) does not run, the declaration is gone, and the row's one build on the fixed release shows no harm and passes",
 			run: envoy, out: Outcome{NATSVersion: "v2.15.6", NATSServer: "2.15.6"}, rule: minimum},
 	} {
@@ -597,17 +648,26 @@ func TestLastSeqFaultTheTwoBuilds(t *testing.T) {
 	}
 }
 
-// Every trial of Envoy's code whose second writer made a call records the fault landing: a failed
-// load of a subject that the case's writer reads (Case.Reads), by that writer's own client, which
-// under the transient fault is the check's that took the fault. A trial whose record shows that
-// its writer made no such call passes on that record, and one that records neither fails. Each row
-// is a planted record, named by the plant it is beside its control.
-func TestLastSeqFaultTheLandedFault(t *testing.T) {
+// Every trial of Envoy's code whose second writer made a call the fault could meet records the
+// fault landing: a failed load of a subject that the case's writer reads (Case.Reads), by that
+// writer's own client, which under the transient fault is the check's that took the fault. A fault
+// in place before the writer's reads can meet each of them, so a writer that then wrote nothing, as
+// A3's walk that reads its lane as empty, still records the load it failed. A trial whose fault
+// lands at the seam and whose writer wrote nothing made no such call, and passes on that record;
+// one that records neither fails. Each row is a planted record, named by the plant it is beside its
+// control.
+func TestTheLandedFault(t *testing.T) {
 	const cursor, lane, other = "$KV.example.cursor", "$KV.example.lane", "$KV.example.other"
 	lasting := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
+	seam := Trial{Fault: LeaderCopy, Placement: AfterReads, Variant: Envoy}
 	transient := Trial{Fault: Transient, Variant: Envoy}
 	a3 := func(calls ...FaultedCall) Outcome {
 		return Outcome{Row: "A3", Subject: cursor, Reads: []string{cursor, lane}, FaultedCalls: append([]FaultedCall{}, calls...)}
+	}
+	a3Read := func(calls ...FaultedCall) Outcome {
+		out := a3(calls...)
+		out.WroteNothing = true
+		return out
 	}
 	for _, c := range []struct {
 		name  string
@@ -616,16 +676,28 @@ func TestLastSeqFaultTheLandedFault(t *testing.T) {
 		fails string
 	}{
 		{"A3's lane read, which meets the fault on a subject other than the case's own, records a landed fault with the lane's subject and passes (control: a judge that counts only the case's own subject)",
-			lasting, a3(plantedRead(lane, plantedSecond)), ""},
+			lasting, a3Read(plantedRead(lane, plantedSecond)), ""},
 		{"a trial whose only landed fault is on a subject outside its case's list fails (control: a judge that counts a failed load on any subject)",
-			lasting, a3(plantedRead(other, plantedSecond)), "the fault did not land"},
+			lasting, a3Read(plantedRead(other, plantedSecond)), "the fault did not land"},
 		{"a trial whose only landed fault is on a listed subject but by another client fails (control: a judge that ignores the client)",
-			lasting, a3(plantedCall(cursor, plantedFirst)), "the fault did not land"},
+			lasting, a3Read(plantedRead(cursor, plantedFirst)), "the fault did not land"},
 		{"a failed load whose client the run could not tell is not the writer's",
-			lasting, a3(plantedCall(cursor, "")), "the fault did not land"},
+			lasting, a3Read(plantedRead(cursor, "")), "the fault did not land"},
 		{"A4's after-landing transient trial, whose record shows that its writer made no such call, passes on that record",
 			transient, Outcome{Row: "A4", WroteNothing: true, FaultedCalls: []FaultedCall{}}, ""},
-		{"a trial that records neither a landed fault nor that no such call was made fails",
+		{"A4's after-landing trial of a lasting fault after the reads, whose claim read the first one and wrote nothing, passes on that record",
+			seam, Outcome{Row: "A4", WroteNothing: true, FaultedCalls: []FaultedCall{}}, ""},
+		{"a trial that records neither a landed fault nor that no such call was made fails (control: a judge that takes a writer that wrote nothing as one that made no call)",
+			lasting, a3Read(), "the fault did not land"},
+		{"a writer that wrote passes on a lane read of its own that met the fault",
+			lasting, a3(plantedRead(lane, plantedSecond)), ""},
+		{"a writer that wrote fails on a failed load of a subject outside its case's list",
+			lasting, a3(plantedRead(other, plantedSecond)), "the fault did not land"},
+		{"a writer that wrote fails on a failed load by another client",
+			lasting, a3(plantedCall(cursor, plantedFirst)), "the fault did not land"},
+		{"a writer that wrote fails on a failed load whose client the run could not tell",
+			lasting, a3(plantedCall(cursor, "")), "the fault did not land"},
+		{"a writer that wrote fails where its record holds no failed load",
 			lasting, a3(), "the fault did not land"},
 		{"under the transient fault, a failed load of the writer's that the check did not take fails",
 			transient, a3(plantedCall(cursor, plantedSecond)), "the fault did not land"},
@@ -653,7 +725,7 @@ func TestLastSeqFaultTheLandedFault(t *testing.T) {
 // whose controls shows two holders fails. A case that needs no control, and a build with the fix,
 // where a control is free, ask no harm of the case's controls. Each row is a planted record, named
 // by the plant it is beside its control.
-func TestLastSeqFaultTheControlsShowTheirKinds(t *testing.T) {
+func TestTheControlsShowTheirKinds(t *testing.T) {
 	successBefore := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
 	successAfter := Trial{Fault: EveryCopy, Placement: AfterReads, Variant: PlantedSuccess}
 	noGate := Trial{Fault: Transient, Variant: PlantedNoGate}
@@ -666,6 +738,10 @@ func TestLastSeqFaultTheControlsShowTheirKinds(t *testing.T) {
 	}
 	lost := Outcome{Lost: true, Harm: true}
 	both := Outcome{TwoHolders: true, Lost: true, Harm: true}
+	onBuildTwo := func(out Outcome) Outcome {
+		out.Build, out.NATSVersion, out.NATSServer = window.BuildWithoutFix, "v2.15.4", "2.15.4"
+		return out
+	}
 	for _, c := range []struct {
 		name   string
 		c      Case
@@ -675,6 +751,8 @@ func TestLastSeqFaultTheControlsShowTheirKinds(t *testing.T) {
 	}{
 		{"a control whose plant shows another kind than it states fails (control: a target that checks only that some harm shows)", a4, nil,
 			[]Outcome{trialOf(successBefore, both), trialOf(successAfter, lost)}, "the control shows harm: lost"},
+		{"on build (2) a control whose plant shows another kind than it states fails (control: a judge that skips the control-kind rule on build (2))", a4, nil,
+			[]Outcome{trialOf(successBefore, onBuildTwo(both)), trialOf(successAfter, onBuildTwo(lost))}, "the control shows harm: lost"},
 		{"a control whose plant shows no harm fails", a4, nil,
 			[]Outcome{trialOf(successBefore, both), trialOf(successAfter, Outcome{})}, "so the case cannot fail"},
 		{"an A4 case whose controls state and show two holders in one and a lost value alone in another passes (control: a target that requires two holders of each of A4's controls)", a4,
@@ -723,7 +801,7 @@ func TestLastSeqFaultTheControlsShowTheirKinds(t *testing.T) {
 // file names fails, and a replace to a cut on a later base passes with the requires on v2.15.4.
 // Build (2) announces the release it runs. Each row is a planted head, named by the plant it is
 // beside its control.
-func TestLastSeqFaultTheBackstop(t *testing.T) {
+func TestTheBackstop(t *testing.T) {
 	const laterCut = "v2.0.0-20261224093000-abc1234def56"
 	require := "require github.com/nats-io/nats-server/v2 v2.15.4"
 	replace := "replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 " + laterCut
@@ -773,7 +851,7 @@ func TestLastSeqFaultTheBackstop(t *testing.T) {
 			}
 			t.Setenv(window.EnvBuild, c.build)
 			t.Setenv(window.EnvNATSVersion, c.version)
-			out := (Case{Subject: plantedSubject, Reads: []string{plantedSubject}}).outcome(envoy, "head", head)
+			out := (Case{Subject: plantedSubject, Reads: []string{plantedSubject}}).outcome(t.Name(), envoy, "head", head)
 			out.NATSServer = c.release
 			broken := slices.ContainsFunc(problems(envoy, Expectation{}, asRecorded(out), nil, natsversion.HubRule{}), func(f finding) bool { return f.rule == ruleAnnouncedRelease })
 			if broken != c.fails {
@@ -810,7 +888,6 @@ func plantedRead(subject, client string) FaultedCall {
 
 var landedCalls = []FaultedCall{plantedCall(plantedSubject, plantedSecond)}
 
-// Every run's record carries these fields, and a planted row leaves them unset.
 func asRecorded(out Outcome) Outcome {
 	if out.Answers == nil {
 		out.FirstContender, out.SecondContender = plantedFirst, plantedSecond
@@ -849,7 +926,7 @@ func answeredBy(out Outcome, first, second string) Outcome {
 // no longer hold fails its row's breaking input, and one that holds where it should not fails a
 // keeping input. A rule with no row, or with no name, fails as well, so no rule is added without
 // its row.
-func TestLastSeqFaultEveryRuleHasARow(t *testing.T) {
+func TestEveryRuleHasARow(t *testing.T) {
 	rows := ruleRows()
 	for id := range ruleCount {
 		t.Run(fmt.Sprintf("%02d-%s", int(id), id), func(t *testing.T) {
@@ -948,6 +1025,7 @@ func ruleRows() map[rule]ruleRow {
 	listener, fanOut := asks.WriterListener, asks.WriterFanOut
 
 	lasting := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
+	seam := Trial{Fault: LeaderCopy, Placement: AfterReads, Variant: Envoy}
 	transient := Trial{Fault: Transient, Variant: Envoy}
 	faultedRead := Trial{Fault: Transient, Variant: FaultedRead}
 	control := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
@@ -999,9 +1077,10 @@ func ruleRows() map[rule]ruleRow {
 			keeps:  []ruleInput{judging(lasting, Expectation{}, Outcome{}, held)},
 		},
 		ruleVariesNotLanded: {
-			breaks: judging(lasting, varies, Outcome{WroteNothing: true}, unset),
+			breaks: judging(seam, varies, Outcome{WroteNothing: true}, unset),
 			keeps: []ruleInput{
 				judging(lasting, varies, Outcome{FaultedCalls: landedCalls}, unset),
+				judging(lasting, varies, Outcome{WroteNothing: true, FaultedCalls: []FaultedCall{plantedRead(plantedSubject, plantedSecond)}}, unset),
 				judging(transient, varies, Outcome{FaultedTheCheck: true}, unset),
 			},
 		},
@@ -1059,7 +1138,8 @@ func ruleRows() map[rule]ruleRow {
 			keeps: []ruleInput{
 				judging(lasting, Expectation{}, Outcome{}, unset),
 				judging(lasting, Expectation{}, Outcome{Subject: plantedSubject, Reads: []string{plantedSubject, lane}, FaultedCalls: []FaultedCall{plantedRead(lane, plantedSecond)}}, unset),
-				judging(lasting, Expectation{}, Outcome{WroteNothing: true}, unset),
+				judging(lasting, Expectation{}, Outcome{WroteNothing: true, FaultedCalls: []FaultedCall{plantedRead(plantedSubject, plantedSecond)}}, unset),
+				judging(seam, Expectation{}, Outcome{WroteNothing: true}, unset),
 				judging(transient, Expectation{}, Outcome{FaultedTheCheck: true}, unset),
 				judging(transient, Expectation{}, Outcome{WroteNothing: true}, unset),
 				judging(control, Expectation{Harms: []string{"lost"}}, Outcome{Lost: true, Harm: true, FaultedCalls: []FaultedCall{}}, unset),
@@ -1210,7 +1290,7 @@ func ruleRows() map[rule]ruleRow {
 // The order a trial ran is read from its hook events: the second writer's first read or publish
 // at or before the first record's acknowledgement is the before-landing order, one after it the
 // after-landing order, and none at all is no order.
-func TestLastSeqFaultTheObservedOrder(t *testing.T) {
+func TestTheObservedOrder(t *testing.T) {
 	for _, r := range []struct {
 		name         string
 		first, acked int
@@ -1230,22 +1310,25 @@ func TestLastSeqFaultTheObservedOrder(t *testing.T) {
 }
 
 // An armed failure is the check's only where the check took it on the stream leader's member, and
-// the read's wherever the read took it; one no load took is neither.
-func TestLastSeqFaultWhoTookTheFailure(t *testing.T) {
+// the read's only where a read of the second writer's own client took it, on any member; one no
+// load took is neither.
+func TestWhoTookTheFailure(t *testing.T) {
 	for _, r := range []struct {
-		name                             string
-		taken, atCheck, atRead, onLeader bool
-		check, read                      bool
+		name                                       string
+		taken, atCheck, atRead, onLeader, bySecond bool
+		check, read                                bool
 	}{
-		{"a failure no load took at the check's point is not the check's", false, true, false, true, false, false},
-		{"a failure no load took at the read's point is not the read's", false, false, true, false, false, false},
-		{"the check on the leader took it", true, true, false, true, true, false},
-		{"the check on another member took it, which is no check of the leader's", true, true, false, false, false, false},
-		{"the read on the leader took it", true, false, true, true, false, true},
-		{"the read on another member took it", true, false, true, false, false, true},
+		{"a failure no load took at the check's point is not the check's", false, true, false, true, false, false, false},
+		{"a failure no load took at the read's point is not the read's", false, false, true, false, false, false, false},
+		{"the check on the leader took it", true, true, false, true, false, true, false},
+		{"the check on another member took it, which is no check of the leader's", true, true, false, false, false, false, false},
+		{"the second writer's read on the leader took it", true, false, true, true, true, false, true},
+		{"the second writer's read on another member took it", true, false, true, false, true, false, true},
+		{"another client's read on the leader took it, which is no read of the second writer's", true, false, true, true, false, false, false},
+		{"another client's read on another member took it, which is no read of the second writer's", true, false, true, false, false, false, false},
 	} {
 		t.Run(r.name, func(t *testing.T) {
-			if check, read := takenBy(r.taken, r.atCheck, r.atRead, r.onLeader); check != r.check || read != r.read {
+			if check, read := takenBy(r.taken, r.atCheck, r.atRead, r.onLeader, r.bySecond); check != r.check || read != r.read {
 				t.Errorf("takenBy = check %t, read %t; want check %t, read %t", check, read, r.check, r.read)
 			}
 		})
@@ -1254,7 +1337,7 @@ func TestLastSeqFaultWhoTookTheFailure(t *testing.T) {
 
 // A contender told its write landed is lost where no copy on any member carries its name, alone or
 // beside the other's; one told its write failed is never lost, and a name is matched whole.
-func TestLastSeqFaultTheLostContenders(t *testing.T) {
+func TestTheLostContenders(t *testing.T) {
 	landedA, landedB, failedB := standing{name: "a", landed: true}, standing{name: "b", landed: true}, standing{name: "b"}
 	for _, r := range []struct {
 		name       string
@@ -1282,7 +1365,7 @@ func TestLastSeqFaultTheLostContenders(t *testing.T) {
 // act, or, under the PlantedNoGate control alone, whatever its Gate answers; one told its write
 // failed never acts, and its Gate's answer is recorded all the same. A contender with no Gate
 // neither acts nor has an answer recorded.
-func TestLastSeqFaultTheActingContenders(t *testing.T) {
+func TestTheActingContenders(t *testing.T) {
 	lets := func(name string, landed bool) standing {
 		return standing{name: name, landed: landed, gated: true, ok: true, why: name + " may act"}
 	}
@@ -1317,7 +1400,7 @@ func TestLastSeqFaultTheActingContenders(t *testing.T) {
 // Two contenders act as the holder on their answers where both have a Gate and both were told their
 // writes landed, a planted reading of an error as success included; where either was told its
 // write failed, or has no Gate, no answer holds two.
-func TestLastSeqFaultTheHoldersOnTheirAnswers(t *testing.T) {
+func TestTheHoldersOnTheirAnswers(t *testing.T) {
 	const bound = "until the next renewal"
 	gated := func(name string, landed bool) standing { return standing{name: name, landed: landed, gated: true} }
 	for _, r := range []struct {

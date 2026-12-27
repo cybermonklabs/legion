@@ -207,10 +207,14 @@ if [ "$PROJECT_ACCESS" = true ]; then
   STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
 fi
 STACK_PACKAGES=()
+STACK_SERVER_PACKAGES=()
 STACK_BINARIES=()
 for stack_entry in "${STACK_ENTRIES[@]}"; do
   STACK_BINARIES+=("${stack_entry%%=*}")
-  STACK_PACKAGES+=("${stack_entry#*=}")
+  case "${stack_entry%%=*}" in
+    natsd | fixturebuckets) STACK_SERVER_PACKAGES+=("${stack_entry#*=}") ;;
+    *) STACK_PACKAGES+=("${stack_entry#*=}") ;;
+  esac
 done
 
 if [ -n "$BINARIES_OPTION" ]; then
@@ -454,7 +458,7 @@ else
   (
     cd "$ENVOY_DIR"
     GOTOOLCHAIN=auto go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
-    GOTOOLCHAIN=auto go build $(scripts/nats-server-stamp.sh) -o "$BIN_DIR/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+    GOTOOLCHAIN=auto go build $(scripts/nats-server-stamp.sh) -o "$BIN_DIR/" "${STACK_SERVER_PACKAGES[@]}"
   )
   for stack_entry in "${STACK_ENTRIES[@]}"; do
     built="${stack_entry#*=}"

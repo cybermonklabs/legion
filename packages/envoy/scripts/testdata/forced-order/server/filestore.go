@@ -8,7 +8,6 @@ type fileStore struct {
 	last map[string]uint64
 }
 
-// lastSeqLocked answers subj's last sequence.
 func (fs *fileStore) lastSeqLocked(subj string) (uint64, error) {
 	return fs.last[subj], nil
 }

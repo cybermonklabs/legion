@@ -2,9 +2,10 @@ kind: Added
 body: |-
   One value, `NATS_SERVER_GIT_COMMIT` in `bazel/go/nats_server_stamp.bzl`, stamps nats-server's
   `gitCommit` in every Go build that links the module's nats-server, inside Bazel and outside it
-  through `scripts/nats-server-stamp.sh`. `TestTheStampValueIsTheReplacedCommit` holds it to the
-  start of the commit `go.mod` replaces nats-server with, and `testnats_bazel_test` holds the
-  server every `//bazel/nats` service runs to that commit and release. Each cut the `replace`
+  through `scripts/nats-server-stamp.sh`. The stamp check holds it to the start of the
+  replacement's commit in all three modules, or to the required stock release's commit when
+  none has a replacement. `testnats_bazel_test` holds the server every `//bazel/nats` service runs
+  to that commit and release. Each cut the `replace`
   names has a record under `internal/testnats/testdata/hooked/cuts`, and `asks` records a line's
   shipped fix with its `FirstFixed` and an answered patch's `Services`.
   `internal/lastseqfault/window` reads, from a head's files alone, whether the fault cases run on
