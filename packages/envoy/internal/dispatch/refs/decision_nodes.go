@@ -679,7 +679,6 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 		delete(plan.held.respellable, id)
 	}
 	plan.held.dropped = droppedWith(index.dropped, nil, held)
-	b.held = plan.held
 	return plan, nil
 }
 

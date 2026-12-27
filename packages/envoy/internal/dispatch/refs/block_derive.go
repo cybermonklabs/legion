@@ -25,10 +25,11 @@ import (
 // block's own range of the markdown into one reused buffer. What it keeps is what the pass goes
 // on to use: the row of each block whose text the version changed, of each block the store holds
 // no row for and of each whose row names no node, the ids the version no longer holds, the ids
-// the version holds in another block than their row names, and nothing at all for a block that
-// stands as the index holds it. The stream allocates nothing per row: the merge reads each row's
-// id, state and parent through pgx's raw values, which point into the connection's own buffer,
-// and decodes a row whole only where the comparison found a difference.
+// the version holds in another block or at another position than their row names, and nothing at
+// all for a block that stands as the index holds it. The stream allocates nothing per row: the
+// merge reads each row's id, state, parent and position through pgx's raw values, which point
+// into the connection's own buffer, and decodes a row whole only where the comparison found a
+// difference.
 //
 // The stored rows are the one source of truth: no pass keeps a cache of the sums it read, and
 // every pass, warm or cold, streams them.
@@ -84,10 +85,11 @@ type derivation struct {
 	// deleted is the ids the index holds that the version does not, in block-id order.
 	deleted []string
 	// moved is each id the pass places whatever its text says: the row the index holds for it
-	// names another block than the version's own blocks hold it in, which is a block a version
-	// moved without changing a byte of it (blockHolders, blockPlacements). A block the index
-	// holds no row for is in no entry: the pass writes its row and places it as a block the
-	// version changed.
+	// names another block than the version's own blocks hold it in, or another position than the
+	// block's index among the version's nodes, which is a block a version moved without changing
+	// a byte of it or a block after one a version inserted, moved or dropped (blockHolders,
+	// nodeOrdinals, blockPlacements). A block the index holds no row for is in no entry: the pass
+	// writes its row and places it as a block the version changed.
 	moved map[string]struct{}
 	// rows says the index holds a row of the document - stored, or written by an earlier
 	// indexing of this transaction - which is what says this is not the document's first
@@ -99,14 +101,14 @@ type derivation struct {
 	// (BlockIndex.repeatedBlocks) rather than ordering those blocks again, so one pass over a
 	// document builds one permutation.
 	repeated map[string]int
-	// parentsCompared says the stream checked every stored parent projection
-	// against the graph. A mismatch is in moved, even when the version did not
-	// move the block, so the parent planner still reads and repairs it.
-	parentsCompared bool
+	// placesCompared says the stream checked every stored parent projection against the graph
+	// and every stored position against the version's order. A mismatch is in moved, even when
+	// the version did not move the block, so the parent planner still reads and repairs it.
+	placesCompared bool
 }
 
 // places records that the pass places the block id whatever its text says: the index holds the
-// block in another block than the version's own blocks do (deriveBlocks).
+// block in another block or at another position than the version's own blocks do (deriveBlocks).
 func (d *derivation) places(id string) {
 	if d.moved == nil {
 		d.moved = map[string]struct{}{}
@@ -143,9 +145,10 @@ func (i BlockIndex) derivedIDs() (map[string]struct{}, bool) {
 	return i.derived.blocks, true
 }
 
-// movedBlocks is the ids a derived read found the version holds in another block than the index
-// does, which the pass places whatever their text says, and nothing for a whole read, which
-// compared nothing: a pass over such a read places every node of the version (blockPlacements).
+// movedBlocks is the ids a derived read found the version holds in another block or at another
+// position than the index does, which the pass places whatever their text says, and nothing for a
+// whole read, which compared nothing: a pass over such a read places every node of the version
+// (blockPlacements).
 func (i BlockIndex) movedBlocks() map[string]struct{} {
 	if i.derived == nil {
 		return nil
@@ -170,22 +173,24 @@ func (i BlockIndex) holdsRows() bool {
 // The buffer it takes is the passes' shared one (blockPositions): the permutation of the
 // version's blocks by id, which the plan after it reads for the ids more than one block holds
 // (BlockIndex.repeatedBlocks) rather than ordering the same blocks again, and beside it the block
-// each of the version's blocks sits in (blockHolders), which the merge compares each row's parent
-// against. A pass that finds no buffer to take builds 8 bytes a block once and no more.
+// each of the version's blocks sits in (blockHolders) and each node's index among the version's
+// nodes (nodeOrdinals), which the merge compares each row's parent and position against. A pass
+// that finds no buffer to take builds 12 bytes a block once and no more.
 func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifactID, markdown string, nodes versionNodes, queued BlockIndex) error {
 	blocks := nodes.blocks
-	buffer := takeBlockPositions(2 * len(blocks))
+	buffer := takeBlockPositions(3 * len(blocks))
 	defer putBlockPositions(buffer)
 	order, repeated := blockIDOrder(nodes, buffer[:0:len(blocks)])
 	nodes.repeated = repeated
-	holders := blockHolders(nodes, buffer[len(blocks):])
+	holders := blockHolders(nodes, buffer[len(blocks):2*len(blocks)])
+	ordinals := nodeOrdinals(nodes, buffer[2*len(blocks):])
 	i.derived.repeated = repeated
 	i.derived.rows = len(queued.blocks) > 0 || len(queued.dropped) > 0
 	var sums blockSummer
 	// The blocks of the version a stored row named, a bit a block: what is left are the blocks
 	// the index holds no row for, which the version writes afresh.
 	matched := make([]uint64, (len(blocks)+63)/64)
-	i.derived.parentsCompared = true
+	i.derived.placesCompared = true
 	rows, err := q.Query(ctx, derivedBlocksWithParentsQuery, artifactID)
 	if err != nil {
 		return fmt.Errorf("stream the blocks of %s: %w", artifactID, err)
@@ -193,12 +198,12 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifact
 	defer rows.Close()
 	for rows.Next() {
 		raw := rows.RawValues()
-		id, state, parent := raw[0], raw[1], raw[2]
+		id, state, parent, stood := raw[0], raw[1], raw[2], raw[3]
 		i.derived.rows = true
 		position, held := blockPositionOf(nodes, order, id)
 		if held {
 			matched[position/64] |= 1 << (position % 64)
-			if !holdsBlockID(nodes, holders[position], parent) || string(raw[3]) != "1" {
+			if !holdsBlockID(nodes, holders[position], parent) || !standsAt(stood, ordinals[position]) || string(raw[4]) != "1" {
 				i.derived.places(blocks[position].ID)
 			}
 		}
@@ -249,7 +254,7 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifact
 // takes none, builds its own and hands that back.
 //
 // It is held here rather than in a sync.Pool because the collector empties a pool, and a pass that
-// finds it empty pays 8 bytes a block, 80 KB over a document of 10,000 blocks: the cost this
+// finds it empty pays 12 bytes a block, 120 KB over a document of 10,000 blocks: the cost this
 // buffer exists to spare, which TestAnEditsIndexAllocatesInProportion would read as the
 // document's own.
 var blockPositions struct {
@@ -356,6 +361,18 @@ func blockHolders(nodes versionNodes, holders []int32) []int32 {
 	return holders
 }
 
+func nodeOrdinals(nodes versionNodes, ordinals []int32) []int32 {
+	var ordinal int32
+	for position := range nodes.blocks {
+		ordinals[position] = -1
+		if nodes.node(position) {
+			ordinals[position] = ordinal
+			ordinal++
+		}
+	}
+	return ordinals
+}
+
 // holdsBlockID reports whether parent, the parent_block_id of the row the merge is reading where
 // its bytes stand, names the block at holder, which is where the version's own blocks put that
 // row's block (blockHolders): a row of a block the document itself holds carries no parent, and
@@ -365,6 +382,20 @@ func holdsBlockID(nodes versionNodes, holder int32, parent []byte) bool {
 		return len(parent) == 0
 	}
 	return len(parent) > 0 && compareIDBytes(nodes.id(int(holder)), parent) == 0
+}
+
+func standsAt(position []byte, ordinal int32) bool {
+	if len(position) == 0 {
+		return false
+	}
+	var stood int64
+	for _, digit := range position {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+		stood = stood*10 + int64(digit-'0')
+	}
+	return stood == int64(ordinal)
 }
 
 // deriveQueued compares the version's blocks with the rows an earlier indexing of this
@@ -398,11 +429,13 @@ func (i *BlockIndex) deriveQueued(markdown string, nodes versionNodes, order []i
 }
 
 // derivedBlockColumns are read as raw bytes by the derived scan: the state ends
-// in whether the row names its node, beside the text sum and projected parent.
+// in whether the row names its node, beside the text sum, the projected parent and the position
+// as decimal text.
 const derivedBlockColumns = `
 	select b.block_id,
 	       b.text_sha256 || case when b.node_kind is not null and b.node_address is not null then '1' else '0' end,
-	       b.parent_block_id`
+	       b.parent_block_id,
+	       b.position::text`
 
 var derivedBlocksWithParentsQuery = derivedBlockColumns + `,
 	       (select case when coalesce(bool_or(current.wanted), false)

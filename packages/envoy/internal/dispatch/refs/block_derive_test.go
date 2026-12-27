@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -330,7 +332,7 @@ func TestADerivedIndexComparesParentsItsProjectionCannotProve(t *testing.T) {
 			}
 			index := BlockIndex{stand: row.stand, derived: derived}
 			plan := BlockIndexing{refKey: "CORE-1/spec"}
-			if got := plan.placements(index, row.asks).places("reading", "ask-block"); got != row.want {
+			if got := plan.placements(index, row.asks).places("reading", "ask-block", 1); got != row.want {
 				t.Errorf("compare unchanged parent = %t, want %t", got, row.want)
 			}
 		})
@@ -448,5 +450,202 @@ func TestNodeOfReadsAPartialHeld(t *testing.T) {
 	}
 	if node, ok := held.NodeOf("dropped"); ok {
 		t.Errorf("NodeOf(dropped) = %q, true; want no node for a block the pass dropped", node)
+	}
+}
+
+func (d parentDocument) blockPlaces(t *testing.T) map[string]string {
+	t.Helper()
+	rows, err := d.database.Pool.Query(context.Background(), `
+		select block_id, coalesce(parent_block_id, 'top') || ' ' || coalesce(position::text, 'none')
+		from document_blocks where artifact_id = $1
+	`, d.artifact)
+	if err != nil {
+		t.Fatalf("read the places of the blocks of %s: %v", d.refKey, err)
+	}
+	defer rows.Close()
+	places := map[string]string{}
+	for rows.Next() {
+		var id, place string
+		if err := rows.Scan(&id, &place); err != nil {
+			t.Fatalf("read the places of the blocks of %s: %v", d.refKey, err)
+		}
+		places[id] = place
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the places of the blocks of %s: %v", d.refKey, err)
+	}
+	return places
+}
+
+func placedIDsOf(plan BlockIndexing) []string {
+	return slices.Sorted(slices.Values(plan.placedIDs))
+}
+
+func heldPair(first, firstID, second, secondID string) blockDoc {
+	holder := first + "\n\n" + second
+	markdown := holder + "\n\nTail."
+	return blockDoc{markdown: markdown, blocks: []pmdoc.BlockOffset{
+		{ID: "holder", Type: "paragraph", From: 0, To: len(holder)},
+		{ID: firstID, Type: "paragraph", From: 0, To: len(first)},
+		{ID: secondID, Type: "paragraph", From: len(first) + 2, To: len(holder)},
+		{ID: "tail", Type: "paragraph", From: len(holder) + 2, To: len(markdown)},
+	}}
+}
+
+var (
+	alphaPart   = part{"a", "paragraph", "Alpha."}
+	bravoPart   = part{"b", "paragraph", "Bravo."}
+	charliePart = part{"c", "paragraph", "Charlie."}
+)
+
+// A derived pass gives every row the position and parent the version holds it at, and places no
+// row that already stands there. A block's position is its index among the version's nodes, the
+// first block of each id (uniqueBlocks), so a repeated id moves no block after it.
+func TestADerivedIndexPlacesTheRowsWhosePlaceMoved(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, row := range []struct {
+		name, project string
+		first, next   blockDoc
+		placed        []string
+		want          map[string]string
+	}{
+		{
+			name: "a sibling swap", project: "SWAP",
+			first: deriveDocument(alphaPart, bravoPart, charliePart), next: deriveDocument(bravoPart, alphaPart, charliePart),
+			placed: []string{"a", "b"},
+			want:   map[string]string{"a": "top 1", "b": "top 0", "c": "top 2"},
+		},
+		{
+			name: "an insert before unchanged siblings", project: "INSERT",
+			first:  deriveDocument(alphaPart, bravoPart, charliePart),
+			next:   deriveDocument(alphaPart, part{"n", "paragraph", "November."}, bravoPart, charliePart),
+			placed: []string{"b", "c", "n"},
+			want:   map[string]string{"a": "top 0", "n": "top 1", "b": "top 2", "c": "top 3"},
+		},
+		{
+			name: "a move within its parent", project: "MOVE",
+			first: heldPair("P.", "p", "Q.", "q"), next: heldPair("Q.", "q", "P.", "p"),
+			placed: []string{"holder", "p", "q"},
+			want:   map[string]string{"holder": "top 0", "q": "holder 1", "p": "holder 2", "tail": "top 3"},
+		},
+		{
+			name: "a repeated id before other blocks", project: "REPEAT",
+			first:  deriveDocument(alphaPart, bravoPart, charliePart),
+			next:   deriveDocument(alphaPart, part{"a", "paragraph", "Alpha again."}, bravoPart, part{"c", "paragraph", "Charlie changed."}),
+			placed: []string{"c"},
+			want:   map[string]string{"a": "top 0", "b": "top 1", "c": "top 2"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			d := newParentDocument(t, database, row.project, "place-md")
+			first := d.writeVersion(t, 1, row.first.markdown, alice)
+			if won, _ := d.indexVersion(t, 1, row.first, first); !won {
+				t.Fatal("the initial whole index lost its fence")
+			}
+			second := d.writeVersion(t, 2, row.next.markdown, alice)
+			tx, err := d.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			plan := deriveComparedPlan(t, d, tx, 2, row.next, second, BlockIndex{})
+			if placed := placedIDsOf(plan); !slices.Equal(placed, row.placed) {
+				t.Errorf("the derived pass places %v, want %v", placed, row.placed)
+			}
+			writeDerivedPlans(t, tx, []BlockIndexing{plan}, []versionRecord{second})
+			if places := d.blockPlaces(t); !maps.Equal(places, row.want) {
+				t.Errorf("the rows stand at %v, want %v", places, row.want)
+			}
+			d.requireParentsProjected(t, row.name)
+		})
+	}
+}
+
+// A version that puts back the order an earlier indexing in the same transaction moved places
+// the rows that indexing moved, though their stored positions already stand where this version
+// holds them: that indexing's placements are queued and run first, so the comparison reads the
+// positions it queued rather than the stored ones.
+func TestADerivedIndexComparesThePositionsAnEarlierIndexingQueued(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	first := deriveDocument(alphaPart, bravoPart, charliePart)
+	swapped := deriveDocument(bravoPart, alphaPart, charliePart)
+	d := deriveFixture(t, first)
+	second := d.writeVersion(t, 2, swapped.markdown, alice)
+	third := d.writeVersion(t, 3, first.markdown, alice)
+	tx, err := d.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	swap := deriveComparedPlan(t, d, tx, 2, swapped, second, BlockIndex{})
+	back := deriveComparedPlan(t, d, tx, 3, first, third, swap.Held())
+	if placed := placedIDsOf(back); !slices.Equal(placed, []string{"a", "b"}) {
+		t.Errorf("the pass that puts the order back places %v, want [a b]", placed)
+	}
+	writeDerivedPlans(t, tx, []BlockIndexing{swap, back}, []versionRecord{second, third})
+	if want := map[string]string{"a": "top 0", "b": "top 1", "c": "top 2"}; !maps.Equal(d.blockPlaces(t), want) {
+		t.Errorf("the rows stand at %v, want %v", d.blockPlaces(t), want)
+	}
+}
+
+// A row an earlier build wrote with no position, in a document marked owed as the position
+// migration marks it, takes its position from the reconciliation of the version the index
+// already stands at, in the pass whose stand clears the mark. Every other row stands where the
+// version holds it, so the pass places that row alone.
+func TestAReconciliationPlacesARowWithNoPositionAsItClearsTheMark(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	doc := deriveDocument(alphaPart, bravoPart, charliePart)
+	d := newParentDocument(t, parentDatabase(t), "OWED", "owed-md")
+	record := d.writeVersion(t, 1, doc.markdown, model.Actor{Kind: "user", ID: "alice"})
+	if won, _ := d.indexVersion(t, 1, doc, record); !won {
+		t.Fatal("the initial whole index lost its fence")
+	}
+	if _, err := d.database.Pool.Exec(ctx, `
+		update document_blocks set position = null where artifact_id = $1 and block_id = 'b'
+	`, d.artifact); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.database.Pool.Exec(ctx, `
+		insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule) values ($1, now(), $2)
+		on conflict (artifact_id) do update
+		  set store_owed_at = coalesce(document_block_versions.store_owed_at, excluded.store_owed_at),
+		      store_owed_rule = greatest(document_block_versions.store_owed_rule, excluded.store_owed_rule)
+	`, d.artifact, BlockIndexMarkingRule); err != nil {
+		t.Fatal(err)
+	}
+	owed := func() bool {
+		t.Helper()
+		var marked bool
+		if err := d.database.Pool.QueryRow(ctx, `
+			select store_owed_at is not null from document_block_versions where artifact_id = $1
+		`, d.artifact).Scan(&marked); err != nil {
+			t.Fatal(err)
+		}
+		return marked
+	}
+	if !owed() {
+		t.Fatal("the fixture left the document unmarked")
+	}
+	tx, err := d.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	plan := deriveComparedPlan(t, d, tx, 1, doc, record, BlockIndex{})
+	if placed := placedIDsOf(plan); !slices.Equal(placed, []string{"b"}) {
+		t.Errorf("the reconciliation places %v, want [b]", placed)
+	}
+	writeDerivedPlans(t, tx, []BlockIndexing{plan}, []versionRecord{record})
+	if want := map[string]string{"a": "top 0", "b": "top 1", "c": "top 2"}; !maps.Equal(d.blockPlaces(t), want) {
+		t.Errorf("the rows stand at %v once the mark is paid, want %v", d.blockPlaces(t), want)
+	}
+	if owed() {
+		t.Error("the reconciliation left the document marked")
 	}
 }

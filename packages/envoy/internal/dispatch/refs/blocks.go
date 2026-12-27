@@ -93,17 +93,18 @@ func BlockRefKinds(ctx context.Context, q store.Queryer) ([]string, error) {
 // renderer version stored or none stamped (pmdoc.OtherRenderer), which a version the document no
 // longer has counts as: the next version may hold such a block's tree in this renderer version's
 // spelling (BlockIndexing.KeepRespelled). placed is, for the Held of an indexing the transaction
-// has queued and not written, the far end that indexing gave each block's part_of, by block id,
-// which the store holds only once the write phase has run; it is nil for an index read from the
-// tables, whose placements the plan reads from the store.
+// has queued and not written, the far end that indexing gave each block's part_of and the
+// position it gave the block's row, by block id, which the store holds only once the write phase
+// has run; it is nil for an index read from the tables, whose placements the plan reads from the
+// store.
 //
 // A whole read holds the row of every block of the document (ReadBlockIndex). A derived read
 // (DeriveBlockIndex) holds the rows of the blocks a version changed, dropped, holds no node for
-// or holds in another block than their row names alone, with what the comparison found beside
-// them (derivation): a block it holds no row for stands as the index holds it, and the pass
-// reads nothing of it (partial). The Held of an indexing the transaction has queued holds the
-// rows that indexing wrote (blocks) and the ids it deleted (dropped), the overlay a later
-// indexing of the same document compares against first.
+// or holds in another block or at another position than their row names alone, with what the
+// comparison found beside them (derivation): a block it holds no row for stands as the index
+// holds it, and the pass reads nothing of it (partial). The Held of an indexing the transaction
+// has queued holds the rows that indexing wrote (blocks) and the ids it deleted (dropped), the
+// overlay a later indexing of the same document compares against first.
 type BlockIndex struct {
 	blocks  map[string]storedBlock
 	dropped map[string]struct{}
@@ -121,7 +122,7 @@ type BlockIndex struct {
 	respellable map[string]int
 	links       []indexedLink
 	stand       blockStand
-	placed      map[string]blockFarEnd
+	placed      map[string]blockPlace
 	// refKey is the ref_key of the document, set on a Held, which NodeOf names an unread block's
 	// node by.
 	refKey string
@@ -476,8 +477,9 @@ type BlockIndexing struct {
 	// its kinds held by its blocks, the typed-node pass's own ties (PlanDecisionNodes,
 	// PlanOpenedAskTies). Every other row of the document is left as it stands.
 	scope *pairScope
-	// These parallel slices project the blocks placed by this indexing pass:
-	// their authored position and their parent, nil for a top-level block.
+	// These parallel slices project the blocks placed by this indexing pass: their position,
+	// each one's index among the version's nodes (uniqueBlocks), and their parent, nil for a
+	// top-level block.
 	placedIDs       []string
 	placedParents   []*string
 	placedPositions []int32
@@ -1961,9 +1963,10 @@ func (i BlockIndex) NodeOf(blockID string) (string, bool) {
 
 // heldAfter is the index a planner that wrote blocks, links and placed over i leaves for a
 // later indexing of the document in the same transaction (Held): an overlay of queued writes
-// that keeps i's stand, respellable rows, dropped ids and partial mark, names its nodes under
-// refKey, and drops i's comparison (derived), which compared the version i was read for.
-func (i BlockIndex) heldAfter(refKey string, blocks map[string]storedBlock, links []indexedLink, placed map[string]blockFarEnd) BlockIndex {
+// that keeps i's stand and partial mark, and i's respellable rows and dropped ids where its caller
+// sets none of its own, names its nodes under refKey, and drops i's comparison (derived), which
+// compared the version i was read for.
+func (i BlockIndex) heldAfter(refKey string, blocks map[string]storedBlock, links []indexedLink, placed map[string]blockPlace) BlockIndex {
 	i.blocks, i.links, i.placed, i.refKey = blocks, links, placed, refKey
 	i.derived, i.overlay = nil, true
 	return i

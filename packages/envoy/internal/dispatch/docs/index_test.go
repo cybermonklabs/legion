@@ -616,7 +616,8 @@ func editIndexRead(t *testing.T, database *store.Store, artifactID string) editI
 		order by to_kind, to_id
 	`, artifactID)
 	snapshot.Blocks = editIndexRows1(t, database, names, `
-		select block_id, node_id, type, text_sha256, excerpt, changed_version::text, changed_at
+		select block_id, node_id, type, text_sha256, excerpt, changed_version::text, changed_at,
+			coalesce(parent_block_id, '(top)'), coalesce(position::text, '(none)')
 		from document_blocks where artifact_id = $1 order by block_id
 	`, artifactID)
 	snapshot.Texts = editIndexRows1(t, database, names, `
