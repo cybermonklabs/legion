@@ -69,6 +69,7 @@ Style, minor edge cases the plan can settle without changing required behaviour,
 9. **Complexity.** Find the one assumption that adds the most work or parts.
    Check the code or the owner's words: is the assumption real or only a habit?
    Aim at the extra complexity, not the feature set.
+   Report a design that compares no simpler way, or that adds code to check what the platform can enforce.
    Proposing a smaller, phased or deferred version of the request is not a finding.
 
 10. **Repository direction.** Read the root `STRATEGY.md` and any page the caller supplies about how the owner wants systems built.
