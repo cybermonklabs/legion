@@ -82,6 +82,8 @@ go_test(
         "checkpoint_invariant_test.go",
         "launch_model_check_test.go",
         "model_test.go",
+        "parentage_check_test.go",
+        "parentage_test.go",
         "random_test.go",
         "replay_test.go",
         "sim_native_test.go",  # keep
