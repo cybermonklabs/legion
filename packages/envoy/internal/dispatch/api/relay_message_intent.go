@@ -246,11 +246,15 @@ func (m *messageRelay) settled(row model.MessageDelivery) settledAttempt {
 }
 
 func (m *messageRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error) {
+	if err := lockMessageAttemptTx(ctx, tx, m.intent.PostID, m.intent.Attempt); err != nil {
+		return "", nil, err
+	}
 	err = tx.QueryRow(ctx, `
 		with ended as (
-			update message_deliveries
+			update message_deliveries d
 			set state = 'failed', error = $2, claimed_at = null
-			where message_id = $3 and attempt = $4 and state = 'pending' and `+intentClaimHeldHere("$1")+`
+			where message_id = $3 and attempt = $4 and state = 'pending'
+			  and not `+model.LaterReleaseMessageAttemptSQL("d")+` and `+intentClaimHeldHere("$1")+`
 			returning state, error
 		)
 		select state, error from ended

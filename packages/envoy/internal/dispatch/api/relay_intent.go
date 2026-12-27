@@ -30,8 +30,14 @@ func (s *server) relayIntent(
 ) (model.IntentOutcome, error) {
 	ctx = store.OnRelayPool(ctx)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence)
-	if err == nil || !intent.GivesUp() || !isUndecodable(err) {
+	if err == nil || !isUndecodable(err) {
 		return outcome, err
+	}
+	if !intent.GivesUp() {
+		now, clockErr := s.relayNow(ctx)
+		if clockErr != nil || now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
+			return outcome, errors.Join(err, clockErr)
+		}
 	}
 	failure := err.Error()
 	if earlier := deref(intent.LastError); earlier != "" {
