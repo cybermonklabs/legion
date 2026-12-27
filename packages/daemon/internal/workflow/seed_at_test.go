@@ -20,8 +20,22 @@ func seedAt(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase
 		if err != nil {
 			return err
 		}
-		return standsAsSeeded(t.Context(), tx, seeded)
+		if err := standsAsSeeded(t.Context(), tx, seeded); err != nil {
+			return err
+		}
+		return answerEligible(t.Context(), tx, issue)
 	})
+}
+
+func answerEligible(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	project := issue.Project
+	if project == "" {
+		project = "LEGION"
+	}
+	if err := record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: project, Eligible: record.Carry(true)}); err != nil {
+		return fmt.Errorf("give %s Dispatch's answer that it is eligible: %w", issue.Key, err)
+	}
+	return nil
 }
 
 func standsAsSeeded(ctx context.Context, tx pgx.Tx, seeded record.Issue) error {
