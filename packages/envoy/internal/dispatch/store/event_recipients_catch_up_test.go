@@ -834,9 +834,9 @@ func catchUpStoreAs(t *testing.T, database *store.Store, role, password string) 
 	})
 }
 
-// A subject names the session whose own subject it is, in either form: the agent prefix and one
-// literal session, or the prefix, a project and that session. A wildcard, a dotted name, an empty
-// session and a subject of another family name none.
+// A subject names the session whose own subject it is: the agent prefix and one literal session,
+// the prefix, a project and that session, or one of that session's per-session forms. A wildcard, a
+// dotted name, an empty session, a malformed form and a subject of another family name none.
 func TestASubjectNamesTheSessionWhoseOwnSubjectItIs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -846,6 +846,14 @@ func TestASubjectNamesTheSessionWhoseOwnSubjectItIs(t *testing.T) {
 		{"notifications.agent.ses-1", "ses-1", true},
 		{"notifications.agent.LINUX.ses-1", "ses-1", true},
 		{"notifications.agent._.ses-1", "ses-1", true},
+		{"notifications.dispatch.agent.LINUX.ses-1", "ses-1", true},
+		{"notifications.dispatch.agent._.ses-1", "ses-1", true},
+		{"notifications.github._._.merge_state.ses-1.acme.widgets.7", "ses-1", true},
+		{"notifications.envoy.brokerwake.ses-1", "ses-1", true},
+		{"notifications.envoy.notice.LINUX.ses-1", "ses-1", true},
+		{"notifications.dispatch.agent.LINUX.ses-1.more", "", false},
+		{"notifications.dispatch.agent.LINUX.*", "", false},
+		{"notifications.dispatch.agent.ses-1", "", false},
 		{"notifications.agent.*", "", false},
 		{"notifications.agent.>", "", false},
 		{"notifications.agent.LINUX.*", "", false},

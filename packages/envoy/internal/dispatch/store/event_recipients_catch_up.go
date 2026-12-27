@@ -288,8 +288,8 @@ func (s *Store) catchUpUnpublished(ctx context.Context, types string) (int64, er
 		  from events
 		 where published_at is null and (payload ->> 'pending') is distinct from 'true'
 		   and actor->>'kind' = 'user' and type in `+types+`
-		   and exists (select from unnest(published_destinations) d where d like $1)
-	`, contracts.AgentTopicPrefix+"%")
+		   and exists (select from unnest(published_destinations) d, unnest($1::text[]) p where starts_with(d, p))
+	`, append(contracts.PerSessionFormPrefixes(), contracts.AgentTopicPrefix))
 	if err != nil {
 		return 0, fmt.Errorf("catch up the recipients: read the unpublished events: %w", err)
 	}
@@ -375,10 +375,13 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 	return tag.RowsAffected(), nil
 }
 
-// SessionOfSubject is the session whose own subject the given subject is, in either form
-// (contracts.TopicForms), and false for a wildcard, a dotted name, an empty session and a subject
-// of another family.
+// SessionOfSubject is the session whose own subject the given subject is: its agent subject in
+// either form (contracts.TopicForms) or one of its per-session forms (contracts.PerSessionFormOf).
+// It is false for a wildcard, a dotted name, an empty session and a subject of another family.
 func SessionOfSubject(subject string) (string, bool) {
+	if form, ok := contracts.PerSessionFormOf(subject); ok {
+		return form.Session, true
+	}
 	for _, form := range contracts.TopicForms(subject) {
 		session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix)
 		if ok && session != "" && session != "*" && session != ">" && !strings.Contains(session, ".") {
