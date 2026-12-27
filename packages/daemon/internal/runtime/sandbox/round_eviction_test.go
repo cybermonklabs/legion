@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,8 +13,10 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -101,9 +104,14 @@ func testerResume(t *testing.T) runtime.SpawnSpec {
 
 func roundOverDriftedPod(t *testing.T, options ...rigOption) (*rig, *Runtime, runtime.Locator) {
 	t.Helper()
+	return roundOver(t, func(o *Options) { o.Image = nextImage }, options...)
+}
+
+func roundOver(t *testing.T, now func(*Options), options ...rigOption) (*rig, *Runtime, runtime.Locator) {
+	t.Helper()
 	g := newRig(t, nil, options...)
 	loc := g.spawn(workerSpec(t))
-	r2 := restartedOver(t, g, loc, func(o *Options) { o.Image = nextImage })
+	r2 := restartedOver(t, g, loc, now)
 	if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 		t.Fatal("PodDrift of the running pod is empty, so this case proves nothing: no round would replace it")
 	}
@@ -111,6 +119,76 @@ func roundOverDriftedPod(t *testing.T, options ...rigOption) (*rig, *Runtime, ru
 		t.Fatalf("ReplaceIssuePod: %v", err)
 	}
 	return g, r2, loc
+}
+
+// successorBeforeTheLaunch ends the recorded pod from outside, as a node drain does, so the
+// controller builds its successor from the template the Sandbox records, before any launch.
+func successorBeforeTheLaunch(t *testing.T, g *rig, r *Runtime, name, recorded string) types.UID {
+	t.Helper()
+	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
+		t.Fatal(err)
+	}
+	var successor types.UID
+	g.eventually("the controller to build a successor from the template the Sandbox records, and the store to see it", func() bool {
+		pod := r.storedPod(name)
+		if pod == nil || string(pod.UID) == recorded {
+			return false
+		}
+		successor = pod.UID
+		return true
+	})
+	return successor
+}
+
+// successorAfterTheLaunchsRead puts a pod built from the template the Sandbox records in place of
+// the recorded one at the launch's read of the recorded pod: the read answers the recorded pod, and
+// the successor stands before the launch writes its template.
+func successorAfterTheLaunchsRead(g *rig, name string, successor types.UID) *atomic.Bool {
+	var armed, fired atomic.Bool
+	g.kube.PrependReactor("*", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if verb := a.GetVerb(); verb == "create" || verb == "update" || verb == "patch" {
+			armed.Store(true)
+		}
+		return false, nil, nil
+	})
+	g.kube.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if a.(k8stesting.GetAction).GetName() != name || !armed.Load() || !fired.CompareAndSwap(false, true) {
+			return false, nil, nil
+		}
+		stored, err := g.kube.Tracker().Get(podsGVR, testNamespace, name)
+		if err != nil {
+			return true, nil, err
+		}
+		read := stored.(*corev1.Pod).DeepCopy()
+		g.update(read, func(p *corev1.Pod) { p.UID = successor })
+		return true, read, nil
+	})
+	return &fired
+}
+
+// successorAtTheTemplateWrite puts a pod built from the template the launch read in place of the
+// recorded one once the launch has written its template: the pod the controller builds where the
+// recorded one ends between the launch's read and its write. The launch observes the same state
+// whether or not it reads the recorded pod before its write.
+func successorAtTheTemplateWrite(g *rig, r *Runtime, name string, successor types.UID) *atomic.Bool {
+	var fired atomic.Bool
+	r.launchAfterTemplate = func(context.Context, runtime.GatewayClassTarget) {
+		pod := g.pod(name)
+		if pod == nil || !fired.CompareAndSwap(false, true) {
+			return
+		}
+		g.update(pod, func(p *corev1.Pod) { p.UID = successor })
+		g.eventually("the pod store to hold the successor", func() bool {
+			stored := r.storedPod(name)
+			return stored != nil && stored.UID == successor
+		})
+	}
+	return &fired
+}
+
+func templateRunsImage(s *sandbox, image string) bool {
+	_, other := imageOtherThan(&s.Spec.PodTemplate.Spec, image)
+	return !other
 }
 
 func TestAnUpdateRoundsDecisionEndsOnlyTheRecordedPodAtTheNextLaunch(t *testing.T) {
@@ -163,74 +241,191 @@ func TestAnUpdateRoundsDecisionEndsOnlyTheRecordedPodAtTheNextLaunch(t *testing.
 	}
 }
 
-func TestTheLaunchAfterARoundLeavesAPodThatReplacedTheRecordedOneUntouched(t *testing.T) {
+func TestASuccessorIsJudgedByTheDriftTheSweepReadsAgainstTheTemplateItWasBuiltFrom(t *testing.T) {
 	t.Parallel()
-	g, r2, loc := roundOverDriftedPod(t)
-	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
-	const successor types.UID = "uid-pod-successor"
-	r2.launchAfterTemplate = func(context.Context, runtime.GatewayClassTarget) {
-		pod := g.pod(name)
-		if pod == nil {
-			return
-		}
-		g.update(pod, func(p *corev1.Pod) { p.UID = successor })
-		g.eventually("the pod store to hold the successor", func() bool {
-			stored := r2.storedPod(name)
-			return stored != nil && stored.UID == successor
+	compatible := func(o *Options) { o.Image = nextImage }
+	breaking := func(o *Options) { o.Image, o.Pod.ServiceAccount = nextImage, otherAccount }
+	const (
+		beforeTheLaunch = iota
+		afterTheRead
+		atTheTemplateWrite
+	)
+	for name, tc := range map[string]struct {
+		now       func(*Options)
+		arrives   int
+		replaceIt bool
+	}{
+		"compatible drift, the successor built before the launch":                 {now: compatible},
+		"compatible drift, the successor built after the launch read its pod":     {now: compatible, arrives: afterTheRead},
+		"compatible drift, the successor built from the template the launch read": {now: compatible, arrives: atTheTemplateWrite},
+		"replacing drift, the successor built before the launch":                  {now: breaking, replaceIt: true},
+		"replacing drift, the successor built after the launch read its pod":      {now: breaking, arrives: afterTheRead, replaceIt: true},
+		"replacing drift, the successor built from the template the launch read":  {now: breaking, arrives: atTheTemplateWrite, replaceIt: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, r2, loc := roundOver(t, tc.now)
+			sandboxName, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+			spec := testerResume(t)
+			successor := types.UID("uid-pod-successor")
+			if tc.arrives != beforeTheLaunch {
+				var fired *atomic.Bool
+				if tc.arrives == afterTheRead {
+					fired = successorAfterTheLaunchsRead(g, sandboxName, successor)
+				} else {
+					fired = successorAtTheTemplateWrite(g, r2, sandboxName, successor)
+				}
+				g.clearActions()
+				_, err := r2.Resume(g.ctx, &loc, spec)
+				r2.launchAfterTemplate = nil
+				if !fired.Load() {
+					t.Fatal("the successor never took the recorded pod's place during the launch, so this case proves nothing")
+				}
+				if err == nil || !strings.Contains(err.Error(), "is not built from the template this launch wrote") {
+					t.Fatalf("Resume = %v, want it failed closed: the pod in place of the recorded one was built from the template the launch read", err)
+				}
+				if s := g.sandbox(sandboxName); templateRunsImage(s, nextImage) || s.mode() != modeRunning {
+					t.Fatalf("after the failed launch the Sandbox is %s and its template runs image %s; want it Running with the template the launch read restored",
+						s.mode(), s.Spec.PodTemplate.Spec.Containers[0].Image)
+				}
+				if pod := g.pod(sandboxName); pod == nil || pod.UID != successor || pod.DeletionTimestamp != nil {
+					t.Fatalf("the successor is %v, want %s standing untouched", pod, successor)
+				}
+				if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{types.UID(recorded)}) {
+					t.Fatalf("the launch asked to evict %v, want only the recorded pod %s", evicted, recorded)
+				}
+				if startedGeneration(g, spec.Generation) {
+					t.Fatalf("the tester's generation %d was started, want no role started", spec.Generation)
+				}
+				g.connect(workerToken)
+			} else {
+				successor = successorBeforeTheLaunch(t, g, r2, sandboxName, recorded)
+			}
+
+			g.clearActions()
+			next, err := r2.Resume(g.ctx, &loc, spec)
+			if !tc.replaceIt {
+				if err != nil {
+					t.Fatalf("Resume into a successor whose drift is compatible: %v, want it adopted", err)
+				}
+				if next.Sandbox.PodUID != string(successor) {
+					t.Fatalf("the tester started in %s, want the successor %s adopted", next.Sandbox.PodUID, successor)
+				}
+				if evicted := evictionsOf(g); len(evicted) > 0 {
+					t.Fatalf("the adopting launch asked to evict %v, want nothing", evicted)
+				}
+				s := g.sandbox(sandboxName)
+				if templateRunsImage(s, nextImage) {
+					t.Errorf("the Sandbox's template runs %s after the adoption, want the template the successor was built from kept as its record", nextImage)
+				}
+				if mark, marked := s.Annotations[roundDisplacedAnnotation]; marked {
+					t.Errorf("the Sandbox still carries the round's decision over %q after the adoption", mark)
+				}
+				reasons, err := r2.IssuePodDrift(g.ctx, testTree, string(successor), []claim.Role{claim.RoleTester})
+				if err != nil || len(reasons) == 0 || reasons.OpensRound() {
+					t.Fatalf("the sweep's drift of the adopted successor = %q, %v; want its compatible drift, which opens no round", reasons.Texts(), err)
+				}
+				return
+			}
+			var awaiting *runtime.AwaitingPodRound
+			if !errors.As(err, &awaiting) || awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != string(successor) {
+				t.Fatalf("Resume into a successor whose drift replaces it = %v, want it refused to wait for the successor %s's own round", err, successor)
+			}
+			if wrote := g.writes(); len(wrote) > 0 {
+				t.Fatalf("the refused launch wrote %v, want nothing written", wrote)
+			}
+			reasons, err := r2.IssuePodDrift(g.ctx, testTree, string(successor), []claim.Role{claim.RoleTester})
+			if err != nil || !reasons.Breaks() || !slices.Contains(reasons.Kinds(), runtime.DriftAccount) {
+				t.Fatalf("the sweep's drift of the successor = %q, %v; want its account drift, which replaces it", reasons.Texts(), err)
+			}
+			if err := r2.ReplaceIssuePod(g.ctx, testTree, string(successor), stillDue); err != nil {
+				t.Fatalf("the successor's own round: %v", err)
+			}
+			g.clearActions()
+			next = resumeTester(t, g, r2, loc)
+			if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{successor}) {
+				t.Fatalf("the launch after the successor's round asked to evict %v, want exactly the UID that round recorded, %s", evicted, successor)
+			}
+			pod := g.pod(sandboxName)
+			if next.Sandbox.PodUID == string(successor) || pod == nil || string(pod.UID) != next.Sandbox.PodUID {
+				t.Fatalf("the tester started in %s and the Sandbox holds %v, want a new pod in place of %s", next.Sandbox.PodUID, pod, successor)
+			}
+			if drifted := driftOf(t, g, r2, next); len(drifted) > 0 {
+				t.Errorf("PodDrift of the pod after the successor's round = %q, want nothing", drifted)
+			}
 		})
 	}
-	g.clearActions()
-	spec := testerResume(t)
-	if _, err := r2.Resume(g.ctx, &loc, spec); err == nil || !strings.Contains(err.Error(), "not built from the template this launch wrote") {
-		t.Fatalf("Resume = %v, want it refused: the pod in place of the recorded one is built from the template before the launch's", err)
-	}
-	if pod := g.pod(name); pod == nil || pod.UID != successor || pod.DeletionTimestamp != nil {
-		t.Fatalf("the pod in place of the recorded one is %v, want %s standing untouched", pod, successor)
-	}
-	if mode := g.sandbox(name).mode(); mode != modeRunning {
-		t.Fatalf("the Sandbox is %s, want it running: no write may stop the successor", mode)
-	}
-	if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{types.UID(recorded)}) {
-		t.Fatalf("the launch asked to evict %v, want only the recorded pod %s", evicted, recorded)
-	}
-	if startedGeneration(g, spec.Generation) {
-		t.Fatalf("the tester's generation %d was started, want no role started in a pod not built from the current template", spec.Generation)
-	}
+}
 
-	r2.launchAfterTemplate = nil
-	g.clearActions()
-	_, err := r2.Resume(g.ctx, &loc, spec)
-	var awaiting *runtime.AwaitingPodRound
-	if !errors.As(err, &awaiting) || awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != string(successor) {
-		t.Fatalf("the next try's Resume = %v, want it refused to wait for the successor %s's own update round", err, successor)
+func TestALaunchWritesNoTemplateOnceThePodItRecordedIsGoingOrGone(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(*corev1.Pod){
+		"another pod in its place": func(p *corev1.Pod) { p.UID = "uid-pod-in-its-place" },
+		"the pod ending": func(p *corev1.Pod) {
+			now := metav1.Now()
+			p.DeletionTimestamp = &now
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, r2, loc := roundOverDriftedPod(t)
+			sandboxName := loc.Sandbox.Name
+			var edited atomic.Bool
+			g.kube.PrependReactor("*", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				if verb := a.GetVerb(); (verb == "create" || verb == "update" || verb == "patch") && edited.CompareAndSwap(false, true) {
+					if pod := g.pod(sandboxName); pod != nil {
+						g.update(pod, edit)
+					}
+				}
+				return false, nil, nil
+			})
+			g.clearActions()
+			_, err := r2.Resume(g.ctx, &loc, testerResume(t))
+			if !edited.Load() {
+				t.Fatal("the launch wrote no launcher secret before its template, so this case proves nothing")
+			}
+			if err == nil || !strings.Contains(err.Error(), "so this launch writes nothing") {
+				t.Fatalf("Resume = %v, want it failed closed before its template write", err)
+			}
+			if wrote := steps(t, g.writes(), sandboxName); slices.Contains(wrote, "write template") {
+				t.Fatalf("the launch wrote %v, want no template written", wrote)
+			}
+			if evicted := evictionsOf(g); len(evicted) > 0 {
+				t.Fatalf("the launch asked to evict %v, want nothing", evicted)
+			}
+			if templateRunsImage(g.sandbox(sandboxName), nextImage) {
+				t.Fatalf("the Sandbox's template runs %s, want the template the launch read kept", nextImage)
+			}
+		})
 	}
-	if wrote := g.writes(); len(wrote) > 0 {
-		t.Fatalf("the next try wrote %v, want nothing written: the successor is not a pod any decision recorded", wrote)
-	}
-	if startedGeneration(g, spec.Generation) {
-		t.Fatalf("the tester's generation %d was started in the successor", spec.Generation)
-	}
+}
 
-	reasons, err := r2.IssuePodDrift(g.ctx, testTree, string(successor), []claim.Role{claim.RoleTester})
-	if err != nil || !reasons.OpensRound() {
-		t.Fatalf("the next sweep's drift of the successor = %q, %v; want a reason that opens its own round", reasons.Texts(), err)
-	}
-	if err := r2.ReplaceIssuePod(g.ctx, testTree, string(successor), stillDue); err != nil {
-		t.Fatalf("the successor's own round: %v", err)
-	}
+func TestAControllerPodIsReplacedAsOnMainWithNoEviction(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := controllerSpec(t)
+	loc := g.spawn(spec)
+	name := loc.Sandbox.Name
+	r2 := secondRuntime(t, g, func(o *Options) { o.Pod.ServiceAccount = otherAccount })()
+	g.connectRunning(spec.Claim, loc.Sandbox.Generation)
+	g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
+		state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+		return connected && state.Child != nil
+	})
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", controllerSession
 	g.clearActions()
-	next := resumeTester(t, g, r2, loc)
-	if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{successor}) {
-		t.Fatalf("the launch after the successor's round asked to evict %v, want exactly the UID that round recorded, %s", evicted, successor)
+	next, err := r2.Resume(g.ctx, &loc, spec)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
 	}
-	if next.Sandbox.PodUID == string(successor) || next.Sandbox.PodUID == recorded {
-		t.Fatalf("the tester started in %s, want a pod built from the current template", next.Sandbox.PodUID)
+	if next.Sandbox.PodUID == loc.Sandbox.PodUID {
+		t.Fatalf("the controller resumed in its drifted pod %s, want it replaced", loc.Sandbox.PodUID)
 	}
-	if other, drifted := imageDrift(g.pod(name), nextImage); drifted {
-		t.Fatalf("the pod after the successor's round runs image %s, want the current template's %s", other, nextImage)
+	if evicted := evictionsOf(g); len(evicted) > 0 {
+		t.Fatalf("the controller's replacement asked to evict %v, want no eviction: the grant to evict covers the project's workers alone", evicted)
 	}
-	if drifted := driftOf(t, g, r2, next); len(drifted) > 0 {
-		t.Errorf("PodDrift of the pod after the successor's round = %q, want nothing: the next sweep opens no round", drifted)
+	if wrote := steps(t, g.writes(), name); len(wrote) == 0 || wrote[0] != "suspend" {
+		t.Fatalf("the controller's replacement wrote %v, want it to suspend its Sandbox first, as on main", wrote)
 	}
 }
 
@@ -304,6 +499,9 @@ func TestTheLaunchAdoptsACurrentPodInPlaceOfTheRecordedOne(t *testing.T) {
 			}
 			if other, drifted := imageDrift(pod, nextImage); drifted {
 				t.Fatalf("the adopted pod runs image %s, want the current template's %s", other, nextImage)
+			}
+			if !templateRunsImage(g.sandbox(sandboxName), nextImage) {
+				t.Errorf("the Sandbox's template no longer runs %s after the adoption, want the template the launch wrote kept: the pod was built from it", nextImage)
 			}
 		})
 	}
