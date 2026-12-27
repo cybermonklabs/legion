@@ -9,6 +9,7 @@ tools:
     primary_member: duckdb
     second_source: pypi
     second_url: https://files.pythonhosted.org/packages/py3/d/duckdb-cli/duckdb_cli-2.0.1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+    second_digest: 44131cf22c717febcb9bb9f1ae117690f1e2ff6947a3154150ddf2ad40d8b31b
     second_member: duckdb_cli/duckdb
   - name: duckdb-aarch64
     version: 2.0.1
@@ -19,6 +20,7 @@ tools:
     primary_member: duckdb
     second_source: pypi
     second_url: https://files.pythonhosted.org/packages/py3/d/duckdb-cli/duckdb_cli-2.0.1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl
+    second_digest: 0086b3175b3bb7867fcc26558729c1764b61eb86f968fb14a7a4eac66105e028
     second_member: duckdb_cli/duckdb
   - name: node
     version: 24.22.3

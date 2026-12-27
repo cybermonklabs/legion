@@ -47,8 +47,8 @@
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
-# uv's PyPI wheel and GitHub tarball contain the same binary. The row pins that binary
-# and separately verifies the GitHub tarball before unpacking it.
+# uv's PyPI wheel and GitHub tarball contain the same binary. The row pins that binary,
+# and each of the two archives by a digest of its own.
 # The docker provider plugin and the Pulumi CLI take get.pulumi.com and the GitHub release in
 # opposite orders. Pulumi serves each tarball byte for byte at both addresses, measured on
 # 2026-11-09: the plugin's 24184600 bytes and the CLI's 119816773 bytes each read one sha256
@@ -524,6 +524,10 @@ tools:
     # The member to take out of what `second_url` served, and "" to keep the whole file. A `.whl`
     # or a `.zip` is read with python3's zipfile and anything else with `tar -xzO`.
     second_member: uv-0.13.5.data/scripts/uv
+    # For a row with a `second_member`: the sha256 of the whole archive `second_url` serves.
+    # bazel/ci_tools.bzl extracts that archive, so it holds the archive to this digest first and
+    # refuses such a row without one.
+    second_digest: fa8d26e08e34c29c0c4e820cf3181757086d547240b4f4d31ff1d8bd810ca946
 
   # gh, the GitHub CLI the worker image ships, pinned by
   # `packages/daemon/docker/worker.Dockerfile#ARG GH_TOOL` and
