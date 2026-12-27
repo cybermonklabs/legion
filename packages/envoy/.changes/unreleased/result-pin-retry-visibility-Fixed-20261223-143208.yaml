@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch rechecks access to a check's project during result writes and dry runs, including when the commit lookup fails. If the caller loses access, Dispatch does not reveal the document version or repository names, record a result, or append an event.
+time: 2026-12-23T14:32:08Z
+custom:
+  Issue: result-pin-retry-visibility

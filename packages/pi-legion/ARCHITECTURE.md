@@ -24,10 +24,9 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   It answers only for a claimed role session or the claimed controller, so a `task` subagent cannot use it.
 
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
+  A custom role of the issue's plan takes the row of Legion's role of its step's type, which the daemon tells it in `LEGION_ROLE_TYPE`.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
-
-- The daemon-launched controller's role owns its configured Slack-channel interests, so they follow its claim across relaunches rather than outlive the role as the session's own.
 
 - A prompt names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`, the forms the daemon's boot gate checks (`skills/AGENTS.md`, "Links and names").
 
@@ -39,6 +38,9 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The entry tells the phase reminder that a turn started only at `agent_start`, since Oh My Pi emits `message_start` also when it stores a message without starting a run.
   Inbound messages and news start the reminder's count again when their `message_start` arrives, and the session's stop or a closed run's `agent_end` settles the reminder.
+
+- The phase reminder runs for every claim the entry boots, an architect's as well as a phase worker's, and the entry wires its task read to the daemon (`POST /legion/v1/claims/task`).
+  Sending its task again to an agent idle between turns is the plugin's job and not the daemon's, which keeps the record each answer comes from, so an architect that owes an open acceptance's owner step is asked from its own timer, as a phase worker is.
 
 ## Build and deploy
 

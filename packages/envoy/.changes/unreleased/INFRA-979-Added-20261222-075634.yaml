@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Dispatch now appends an event when it records that one pull request waits for another, on each
+  project that names the repository, in the record's transaction, naming pull requests by number
+  alone, and notifying nobody: `merge_bot.group_recorded` with each group the merge bot records
+  (its members, and each pull request it leaves out behind the layer below it), and
+  `merge_window.stack_lending_changed` with each completed merge window pass that changes a
+  repository's stack lending, and with a process's first completed pass of it. The event store
+  reads them: migration `20261222075634_prerequisite_edges`, which Dispatch applies at boot with the
+  store's other migrations, adds `events.pull_request_prerequisite_records` (one row for each
+  repository, source and pass) and `events.pull_request_prerequisites` (each wait, from the record
+  that started it to the one that ended it), and makes `events.issue_blocked_by_edges` again so it
+  also gives each wait as an edge between the pull requests' credited issues, with the new columns
+  `source`, `repo`, `pull_request` and `blocker_pull_request`. A group or lending recorded before
+  this release reaches the store with the repository's next group, or with the first completed
+  pass of this release.
+time: 2026-12-22T07:56:34Z
+custom:
+    Issue: INFRA-979

@@ -7,23 +7,6 @@ import (
 	"time"
 )
 
-// TestTheFirstPassOfANewBuildFillsTheWidenedColumns: the per-issue part columns of issue_facts
-// (backlog_or_icebox_hours to repo, migration 20261117100000, and plan_tuples and run_tuples,
-// migration 20261128041128) hold their defaults in every row the release before this one wrote,
-// and the filings table is empty, and the first pass of this release fills both. It does because
-// the project's record names the build that last read it whole (computed_build, migration
-// 20261117100003), and the first pass of a process whose build is another one reads the project
-// whole (legionProjects), which writes every column of every row (upsert compares them all) and
-// every filing (WriteFilings).
-//
-// The rows the earlier release left are made here by putting every widened column of every row
-// back to its default and emptying the filings. One issue ran a plan and a run of its
-// implementer's step, written as the daemon writes them (workflowstore.PutPlan and PutStep) before
-// the first pass, so its row counts the tuples of each. A pass under the build that wrote the
-// record, with no input moving, writes nothing: no row, open or closed, and no filing, which is
-// what an earlier release's rows would meet under a build that had read the project whole
-// already. A process of another build, started after that record was written, reads the project
-// whole and stores every row and filing the first pass stored.
 func TestTheFirstPassOfANewBuildFillsTheWidenedColumns(t *testing.T) {
 	run := newConsumer(t, 3)
 	project := run.fixture.Project

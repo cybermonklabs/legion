@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,28 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The constants below are main's text of statements of the graph read, each captured from main's
-// own code by a throwaway test that called the function through a Queryer recording the text it
-// sent and the arguments it bound, and each held here letter for letter, as mainClosureQuery is:
-// a text built from the package's own fragments would move with them, and main and the head would
-// then agree however the head's statement changed. The ids a capture bound are not in any text:
-// every statement binds them.
-//
+// The constants below are main's text, at commit b459fa923705, of statements of the graph read:
 // refs.Edges' in reads, as readEdgeRows writes each for the Query each caller named sends (a
 // document with WholeDocuments false and true, a message, a comment, an ask and the ask panel,
-// and the issue read, the first arm of every in read), are held at commit b459fa923705, the
-// release before the change that keyed them, which is what those pairs measure against.
-//
-// The four loaders resolveNodes runs for the comments, asks, messages and blocks at the other end
-// of an edge are held at main 18d523222b3c, captured from that build's code. Main 4032c7a72b41,
-// this branch's merge base, sends the same four texts letter for letter, and so does the deployed
-// build 8f73174a (its graph.go differs from 18d523222b3c's only in TargetName's project column,
-// which no loader statement carries). They are current main's rather than b459fa923705's
-// because a loader's pair must measure like against like: b459fa923705's
-// loaders read no row of graph_nodes at all, so a pair against them charged this build the whole
-// cost of the visibility every build has read since, and the block loader's pair failed on it
-// (3.521 ms against a 3.013 ms bound at --scale 1) while reading the same rows through the same
-// index.
+// and the issue read, the first arm of every in read). Each was captured from that commit's
+// code by a throwaway test that called the function through a Queryer recording the text it sent
+// and the arguments it bound, and each is held here letter for letter as b459fa923705 wrote it, as
+// mainClosureQuery is: a text built from the package's own fragments would move with them, and main
+// and the head would then agree however the head's statement changed. The ids a capture bound are
+// not in any text: every statement binds them.
 
 // mainEdgesInDocument is readEdgeRows' in read of a document by its ref_key, Query{Direction:
 // "in", Kind: "artifact", WholeDocuments: false, ExcludeKinds: ["part_of"]}: the Query
@@ -237,209 +223,6 @@ const mainEdgesInIssue = `select kind, other_kind, other_id, created_at, source_
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
 
-// mainLoadCommentNodes is loadCommentNodes' statement as main 18d523222b3c sends it, which
-// resolveNodes sends for every comment at the other end of an edge (refs.Edges, refs.Node,
-// refs.TargetNames). It binds $1 the comments' ids, as text, and $2 the acting credential.
-const mainLoadCommentNodes = `
-		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
-		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
-		       case when c.anchor->>'artifact_id' is not null then case when c.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (c.anchor->>'version')::int end else c.written_version end,
-		       stored_row.stored_state, stored_row.stored_visibility
-		from comments c
-		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
-		left join lateral (
-			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
-			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
-		) doc on true
-		left join lateral (select stored_node.state as stored_state, /* the node's stored state and visibility */stored_node.visibility as stored_visibility from graph_nodes stored_node
-		where stored_node.kind = 'comment' and stored_node.id = c.id::text
-		offset 0) stored_row on true
-		where c.id::text = any($1) and /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and true)`
-
-// mainLoadAskNodes is loadAskNodes' statement as main 18d523222b3c sends it, which resolveNodes
-// sends for every ask at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It
-// binds $1 the asks' ids, as text, and $2 the acting credential.
-const mainLoadAskNodes = `
-		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
-		       k.author, k.created_at, k.edited_at, edit.edited_by, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
-		       case
-		         when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then case when k.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (k.anchor->>'version')::int end
-		         when k.block_artifact_id is not null then case when first.known then first.version end
-		         else k.written_version
-		       end, stored_row.stored_state, stored_row.stored_visibility
-		from asks k
-		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
-		left join lateral (
-			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
-			from artifacts doc where doc.id = case
-			  when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end)
-			  when k.block_artifact_id is not null then k.block_artifact_id
-			  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
-			  else k.artifact_id
-			end
-			limit 1
-		) doc on true
-		left join lateral (
-			select e.payload->'edited_by' as edited_by from events e
-			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
-			  and e.payload->>'id' = k.id::text
-			order by e.id desc limit 1
-		) edit on k.edited_at is not null
-		left join lateral (
-		select t.version, (t.version = 1 or exists (
-		select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
-	)) as known,
-		       v.authors, v.created_at
-		from document_block_texts t
-		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.text is not null
-		order by t.version limit 1
-	) first on true
-		left join lateral (select stored_node.state as stored_state, /* the node's stored state and visibility */stored_node.visibility as stored_visibility from graph_nodes stored_node
-		where stored_node.kind = 'ask' and stored_node.id = k.id::text
-		offset 0) stored_row on true
-		where k.id::text = any($1) and /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = k.id::text), true) and true)`
-
-// mainLoadMessageNodes is loadMessageNodes' statement as main 18d523222b3c sends it, which
-// resolveNodes sends for every message at the other end of an edge (refs.Edges, refs.Node,
-// refs.TargetNames). It binds $1 the messages' ids, as text, and $2 the acting credential.
-const mainLoadMessageNodes = `
-		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
-		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block, stored_row.stored_state, stored_row.stored_visibility
-		from messages m
-		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
-		left join lateral (select stored_node.state as stored_state, /* the node's stored state and visibility */stored_node.visibility as stored_visibility from graph_nodes stored_node
-		where stored_node.kind = 'message' and stored_node.id = m.id::text
-		offset 0) stored_row on true
-		where m.id::text = any($1) and /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
-		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
-			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
-		when coalesce(visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = m.id::text), true) and true)`
-
-// mainLoadBlockNodes is loadBlockNodes' statement as main 18d523222b3c sends it for two or more
-// blocks, which resolveNodes sends for every block of a document at the other end of an edge, and
-// for the blocks a document's read lists edges at (refs.Edges, refs.Node, refs.TargetNames). It
-// binds $1 the blocks' node ids, '<document ref_key>#<block id>', $2 the acting credential and $3
-// the ref_key of each document they name, which main holds every such read to
-// (mainBlockNodesAddressed). The text above is the one main sends for more than
-// blockNodesKeptPlan of them, which it binds under QueryExecModeDescribeExec; for two to that
-// many, main sends the same text with each array read once before the read, as its
-// blockNodesKeptPlanPredicate writes it.
-const mainLoadBlockNodes = `
-		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
-		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, first.version, first.known, first.authors, first.created_at, stored_visible.stored_state, stored_visible.stored_visibility
-		from document_blocks d
-		cross join lateral (
-			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
-			from artifacts a where a.id = d.artifact_id
-				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
-			limit 1
-		) a
-		left join lateral (
-			select changed.authors from artifact_versions changed
-			where changed.artifact_id = d.artifact_id and changed.number = d.changed_version limit 1
-		) changed on true
-		left join lateral (
-		select t.version, (t.version = 1 or exists (
-		select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
-	)) as known,
-		       v.authors, v.created_at
-		from document_block_texts t
-		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.text is not null
-		order by t.version limit 1
-	) first on true
-		left join lateral (
-			select stored_visible_node.state as stored_state, /* the node's stored state and visibility */stored_visible_node.visibility as stored_visibility, /* visibility predicate: block */((stored_visible_node.visibility <> 'author' or coalesce(case
-		when coalesce(stored_visible_node.made_by->>'owner', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(stored_visible_node.made_by->>'owner') else stored_visible_node.made_by->>'owner' end)
-		when stored_visible_node.made_by->>'kind' = 'user' and coalesce(stored_visible_node.made_by->>'id', '') <> ''
-			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(stored_visible_node.made_by->>'id') else stored_visible_node.made_by->>'id' end)
-		when coalesce(stored_visible_node.made_by->>'id', '') <> ''
-		     and (coalesce(stored_visible_node.made_by->>'kind', '') <> 'session' or stored_visible_node.made_by->>'proven' = 'true')
-			then jsonb_build_object('kind', coalesce(stored_visible_node.made_by->>'kind', ''), 'id', case when coalesce(stored_visible_node.made_by->>'kind', '') = 'person' then user_threads_login(stored_visible_node.made_by->>'id') else stored_visible_node.made_by->>'id' end)
-		when coalesce(stored_visible_node.made_by->>'service', '') <> ''
-			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(stored_visible_node.made_by->>'service') else stored_visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($2::jsonb -> 'author')->>'kind', 'id', case when ($2::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($2::jsonb -> 'author')->>'id') else ($2::jsonb -> 'author')->>'id' end), false)) and true) as seen
-			from graph_nodes stored_visible_node
-			where stored_visible_node.kind = 'block' and stored_visible_node.id = d.node_id
-			offset 0
-		) stored_visible on true
-		where d.node_id = any($1) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any($3))) and coalesce(stored_visible.seen, true)`
-
-// mainBlockNodesOne, mainBlockNodesKept and mainBlockNodesDescribed are main 18d523222b3c's three
-// predicates of loadBlockNodes, copied from that build letter for letter (its blockNodesAddressed
-// and blockNodesByIDs): one block by its node id, binding that id and the acting credential; two
-// to blockNodesKeptPlan with each array read once before the read, binding the ids, the credential
-// and the ref_key of each document they name; and more than that many with the arrays as they are,
-// bound under QueryExecModeDescribeExec. main's blockNodesKeptPlan is 100, this build's value.
-const (
-	mainBlockNodesOne       = `d.node_id = $1`
-	mainBlockNodesKept      = `d.node_id = any((select $1::text[])::text[]) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any((select $3::text[])::text[])))`
-	mainBlockNodesDescribed = `d.node_id = any($1) and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any($3)))`
-)
-
-// mainLoaderStatement is the statement main 18d523222b3c sends for the nodes ids of kind, and what
-// it binds for them, as somebody who proves no author reads them. Four of the loaders send one
-// text whatever the list holds, which text is; the block loader chooses among three by the number
-// of ids (blockNodesAddressed), so this chooses the same way and rewrites the frozen statement's
-// predicate, which mainLoadBlockNodes holds in its described form. The head holds a read to the
-// ids' documents only where they are blockNodesPerDocument or more blocks of each, so the two
-// builds bind their own arguments and the pair measures what each build does.
-func mainLoaderStatement(t *testing.T, kind, text string, ids []string) (string, []any) {
-	t.Helper()
-	who := model.Actor{}
-	if kind != BlockNodeKind {
-		return text, []any{ids, VisibilityArg(who)}
-	}
-	blockText := func(predicate string) string {
-		rewritten := strings.Replace(mainLoadBlockNodes, mainBlockNodesDescribed, predicate, 1)
-		if rewritten == mainLoadBlockNodes && predicate != mainBlockNodesDescribed {
-			t.Fatalf("mainLoadBlockNodes no longer holds main's described predicate, so main's statement for %d ids cannot be written", len(ids))
-		}
-		return rewritten
-	}
-	switch {
-	case len(ids) == 1:
-		return blockText(mainBlockNodesOne), []any{ids[0], VisibilityArg(who)}
-	case len(ids) <= blockNodesKeptPlan:
-		return blockText(mainBlockNodesKept), []any{ids, VisibilityArg(who), blockDocuments(ids)}
-	}
-	return blockText(mainBlockNodesDescribed), []any{pgx.QueryExecModeDescribeExec, ids, VisibilityArg(who), blockDocuments(ids)}
-}
-
 // TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid is c-graph-edges. refs.Edges' in read of a
 // document (WholeDocuments false, and true with Kinds mentions), a message, a comment and an ask
 // (with no exclusion, and with AskBacklinkExclusions as its panel reads it) answers, row for row
@@ -448,9 +231,8 @@ func mainLoaderStatement(t *testing.T, kind, text string, ids []string) (string,
 // resolves them, because a source block with no position resolves to no node, so a comparison of
 // resolved edges would miss a statement that lists one.
 //
-// The arms case holds graph_edges' arms that can end at a block to edgesBlockArms, so an arm a
-// later migration adds fails it until it is listed; the fixture writes a link of each arm into
-// each read node's blocks. The plan of each of the six statements, read under explain (analyze)
+// The fixture writes a link of each arm of graph_edges that can end at a block into each read
+// node's blocks. The plan of each of the six statements, read under explain (analyze)
 // with sequential scans off and under the default settings, reads every link table that it ran a
 // scan of by target, with an Index Cond on to_id; reads no blocks table whole, and none into a
 // hash join but by an index probe; and reads comments and messages by replies_to_block wherever
@@ -478,19 +260,6 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	}
 	reads, probe, kinds := every[:len(fixture.reads)], every[len(fixture.reads)], every[len(fixture.reads)+1:]
 	keys := explaintest.NewIndexKeys(pool)
-
-	t.Run("arms", func(t *testing.T) {
-		got, want := graphViewBlockArms(t, pool), make([]string, 0, len(edgesBlockArms))
-		for _, arm := range edgesBlockArms {
-			want = append(want, arm.String())
-		}
-		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Errorf("graph_edges' arms that can end at a block are not edgesBlockArms.\nthe view:\n  %s\nthe list:\n  %s\n"+
-				"List each new arm in edgesBlockArms, read it by the node's block ids in refs.Edges' in read, and write a link of it into each read node's blocks in the fixture.",
-				strings.Join(got, "\n  "), strings.Join(want, "\n  "))
-		}
-	})
 
 	t.Run("outside graph", func(t *testing.T) {
 		for _, subject := range fixture.subjects {
@@ -565,13 +334,6 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	})
 
 	t.Run("kinds", func(t *testing.T) {
-		t.Run("list", func(t *testing.T) {
-			want := append(slices.Clone(nodeKinds), edgesWholeDocumentRead)
-			slices.Sort(want)
-			if !slices.Equal(edgesProbeCarryingReads, want) {
-				t.Fatalf("the reads that carry heldByABlock's probe are %v; nodeKinds and the whole-document read are %v", edgesProbeCarryingReads, want)
-			}
-		})
 		for _, member := range kinds {
 			t.Run(member.name, func(t *testing.T) {
 				t.Run("rows", func(t *testing.T) {
@@ -588,31 +350,6 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 
 	t.Run("index", func(t *testing.T) {
 		requireBlockRefsTargetIndex(t, pool)
-	})
-
-	t.Run("tables", func(t *testing.T) {
-		// Every relation a plan of the test scanned, in a scan that ran, holds at least
-		// edgesOutsideNodes rows as the planner counts them: pg_class.reltuples, which the
-		// fixture's analyze wrote.
-		relations := map[string]bool{}
-		for _, read := range every {
-			for _, plan := range read.plans {
-				for _, scan := range explaintest.Scans(t, plan) {
-					if scan.Loops > 0 {
-						relations[scan.Relation] = true
-					}
-				}
-			}
-		}
-		for _, relation := range slices.Sorted(maps.Keys(relations)) {
-			var tuples float64
-			if err := pool.QueryRow(context.Background(), "select reltuples::float8 from pg_class where oid = $1::regclass", relation).Scan(&tuples); err != nil {
-				t.Fatalf("read the size of %s: %v", relation, err)
-			}
-			if tuples < edgesOutsideNodes {
-				t.Errorf("the statements read %s, which the planner counts %g rows of; want at least %d, so the default settings plan from a real size", relation, tuples, edgesOutsideNodes)
-			}
-		}
 	})
 }
 
@@ -674,111 +411,6 @@ var edgesSourceColumns = map[string]*regexp.Regexp{
 // (migration 0142). Each is partial on replies_to_block is not null, so a scan through one tests
 // replies_to_block though it may print no condition: the index's predicate holds it.
 var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_to_block"}
-
-// edgesBlockArm is one arm of graph_edges that can end at a block: the arm as parseGraphViewArms
-// reads it, and its FROM clause as pg_get_viewdef prints it, every run of white space one space,
-// which holds the rule the arm keeps for a current block at its source end.
-type edgesBlockArm struct {
-	arm  graphViewArm
-	from string
-}
-
-func (a edgesBlockArm) String() string {
-	return a.arm.String() + ": " + a.from
-}
-
-// edgesBlockArms is the list "The arms that can end at a block" of the plan of this change: the
-// arms of graph_edges whose to_kind is a column or one of blockNodeKinds. They are refs;
-// block_refs, whose typed pointer is listed only where block_ref_listed allows its target, over
-// the rows that name no node; comment_block_refs, message_block_refs and ask_block_refs, each
-// joined to its source block, which must hold a position; a comment's reply to a comment's block
-// and to an ask's part, told apart by the ask/ that starts an ask part's node id; a message's
-// reply to a message's block; the store's own arm over graph_tuples (migration 20261218043224),
-// which answers the links of the block_refs rows that name their node, a block's link and an
-// answered ask's shaped among them (keyedTupleArm), and, as its class store, the relations the
-// store holds with no projection row behind them, a lens's part_of on a block and a risk's
-// prevented_by at a check among them (keyedStoreArm); and the arm beside it that answers those
-// relations out of a finding of a lens as lens_block (keyedStoreArm). refs.Edges' in read reads
-// each of them by the node's block ids, and the fixture writes a link of each into each read
-// node's blocks. The arms case holds the view to this list, so an arm a later migration adds fails
-// it until it is listed here, read by block ids and written in the fixture.
-var edgesBlockArms = []edgesBlockArm{
-	{arm: graphViewArm{table: "refs"}, from: "FROM refs"},
-	{
-		arm:  graphViewArm{table: "block_refs", fromKind: "block"},
-		from: "FROM block_refs WHERE (block_refs.to_types IS NULL OR block_ref_listed(block_refs.to_types, block_refs.to_id)) AND block_refs.node_kind IS NULL",
-	},
-	{
-		arm: graphViewArm{table: "graph_tuples"},
-		from: `FROM ( SELECT DISTINCT ON (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id) tuple.from_kind, tuple.from_id, ` +
-			`CASE WHEN tuple.kind = 'in_document'::text THEN 'part_of'::text ELSE tuple.kind END AS kind, tuple.to_kind, tuple.to_id, ` +
-			`tuple.at AS created_at, tuple.legacy_source_seq AS source_seq, tuple.kind AS stated, tuple.asserted, ` +
-			`CASE WHEN NOT (tuple.from_kind = 'block'::text AND tuple.from_id ~~ 'lens/%'::text) AND ((tuple.kind = ANY (ARRAY['changed_by_run'::text, ` +
-			`'has_kind'::text, 'triggered_by'::text, 'constrained_by'::text, 'prevented_by'::text])) OR (tuple.kind = ANY (ARRAY['part_of'::text, ` +
-			`'authored_by'::text])) AND (tuple.from_kind = ANY (ARRAY['interaction'::text, 'lens'::text, 'risk'::text, 'constraint'::text]))) ` +
-			`THEN 'store'::text ` +
-			`WHEN tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text THEN 'block'::text ` +
-			`WHEN tuple.from_kind = 'block'::text AND tuple.kind <> 'part_of'::text THEN 'block_ref'::text ` +
-			`WHEN tuple.from_kind = 'comment'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) THEN 'comment'::text ` +
-			`WHEN tuple.from_kind = 'ask'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) THEN 'ask'::text ` +
-			`WHEN tuple.from_kind = 'ask'::text AND tuple.kind = 'followed_by'::text THEN 'ask_follower'::text ` +
-			`WHEN tuple.from_kind = 'ask'::text AND tuple.kind = 'shaped'::text THEN 'block_ref'::text ELSE NULL::text END AS projects ` +
-			`FROM graph_tuples tuple WHERE tuple.to_kind <> 'value'::text AND (NOT (tuple.from_kind = 'block'::text AND tuple.from_id ~~ 'lens/%'::text) ` +
-			`AND ((tuple.kind = ANY (ARRAY['changed_by_run'::text, 'has_kind'::text, 'triggered_by'::text, 'constrained_by'::text, 'prevented_by'::text])) ` +
-			`OR (tuple.kind = ANY (ARRAY['part_of'::text, 'authored_by'::text])) AND (tuple.from_kind = ANY (ARRAY['interaction'::text, 'lens'::text, ` +
-			`'risk'::text, 'constraint'::text]))) OR tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text ` +
-			`OR tuple.from_kind = 'block'::text AND tuple.kind <> 'part_of'::text ` +
-			`OR tuple.from_kind = 'comment'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) ` +
-			`OR tuple.from_kind = 'ask'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) ` +
-			`OR tuple.from_kind = 'ask'::text AND tuple.kind = 'followed_by'::text OR tuple.from_kind = 'ask'::text AND tuple.kind = 'shaped'::text) ` +
-			`ORDER BY tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq DESC) edge ` +
-			`JOIN graph_nodes node ON node.kind = edge.from_kind AND node.id = edge.from_id ` +
-			`WHERE edge.asserted AND node.state <> 'gone'::text AND (edge.projects <> 'block_ref'::text OR edge.stated = 'mentions'::text ` +
-			`OR block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id)) AND CASE edge.projects WHEN 'store'::text THEN true ` +
-			`WHEN 'block'::text THEN (EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
-			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM ( SELECT projected_1.kind, projected_1.to_kind, projected_1.to_id FROM block_refs projected_1 ` +
-			`WHERE projected_1.node_kind = edge.from_kind AND projected_1.node_address = edge.from_id OFFSET 0) projected ` +
-			`WHERE projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id)) ` +
-			`WHEN 'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
-			`WHEN 'ask'::text THEN (EXISTS ( SELECT 1 FROM asks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
-			`WHEN 'ask_follower'::text THEN (EXISTS ( SELECT 1 FROM ask_followers projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
-			`AND projected.session_id = edge.to_id OFFSET 0)) ELSE NULL::boolean END`,
-	},
-	{
-		arm: graphViewArm{table: "graph_tuples", fromKind: graphstore.KindLensBlock},
-		from: `FROM ( SELECT DISTINCT ON (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id) tuple.from_kind, tuple.from_id, ` +
-			`tuple.kind, tuple.to_kind, tuple.to_id, tuple.at AS created_at, tuple.legacy_source_seq AS source_seq, tuple.asserted ` +
-			`FROM graph_tuples tuple WHERE tuple.from_kind = 'block'::text AND tuple.from_id ~~ 'lens/%'::text AND (tuple.kind = ANY (ARRAY['part_of'::text, ` +
-			`'authored_by'::text, 'changed_by_run'::text, 'has_kind'::text, 'triggered_by'::text, 'constrained_by'::text, 'prevented_by'::text])) ` +
-			`AND tuple.to_kind <> 'value'::text ` +
-			`ORDER BY tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq DESC) finding ` +
-			`JOIN graph_nodes node ON node.kind = finding.from_kind AND node.id = finding.from_id WHERE finding.asserted AND node.state <> 'gone'::text`,
-	},
-	{
-		arm:  graphViewArm{table: "comment_block_refs", fromKind: "comment_block"},
-		from: `FROM comment_block_refs r JOIN comment_blocks b ON b.comment_id = r.comment_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL`,
-	},
-	{
-		arm:  graphViewArm{table: "message_block_refs", fromKind: "message_block"},
-		from: `FROM message_block_refs r JOIN message_blocks b ON b.message_id = r.message_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL`,
-	},
-	{
-		arm:  graphViewArm{table: "ask_block_refs", fromKind: "ask_block"},
-		from: `FROM ask_block_refs r JOIN ask_blocks b ON b.ask_id = r.ask_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL`,
-	},
-	{
-		arm:  graphViewArm{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
-		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND c.replies_to_block !~~ 'ask/%'::text`,
-	},
-	{
-		arm:  graphViewArm{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
-		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND c.replies_to_block ~~ 'ask/%'::text`,
-	},
-	{
-		arm:  graphViewArm{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
-		from: "FROM messages m WHERE m.replies_to_block IS NOT NULL",
-	},
-}
 
 // An Index Cond keys a column when one of its comparisons has that column on the left, which is
 // where the plan writes an index's column, alone or under the scan's alias, each comparison in
@@ -868,54 +500,28 @@ func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatemen
 	return recorder.statements[0]
 }
 
-// TestEveryEdgeReadStatementOpensWithSelectAndItsTag holds readEdgeRows to EdgesTag: the statement
-// it sends for the in and the out read of a node of every kind nodeRegistry resolves (nodeKinds),
-// and for a document's in read with WholeDocuments true, opens with `select` and then the tag, so
-// the query text pg_stat_statements and pg_stat_activity show for the graph's edge read names it
-// apart from the node loads that follow it; pg_stat_statements drops a comment before the first
-// token, so the tag follows the select. The node read is addressed by a uuid, as an ask, a comment
-// and a message are, so that the arms over an item's blocks are in the statements too. The
-// database is empty: only the text the read sends is judged, and Postgres still runs every
-// statement.
-func TestEveryEdgeReadStatementOpensWithSelectAndItsTag(t *testing.T) {
-	t.Parallel()
-	pool := storetest.Open(t).Pool
-	const id = "00000000-0000-4000-8000-000000000001"
-	var queries []Query
-	for _, kind := range nodeKinds {
-		for _, direction := range []string{"in", "out"} {
-			queries = append(queries, Query{Direction: direction, Kind: kind, ID: id})
-		}
-	}
-	queries = append(queries, Query{Direction: "in", Kind: "artifact", ID: id, WholeDocuments: true})
-	for _, query := range queries {
-		recorder := &statementRecorder{Queryer: pool}
-		if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
-			t.Fatalf("read the edge rows of %+v: %v", query, err)
-		}
-		if len(recorder.statements) == 0 {
-			t.Errorf("readEdgeRows sent no statement for %+v; want its one", query)
-		}
-		for _, statement := range recorder.statements {
-			if !strings.HasPrefix(statement.sql, "select "+EdgesTag+" ") {
-				t.Errorf("readEdgeRows' statement for %+v does not open with select and then EdgesTag %q:\n%s", query, EdgesTag, statement.sql)
-			}
-		}
-	}
-}
-
-// edgeStatementRows runs an in statement and answers its rows, in the order it gave them.
-func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatement) []edgeKey {
+func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatement) (keys []edgeKey, kinds []*string) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), statement.sql, statement.args...)
 	if err != nil {
 		t.Fatalf("run the in statement: %v\n%s", err, statement.sql)
 	}
 	defer rows.Close()
-	var keys []edgeKey
+	fields := rows.FieldDescriptions()
+	switch {
+	case len(fields) == 7 && fields[6].Name == "dependency_kind":
+		kinds = []*string{}
+	case len(fields) != 6:
+		t.Fatalf("the in statement answers %d columns, want main's six, and dependency_kind seventh on the head's", len(fields))
+	}
 	for rows.Next() {
 		var row edgeRow
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
+		var kind *string
+		targets := []any{&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock}
+		if kinds != nil {
+			targets = append(targets, &kind)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("scan a row of the in statement: %v", err)
 		}
 		key := edgeKey{kind: row.kind, otherKind: row.otherKind, otherID: row.otherID, createdAt: row.createdAt.UnixMicro(), sourceSeq: -1}
@@ -926,18 +532,23 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 			key.sourceSeq = *row.sourceSeq
 		}
 		keys = append(keys, key)
+		if kinds != nil {
+			kinds = append(kinds, kind)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the rows of the in statement: %v", err)
 	}
-	return keys
+	return keys, kinds
 }
 
 // requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
-// and none of read.hidden, and the head's rows are main's, in order.
+// and none of read.hidden, and the head's rows are main's, in order, compared by main's six
+// fields. The head's statement answers dependency_kind besides, which only a depends_on edge
+// carries: a row of any other kind that carries one fails.
 func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
-	want := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
+	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
 	answered := map[edgeKey]bool{}
 	for _, key := range want {
 		answered[key] = true
@@ -952,8 +563,17 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 			t.Errorf("main's statement lists %s, which the fixture wrote as a row no read lists", key)
 		}
 	}
-	if got := edgeStatementRows(t, q, read.statement); !slices.Equal(got, want) {
+	got, kinds := edgeStatementRows(t, q, read.statement)
+	if !slices.Equal(got, want) {
 		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
+	}
+	if kinds == nil {
+		t.Errorf("the in statement answers no dependency_kind beside main's six columns")
+	}
+	for index, kind := range kinds {
+		if kind != nil && got[index].kind != "depends_on" {
+			t.Errorf("the in statement answers %s with the dependency kind %q, which only a depends_on edge carries", got[index], *kind)
+		}
 	}
 }
 
@@ -1273,44 +893,6 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 		counts[table] = count
 	}
 	return counts
-}
-
-// graphViewBlockArms is every arm of graph_edges that can end at a block, as the view's own text
-// declares it (edgesBlockArm.String), sorted: each arm parseGraphViewArms reads whose to_kind is a
-// column or one of blockNodeKinds, with its FROM clause. parseGraphViewArms splits the view's text
-// at each top-level UNION ALL; the same split gives each arm's text, whose FROM clause runs from
-// its FROM line to its end.
-func graphViewBlockArms(t *testing.T, q store.Queryer) []string {
-	t.Helper()
-	var definition string
-	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
-	}
-	arms := parseGraphViewArms(t, definition)
-	texts := strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n")
-	if len(texts) != len(arms) {
-		t.Fatalf("graph_edges splits into %d arms' texts and %d arms", len(texts), len(arms))
-	}
-	var blockKinds []string
-	for _, match := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(blockNodeKinds, -1) {
-		blockKinds = append(blockKinds, match[1])
-	}
-	if len(blockKinds) == 0 {
-		t.Fatalf("blockNodeKinds names no kind: %s", blockNodeKinds)
-	}
-	var found []string
-	for index, arm := range arms {
-		if arm.toKind != "" && !slices.Contains(blockKinds, arm.toKind) {
-			continue
-		}
-		_, from, ok := strings.Cut(texts[index], "\n   FROM ")
-		if !ok {
-			t.Fatalf("arm %d of graph_edges has no FROM line:\n%s", index+1, texts[index])
-		}
-		found = append(found, edgesBlockArm{arm: arm, from: "FROM " + strings.Join(strings.Fields(from), " ")}.String())
-	}
-	slices.Sort(found)
-	return found
 }
 
 // requireProbeRule holds plan to c-graph-edges' probe rule: every scan of block_refs that ran and

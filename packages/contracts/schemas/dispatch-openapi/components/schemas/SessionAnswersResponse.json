@@ -1,5 +1,9 @@
 {
   "properties": {
+    "cursor": {
+      "description": "Where a later read takes up from: ?after= this cursor answers what changed since this read. Opaque. Set on a read of the present that names no max_chars, omitted on every other.",
+      "type": "string"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/SessionAnswer"

@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedMovedDocument writes project MOV with issues MOV-1 and MOV-2 and two documents of MOV-1,
-// moved and stays, each of three blocks b1 to b3 whose node ids are the document's ref_key then,
-// '#' and the block id; each block mentions MOV-1 from a block_refs row that names no node. It then
-// moves MOV-1/moved to MOV-2, which rewrites its ref_key to MOV-2/moved (the artifacts_ref_key
-// trigger, migration 0071) and leaves its blocks' node ids and links as they were written. It fails
-// t unless the move rewrote the ref_key.
 func seedMovedDocument(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -56,19 +50,11 @@ func seedMovedDocument(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// TestTheBlockLoaderAnswersAsMainOnceADocumentMoves holds loadBlockNodes to main's answer for the
-// blocks of a document that moved (seedMovedDocument). Main reads one block by its node id alone,
-// and two or more by their node ids held to the documents whose ref_key is the part of an id before
-// its '#' (blockNodesByIDs): a block whose node id names its document's old ref_key answers alone,
-// and answers in a list only where the list also names the document's new ref_key. The answers
-// below are main 2847aebb64af's, written out.
 func TestTheBlockLoaderAnswersAsMainOnceADocumentMoves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedMovedDocument(t, database.Pool)
-	// Documents no row holds, each named by one id, so a list holds a block or two of each of
-	// many documents, the shape a list of links has.
 	strangers := func(n int) []string {
 		ids := make([]string, 0, n)
 		for index := range n {
@@ -96,7 +82,7 @@ func TestTheBlockLoaderAnswersAsMainOnceADocumentMoves(t *testing.T) {
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			nodes := map[[2]string]resolvedNode{}
-			if err := loadBlockNodes(ctx, database.Pool, model.Actor{}, BlockNodeKind, false, read.ids, nodes); err != nil {
+			if err := loadBlockNodes(ctx, database.Pool, model.Actor{}, BlockNodeKind, false, allScopes, read.ids, nodes); err != nil {
 				t.Fatalf("load %d blocks: %v", len(read.ids), err)
 			}
 			got := make([]string, 0, len(nodes))
@@ -111,29 +97,16 @@ func TestTheBlockLoaderAnswersAsMainOnceADocumentMoves(t *testing.T) {
 	}
 }
 
-// The graph read's in read of an issue (refs.Edges, which the route GET /api/v1/references?to=
-// reads through) names its blocks through main 2847aebb64af's block loader as through this
-// build's: for every reader of closureReaders, the edge rows of MOV-1 (seedMovedDocument), whose
-// links come from the blocks of a document that moved and of one that did not, resolve to the
-// same nodes, compared as JSON, through nodeRegistry and through nodeRegistry with main's block
-// loader in place of this build's (main2847aebbBlocks, which sends main's frozen block statements,
-// refstest.Main2847aebbClosure). In the issue-references read (Closure), the block_refs arm names
-// a link from a document block by its document, so a moved-document block is not itself resolved
-// through that arm. This edge read resolves the block itself.
-//
-// It is not vacuous: the rows name a block of the moved document, which main's loader drops,
-// since the list names the document's old ref_key alone, and a block of the other, which it
-// answers.
-func TestTheEdgeReadResolvesBlocksAsMain2847aebb(t *testing.T) {
+func TestTheEdgeReadResolvesBlocksAsMainC38ec898(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedMovedDocument(t, database.Pool)
-	frozen := refstest.Main2847aebbClosure(t)
+	frozen := refstest.MainC38ec898Closure(t)
 	mainsRegistry := maps.Clone(nodeRegistry)
 	blocks := mainsRegistry[BlockNodeKind]
-	blocks.load = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-		return main2847aebbBlocks(ctx, q, frozen, who, ids, nodes)
+	blocks.load = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+		return mainC38ec898Blocks(ctx, q, frozen, who, ids, nodes)
 	}
 	mainsRegistry[BlockNodeKind] = blocks
 	for _, who := range closureReaders {
@@ -150,11 +123,11 @@ func TestTheEdgeReadResolvesBlocksAsMain2847aebb(t *testing.T) {
 		if !named["MOV-1/moved#b1"] || !named["MOV-1/stays#b1"] {
 			t.Fatalf("MOV-1's edge rows for %s name the blocks %v, not a block of each document, so the read holds no block of a moved document to resolve", closureReaderName(who), named)
 		}
-		head, err := resolveNodes(ctx, database.Pool, who, false, rows)
+		head, err := resolveNodes(ctx, database.Pool, who, false, allScopes, rows)
 		if err != nil {
 			t.Fatalf("resolve MOV-1's edges for %s: %v", closureReaderName(who), err)
 		}
-		mains, err := resolveNodesWith(ctx, database.Pool, who, false, rows, mainsRegistry)
+		mains, err := resolveNodesWith(ctx, database.Pool, who, false, allScopes, rows, mainsRegistry)
 		if err != nil {
 			t.Fatalf("resolve MOV-1's edges for %s through main's loaders: %v", closureReaderName(who), err)
 		}
@@ -170,8 +143,6 @@ func TestTheEdgeReadResolvesBlocksAsMain2847aebb(t *testing.T) {
 	}
 }
 
-// resolvedNodesJSON is nodes as JSON, each node with the text its loader read and the sum of that
-// text, in the order of their keys.
 func resolvedNodesJSON(t *testing.T, nodes map[[2]string]resolvedNode) string {
 	t.Helper()
 	type entry struct {

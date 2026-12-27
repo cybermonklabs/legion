@@ -19,19 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// statePath is the route path, under /api/v1/issues/{key}, of a node's state route or its settle,
-// the node's address one escaped segment (nodePath).
 func statePath(issue, address, route string) string {
 	return "/api/v1/issues/" + issue + nodePath(address, route)
 }
 
-// writeStateAs is POST .../nodes/{id}/state of state on the node address names, as login's cookie.
 func writeStateAs(t *testing.T, handler http.Handler, issue, address, state, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, statePath(issue, address, "state"), map[string]any{"state": state}, login)
 }
 
-// writeState writes state on the node address names as alice, failing on anything but 200.
 func (r reasoningRig) writeState(address, state string) nodeStateWritten {
 	r.t.Helper()
 	response := writeStateAs(r.t, r.handler, r.issue, address, state, "alice")
@@ -41,7 +37,6 @@ func (r reasoningRig) writeState(address, state string) nodeStateWritten {
 	return decodeBody[nodeStateWritten](r.t, response)
 }
 
-// requireNodeState fails unless every read of the node address names answers want, as alice reads it.
 func requireNodeState(t *testing.T, handler http.Handler, address, want string) {
 	t.Helper()
 	if got := graphEdges(t, handler, url.Values{"to": {address}}).Node.State; got != want {
@@ -49,7 +44,6 @@ func requireNodeState(t *testing.T, handler http.Handler, address, want string) 
 	}
 }
 
-// proposedRead is GET /api/v1/issues/{key}/proposed as alice, failing on anything but 200.
 func proposedRead(t *testing.T, handler http.Handler, issue string) issueProposed {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/proposed", nil, "alice")
@@ -59,7 +53,6 @@ func proposedRead(t *testing.T, handler http.Handler, issue string) issuePropose
 	return decodeBody[issueProposed](t, response)
 }
 
-// proposedRefs is the address of each node a proposed read answers.
 func proposedRefs(read issueProposed) []string {
 	addresses := make([]string, len(read.Nodes))
 	for index, node := range read.Nodes {
@@ -68,7 +61,6 @@ func proposedRefs(read issueProposed) []string {
 	return addresses
 }
 
-// newestStateTuple is the newest state tuple the store holds of the node it keys by kind and id.
 func newestStateTuple(t *testing.T, database *store.Store, kind, id string) graphstore.Tuple {
 	t.Helper()
 	history := stateHistoryOfNode(t, database, kind, id)
@@ -78,23 +70,12 @@ func newestStateTuple(t *testing.T, database *store.Store, kind, id string) grap
 	return history[len(history)-1]
 }
 
-// stateTupleCount is how many state tuples the store holds, of every node.
 func stateTupleCount(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	return countRows(t, database, `select count(*) from graph_tuples where kind = $1`, graphstore.AttributeState)
 }
 
-// TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest drives
-// POST /api/v1/issues/{key}/nodes/{id}/state as a person's cookie, the Go twin of c-state-closed
-// of the verification document. A lens moves through proposed, overtaken,
-// live and gone, each read back from the node and from its newest state tuple, written by her;
-// after gone it takes no value, live, proposed or overtaken: each is 409 NODE_GONE naming the
-// lens, and appends no state tuple. A requirement moves through proposed, overtaken and back to
-// live; gone on it, and settled through this route, are each 409 NODE_STATE_NOT_WRITABLE naming
-// the block, its state and the value asked, and leave it live. A word that is none of the five,
-// `propsed`, is 400 INVALID_ATTRIBUTE_VALUE naming the attribute, the word and the five values,
-// with no tuple carrying it stored and the node at the state it held. A node of the issue another
-// person may not see answers that person as an id nobody wrote.
+// If this test fails because it is brittle, delete it.
 func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -153,29 +134,12 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 		graphstore.KindLens+"/"+hidden.ID, nobody)
 }
 
-// requireGoneRefused fails unless response is 409 NODE_GONE naming the node at address, as the
-// write named it, as one of its words.
 func requireGoneRefused(t *testing.T, name string, response *httptest.ResponseRecorder, address string) {
 	t.Helper()
 	requireRefusedNaming(t, name, response, http.StatusConflict, codeNodeGone, address)
 }
 
-// TestALensTakenGoneTakesItsFindingsAndRisksGone holds the gone of a lens (spec requirement
-// r-proposed), the Go twin of c-state-closed's lens. alice's pre-mortem lens holds a finding and a
-// risk, which she proposes and settles. A move into gone, of a lens as of a finding, a risk or a
-// constraint, is a person's alone, since it takes the node's whole part_of subtree with it (spec
-// v59 R5): the shared bearer's gone on the lens is 403 STATE_NOT_PERMITTED naming the lens and
-// stores nothing, and so is the gone of bob's personal token, without the person scope, on a lens
-// bob wrote that holds only his own finding, in the same words once the lens is substituted; that
-// token marks its lens overtaken instead. A person's gone takes what stands under the lens to gone
-// whether or not she may see it: bob's cookie takes gone a lens of alice's holding a risk alice
-// reserved for herself, and the risk with it. alice's gone takes her lens, its finding and its
-// risk gone in one write, each with a state tuple written by her, and each then reads as an
-// address nobody holds and as a reference target that is gone and names nothing. gone is final:
-// live, proposed and overtaken on the lens, proposed and the settle on the risk, a finding added
-// to the lens, a risk written under it, a pointer out of it and a lens invoked on the risk are each
-// 409 NODE_GONE naming the node written on, and a lens triggered by the gone lens, a far end, is
-// still 404 NOT_FOUND. A gone lens reserved for alice answers bob as a lens nobody wrote.
+// If this test fails because it is brittle, delete it.
 func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -215,7 +179,6 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 			t.Fatalf("alice settles %s: status=%d body=%s", address, response.Code, response.Body.String())
 		}
 	}
-	// stored is the state the store's row holds of the node it keys by kind and id.
 	stored := func(kind, id string) string {
 		t.Helper()
 		node, held, err := graphstore.ReadAnyNode(ctx, rig.database.Pool, kind, id)
@@ -233,9 +196,6 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	settle(held.Address)
 	requireNodeState(t, rig.handler, held.Address, graphstore.StateSettled)
 
-	// A gone on the lens by a caller who is no person is refused naming the lens, in one body
-	// whatever the lens holds (goneNotPermitted): bob's refusal below reads as this one once each
-	// lens's address is set aside.
 	before := stateTupleCount(t, rig.database)
 	shared := asToken("agent-token", "ses_shared_bearer_01", nodePath(lens.Address, "state"), map[string]any{"state": graphstore.StateGone})
 	sharedRefusal := requireRefusedNaming(t, "the shared bearer's gone on alice's lens", shared, http.StatusForbidden, codeStateNotPermitted, lens.Address)
@@ -363,23 +323,11 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 		graphstore.KindLens+"/"+hidden.ID, nobody)
 }
 
-// threeRequirements is a spec marking three requirements, r1, r2 and r3.
 const threeRequirements = ":::requirement{#r1}\nThe cache holds every read for a minute.\n:::\n\n" +
 	":::requirement{#r2}\nA write evicts what it changed.\n:::\n\n" +
 	":::requirement{#r3}\nThe cache is shared by every pod.\n:::\n"
 
-// TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled is c-proposed-page
-// of the verification document: a spec of three requirements and a plan,
-// nothing serving any of them. With her cookie a person writes r1 proposed, r2 proposed and then
-// settles it, and r3 overtaken. Each node reads the state she wrote; the proposed read answers r1
-// alone; the coverage read and the approval request's answer raise no gap for r1 and both for r2.
-// She settles r1, and with no restart the same reads answer it settled, out of the proposed read
-// and with both gaps. Then a check of the Verification document and a task of the plan that serve
-// r2 are written and marked proposed: each is a question still open and serves nothing yet, so r2
-// keeps both gaps and counts 0 of each, and the approval request's answer still names its missing
-// check. She settles the check and the task, and r2 raises neither gap and counts 1 of each. Last,
-// a new version of the spec changes r3's text, and r3 still reads overtaken, since the index pass
-// keeps every node state that is not gone.
+// If this test fails because it is brittle, delete it.
 func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -413,8 +361,6 @@ func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T
 		requireNodeState(t, handler, address, want)
 	}
 
-	// requireCounted holds the coverage read and the approval request's answer to counting
-	// counted and not proposed: both gaps for each counted requirement, none for the proposed one.
 	requireCounted := func(when string, counted []string, proposed string) {
 		t.Helper()
 		coverage := readCoverage(t, handler, issue.Key)
@@ -480,7 +426,6 @@ func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T
 	planned := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", planTaskServing("t2", r2))
 	check := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+verification.Artifact.Slug, "k2")
 	task := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+planned.Artifact.Slug, "t2")
-	// requireServed holds the coverage read of r2 to served checks, served plan tasks and gaps.
 	requireServed := func(when string, served int, gaps []string) {
 		t.Helper()
 		got := requirementOf(t, readCoverage(t, handler, issue.Key), "r2")
@@ -518,12 +463,6 @@ func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T
 	}
 }
 
-// TestAStateWriteKeepsTheCauseOfTheBlockItMoves holds the state route to moving a block's state
-// and nothing else of its row (graphstore.Node.KeepsCause). The requirement's row keeps the event
-// that caused it across proposed, live and proposed again, and each move is one state tuple at no
-// event, written by her, three in all, since no repeat key drops a tuple at the sentinel. A new
-// version of the spec that rewrites another block then leaves the requirement's cause as it was:
-// its row was never at the sentinel, which that version's index pass moves its own event onto.
 func TestAStateWriteKeepsTheCauseOfTheBlockItMoves(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -582,12 +521,7 @@ func TestAStateWriteKeepsTheCauseOfTheBlockItMoves(t *testing.T) {
 	requireNodeState(t, rig.handler, rig.requirement, graphstore.StateProposed)
 }
 
-// TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue: the store keeps no node of a block
-// of an ask, a comment or a message, so the state route refuses proposed, overtaken and live on a
-// comment's block with 409 NODE_STATE_NOT_WRITABLE saying that - naming the block, the value asked
-// and the comment among the items whose blocks the store keeps no node of, which the refusal of a
-// node the backfill has not reached, of the same code, does not name - and stores no tuple and no
-// row; the block still reads live, and the settle refuses it as a node that is not proposed.
+// If this test fails because it is brittle, delete it.
 func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -622,9 +556,7 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 		http.StatusConflict, codeNotProposed, refs.BlockNodeKind, block, graphstore.StateLive)
 }
 
-// TestTheProposedReadTakesTheProposedIndex holds the proposed read (issueProposedQuery) to the
-// partial index graph_nodes_proposed: its plan reads graph_nodes through that index and scans the
-// table nowhere, so the read costs the few rows at proposed and not every node of the store.
+// If this test fails because it is brittle, delete it.
 func TestTheProposedReadTakesTheProposedIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)

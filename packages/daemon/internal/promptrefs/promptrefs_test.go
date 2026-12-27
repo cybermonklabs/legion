@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Decode reads back exactly what Encode writes, a kind with no names included; anything else is
-// refused naming what is wrong, so a daemon and an image that disagree on the encoding refuse the
-// probe instead of resolving no role prompt at all.
 func TestDecodeReadsEncodeAndRefusesAnyOther(t *testing.T) {
 	names := New()
 	names.Text("roles/architect.md", []byte("Load skill://using-dispatch first."))

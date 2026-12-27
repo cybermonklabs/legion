@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  The Dispatch API describes how a person queues, reads, and stops a command-bar run
+  and resumes its event stream. A stop sends `{"state":"stopped"}` to the run's state route.
+time: 2026-12-21T08:22:58Z

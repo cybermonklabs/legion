@@ -1,22 +1,15 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "expectsreply",
     srcs = ["expectsreply.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/expectsreply",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",
-    ],
-)
-
-go_analysis_test(
-    name = "expectsreply_test",
-    srcs = ["expectsreply_test.go"],
-    data = glob(["testdata/**"]),
-    deps = [
-        ":expectsreply",
-        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

@@ -9,19 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A merge GitHub made in the second its issue's run began is of the run: GitHub gives merged_at to
-// the second and the record holds the run's start to the microsecond, so a merged_at in the second
-// of the start cannot be placed before the start (changedInRun, madeBeforeStart). LEGION-209's run
-// starts at 09:00:00.600, and the run reaches merging within that second. GitHub merges its own #43,
-// and the event carries merged_at 09:00:00, the second the run began: the merge is recorded, it
-// moves LEGION-209 into verifying as a merge of the run does, and the read of its checks opens the
-// check of #43 at merge-43.
-//
-// The fault it catches: a rule that places a change against the run's start to the microsecond
-// (made.Before(run.StartedAt)), under which the merge, which GitHub made after the run began, reads
-// as made before it: the event records nothing of #43 and deletes its row, and LEGION-209 waits in
-// merging with no way out, as the third issue of TestAnIssueClosesWhenTheChecksOfItsGoalPass did in
-// CI's daemon-go-race leg 2 at 0fb032039b30.
 func TestAMergeInTheSecondTheRunBeganIsOfTheRun(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -52,28 +39,6 @@ func TestAMergeInTheSecondTheRunBeganIsOfTheRun(t *testing.T) {
 	checkOf43(t, r, "the read of "+child+"'s checks")
 }
 
-// A run's first start written at its retro keeps each merge the run counted while it had no start
-// (decision dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a). Where the record
-// holds no row of the run when its retro step starts, as the record a release before this one wrote
-// of a run that runs at the release holds none, the retro writes the run's start first by the rule
-// of a first phase's start (runStart, markRunStartedAtRetro), and its own start alone after it
-// (record.Store.MarkRetroStarted). LEGION-209 stands in reviewing with no row of its run, as the
-// boot finds the record of the release before (the third issue of
-// TestAnIssueClosesWhenTheChecksOfItsGoalPass), its own #43 open. It links acme/deploy#6990, which
-// GitHub merged at 09:30, and the read of the link records the merge, which a run past its first
-// phase with no start counts. Its retro step starts at 10:00: the run's start is 09:30, no later
-// than #6990's merge, and the retro's start is 10:00. The run reaches merging, and two rows end it:
-//
-//   - a person sets LEGION-209 done with #43 open: the leave opens the check of #6990 at
-//     merge-6990, the newest merge of the run;
-//   - GitHub merges #43 at 10:30: LEGION-209 moves into verifying at #43's merge, the newest merge
-//     of the run, made after #6990's, and the read of its checks opens the check of each merge of
-//     the run, #43's at merge-43 and #6990's at merge-6990.
-//
-// The fault it catches: a retro step that writes the run's first start at its own start
-// (MarkRetroStarted's insert, with no runStart), under which the run starts at 10:00 and #6990's
-// merge, which the run counted, falls before it: the leave finds no merge of the run in the first
-// row and opens no check.
 func TestARunsFirstStartWrittenAtItsRetroKeepsTheMergesItCounted(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -125,8 +90,6 @@ func TestARunsFirstStartWrittenAtItsRetroKeepsTheMergesItCounted(t *testing.T) {
 
 			retro := retroOpened.Add(time.Hour)
 			r.at(time.Hour)
-			// The walk from reviewing, where the record of the release before stands, to merging: the
-			// review's approval, the owner's sign-off, which starts the retro's step, and the retro.
 			step := func(trigger TriggerKind, to phase.Phase) {
 				move(t, r.pool, r.engine, child, trigger, record.TaskPlace{}, record.PhaseRow{})
 				issueStandsIn(t, r.pool, child, to)

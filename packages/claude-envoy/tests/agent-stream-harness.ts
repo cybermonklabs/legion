@@ -28,9 +28,6 @@ export const MODEL_ROW = {
   value: "Default (recommended)",
 } as const
 
-/** Let the pump's iterator, the link's reader and the mod's answers run. Nothing under test
- *  waits on a timer here — every hand-off is a promise — so draining the microtask queue is the
- *  whole wait, and the suite never pays the clock for it. */
 export async function settle(): Promise<void> {
   for (let pass = 0; pass < 50; pass += 1) await Promise.resolve()
 }
@@ -44,7 +41,19 @@ interface LinkHarness {
   readonly setConnected: (next: boolean) => void
 }
 
-function fakeLink(): LinkHarness {
+/** What the mod answers each of its calls with. */
+export type ModAnswers = { readonly [N in ModCallName]?: ModCallResults[N] }
+
+const ANSWERS: ModAnswers = {
+  "command.list": [
+    { description: "Compact the conversation", name: "compact", source: "builtin" },
+    { description: "What Envoy knows", name: "claude-envoy:envoy", source: "plugin" },
+  ],
+  "config.list": [MODEL_ROW],
+  "session.model": "claude-sonnet-5",
+}
+
+function fakeLink(answers: ModAnswers): LinkHarness {
   const queued: ModEvent[] = []
   const listeners: ((sessionId: string) => void)[] = []
   const connectedListeners: (() => void)[] = []
@@ -66,15 +75,6 @@ function fakeLink(): LinkHarness {
       await waiter.promise
     }
   })()
-
-  const answers: { [N in ModCallName]?: ModCallResults[N] } = {
-    "command.list": [
-      { description: "Compact the conversation", name: "compact", source: "builtin" },
-      { description: "What Envoy knows", name: "claude-envoy:envoy", source: "plugin" },
-    ],
-    "config.list": [MODEL_ROW],
-    "session.model": "claude-sonnet-5",
-  }
 
   const link: ModLink = {
     close: async () => {
@@ -128,11 +128,8 @@ export interface Running {
   readonly mod: LinkHarness
   readonly runner: AgentStreamRunner
   readonly warnings: string[]
-  /** Every event the stream handed on, which is what the session behind it reads. */
   readonly observed: ModEvent[]
-  /** Publish one control message and answer it on `reply`, then let the pump run. */
   readonly control: (session: string, body: unknown, reply?: string) => Promise<void>
-  /** The answer on `reply`, or undefined when nothing was sent. */
   readonly answered: (reply: string) => AgentStreamReplay | AgentStreamHistoryPage | undefined
   readonly frames: (session: string) => AgentStreamFrame[]
 }
@@ -154,9 +151,10 @@ export function running(
       | "turnStop"
     >
   >,
+  answers: ModAnswers = ANSWERS,
 ): Running {
   const nats = new FakeNats()
-  const mod = fakeLink()
+  const mod = fakeLink(answers)
   const warnings: string[] = []
   const observed: ModEvent[] = []
   const runner = startAgentStream({
@@ -167,7 +165,6 @@ export function running(
     warn: (text) => void warnings.push(text),
     ...(admitted === undefined ? {} : { admitted }),
     ...options,
-    // Every event the stream hands on is recorded, and then reaches the test's own observer.
     observe: (event, paneCard) => {
       observed.push(event)
       options?.observe?.(event, paneCard)

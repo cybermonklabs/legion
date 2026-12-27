@@ -21,12 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// TestRealGitHubRefReadsALargeHead resolves, against GitHub itself, the head of
-// DISPATCH_REAL_GITHUB_BRANCH of DISPATCH_REAL_GITHUB_REPO (owner/repo), a branch whose commit
-// answer in JSON is over the 1 MiB response cap, with the installation token of the gh hosts file
-// DISPATCH_REAL_GITHUB_HOSTS_FILE names. It first reads that JSON answer whole, so the fixture is
-// proven large rather than assumed, then Client.Ref must answer the same SHA. It is gated on
-// DISPATCH_REAL_GITHUB_BRANCH: CI holds no App token.
 func TestRealGitHubRefReadsALargeHead(t *testing.T) {
 	branch := os.Getenv("DISPATCH_REAL_GITHUB_BRANCH")
 	if branch == "" {
@@ -47,7 +41,6 @@ func TestRealGitHubRefReadsALargeHead(t *testing.T) {
 	token := hostsFileToken(t, get("DISPATCH_REAL_GITHUB_HOSTS_FILE"))
 	ctx := context.Background()
 
-	// The precondition: GitHub's JSON answer for the commit, read without a cap, is over 1 MiB.
 	target := "https://api.github.com/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) +
 		"/commits/" + url.PathEscape(branch)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -79,7 +72,6 @@ func TestRealGitHubRefReadsALargeHead(t *testing.T) {
 	}
 	t.Logf("GET %s: %d bytes of JSON, sha %s", target, len(body), commit.SHA)
 
-	// The App key is never used: Ref reads under the installation token it is given.
 	_, keyPEM := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.real-github-ref", PEM: keyPEM}, "")
 	if err != nil {
@@ -97,9 +89,6 @@ func TestRealGitHubRefReadsALargeHead(t *testing.T) {
 
 func TestRealGitHubListsAPageAfterAShortOneByItsLink(t *testing.T) {
 	owner, repo, token := realGitHubInstallation(t)
-	// The public capture has more than 100 check runs. Keep GitHub's response headers
-	// and next-page request intact; expose only one check run on page 1 so this test
-	// cannot pass with an implementation that advances only after a full page.
 	const commit = "91933da61a4a1d0c4633ec1a75b61a0bd5dbab54"
 	var linkedID int64
 	var firstShortened bool
@@ -149,8 +138,21 @@ func TestRealGitHubListsAPageAfterAShortOneByItsLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs, err := client.CommitCheckRuns(t.Context(), token, owner, repo, commit, 100, nil)
-	if err != nil || !firstShortened || linkedID == 0 || len(runs) < 2 || runs[1].GetID() != linkedID {
+	var runs []int64
+	err = client.ReadListPages(t.Context(), token, githubapp.RepoPath(owner, repo)+"/commits/"+commit+"/check-runs?filter=all", 100, 10,
+		githubapp.PollResponseLimit, nil, func(body []byte) (bool, error) {
+			var page struct {
+				Runs []struct{ ID int64 } `json:"check_runs"`
+			}
+			if err := json.Unmarshal(body, &page); err != nil {
+				return false, err
+			}
+			for _, run := range page.Runs {
+				runs = append(runs, run.ID)
+			}
+			return false, nil
+		})
+	if err != nil || !firstShortened || linkedID == 0 || len(runs) < 2 || runs[1] != linkedID {
 		t.Fatalf("read %d runs, short first page=%t, linked page's first ID=%d: %v", len(runs), firstShortened, linkedID, err)
 	}
 	t.Logf("read check run %d from the live Link's next page", linkedID)
@@ -199,8 +201,6 @@ type realGitHubTransport func(*http.Request) (*http.Response, error)
 
 func (fn realGitHubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
-// hostsFileToken returns the oauth_token of the github.com block of a gh hosts.yml. The token
-// is never logged.
 func hostsFileToken(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -212,7 +212,6 @@ func hostsFileToken(t *testing.T, path string) string {
 			OAuthToken string `yaml:"oauth_token"`
 		} `yaml:"github.com"`
 	}
-	// The decode error is not printed: yaml errors can quote the file, and the file holds a token.
 	if err := yaml.Unmarshal(data, &hosts); err != nil {
 		t.Fatalf("DISPATCH_REAL_GITHUB_HOSTS_FILE %s does not parse as YAML", path)
 	}

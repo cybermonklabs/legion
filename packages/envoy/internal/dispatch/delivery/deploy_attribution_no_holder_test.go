@@ -6,14 +6,6 @@ import (
 	"time"
 )
 
-// TestAPullRequestNoDeployHoldsHoldsBackNoOtherPullRequest: acme/widgets#1 has 250 candidate
-// deploys, and GitHub's compare answers for each that it does not hold the merge (ahead). A newer
-// pull request of acme/widgets and the one pull request of acme/gadgets, both listed after #1, are
-// attributed in the first pass: #1's turn spends at most attributionTurnCalls calls in each pass,
-// and each turn of #1 ends with no holder and records when it ended (attribution_tried_at), the
-// last one too, at which every candidate has answered no. The stored answers then make a pass
-// cost nothing for #1, which is listed no more, until a new deploy lists it again, behind a pull
-// request of its repository no turn has tried.
 func TestAPullRequestNoDeployHoldsHoldsBackNoOtherPullRequest(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)

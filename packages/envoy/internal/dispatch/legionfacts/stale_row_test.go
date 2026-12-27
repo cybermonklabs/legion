@@ -5,25 +5,6 @@ import (
 	"time"
 )
 
-// TestAnIssueThatLosesItsPhaseWorkLosesItsStoredRow: a stored row means Legion worked the issue
-// (dispatch://INFRA-2915's spec, "Every issue with phase work has a row, zero hours included. A
-// row then means 'Legion worked it'"), and R1 covers every issue the project has Legion phase
-// work for. Phase work is not only gained: a session's newest title decides which issue its
-// events work, so a role session that writes next on another issue under that issue's title
-// takes the work with it (legion.PhaseWorkKeys, which the board reads through legion.PhaseWorkOf for
-// the issues its tree walk climbs onto). The issue it left then carries no phase work, and its
-// row must go.
-//
-// A write that only upserted would leave that row standing for ever, and the board would serve
-// an entry for an issue Legion no longer works. So the test computes the project after the
-// session moved, which answers no row for the issue it left, and writes that computation whole
-// (WriteProject), which deletes every stored row of the project the computation answers none
-// for: the table holds no row of that issue after it.
-//
-// The issue here is one the rig says no Legion role worked, given its work by one session of
-// this test, so the session is the whole of its phase work and moving that session takes all of
-// it. TestEveryIssueLegionWorkedGetsAStoredRowAndNoOtherIssueDoes states the same rule over a
-// fresh history, where no issue has lost its work yet.
 func TestAnIssueThatLosesItsPhaseWorkLosesItsStoredRow(t *testing.T) {
 	seeded := seed(t, 3)
 	project := seeded.fixture.Project
@@ -37,8 +18,6 @@ func TestAnIssueThatLosesItsPhaseWorkLosesItsStoredRow(t *testing.T) {
 	other := seeded.fixture.PhaseWork[0]
 	const session = "s-one-role"
 
-	// The one session's first event, on the issue its own title names: the issue carries Legion
-	// phase work from here on.
 	writeRoleEvent(t, seeded, session, worked, seeded.now.Add(-2*time.Hour))
 	rows, _, err := ComputeProject(t.Context(), pool, project, seeded.now)
 	if err != nil {
@@ -55,8 +34,6 @@ func TestAnIssueThatLosesItsPhaseWorkLosesItsStoredRow(t *testing.T) {
 		t.Fatalf("%s carries Legion phase work and has no stored row, so this test examined nothing", worked)
 	}
 
-	// The same session writes next on another issue, under that issue's title. Its newest title
-	// is what the rule reads, so the work goes with it and the issue it left has none.
 	writeRoleEvent(t, seeded, session, other, seeded.now.Add(-time.Hour))
 	moved, _, err := ComputeProject(t.Context(), pool, project, seeded.now)
 	if err != nil {
@@ -83,10 +60,6 @@ func TestAnIssueThatLosesItsPhaseWorkLosesItsStoredRow(t *testing.T) {
 		len(rows), worked, len(moved), other, len(after))
 }
 
-// writeRoleEvent writes one event of a Legion role's session on an issue, under a title that
-// names that issue, which is what gives the issue Legion phase work. The moment matters: a
-// session's newest title is its newest titled event by created_at (delivery.ResolveSessionTitles),
-// so two events of one session at one moment leave which title is newest undecided.
 func writeRoleEvent(t *testing.T, seeded history, session, issue string, at time.Time) {
 	t.Helper()
 	if _, err := seeded.database.Pool.Exec(t.Context(), `

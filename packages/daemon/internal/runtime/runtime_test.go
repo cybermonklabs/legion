@@ -1,7 +1,10 @@
 package runtime_test
 
 import (
+	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The table of every role's identity reads back as it was written: one JSON object, keys sorted,
-// each value the role's name and email. The reader passes over a field of an identity it does not
-// know, since a role's image may run a `legion` of another release than the daemon's, and refuses
-// every other value it cannot use with a reason that names none of the value's names or emails.
 func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	identities := map[claim.Role]runtime.GitIdentity{
 		claim.RoleReviewer:    {Name: "rev", Email: "rev@x"},
@@ -30,11 +29,9 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	if read, why := runtime.ReadRoleIdentities(later); why != "" || !maps.Equal(read, want) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want %v: a field it does not know is passed over", later, read, why, want)
 	}
-	// A role the deployment defines is a role of the table, since a launch writes it beside Legion's
-	// six (the daemon's specs.roleIdentities): the read takes every name of the role grammar.
-	deployed := `{"checker":{"name":"a","email":"b"}}`
-	if read, why := runtime.ReadRoleIdentities(deployed); why != "" || read["checker"] != (runtime.GitIdentity{Name: "a", Email: "b"}) {
-		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want the checker's identity", deployed, read, why)
+	outside := `{"checker":{"name":"a","email":"b"}}`
+	if read, why := runtime.ReadRoleIdentities(outside); why != "" || read["checker"] != (runtime.GitIdentity{Name: "a", Email: "b"}) {
+		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want the checker's identity", outside, read, why)
 	}
 
 	const notTable = "not a JSON object of each role's name and email"
@@ -60,5 +57,54 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 		if strings.Contains(why, "secret") {
 			t.Errorf("ReadRoleIdentities(%q)'s reason %q names a value of the table", tc.value, why)
 		}
+	}
+}
+
+func TestCodexShellProfilesHideTheRetainedPhaseNewsDirectory(t *testing.T) {
+	t.Parallel()
+	for _, symlink := range []bool{false, true} {
+		t.Run(fmt.Sprint("symlink=", symlink), func(t *testing.T) {
+			home, private := t.TempDir(), t.TempDir()
+			configFile := filepath.Join(home, "config.toml")
+			boot, gateway := filepath.Join(private, "boot"), filepath.Join(private, "gateway")
+			for _, path := range []string{configFile, boot, gateway} {
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			receipts := filepath.Join(home, ".legion-phase-news")
+			if symlink {
+				if err := os.Symlink(t.TempDir(), receipts); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := runtime.CodexShellPolicy(home, private, boot, gateway); err == nil {
+					t.Fatal("the worker accepted a symlink in place of the retained receipt directory")
+				}
+				return
+			}
+			args, err := runtime.CodexShellPolicy(home, private, boot, gateway)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(receipts)
+			if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("retained receipt directory = %v, %v, want mode 0700 directory", info, err)
+			}
+			denied := fmt.Sprintf(`%q = "deny"`, receipts)
+			if !strings.Contains(strings.Join(args, "\n"), denied) {
+				t.Fatalf("the native shell configuration allowed the retained receipt directory: %v", args)
+			}
+			config, err := os.ReadFile(configFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, profile := range []string{"legion_shell", "legion_side", "legion_working_copy"} {
+				_, rest, found := strings.Cut(string(config), "[permissions."+profile+"]\n")
+				policy, _, _ := strings.Cut(rest, "\n[")
+				if !found || !strings.Contains(policy, denied) {
+					t.Fatalf("the stored %s profile did not deny the receipt directory: %s", profile, config)
+				}
+			}
+		})
 	}
 }

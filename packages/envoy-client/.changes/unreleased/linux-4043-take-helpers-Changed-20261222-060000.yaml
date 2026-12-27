@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    `sessionAnswerHeld`, `sessionAnswerTaken` and `hasFinalCommandOutcome` take an item with only
+    the fields they read (its id and command outcome), so a host can keep a list's targeted items
+    to those fields.
+time: 2026-12-22T06:00:00Z
+custom:
+    Issue: LINUX-4043

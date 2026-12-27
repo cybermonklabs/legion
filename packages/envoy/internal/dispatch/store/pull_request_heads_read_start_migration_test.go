@@ -6,17 +6,8 @@ import (
 	"time"
 )
 
-// pullRequestHeadsReadStartVersion is the migration whose trigger keeps, of two answers of one
-// GitHub updated_at second, the one whose read of GitHub began later (github_read_at).
 const pullRequestHeadsReadStartVersion = 20261130131126
 
-// TestMigrationKeepsTheAnswerOfItsSecondWhoseReadBeganLater: after the migration, an update of a
-// marked row by a marked write of the same event_at whose read began before the row's read writes
-// nothing, and owes the pull request a read of kind failure where a fact GitHub answers differs.
-// An update whose read began later applies, and owes where a fact differs, as before; so does one
-// of another second, whatever its read's start, and a write of the release before, which leaves
-// the mark as it was. The control is the set through pullRequestHeadsOlderReadVersion, where the
-// earlier read's answer applies.
 func TestMigrationKeepsTheAnswerOfItsSecondWhoseReadBeganLater(t *testing.T) {
 	t.Parallel()
 	for _, through := range []int{pullRequestHeadsOlderReadVersion, pullRequestHeadsReadStartVersion} {
@@ -35,8 +26,6 @@ func TestMigrationKeepsTheAnswerOfItsSecondWhoseReadBeganLater(t *testing.T) {
 					t.Fatalf("store #%d: %v", number, err)
 				}
 			}
-			// write writes GitHub's answer at head and at, read by a read that began at readAt;
-			// readAt nil is a write of the release before, which names no github_read_at.
 			write := func(number int, head string, at time.Time, readAt *time.Time) int64 {
 				t.Helper()
 				tag, err := store.Pool.Exec(ctx, `
@@ -62,12 +51,11 @@ func TestMigrationKeepsTheAnswerOfItsSecondWhoseReadBeganLater(t *testing.T) {
 			earlier, later := began.Add(-time.Second), began.Add(time.Second)
 			after := through == pullRequestHeadsReadStartVersion
 			for _, kase := range []struct {
-				number int
-				why    string
-				head   string
-				at     time.Time
-				readAt *time.Time
-				// kept is whether the row keeps head B after the write, after the migration.
+				number     int
+				why        string
+				head       string
+				at         time.Time
+				readAt     *time.Time
 				kept, owed bool
 			}{
 				{1, "an answer of the second whose read began earlier, with another head", "aaaa", second, &earlier, true, true},

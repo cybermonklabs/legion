@@ -1,43 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/legacy-subjects-purge.sh --context <kube-context> --reading <record>
-#
-# Purges the old-form messages ENVOY_NOTIFICATIONS still holds, once legacy-subjects-gate.sh's
-# second reading has read four of its five facts true: (a1) every pinned build, (a2) every client
-# connected to the hub, and (a3) every user of the hub that may publish a notification subject
-# writes only new-form names, and (b) every consumer of the stream has acknowledged the last
-# old-form message it takes. Then no client writes an old form and no consumer still needs one,
-# and the old-form messages are only what keeps fact (c) false, which this driver makes true in
-# place of waiting out the stream's retention. The gate's next second reading reads (c) again,
-# with the other four.
-#
-# It refuses to purge anything (REFUSED, exit 1) unless --reading is a second reading of the gate,
-# of the cluster --context names, whose record holds (a1), (a2), (a3) and (b) true; it reads that
-# record before it calls anything. It then runs one Job in namespace envoy (lib/legacy-subjects-purge-nats.sh)
-# that connects as the legacy-cutover user, at the NATS URL of the listener Deployment
-# envoy/envoy-listener: the Job runs as the ServiceAccount legacy-cutover and mounts that user's
-# nkey seed through the SecretProviderClass legacy-cutover-nats-seed, as the file nats-seed, and
-# every call takes the user's inbox prefix, _INBOX_legacy_cutover (legacy-subjects-gate.sh's
-# header says what the user may do; the deployment declares all four for it alone). The Job
-# purges nothing when the stream is not the one the reading read (its envoy_stream_id), when its
-# subjects cannot be read whole, or when an old-form subject holds a message after the newest
-# old-form message the reading found; otherwise it purges each old-form subject by itself, with
-# that literal subject as the purge's filter, so no new-form message goes, and the sequence after
-# that newest one as its bound, so an old-form message published after the Job's check stays, and
-# lists the stream's subjects again. It calls $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS,
-# $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS and $JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS alone; no
-# service grant of this repository holds the purge.
-#
-# It prints the Job's creation and deletion, a PURGED line for each subject purged, and the verdict
-# alone on the last line: PURGED (exit 0) when the read-back finds no old-form subject, REFUSED
-# (exit 1), or UNKNOWN (exit 3) when a call failed, the Job did not end, its log was cut short, or
-# the read-back still finds an old-form subject. A usage error exits 2 and calls nothing. The Job,
-# like the gate's, runs the pinned nats-box image as nobody with every capability dropped, no
-# Kubernetes API token, backoffLimit 0, activeDeadlineSeconds 300 and ttlSecondsAfterFinished 600,
-# labelled created-by legacy-subjects-purge; the driver deletes it and reads back that no Job or
-# pod of its name is left, and names the command that deletes one it could not.
-#
-# It needs bash, kubectl (create, read, read the logs of and delete Jobs and pods in envoy, and
-# read the envoy-listener Deployment), jq, base64 and od.
 set -euo pipefail
 
 usage() {
@@ -67,20 +28,14 @@ record=$(jq -c . "$reading" 2>/dev/null) || usage "--reading $reading is no JSON
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly here context reading record
 readonly job_script="$here/lib/legacy-subjects-purge-nats.sh"
-# The legacy-cutover user's Job runs as this ServiceAccount, mounts its seed through this
-# SecretProviderClass as this file, and takes this inbox prefix, as legacy-subjects-gate.sh's census
-# Job does.
 readonly cutover_account=legacy-cutover
 readonly cutover_seed_class=legacy-cutover-nats-seed
 readonly cutover_seed_file=nats-seed
 readonly cutover_inbox=_INBOX_legacy_cutover
-# The nats-box image legacy-subjects-gate.sh's Job runs, the one the deployment pins for its own
-# NATS Jobs.
 readonly nats_box="mirror.gcr.io/natsio/nats-box:0.19.0@sha256:00f10dd4156f28ece84bb3a52cf356ef220ebaa0494310caa90dec184d9e2b89"
 readonly job_namespace=envoy
 readonly job_deadline=300
 
-# --- the reading: a second reading of this cluster whose (a1), (a2), (a3) and (b) read true -----
 refusals=$(jq -r --arg context "$context" --arg path "$reading" '
   {a1: "(a1) the pins", a2: "(a2) the running clients", a3: "(a3) the publishers", b: "(b) the consumers"} as $names
   | if .gate != "legacy-subjects-gate" or .version != 3 then "the reading \($path) is no legacy-subjects-gate reading of version 3"
@@ -111,7 +66,6 @@ first_line() {
   awk 'NF {print; exit}' "$1"
 }
 
-# delete_job deletes the Job and its pod, once, and reads back that envoy holds neither.
 delete_job() {
   [ -n "$job" ] || return 0
   [ "$job_delete_tried" = 0 ] || return 0
@@ -144,7 +98,6 @@ verdict() {
   case "$1" in PURGED) exit 0 ;; REFUSED) exit 1 ;; *) exit 3 ;; esac
 }
 
-# --- the Job --------------------------------------------------------------------------------------
 if ! kc -n "$job_namespace" get deployment envoy-listener -o json >"$work/deployment.json" 2>"$work/deployment.err"; then
   echo "UNKNOWN: the listener Deployment $job_namespace/envoy-listener, whose NATS_URLS the Job dials, could not be read: $(first_line "$work/deployment.err")"
   verdict UNKNOWN
@@ -206,7 +159,6 @@ log_ok=1
 kc -n "$job_namespace" logs "job/$job" >"$work/job.log" 2>"$work/logs.err" || log_ok=0
 delete_job
 
-# --- the judgement --------------------------------------------------------------------------------
 if [ "$log_ok" = 0 ]; then
   echo "UNKNOWN: the Job ($outcome) left no log that could be read: $(first_line "$work/logs.err")"
   verdict UNKNOWN

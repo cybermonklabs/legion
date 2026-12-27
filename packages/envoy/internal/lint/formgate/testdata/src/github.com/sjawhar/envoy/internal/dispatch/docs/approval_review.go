@@ -4,8 +4,9 @@ package docs
 
 // The kinds of a review.
 const (
-	ReviewKindPerson     = "person"
-	ReviewKindPlanReview = "plan_review"
+	ReviewKindPerson      = "person"
+	ReviewKindPlanReview  = "plan_review"
+	ReviewKindParentOwner = "parent_owner"
 )
 
 // Ledger hands a review's warning to its service's logger.

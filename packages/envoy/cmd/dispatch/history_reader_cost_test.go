@@ -1,11 +1,5 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This test is run as
-//
-//	DISPATCH_HISTORY_READER_COST=1 BASELINE_SHA=<the merge base> go test -tags basebuild -timeout 90m ./cmd/dispatch -run '^TestTheBacklinksReadAnswersTheHistoryReader$' -count=1 -v
-//
-// against a PostgreSQL started with -c jit=off.
-
 package main
 
 import (
@@ -23,44 +17,13 @@ import (
 )
 
 const (
-	// historyReaderP95 and historyReaderP99 are Dispatch's limits for a read, on the harness's
-	// clock.
-	historyReaderP95 = 300 * time.Millisecond
-	historyReaderP99 = time.Second
-	// historyReaderIndexWait bounds the wait for each arm's block index to drain the shape's
-	// 50,000 blocks, as predicateCostIndexWait bounds it for the same corpus.
+	historyReaderP95       = 300 * time.Millisecond
+	historyReaderP99       = time.Second
 	historyReaderIndexWait = 30 * time.Minute
-	// historyReaderTimeout is the code the route answers 503 with at its 2 s bound
-	// (referencesClosureBound in internal/dispatch/api).
-	historyReaderTimeout = "REFERENCES_TIMEOUT"
-	// historyReaderCostEnv is the variable that runs the test: it writes 50,000 blocks into each
-	// of two databases and takes 400 timed readings, so it runs on request, as
-	// TestThePredicateAndTheLensReadsGetNoSlower does.
-	historyReaderCostEnv = "DISPATCH_HISTORY_READER_COST"
+	historyReaderTimeout   = "REFERENCES_TIMEOUT"
+	historyReaderCostEnv   = "DISPATCH_HISTORY_READER_COST"
 )
 
-// TestTheBacklinksReadAnswersTheHistoryReader holds an issue's references read on the shape whose
-// blocks most outnumber its links: GET /api/v1/issues/{key}/references read as the person
-// (costLogin) on the fourth shape of read_cost_test.go (seedReadCostHistory), an issue whose seven
-// documents by mallory hold 50,000 blocks with pointers, beside the person's own document and 200
-// comments, a shape the read answered REFERENCES_TIMEOUT on at every reading at main 049e1bb1.
-//
-// It starts the two arms (startCostArms): this build and the build of the commit BASELINE_SHA
-// names, each on an empty database of its own, seeds the shape through each arm's own API, waits
-// for each arm's block index to drain, vacuums and analyses each database, and holds each arm's
-// block-index lease while it reads, so no tick of either server runs inside the readings. It takes
-// one warm-up reading on each arm that is not counted, then 200 on each, interleaved
-// (costInterleaved), keeping each reading's status and time and stopping at no status. The time
-// of record is the harness's clock, the server's time plus one loopback round trip.
-//
-// Production runs with JIT off, so the run needs a Postgres started with `-c jit=off`: it reads
-// `show jit` on each arm's database and fails unless it reads off, and sets nothing itself.
-//
-// It prints, for each arm, the count of each status and the nearest-rank p50, p95 and p99. It fails
-// unless every reading of this build's arm answers 200, none REFERENCES_TIMEOUT, with p95 at most
-// 300 ms and p99 at most 1 s. The base arm is the check's negative control and is held to nothing:
-// the run prints whether it fails the same rule, and a base arm that passes it means the run proves
-// nothing of this build's change.
 func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 	if os.Getenv(historyReaderCostEnv) != "1" {
 		t.Skipf("set %s=1 to run it: it builds the base commit, writes 50,000 blocks into each of two databases and takes 400 timed readings", historyReaderCostEnv)
@@ -136,7 +99,6 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 	}
 }
 
-// statusCounts prints each status a reading answered with its count, in the order of the status.
 func statusCounts(counts map[string]int) string {
 	parts := make([]string, 0, len(counts))
 	for _, status := range slices.Sorted(maps.Keys(counts)) {

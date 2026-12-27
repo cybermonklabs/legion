@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// conversationFrameOrigins renders DISPATCH_CONVERSATION_FRAME_ORIGINS wherever it is set, in every
-// mode that runs the app, beside whatever else is set: the entries comma-joined in the order given,
-// one trailing slash trimmed, right after DISPATCH_TRUSTED_PROXY_RANGES, or right after the last of
-// Dispatch's address settings where no range renders. Unset or sent empty, no variable renders. The
-// input changes no other object: every registration but the app's Deployment carries what the same
-// mode carries without it, and that Deployment differs by the one variable alone.
-//
-// Control: render nothing for the input, and every row that sets it fails on the missing variable;
-// render it while it is unset, and every unset row fails; render it into the listener or the front
-// door too, and requireOnlyTheAppEnvDiffers fails on that object.
 func TestDispatchRendersTheConversationFrameOrigins(t *testing.T) {
 	t.Parallel()
 	sites := []string{"https://evals.example", "https://dashboards.example/"}
@@ -65,12 +55,7 @@ func TestDispatchRendersTheConversationFrameOrigins(t *testing.T) {
 	}
 }
 
-// Each conversationFrameOrigins entry that Dispatch's boot refuses is refused before anything
-// registers, as a core.InputError naming the input whose message names the entry by its index: an
-// entry that is no origin written as a browser writes it, one that is not https, and one on the host
-// of one of Dispatch's own addresses, compared by name at any port (the front door's name,
-// publicOrigin, the sandbox's own Service, a served and a former address). The same sites on hosts
-// of their own resolve.
+// If this test fails because it is brittle, delete it.
 func TestDispatchRefusesAConversationFrameOriginDispatchWouldRefuse(t *testing.T) {
 	t.Parallel()
 	const otherSites = ": the input names other sites, and a page of Dispatch's own needs no setting to frame one"

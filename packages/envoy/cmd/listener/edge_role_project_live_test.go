@@ -11,18 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// otherProjectRole is a Legion role that works for INFRA (contracts.RoleProject), not for the
-// edge's project.
 const otherProjectRole = "legion-infra-reviewer"
 
-// The edge's grant publishes role subjects only in the form that names its own projects
-// (notifications.role.PRIV.>), so that a role message it publishes is one of its projects' and
-// never another project's. A role message the edge's own user publishes on notifications.role.PRIV.
-// naming a Legion role that works for INFRA must therefore reach no holder of INFRA's role: the
-// shared listener that takes it from the role lane may not resolve it to INFRA's holder. Control:
-// the same role message on INFRA's own lane, published by Dispatch's user, reaches INFRA's holder,
-// which shows the observer sees a delivery to that holder; and the edge's publish on INFRA's own
-// form of the lane is refused by the server.
 func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeLiveRig(t, edgeLiveGrant(t))
@@ -40,7 +30,6 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 	}
 	postListener(t, shared.port, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+otherProjectRole+`"}`)
 
-	// Control: INFRA's own lane reaches INFRA's holder.
 	if err := rig.dispatch.Publish(edgeRoleEnvelope(contracts.RoleTopicPrefix+otherProjectRole, "on INFRA's own lane")); err != nil {
 		t.Fatalf("publish on INFRA's lane: %v", err)
 	}
@@ -49,7 +38,6 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 	}
 
 	edge := rig.connect(t, "edge")
-	// Control: the server refuses the edge INFRA's own form of the lane.
 	refusedTopic := contracts.RoleTopicPrefix + "INFRA." + otherProjectRole
 	data, err := json.Marshal(edgeRoleEnvelope(refusedTopic, "on INFRA's form, from the edge"))
 	if err != nil {
@@ -58,7 +46,6 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 	if err := edge.Publish(refusedTopic, data); err != nil {
 		t.Fatal(err)
 	}
-	// The defect's row: the edge's own project's form, naming INFRA's role.
 	topic := contracts.RoleTopicPrefix + edgeProject + "." + otherProjectRole
 	data, err = json.Marshal(edgeRoleEnvelope(topic, "on the edge's project form, naming INFRA's role"))
 	if err != nil {

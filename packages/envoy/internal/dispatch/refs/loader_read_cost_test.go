@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The sizes of the loaders' fixture (seedLoaderReads): the comments and the asks one document
-// anchors, the messages of one issue, the issues the issue loader reads, the documents of one block
-// each that the block loader reads one block of, the blocks of the document the block loader reads
-// many blocks of, the documents of another issue and the blocks of each, which no list names, and
-// the store's rows of other nodes beside them.
 const (
 	loaderComments            = 2000
 	loaderAsks                = 1200
@@ -35,18 +30,6 @@ const (
 	loaderOtherNodes          = 40000
 )
 
-// seedLoaderReads writes the loaders' fixture, the shape of the anchored document's read that the
-// seeded timing test measures (TestStatementTimings): one document, LDR-1/doc, that anchors
-// loaderComments comments and loaderAsks asks, each anchor naming the document and a block of
-// its own; loaderMessages messages of LDR-1; loaderIssues issues LDR-2 on; loaderBlockDocuments
-// documents of three blocks each; one document, LDR-1/many, of loaderDocumentBlocks blocks;
-// loaderOtherDocuments documents of LDR-2 of loaderOtherDocumentBlocks blocks each, so that the
-// table of blocks is too large to read whole for a list; and loaderOtherNodes nodes of the store of
-// another kind. Every item, issue and block of LDR-1 has its node row,
-// live and project-visible, but for every 50th, which is reserved for alice, every 70th from the
-// 10th, which is gone, and every 90th from the 20th, which is proposed: an item or an issue is
-// counted by its number, a block of a three-block document by its document's, and a block of
-// LDR-1/many by its own.
 func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	node := func(kind, id, from string) string {
@@ -58,7 +41,15 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 				now(), '{"kind":"user","id":"alice"}', 0
 			from ` + from
 	}
+	itemTriggers := func(action string) string {
+		var statements strings.Builder
+		for _, table := range []string{"issues", "document_blocks", "comments", "asks", "messages", "graph_nodes"} {
+			statements.WriteString("alter table " + table + " " + action + " trigger user;")
+		}
+		return statements.String()
+	}
 	seedInOneTransaction(t, ctx, pool, "loaders' fixture", []struct{ what, statement string }{
+		{"turn the fixture's triggers off", itemTriggers("disable")},
 		{"create the project", `insert into projects (key, name, default_assignee) values ('LDR', 'LDR', 'alice')`},
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank)
@@ -113,13 +104,13 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select 'interaction', md5('ldr-other-' || n), 'interaction', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
 			from generate_series(1, ` + strconv.Itoa(loaderOtherNodes) + `) n`},
+		{"turn the fixture's triggers on", itemTriggers("enable")},
 	})
 	if _, err := pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the loaders' fixture: %v", err)
 	}
 }
 
-// readCostList is one list of ids a loader reads in the test, and the documents its rows name.
 type readCostList struct {
 	name, kind string
 	ids        []string
@@ -127,10 +118,6 @@ type readCostList struct {
 	frozen     string
 }
 
-// readCostLists answers the lists the test reads, read off the fixture: every comment, every ask
-// and every message, each over its one document or issue; every issue but LDR-1; every document of
-// LDR-1, by its ref_key; a block of each one-block document, 256 documents; and the blocks of
-// LDR-1/many.
 func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCostList {
 	t.Helper()
 	read := func(sql string) []string {
@@ -140,11 +127,11 @@ func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCo
 		}
 		return ids
 	}
-	frozen := refstest.Main2847aebbClosure(t)
+	frozen := refstest.MainC38ec898Closure(t)
 	return []readCostList{
-		{"every comment of LDR-1/doc", "comment", read(`select id::text from comments`), 1, frozen.Comment},
-		{"every ask of LDR-1/doc", "ask", read(`select id::text from asks`), 1, frozen.Ask},
-		{"every message of LDR-1", "message", read(`select id::text from messages`), 0, frozen.Message},
+		{"every comment of LDR-1/doc", "comment", read(`select id::text from comments`), 1, frozen.CommentUnscoped},
+		{"every ask of LDR-1/doc", "ask", read(`select id::text from asks`), 1, frozen.AskUnscoped},
+		{"every message of LDR-1", "message", read(`select id::text from messages`), 0, frozen.MessageUnscoped},
 		{"every issue but LDR-1", "issue", read(`select key from issues where key <> 'LDR-1'`), 0, frozen.Issue},
 		{"every document of LDR-1", "artifact", read(`select ref_key from artifacts where issue_key = 'LDR-1'`), 0, frozen.ArtifactMany},
 		{"a block of each of 256 documents", "block", read(`select node_id from document_blocks where block_id = 'b1' and node_id like 'LDR-1/b%' order by node_id limit 256`), 0, ""},
@@ -152,38 +139,8 @@ func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCo
 	}
 }
 
-// storedUnlikeAbsentIndex is the partial index of the store's rows a loader reads: the rows that
-// answer otherwise than a node the store holds no row of (migration 20261221080856).
 const storedUnlikeAbsentIndex = "graph_nodes_unlike_absent"
 
-// Each loader the graph's reads name their nodes with, but the block loader's, reads the store's
-// rows of the nodes it answers in one read for the whole list, and only the rows that answer
-// otherwise than a node the store holds no row of, through their partial index; the comment and
-// ask loaders probe each document their rows are written on once, however many of them name it;
-// and the block loader, which keeps its probe of each block's row since the index leaves blocks
-// out, reads a block of each of many documents by its node id, not every block of those documents.
-// Over the loaders' fixture (seedLoaderReads), each list of readCostLists is loaded as resolveNodes
-// loads it, for bob, and its one statement is explained under each plan-cache mode
-// (explaintest.ExplainBuffered):
-//   - every scan of graph_nodes but the block loader's runs at most once and reads through
-//     graph_nodes_unlike_absent, whose predicate the planner proves only from the loader's own word
-//     for word (unlikeAbsentRow), so a drift of either fails here; and the expression that holds
-//     those rows, stored_visible, is scanned once, not again for each node;
-//   - under the plan made for the values, for a list of comments or asks of one document, the
-//     scans of artifacts run at most twice: a generic plan, which reckons on a few comments, probes
-//     the document for each, as main b459fa92's statement did, which joined the document the same
-//     way (graph_test.go's mainLoadCommentNodes);
-//   - no index scan of document_blocks reads more rows than the list holds ids. A sequential scan
-//     is the planner's choice on a table as small as the fixture's, 31,900 blocks, where an index
-//     reads more pages than the table holds.
-//
-// The answers hold to the store's rows: for bob the reserved nodes are absent, a gone node answers
-// gone and a proposed one proposed, and every other node live and project-visible; for alice the
-// reserved nodes answer reserved.
-//
-// Negative control: main 2847aebb's statements of the comment, ask, message, issue and artifact
-// loaders (refstest.Main2847aebbClosure), which probe graph_nodes' primary key for each row and
-// the document for each comment and ask, fail the check under each mode.
 func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -193,7 +150,7 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 	for _, list := range readCostLists(t, ctx, database.Pool) {
 		recorder := &statementRecorder{Queryer: database.Pool}
 		nodes := map[[2]string]resolvedNode{}
-		if err := nodeRegistry[list.kind].load(ctx, recorder, bob, list.kind, list.kind == "artifact", list.ids, nodes); err != nil {
+		if err := nodeRegistry[list.kind].load(ctx, recorder, bob, list.kind, list.kind == "artifact", noScopes, list.ids, nodes); err != nil {
 			t.Fatalf("load %s: %v", list.name, err)
 		}
 		if len(recorder.statements) != 1 {
@@ -245,16 +202,12 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 				continue
 			}
 			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, explaintest.Statement{SQL: list.frozen, Args: []any{list.ids, VisibilityArg(bob)}}, mode, "json")
-			explaintest.RequireControlFails(t, "main 2847aebb's "+list.kind+" loader over "+list.name+" under "+mode, "the control",
+			explaintest.RequireControlFails(t, "main c38ec898's "+list.kind+" loader over "+list.name+" under "+mode, "the control",
 				"a read once a list from a read once a row", plan, func(tb testing.TB) { check(tb, mode, plan) })
 		}
 	}
 }
 
-// requireStoredRowsAnswered fails t unless the nodes the list loaded for bob answer the store's
-// rows (seedLoaderReads): no node reserved for alice, a gone node gone, a proposed node proposed
-// and every other node live and project-visible; and unless alice's load of the same list answers
-// each reserved node, reserved.
 func requireStoredRowsAnswered(t *testing.T, ctx context.Context, pool *store.Pool, list readCostList, bobs map[[2]string]resolvedNode, alice model.Actor) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select id, state, visibility from graph_nodes where kind = $1 and id = any($2)`, StoredKindOf(list.kind), list.ids)
@@ -273,7 +226,7 @@ func requireStoredRowsAnswered(t *testing.T, ctx context.Context, pool *store.Po
 		t.Fatal(err)
 	}
 	alices := map[[2]string]resolvedNode{}
-	if err := nodeRegistry[list.kind].load(ctx, pool, alice, list.kind, list.kind == "artifact", list.ids, alices); err != nil {
+	if err := nodeRegistry[list.kind].load(ctx, pool, alice, list.kind, list.kind == "artifact", noScopes, list.ids, alices); err != nil {
 		t.Fatalf("load %s for alice: %v", list.name, err)
 	}
 	counts := map[string]int{}

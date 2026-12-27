@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1746,9 +1746,9 @@ func requireBackoffWaits(t *testing.T, waits []time.Duration, drawn []float64) {
 // loop logs each failure at ERROR and waits after it the injected fraction of its bound, the first
 // bound 10 s and each later one twice the one before up to 10 minutes, never past them; no fold
 // runs while no fill has ended.
+//
+//nolint:paralleltest // it makes every fill fail (FailCoverageFillsForTest, a count the whole process reads) and swaps the default logger (logtest.SetDefault).
 func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
-	// Not parallel: it makes every fill fail (FailCoverageFillsForTest, a count the whole process
-	// reads) and swaps the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	FailCoverageFillsForTest(1000)
 	t.Cleanup(func() { FailCoverageFillsForTest(0) })

@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// moveStoreAboveTheBuild applies, in one transaction, a type migration of the release after this
-// build: it raises every block type's version to one past this build's, adds the typed block
-// future, which that version introduces, and adds the typed block claim, which declares no since
-// and so is read from version 1. The commit is the one moment the store changes, and the triggers
-// of 20261109051232 announce it once.
 func moveStoreAboveTheBuild(t *testing.T, database *store.Store, built int) {
 	t.Helper()
 	ctx := context.Background()
@@ -59,9 +54,6 @@ func moveStoreAboveTheBuild(t *testing.T, database *store.Store, built int) {
 	}
 }
 
-// requireClosedForTheSchema reads a socket until it ends and fails unless it ends with the close
-// a browser reads as "the schema moved" (documentSchemaCloseCode) within the wait. Frames the
-// room sent before the close - its sync, an awareness update - are read past.
 func requireClosedForTheSchema(t *testing.T, connection *gws.Conn, what string) {
 	t.Helper()
 	_ = connection.SetReadDeadline(time.Now().Add(roomWait(t)))
@@ -78,28 +70,15 @@ func requireClosedForTheSchema(t *testing.T, connection *gws.Conn, what string) 
 	}
 }
 
-// A store a newer build migrated, above the version this build was made for, is installed at this
-// build's own version, with the elements that version reads and nothing else, and the process
-// keeps serving (c-schema-holder). The install moved what the process serves - the claim type the
-// same migration brought, which this build reads - so the switch closes the document socket that
-// was admitted on the schema before it, with the code a browser reads as "the schema moved", and
-// the socket the browser opens again is admitted. The installer runs as cmd/dispatch's main runs
-// it - read once at boot (schemanodes.InstallFromStore), then again on each wake by an Installer
-// whose OnSwitch closes the document sockets (Service.CloseDocumentSockets) - over a real socket
-// of this package's own server.
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSockets(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
-	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	ctx := context.Background()
-	// The installed schema is the process's, not this test's: the hook puts back the schema
-	// installed before the test once it is over, after the server's own cleanup has stopped it.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	artifactID := createDocuments(t, database, 1)[0]
 	built := pmdoc.BuiltSchemaVersion()
 
-	// The boot's read, as the server makes it beside its migrations.
 	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
 		t.Fatalf("install the store's schema at boot: %v", err)
 	}
@@ -108,7 +87,6 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 	}
 	open := admitSocket(t, server.URL, artifactID, "a socket opened on the schema this build serves")
 
-	// The installer, wired as the server wires it.
 	wake := make(chan struct{}, 1)
 	installing, stopInstalling := context.WithCancel(ctx)
 	stopped := make(chan struct{})
@@ -139,17 +117,9 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 		t.Errorf("with the store at version %d the typed block future, which that version introduces, is installed by a build of version %d", built+1, built)
 	}
 
-	// The browser connects again, and the process admits it: a store above the build takes
-	// nothing out of service.
 	admitSocket(t, server.URL, artifactID, "a socket opened once the store is above this build")
 }
 
-// A schema switch that comes after a socket's admission read its document and before the socket
-// is held where the switch closes it (holdDocumentSocket) finds nothing to close, so the socket is
-// closed as it is held: its admission counted the switches before it read the document, and a
-// count that moved closes it with the code a browser reads as "the schema moved". The switch is
-// run in that gap through the service's hook (afterSocketAdmitted), once; the socket opened after
-// it is admitted.
 func TestASchemaSwitchBetweenASocketsAdmissionAndItsHoldClosesTheSocket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -181,7 +151,6 @@ func TestASchemaSwitchBetweenASocketsAdmissionAndItsHoldClosesTheSocket(t *testi
 	admitSocket(t, server.URL, artifactID, "a socket opened after the switch")
 }
 
-// installedSchema is the schema this process serves now, decoded.
 func installedSchema(t *testing.T) pmdoc.BlockSchema {
 	t.Helper()
 	var value pmdoc.BlockSchema

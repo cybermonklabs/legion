@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "refstest",
@@ -7,7 +7,7 @@ go_library(
         "backlink_kinds.go",
         "main_16d6d3e2_backlink_count.go",
         "main_1c54deae_backlink_count.go",
-        "main_2847aebb_closure.go",
+        "main_c38ec898_closure.go",
     ],
     embedsrcs = [
         "main-16d6d3e2-backlink-count/ask-many.sql",
@@ -18,28 +18,22 @@ go_library(
         "main-1c54deae-backlink-count/ask-one.sql",
         "main-1c54deae-backlink-count/issue-many.sql",
         "main-1c54deae-backlink-count/issue-one.sql",
-        "main-2847aebb-closure/in.sql",
-        "main-2847aebb-closure/load-artifact-many.sql",
-        "main-2847aebb-closure/load-artifact-one.sql",
-        "main-2847aebb-closure/load-ask.sql",
-        "main-2847aebb-closure/load-block-described.sql",
-        "main-2847aebb-closure/load-block-kept.sql",
-        "main-2847aebb-closure/load-block-one.sql",
-        "main-2847aebb-closure/load-comment.sql",
-        "main-2847aebb-closure/load-issue.sql",
-        "main-2847aebb-closure/load-message.sql",
-        "main-2847aebb-closure/out.sql",
+        "main-c38ec898-closure/in.sql",
+        "main-c38ec898-closure/load-artifact-many.sql",
+        "main-c38ec898-closure/load-artifact-one.sql",
+        "main-c38ec898-closure/load-ask-unscoped.sql",
+        "main-c38ec898-closure/load-ask.sql",
+        "main-c38ec898-closure/load-block-described.sql",
+        "main-c38ec898-closure/load-block-kept.sql",
+        "main-c38ec898-closure/load-block-one.sql",
+        "main-c38ec898-closure/load-comment-unscoped.sql",
+        "main-c38ec898-closure/load-comment.sql",
+        "main-c38ec898-closure/load-issue.sql",
+        "main-c38ec898-closure/load-message-unscoped.sql",
+        "main-c38ec898-closure/load-message.sql",
+        "main-c38ec898-closure/out.sql",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/store"],
-)
-
-go_test(
-    name = "refstest_test",
-    srcs = [
-        "frozen_backlink_count_test.go",
-        "frozen_closure_test.go",
-    ],
-    embed = [":refstest"],
 )

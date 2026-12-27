@@ -7,12 +7,6 @@ import (
 	"testing"
 )
 
-// A principal cookie binds its run to the exact session cookie it was issued beside, under a key
-// derived for its purpose alone. Beside that session cookie it names its run. It names nothing
-// beside another session cookie of the same person, alone, under a run written into its value,
-// with a MAC made for another purpose or under the signing key itself as a session cookie's is,
-// or under a key the set does not hold. It is HttpOnly, SameSite=Strict and lives as long as the
-// session cookie, and its clear removes it.
 func TestBrowserPrincipalCookieNamesItsRunOnlyBesideItsSessionUnderItsPurpose(t *testing.T) {
 	t.Parallel()
 	keys := SingleSigningKey("principal-rows-key")

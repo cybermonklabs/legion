@@ -33,12 +33,10 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	}
 	linked := seedDocument(t, database, new("T-1"), "spec", actor)
 	unlinked := seedDocument(t, database, nil, "notes", actor)
-	// The payload's project is not the event owner's project. The issue key's prefix is not it either.
 	issue := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: actor,
 		Payload: map[string]any{"project": "QQ", "project_key": "QQ"},
 	})
-	// A document linked to an issue is written as an issue event, with its document in the payload.
 	document := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "artifact.version", Actor: actor,
 		Payload: map[string]any{"artifact_id": linked},
@@ -53,7 +51,6 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	projectDoc := appendEvent(t, database, broker, model.Event{
 		ArtifactID: &unlinked, Type: "artifact.version", Actor: actor, Payload: map[string]any{"artifact_id": unlinked},
 	})
-	// A restored row whose issue is absent cannot resolve a project, even if the payload claims one.
 	if _, err := database.Pool.Exec(ctx, `alter table events drop constraint events_issue_key_fkey`); err != nil {
 		t.Fatalf("allow the orphaned test event: %v", err)
 	}

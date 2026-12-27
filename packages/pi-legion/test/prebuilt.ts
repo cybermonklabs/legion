@@ -1,11 +1,6 @@
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 
-/** The variables a row reads a build of its own by (packages/pi-legion/BUILD.bazel
- *  _ROW_PROGRAMS), and so the only names it reads one by: a misspelt name reads as unset, and the
- *  row builds its own again with no failure to show it. //packages/pi-legion:bun_test sets all but
- *  SKILL_SCENARIOS_SERVED_PARSERS; :bun_test_replay sets SKILL_SCENARIOS_SERVED_PARSERS and
- *  SKILL_SCENARIOS_REPOSITORY_PARSERS. */
 type PrebuiltVariable =
   | "LEGION_TEST_DISPATCH_SERVER"
   | "LEGION_TEST_LEGION"
@@ -14,14 +9,6 @@ type PrebuiltVariable =
   | "SKILL_SCENARIOS_REPOSITORY_PARSERS"
   | "SKILL_SCENARIOS_SERVED_PARSERS";
 
-/**
- * The program the environment variable `name` names, which a pi-legion target sets to
- * the runfiles path of a binary Bazel built from this checkout (`$(rlocationpath ...)`, read under
- * TEST_SRCDIR), so a row runs that build rather than linking its own with the host go; an absolute
- * path is taken as it is. Undefined where the variable is unset or empty, as it is outside Bazel,
- * where the caller builds its own. A missing path, or a runfiles path with no TEST_SRCDIR to read
- * it under, throws, naming the variable.
- */
 export function prebuiltProgram(name: PrebuiltVariable): string | undefined {
   const given = process.env[name];
   if (given === undefined || given === "") return undefined;

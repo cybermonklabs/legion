@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// itemIDs, which the ask, comment and message loaders bind as their uuid key, keeps each id in
-// the canonical spelling a uuid is stored in and drops the rest, and hands back the very list it
-// was passed where it drops nothing: nil for nil, as the loaders bound before it, which
-// statement_timing_test.go's check that a loader binds the ids it was passed compares with
-// reflect.DeepEqual, where an empty list it made itself would differ.
 func TestItemIDsKeepsTheCanonicalUUIDsAndTheListItWasPassed(t *testing.T) {
 	t.Parallel()
 	if got := itemIDs(nil); got != nil {
@@ -40,21 +35,6 @@ func TestItemIDsKeepsTheCanonicalUUIDsAndTheListItWasPassed(t *testing.T) {
 	}
 }
 
-// Each loader the references read names its nodes with that changed beside its statements - an
-// artifact's, an issue's, a comment's, a message's and an ask's - reads the store's row of each
-// node it answers once, for the node's visibility and for its stored state and visibility alike
-// (visibleStoredKind), and reads an item by its uuid key. Over the shape of the issue with the 2nd
-// most 503s on production (linkedShape), each loader is called with the ids of its kind the read's
-// two statements answer for bob, as Closure calls it, and its statement is explained under each
-// plan-cache mode (explaintest.ExplainBuffered): the loops of every scan of graph_nodes, summed,
-// are at most the rows the loader's scans of its own table read (the rows they answered and their
-// filters removed), and no scan of comments, messages or asks reads an index of the id's text
-// (comments_id_text and its siblings).
-//
-// Negative control: main 2847aebb's statement of each loader (refstest.Main2847aebbClosure),
-// bound as that build bound it, fails the check under each mode: it probes graph_nodes' primary
-// key twice for each node, once for the predicate (VisibleKind) and once for the stored node
-// (storedNode), and reads an item by the text of its id.
 func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -76,16 +56,16 @@ func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 			}
 		}
 	}
-	frozen := refstest.Main2847aebbClosure(t)
+	frozen := refstest.MainC38ec898Closure(t)
 	for _, loader := range []struct {
 		kind, table, main string
 		mainArgs          func(ids []string) []any
 	}{
 		{"artifact", "artifacts", frozen.ArtifactMany, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
 		{"issue", "issues", frozen.Issue, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
-		{"comment", "comments", frozen.Comment, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
-		{"message", "messages", frozen.Message, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
-		{"ask", "asks", frozen.Ask, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
+		{"comment", "comments", frozen.CommentUnscoped, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
+		{"message", "messages", frozen.MessageUnscoped, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
+		{"ask", "asks", frozen.AskUnscoped, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
 	} {
 		if len(ids[loader.kind]) < 2 {
 			t.Errorf("the read of SHAPE-1 answers %d nodes of kind %s, so its loader's read of many is not held", len(ids[loader.kind]), loader.kind)
@@ -93,7 +73,7 @@ func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 		}
 		recorder := &statementRecorder{Queryer: database.Pool}
 		nodes := map[[2]string]resolvedNode{}
-		if err := nodeRegistry[loader.kind].load(ctx, recorder, who, loader.kind, true, ids[loader.kind], nodes); err != nil {
+		if err := nodeRegistry[loader.kind].load(ctx, recorder, who, loader.kind, true, noScopes, ids[loader.kind], nodes); err != nil {
 			t.Fatalf("load the %s nodes: %v", loader.kind, err)
 		}
 		if len(recorder.statements) != 1 {
@@ -128,7 +108,7 @@ func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 		for _, mode := range explaintest.PlanCacheModes {
 			check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, head, mode, "json")))
 			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
-			explaintest.RequireControlFails(t, "main 2847aebb's "+loader.kind+" loader under "+mode, "the control",
+			explaintest.RequireControlFails(t, "main c38ec898's "+loader.kind+" loader under "+mode, "the control",
 				"a read of each node's row once from a read of it twice", plan,
 				func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
 		}

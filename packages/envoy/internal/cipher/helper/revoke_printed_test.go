@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/revoke_printed_test.go
 //go:build linux
 
 package helper
@@ -22,12 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// TestARevokeThatCannotReachTheBrokerPrintsNoID: the id of a revoke ends its request URL, and for
-// `agent-secrets unenroll --enrollment` it is what the caller typed, which the broker never
-// accepted. A clean broker address that does not answer makes net/http's error quote that URL
-// whole, so the failure names the route with the id left out. It still unwraps to the refused
-// connection. Control: the address itself and the route still print, and so does the system's
-// reason.
 func TestARevokeThatCannotReachTheBrokerPrintsNoID(t *testing.T) {
 	t.Parallel()
 	const typed = "hunter2pw-enrollment-id-7b31"
@@ -48,11 +41,6 @@ func TestARevokeThatCannotReachTheBrokerPrintsNoID(t *testing.T) {
 	}
 }
 
-// TestARevokeAnsweredWithBrokenHTTPPrintsNoID: a broker, or something between it and the helper,
-// that answers a revoke with a status line HTTP cannot read makes net/http's error quote the
-// request URL, the typed id in it, and the broker client's own error names that URL as Call
-// prints it. The revoke's route, with the id left out, is all that prints of it: the class of
-// the failure under it must not carry the URL back. Control: the route and the class print.
 func TestARevokeAnsweredWithBrokenHTTPPrintsNoID(t *testing.T) {
 	t.Parallel()
 	const typed = "hunter2pw-typed-enrollment-tn7"
@@ -70,15 +58,6 @@ func TestARevokeAnsweredWithBrokenHTTPPrintsNoID(t *testing.T) {
 	wantNamedNotPrinted(t, "the revoke's error", err.Error(), []string{address, "/v1/enrollments/", "the request failed"}, typed)
 }
 
-// TestNoLineMadeFromARevokesFailurePrintsItsID: a revoke that failed names its route with the id
-// left out (cipheraddr.Address.Named), and every line made from that failure keeps the id out:
-// Error and Cause again beside the helper's own address, another clean one and one that carries
-// a credential, Class, BrokerAnswer, Words, a wrap with %w, and the helper's relays of it, the
-// unenroll-session-key answer (UNENROLL_FAILED, or UNENROLL_OUTCOME_UNKNOWN through
-// mayHaveReachedCause). Error over the failure prints the failure as it is or its route line,
-// never the URL beneath; Class prints the failure's class alone. It holds for a broker that
-// refuses the connection and for one that answers a status line HTTP cannot read. Control: every
-// line names the route and the class.
 func TestNoLineMadeFromARevokesFailurePrintsItsID(t *testing.T) {
 	t.Parallel()
 	const typed = "hunter2pw-typed-walk-3c9"
@@ -142,15 +121,11 @@ func TestNoLineMadeFromARevokesFailurePrintsItsID(t *testing.T) {
 	}
 }
 
-// closedBroker is the address of a port the test holds and nothing listens on (testport.Refused):
-// a connection to it is refused, and no other process can take the port and answer.
 func closedBroker(t *testing.T) string {
 	t.Helper()
 	return "http://" + testport.Refused(t)
 }
 
-// brokenHTTPBroker is the address of a server that answers every request with a status line HTTP
-// cannot read, so net/http's error quotes the request URL.
 func brokenHTTPBroker(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -175,12 +150,6 @@ func brokenHTTPBroker(t *testing.T) string {
 	return "http://" + listener.Addr().String()
 }
 
-// TestAnAnswerUnderClassIsNotTheBrokersRefusal: oauthBrokerError makes a BrokerError, which
-// prints an OAuth answer's code and description, only from the broker's own answer. An answer
-// that redact.Class holds came from another server, and Class printed it as its class alone, so
-// its description, which that server can fill with an echo of a credential, does not print here
-// either. The broker's own refusal beside a clean address still prints its code and its words:
-// the control.
 func TestAnAnswerUnderClassIsNotTheBrokersRefusal(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-answer-4d81"
@@ -206,11 +175,6 @@ func TestAnAnswerUnderClassIsNotTheBrokersRefusal(t *testing.T) {
 	}
 }
 
-// TestARefusalBesideAnAddressWithACredentialIsStillARefusal: beside an address that carries a
-// credential, the broker's own OAuth refusal prints none of its words - whoever answers can repeat
-// the credential there - yet it is still the broker's 4xx refusal, so the helper reports it as
-// one (a BrokerError whose text is withheld) and not as a request whose outcome it does not know.
-// Control: beside a clean address the same refusal prints its code and words.
 func TestARefusalBesideAnAddressWithACredentialIsStillARefusal(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-refusal-5e21"
@@ -219,8 +183,6 @@ func TestARefusalBesideAnAddressWithACredentialIsStillARefusal(t *testing.T) {
 		ErrorCode: "invalid_request", ErrorDescription: "LOGIN_PENDING: a login is already pending (echo " + secret + ")",
 	}
 	credentialed := cipheraddr.New("http://" + "tokuser9f3" + ":" + secret + "@broker.invalid")
-	// settled is settle of err for a request that was sent whole, where only a refusal the helper
-	// can read as the broker's 4xx is a known outcome.
 	settled := func(err error) error {
 		reach := &requestReach{}
 		reach.sent.Store(true)
@@ -242,8 +204,6 @@ func TestARefusalBesideAnAddressWithACredentialIsStillARefusal(t *testing.T) {
 	if got := settled(oauthBrokerError(refusal, clean)); !strings.HasPrefix(got.Error(), "broker 400 LOGIN_PENDING: a login is already pending") {
 		t.Errorf("the refusal beside a clean address = %q, want its code and words", got)
 	}
-	// An answer with an error_uri does not print whole even beside a clean address. It is still
-	// the broker's refusal, of its status alone, and it names no unclean address it does not have.
 	pointing := &oauth2.RetrieveError{
 		Response:  &http.Response{StatusCode: http.StatusBadRequest},
 		ErrorCode: "invalid_request", ErrorDescription: "see " + secret, ErrorURI: "https://broker.example/why?k=" + secret,

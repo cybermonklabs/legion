@@ -1,8 +1,3 @@
-/**
- * Who an answered ask of Done belongs to (`sections.ts`, dispatch://INFRA-8121/verification
- * c-done-members): the reader's own record under the default You, whoever it waits on now; with
- * only other people picked, kept by the person it waits on now, as an open ask is.
- */
 import { expect, test } from "bun:test";
 
 import { replyRow } from "../threads/replies-fixture";
@@ -14,7 +9,6 @@ import { inAssigneeFilter, isMine, sectionOf, UNASSIGNED_FILTER_VALUE } from "./
 
 const VIEWER = "alice";
 
-/** An answered ask that now waits on `person`, or on nobody the read names. */
 function answeredWaitingOn(id: string, person: string | undefined): InboxListRow {
   return {
     answered: answeredAsk([answerEntry({ ask_id: id, waiting_on_person: person })]),
@@ -63,8 +57,6 @@ test("an answered ask is the reader's row, waits on them in Waiting on, and is n
   expect(sectionOf(onBob, Date.now())).toBe("human");
 });
 
-// The Assignee filter's counts follow the same rule: an answered ask is left by the reader and
-// by the person it waits on now, so it counts under both, and once where they are the same.
 test("an answered ask counts under the reader and under the person it waits on now", () => {
   const onAlice = answeredWaitingOn("ask-alice", VIEWER);
   const counts = filterCounts([onBob, onNobody, onAlice, thread], "assignee", () => true, VIEWER);

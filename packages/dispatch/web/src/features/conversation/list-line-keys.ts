@@ -1,15 +1,3 @@
-/**
- * The newline key of a textarea in a list, as GitHub's and Slack's comment boxes act: it reads
- * only the caret's line and parses no Markdown; the text agrees with the document editor when it
- * is rendered, not on each key press.
- *
- * A list item line starts, after its indent and any quote markers `>`, with a list marker (`-`,
- * `*`, `+`, or one to nine digits and `.` or `)`) and then a space, a tab or the line's end. Its
- * list markers may be several, one item in another on the same line, and a task box after the
- * last of them counts with them. A thematic break (`- - -`, `* * *`) is no list item line.
- */
-
-/** The newline key's edit, `text` for `start`..`end` of the box's text, and the caret it leaves. */
 export interface NewlineEdit {
   readonly start: number;
   readonly end: number;
@@ -17,37 +5,27 @@ export interface NewlineEdit {
   readonly caret: number;
 }
 
-// CommonMark's tab stop, by which the columns of outer list markers are measured.
 const TAB_STOP = 4;
 
-// A quote marker stands after at most this many spaces; with more, CommonMark reads indented code.
 const MOST_QUOTE_INDENT = 3;
 
-// Sticky, so each reads at a place of the text and copies none of the line.
 const LIST_MARKER = /(?:[-*+]|(\d{1,9})[.)])(?=[ \t\n]|$)/y;
 const TASK_BOX = /\[[ xX]\](?=[ \t\n]|$)/y;
 
 interface Marker {
   readonly start: number;
   readonly end: number;
-  /** Where the spaces and tabs after the marker end. */
   readonly after: number;
-  /** A numbered marker's digits. */
   readonly digits?: string;
 }
 
 interface Line {
   readonly start: number;
   readonly end: number;
-  /** Where the line's quote markers end: each `>` after at most three spaces, with one space or
-   *  tab after it. */
   readonly quoteEnd: number;
-  /** Where the indent after the quote markers ends. */
   readonly indentEnd: number;
-  /** None on a line that is no list item line. */
   readonly markers: readonly Marker[];
   readonly box?: { readonly start: number; readonly after: number };
-  /** Where the words after the markers and the task box start: the line's end where it has none. */
   readonly words: number;
 }
 
@@ -61,10 +39,6 @@ function skipSpaces(text: string, at: number, end: number): number {
   return next;
 }
 
-/** Where on the line `from`..`end` a thematic break can start: the line ends with three or more of
- *  one of `-`, `*` and `_`, with only spaces and tabs among them, so a break starts at that
- *  character anywhere from the run's start, `first`, to the third of them from the end, `last`.
- *  Read once from the line's end, so a line of many markers costs one pass. */
 function breakStarts(
   text: string,
   from: number,
@@ -85,7 +59,6 @@ function breakStarts(
   return count < 3 ? undefined : { char, first: at, last };
 }
 
-/** The column at `to` of the line that starts at `from`. */
 function column(text: string, from: number, to: number): number {
   let at = 0;
   for (let index = from; index < to; index++) {
@@ -138,15 +111,6 @@ function readLine(text: string, start: number): Line {
   return { box, end, indentEnd, markers, quoteEnd, start, words };
 }
 
-/** The newline key with the selection `start`..`end`. With the caret on a list item line with
- *  words, from the start of its words on: a new line below with the line's quote markers and
- *  indent, its outer list markers written as spaces of their width, and its last marker repeated,
- *  a number counted on and padded with zeros to at least its old number of digits, and a task box
- *  written empty. With the caret on a list item line that holds only its markers: the line
- *  emptied but for its quote markers, and the caret on a new line below that starts with them, so
- *  that words typed there are a paragraph after the list. Undefined, the browser's own newline,
- *  for a selection, on any other line, with the caret in the line's indent or markers, and where
- *  counting on passes nine digits. */
 export function listLineNewline(text: string, start: number, end: number): NewlineEdit | undefined {
   if (start !== end) return undefined;
   const caret = start;

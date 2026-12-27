@@ -35,25 +35,8 @@ func init() {
 	})
 }
 
-// droppedGiveUpReason is what this entry's row of valueStrips names as dropped. It is named rather
-// than written in the row because the test that reads the mixed pod's body names the row by it
-// (shaped_answers_test.go). It names what the row takes by the table's rule rather than by today's
-// word, so the line stays true of a reason the table declares later.
 const droppedGiveUpReason = "the open give-ups of intakeGiveUps.newest given up for a reason this caller does not admit"
 
-// withoutUnadmittedGiveUpReasons is the state whose `intakeGiveUps.newest` lists no open give-up
-// whose reason restore's reader does not admit. It follows the declared table (answers.go's
-// intakeGiveUpReasons, with the values entries add to its row) and takes any reason the table holds
-// back from restore (fieldArrivals.heldBack says which and why): today the `gone` of
-// goneReviewGiveUpsContract, whose value strip this is, and tomorrow any reason the table gives a
-// later arrival. The record is dropped rather than rewritten, as withoutUnadmittedStrandedStates
-// drops a claim: no older reason is true of it. `consumers` stays as it stands, since its counts
-// are of every open give-up whatever its reason, and every reader that knows the key takes them.
-//
-// A state that lists no such record is returned as it is, with no copy made. Otherwise the list is
-// copied, so the state the source answered is left as it was, and it stays non-nil when every
-// record goes: `newest` is never null on the wire (IntakeGiveUpsView.MarshalJSON). It reports
-// whether it took a record, which is what the log line of this strip is written from (tookOff).
 func withoutUnadmittedGiveUpReasons(state State, restore int) (State, bool) {
 	arrivals := arrivalsAt("intakeGiveUps.newest.*.reason")
 	unadmitted := func(given IntakeGiveUpView) bool { return arrivals.heldBack(string(given.Reason), restore) }

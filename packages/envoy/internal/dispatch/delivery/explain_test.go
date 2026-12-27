@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// indexScanOf is the one scan of plan through index, failing the test when the plan holds none or
-// more than one.
 func indexScanOf(t *testing.T, plan json.RawMessage, raw, index string) explaintest.IndexScan {
 	t.Helper()
 	var found []explaintest.IndexScan
@@ -24,7 +22,6 @@ func indexScanOf(t *testing.T, plan json.RawMessage, raw, index string) explaint
 	return found[0]
 }
 
-// scannedRelations is every relation a node of plan reads, once each.
 func scannedRelations(t *testing.T, plan json.RawMessage) []string {
 	t.Helper()
 	var relations []string

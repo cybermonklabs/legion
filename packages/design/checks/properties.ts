@@ -6,8 +6,6 @@ const SIZE_PROPERTY =
 const TYPE_PROPERTY = /^(font-size|font-weight|line-height|letter-spacing|text-transform)$/;
 const SPACING_PROPERTY = /^(margin|padding)(-.+)?$|^(row-|column-)?gap$/;
 
-/** What a CSS property, without its vendor prefix, sets that a rule governs, or undefined. A
- *  `content` is an image only when its value paints one; without a value it always is. */
 export function propertyKind(property: string, value?: string): string | undefined {
   if (/^list-style(-image)?$/.test(property)) return "an image";
   if (property === "content") {

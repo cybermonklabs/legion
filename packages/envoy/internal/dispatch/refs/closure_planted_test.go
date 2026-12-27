@@ -11,32 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// otherAuthor is the author of the nodes referencesPlantsSQL reserves, whom no reader of
-// closureReaders is: so none of them may read a link from those nodes, and otherAuthor, the
-// plants' control, reads every one.
 var otherAuthor = model.Actor{Kind: "user", ID: "other-author"}
 
-// referencesPlantsSQL plants links into the issue {key} and its own content from nodes some
-// readers may not read, beside the reader matrix's membership (closureReaders). It needs the shape
-// of {key} written first (referencesShapeSQL), whose near issues NEAR-1 to NEAR-3 and own document
-// d1 and own comment 1 the links name.
-//
-// The readers' membership: alice, bob and carol are full members, and frank a restricted
-// (limited) one. HIDE is a private project owned by alice, whose access list names carol.
-//
-// From nodes reserved for other-author, in the public project NEAR, so that the author reservation
-// alone is what keeps them from the readers:
-//   - a comment of NEAR-1 that mentions {key} from its block b0 and its own row;
-//   - a document of NEAR-1 (plant-reserved) whose row mentions {key} and whose block c0 links block
-//     b1 of {key}'s document d1;
-//   - block b0 of a public comment of NEAR-2, the comment's one link into {key}'s content, to block
-//     b1 of {key}'s own comment 1;
-//   - block c0 of a public document of NEAR-3 (plant-reserved-block), the document's one link
-//     into {key}'s content, to block b1 of {key}'s document d1.
-//
-// From the private project HIDE, by nodes no author reserves: a comment of HIDE-1 that mentions
-// {key} from its block b0 and its own row, and a document of HIDE-1 (hidden) whose row mentions
-// {key} and whose block c0 links block b1 of {key}'s document d1.
 const referencesPlantsSQL = `
 insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full'), ('carol', 'full'), ('frank', 'restricted'), ('other-author', 'full')
   on conflict (email) do update set member_kind = excluded.member_kind;
@@ -88,21 +64,14 @@ insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by
   from artifacts a where a.id = md5('{key}-plant-reserved-block-doc')::uuid;
 `
 
-// referencesPlants is the sources of the links seedReferencesPlants planted, each as the node a
-// linked-from row names: the reserved ones, which no reader of closureReaders may read, and the
-// private project's.
 type referencesPlants struct {
 	reserved, private []plantedSource
 }
 
-// plantedSource is a planted link's source as a linked-from row names it: its kind and its id, and
-// what it is, for a failure.
 type plantedSource struct {
 	kind, id, what string
 }
 
-// seedReferencesPlants writes referencesPlantsSQL for the issue key into pool in one transaction,
-// analyzes, and answers the sources it planted.
 func seedReferencesPlants(t *testing.T, pool *store.Pool, key string) referencesPlants {
 	t.Helper()
 	ctx := context.Background()
@@ -146,7 +115,6 @@ func seedReferencesPlants(t *testing.T, pool *store.Pool, key string) references
 	}
 }
 
-// linkedFrom says which of sources references' linked-from rows name.
 func linkedFrom(references References, sources []plantedSource) []plantedSource {
 	var named []plantedSource
 	for _, source := range sources {
@@ -159,9 +127,6 @@ func linkedFrom(references References, sources []plantedSource) []plantedSource 
 	return named
 }
 
-// plantedReads seeds the sparse shape of SHAPE-1 and its plants into a database of its own, and
-// answers, for each reader of readers, main 2847aebb's read and the read's (Closure) of SHAPE-1,
-// failing t where the two differ as JSON.
 func plantedReads(t *testing.T, readers []model.Actor) (referencesPlants, map[string][2]References) {
 	t.Helper()
 	ctx := context.Background()
@@ -170,7 +135,7 @@ func plantedReads(t *testing.T, readers []model.Actor) (referencesPlants, map[st
 	plants := seedReferencesPlants(t, database.Pool, "SHAPE-1")
 	reads := map[string][2]References{}
 	for _, who := range readers {
-		main, err := main2847aebbClosure(t, ctx, database.Pool, who, "SHAPE-1", closureOrigins)
+		main, err := mainC38ec898Closure(t, ctx, database.Pool, who, "SHAPE-1", closureOrigins)
 		if err != nil {
 			t.Fatalf("main's read for %s: %v", closureReaderName(who), err)
 		}
@@ -186,15 +151,6 @@ func plantedReads(t *testing.T, readers []model.Actor) (referencesPlants, map[st
 	return plants, reads
 }
 
-// No reader of the matrix (closureReaders) reads a link from a node reserved for another author,
-// in the read (Closure) or in main 2847aebb's (main2847aebbClosure), and the two answer alike:
-// referencesPlantsSQL plants four such links into SHAPE-1's content, from a reserved comment, a
-// reserved document, and a reserved block of a public comment and of a public document, whose
-// comment and document link into SHAPE-1's content by that block alone. Each would be a row of
-// linked_from for a read that did not hold the source to its author.
-//
-// The plants' control: other-author, who wrote the reserved nodes, reads every one of the four
-// sources in both reads, so a plant that put no link in the read's way fails here.
 func TestNoReaderOfTheMatrixReadsALinkFromANodeReservedForAnotherAuthor(t *testing.T) {
 	t.Parallel()
 	plants, reads := plantedReads(t, append(slices.Clone(closureReaders), otherAuthor))
@@ -202,34 +158,18 @@ func TestNoReaderOfTheMatrixReadsALinkFromANodeReservedForAnotherAuthor(t *testi
 		for side, references := range reads[closureReaderName(who)] {
 			for _, source := range linkedFrom(references, plants.reserved) {
 				t.Errorf("%s's read of SHAPE-1 (%s) answers a linked_from row for %s (%s %s)",
-					[2]string{"main 2847aebb", "this build"}[side], closureReaderName(who), source.what, source.kind, source.id)
+					[2]string{"main c38ec898", "this build"}[side], closureReaderName(who), source.what, source.kind, source.id)
 			}
 		}
 	}
 	for side, references := range reads[closureReaderName(otherAuthor)] {
 		if named := linkedFrom(references, plants.reserved); len(named) != len(plants.reserved) {
 			t.Errorf("%s's read of SHAPE-1 for other-author, the author of the reserved nodes, names %d of the %d planted sources, so a plant holds no link the read must hide",
-				[2]string{"main 2847aebb", "this build"}[side], len(named), len(plants.reserved))
+				[2]string{"main c38ec898", "this build"}[side], len(named), len(plants.reserved))
 		}
 	}
 }
 
-// A link from a node of a private project reaches, in the read (Closure), exactly the readers of
-// the matrix (closureReaders) it reaches in main 2847aebb's read (main2847aebbClosure): this
-// change keeps the read's answer, and hides nothing the read answered before it. Neither read holds
-// a row to the projects its reader may see today: the api passes refs the reader as a model.Actor
-// alone (api/references_budget.go:69, from issue_references.go:92); refs' visibility is the author
-// reservation only (VisibilityArg is graphstore.ActingCredential, refs/visibility.go:388); no
-// statement or loader of the read applies access.ProjectClause; and no migration writes a
-// row-security policy. So today both linked_from rows of the private project HIDE, its comment's
-// and its document's, reach every reader of the matrix: bob, a full member HIDE does not list,
-// frank, a restricted member, the reader that proves no author and the proven session, as well as
-// alice, HIDE's owner, and carol, whom its access list names. Another change hides them, a
-// project-access filter on these reads or row security, and not this one; once it is on main
-// beside this change, this test's expectation becomes "hidden" for every reader HIDE does not
-// admit.
-//
-// It is not vacuous: alice, HIDE's owner, reads both sources in both reads.
 func TestAPrivateProjectsLinksReachWhomMainsReadAnswersUntilAProjectFilterOrRowSecurityHidesThem(t *testing.T) {
 	t.Parallel()
 	plants, reads := plantedReads(t, closureReaders)
@@ -240,7 +180,7 @@ func TestAPrivateProjectsLinksReachWhomMainsReadAnswersUntilAProjectFilterOrRowS
 			t.Errorf("the private project's links reach %s in %d rows of this build's read and %d of main's", closureReaderName(who), len(headNames), len(mainNames))
 		}
 		if len(mainNames) != len(plants.private) {
-			t.Errorf("main 2847aebb's read reaches %s with %d of the private project's %d planted sources, not every one, as this test's comment says it does today",
+			t.Errorf("main c38ec898's read reaches %s with %d of the private project's %d planted sources, not every one, as this test's comment says it does today",
 				closureReaderName(who), len(mainNames), len(plants.private))
 		}
 		t.Logf("the private project's links reach %s in %d of %d rows, in main's read and in this build's", closureReaderName(who), len(mainNames), len(plants.private))
@@ -248,7 +188,7 @@ func TestAPrivateProjectsLinksReachWhomMainsReadAnswersUntilAProjectFilterOrRowS
 	for side, references := range reads[closureReaderName(model.Actor{Kind: "user", ID: "alice"})] {
 		if named := linkedFrom(references, plants.private); len(named) != len(plants.private) {
 			t.Errorf("%s's read of SHAPE-1 for alice, the private project's owner, names %d of its %d planted sources",
-				[2]string{"main 2847aebb", "this build"}[side], len(named), len(plants.private))
+				[2]string{"main c38ec898", "this build"}[side], len(named), len(plants.private))
 		}
 	}
 }

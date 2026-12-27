@@ -7,17 +7,6 @@ import (
 	"testing/fstest"
 )
 
-// sweepFloors is, for each sweep and each base (sweepBases), the count of inputs that the reader and
-// the derivation read and the count that they refused (sweepCount) when the table was written. The
-// sweeps are the tree sweep (TestNoInputThatSaysNothingMovesAStateTowardTrue), the members added
-// (TestAddingAMemberMovesNoStateTowardTrue), the texts inside a document and the members left out
-// of an approved document (TestNoNameOfNothingInsideADocumentMovesAStateTowardTrue), and the refusals added
-// (TestAddingARefusalOfCIMovesNoStateTowardTrue). A sweep that reads
-// or refuses fewer inputs of a base fails by name (atFloor), and so does a base with no floor or a
-// floor of no base (floorsCover), so a sweep that builds no input of a base, or drops some, does not
-// pass as one that judged them. The counts are floors: a sweep that gains inputs passes, and its row
-// may then be written again from a run's counts. It is a function that gives a new table at each
-// call.
 func sweepFloors() map[string]map[string]sweepFloor {
 	return map[string]map[string]sweepFloor{
 		"tree": {
@@ -168,16 +157,10 @@ func sweepFloors() map[string]map[string]sweepFloor {
 	}
 }
 
-// sweepFloor is the floor of one sweep of one base: the inputs that the reader and the derivation
-// read, as the base or as another state, and the inputs that they refused (sweepCount).
 type sweepFloor struct{ read, refused int }
 
-// markReadingsFloor is the count of readings of a member left out that
-// TestAMemberLeftOutOfAFileIsReadByItsMark read when the floor was written.
 const markReadingsFloor = 82
 
-// atFloor fails the test unless, of the inputs of the base name that the sweep judged (n), the reader
-// read at least the floor's count and refused at least the floor's count (sweepFloors).
 func atFloor(t *testing.T, sweep, name string, n sweepCount) {
 	t.Helper()
 	floor, held := sweepFloors()[sweep][name]
@@ -187,8 +170,6 @@ func atFloor(t *testing.T, sweep, name string, n sweepCount) {
 	}
 }
 
-// floorsCover fails the test unless the sweep has a floor of inputs for each base of bases and for
-// no other (sweepFloors).
 func floorsCover(t *testing.T, sweep string, bases map[string]fstest.MapFS) {
 	t.Helper()
 	if got, want := slices.Sorted(maps.Keys(sweepFloors()[sweep])), slices.Sorted(maps.Keys(bases)); !slices.Equal(got, want) {

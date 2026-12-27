@@ -103,6 +103,11 @@
                 "description": "the acting session as one JSON object, as the JSON body's `actor` field",
                 "type": "string"
               },
+              "delete_count": {
+                "description": "the document's count of deletes the file was made at, as the JSON body's `delete_count` field",
+                "minimum": 0,
+                "type": "integer"
+              },
               "file": {
                 "description": "the uploaded bytes; its kind is read from them, whatever the part declares",
                 "format": "binary",

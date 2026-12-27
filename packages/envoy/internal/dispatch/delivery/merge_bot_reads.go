@@ -1,10 +1,5 @@
 package delivery
 
-// The reads of GitHub the merge bot makes of a pull-request head that left the merge queue
-// (mergebot.GitHubReads, which mergebotgithub answers through these): the runs of the merge group
-// it was held in, the pull request's head and merge, and the files its change touches. Each is a
-// read: nothing here writes to GitHub.
-
 import (
 	"context"
 	"encoding/json"
@@ -23,82 +18,6 @@ func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.
 	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
 		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "merge_group", headSHA, pageRetry(waits), decode)
 	})
-}
-
-// MainRecordArtifact adds the publication time needed to bound a record's cutoff.
-type MainRecordArtifact struct {
-	FetchedArtifact
-	CreatedAt time.Time
-}
-
-// ListMainRecordArtifacts keeps failed, incomplete and expired publications in
-// the census; the consumer must compare their cutoffs before deciding permission.
-func ListMainRecordArtifacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string) ([]MainRecordArtifact, error) {
-	return readActionsItems(decodeMainRecordArtifactsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListRepositoryArtifacts(ctx, owner, repo, "main-record", artifactsPageSize, pageRetry(waits), decode)
-	})
-}
-
-func decodeMainRecordArtifactsPage(body []byte) ([]MainRecordArtifact, int, error) {
-	var payload struct {
-		Total     int `json:"total_count"`
-		Artifacts []struct {
-			ID        int64     `json:"id"`
-			Name      string    `json:"name"`
-			Size      int64     `json:"size_in_bytes"`
-			Digest    string    `json:"digest"`
-			Expired   bool      `json:"expired"`
-			CreatedAt time.Time `json:"created_at"`
-			Run       struct {
-				ID int64 `json:"id"`
-			} `json:"workflow_run"`
-		} `json:"artifacts"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, 0, err
-	}
-	artifacts := make([]MainRecordArtifact, len(payload.Artifacts))
-	for i, a := range payload.Artifacts {
-		artifacts[i] = MainRecordArtifact{FetchedArtifact: FetchedArtifact{ID: a.ID, Name: a.Name, SizeInBytes: a.Size, Digest: a.Digest, Expired: a.Expired, RunID: a.Run.ID}, CreatedAt: a.CreatedAt}
-	}
-	return artifacts, payload.Total, nil
-}
-
-// RecordProducer binds a publication to the code its workflow actually ran.
-type RecordProducer struct {
-	ID                                           int64
-	Workflow, Branch, HeadRepository, Conclusion string
-}
-
-func FetchRecordProducer(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64) (RecordProducer, error) {
-	token, err := client.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return RecordProducer{}, err
-	}
-	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d", url.PathEscape(owner), url.PathEscape(repo), run)
-	body, status, header, err := readGitHubPage(ctx, waits, client, token, path)
-	if err != nil {
-		return RecordProducer{}, err
-	}
-	if err := checkActionsAnswer(status, header, body, ErrRunNotFound); err != nil {
-		return RecordProducer{}, err
-	}
-	var payload struct {
-		ID             int64  `json:"id"`
-		Path           string `json:"path"`
-		Branch         string `json:"head_branch"`
-		Conclusion     string `json:"conclusion"`
-		HeadRepository struct {
-			FullName string `json:"full_name"`
-		} `json:"head_repository"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return RecordProducer{}, err
-	}
-	if payload.ID != run {
-		return RecordProducer{}, fmt.Errorf("record producer answered another run")
-	}
-	return RecordProducer{ID: payload.ID, Workflow: payload.Path, Branch: payload.Branch, HeadRepository: payload.HeadRepository.FullName, Conclusion: payload.Conclusion}, nil
 }
 
 // ListRunsAt lists ci.yaml's runs of event at the exact commit.
@@ -133,8 +52,6 @@ func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *github
 	return fetchedRunFromItem(item), nil
 }
 
-// decodeWorkflowRunsPage decodes one page of a run listing: its runs, and how many the listing has
-// in all.
 func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 	var payload workflowRunsPayload
 	if err := json.Unmarshal(body, &payload); err != nil {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An agent box's broker client now trades nothing when the box's key dir (`AGENT_SECRETS_KEY_DIR`, with the `metadata` identity) shows a launcher's enrollment that did not finish and holds no `key.pem` beside a non-empty `enrollment`: a stale `enrollment.pending`, the launcher's `enrollment.error`, `key.pem` or `enrollment` without the other, an empty `enrollment`, or a fresh marker the client saw while it waited; an entry of one of those names counts whatever it is, a link to nothing among them. The call fails naming the setting, and no person's sign-in on the box trades in its place. Before, a key dir with no `key.pem` made the client prove a key of its own and trade the machine's identity, and a `key.pem` with no enrollment was traded with. A key dir with no file of a launcher's still proves a key of the process's own.
+time: 2026-12-23T03:02:53Z
+custom:
+    Issue: INFRA-4518

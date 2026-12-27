@@ -38,6 +38,7 @@ func TestACredentialsFilesAccountPrintsOnlyWhereItIsAServiceAccounts(t *testing.
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCheckSettingsKMSKeyName(t *testing.T) {
 	t.Parallel()
 	if err := gcp.CheckSettingsForTest(gcptest.Settings()); err != nil {
@@ -67,15 +68,10 @@ func TestCheckSettingsKMSKeyName(t *testing.T) {
 	}
 }
 
-// TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline: an expired gcloud token is
-// refreshed through gcloudToken.Token, which runs `gcloud auth print-access-token`. A gcloud that
-// never answers - here a script whose child holds its output open, as the real gcloud's Python does
-// under its shell wrapper - ends at the writer's deadline on each store call, here 300ms, so
-// a stalled refresh cannot outlast the store call it serves; the error names the account and the
-// deadline. The refresh is timed against that deadline, less the time this process was held up
-// (testwait.EndsByItsDeadline).
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.EndsByItsDeadline).
 func TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.EndsByItsDeadline).
 	dir := t.TempDir()
 	gcloud := filepath.Join(dir, "gcloud")
 	if err := testexec.WriteFile(gcloud, []byte("#!/bin/sh\nsleep 3600\n"), 0o755); err != nil {

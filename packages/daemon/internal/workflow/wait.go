@@ -12,19 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Every deployment uses these inclusive bounds, measured from the daemon's declaration stamp.
-const (
-	MinWaitAhead = time.Minute
-	MaxWaitAhead = 24 * time.Hour
-)
+const MaxWaitAhead = 24 * time.Hour
 
-// StandingWait reads the declaration of the claim's current stored run. Session replacement,
-// task holds and run ends take effect immediately, before a reconciler records their cause.
 func StandingWait(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
 	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
 	if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
@@ -61,9 +54,7 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if strings.TrimSpace(fact.WaitingOn) == "" {
 		return refused("WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for")
 	}
-	if ahead := fact.WakeAt.Sub(fact.At); ahead < MinWaitAhead {
-		return refused("WAIT_TOO_SOON", "wakeAt must be at least one minute after the declaration")
-	} else if ahead > MaxWaitAhead {
+	if fact.WakeAt.Sub(fact.At) > MaxWaitAhead {
 		return refused("WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration")
 	}
 	run, found, err := e.store.Run(ctx, tx, fact.Run)
@@ -100,7 +91,11 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if err := e.store.PutRunWait(ctx, tx, run.Ref, fact.Claim, wait); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.enqueueAt(ctx, tx, issue.Key, record.WaitDue{ID: wait.ID}, wait.WakeAt); err != nil {
+	due := wait.WakeAt
+	if due.Before(fact.At) {
+		due = fact.At
+	}
+	if err := e.enqueueAt(ctx, tx, issue.Key, record.WaitDue{ID: wait.ID}, due); err != nil {
 		return intake.Result{}, err
 	}
 	run.Wait = &wait
@@ -110,11 +105,11 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 }
 
 func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) (intake.Result, error) {
-	run, found, err := e.store.RunOfWait(ctx, tx, fact.Issue, fact.ID)
+	run, found, err := e.store.RunOfClaimWait(ctx, tx, fact.Issue, fact.Claim, fact.ID)
 	if err != nil || !found {
 		return intake.Result{}, err
 	}
-	if run.Claim != fact.Claim || run.Wait == nil || run.Wait.Session != fact.Session {
+	if run.Wait == nil || run.Wait.Session != fact.Session {
 		return intake.Result{}, nil
 	}
 	ended, err := endRunWait(ctx, tx, e.store, run, "news reached the session", "news:"+fact.ID, e.now())
@@ -146,18 +141,6 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 		return intake.Result{}, err
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
-	if e.cfg.Pods != nil {
-		released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, issue.Key, run.Claim)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if found {
-			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeWaitTime, text, fact.ID)
-			if err != nil || woken {
-				return intake.Result{}, err
-			}
-		}
-	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return intake.Result{}, err
@@ -166,23 +149,21 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// The start names the run's branch only where it is a task's own: the issue's own branch is the
-	// one a start that names none works on, and a row naming it is refused (nameStartBranch names a
-	// start's branch by the same rule).
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: fact.ID}
 	if run.Branch != claim.IssueBranch(issue.Key) {
 		start.Branch = run.Branch
 	}
+	if retro, err := record.RetroOfNoPhase(ctx, e.store, tx, run); err != nil {
+		return intake.Result{}, err
+	} else if retro {
+		start.RetroRun = run.Ref.Generation()
+	}
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, start)
 }
 
-// WaitReconciler runs after workflow and admission in the same fact transaction.
-// A daemon restart, same-session relaunch, release or update round changes none of these terms.
 type WaitReconciler struct{ Engine *Engine }
 
-// Apply leaves reconciliation to settlement, after the engine has ended runs and admission
-// has completed its deferred writes. A handler pass alone cannot observe that final state.
 func (r WaitReconciler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
 	return intake.Result{}, nil
 }
@@ -194,19 +175,12 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
+	causes, err := r.Engine.store.WaitEndCauses(ctx, tx, r.Engine.cfg.Project, runs)
+	if err != nil {
+		return err
+	}
 	for _, run := range runs {
-		issue, err := r.Engine.store.Issue(ctx, tx, run.Ref.Issue())
-		if err != nil {
-			return err
-		}
-		cause := "issue no longer recorded"
-		if issue != nil {
-			cause, err = record.WaitEndCause(ctx, r.Engine.store, tx, *issue, run)
-			if err != nil {
-				return err
-			}
-		}
-		if cause != "" {
+		if cause := causes[run.Ref]; cause != "" {
 			if _, err := endRunWait(ctx, tx, r.Engine.store, run, cause, "fact settlement", r.Engine.now()); err != nil {
 				return err
 			}
@@ -215,15 +189,10 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// HandsNoNewWork identifies repeats of work taken before the declaration. A resume without
-// an entry and an interrupted delivery also repeat old work; an operator's new task does not.
 func HandsNoNewWork(wait record.RunWait, entry int64, resume, interrupted bool) bool {
 	return resume && entry == 0 || interrupted || entry != 0 && entry <= wait.TakenEntry
 }
 
-// WaitHoldsSend is asked only after the machine's other send guards permit delivery. The task the
-// declaration took is no new work when it is sent again, whatever entry it carries: a task of no
-// entry has no entry the declaration could compare.
 func (e *Engine) WaitHoldsSend(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (string, bool, error) {
 	issue, err := e.store.Issue(ctx, tx, c.Issue)
 	if err != nil || issue == nil {
@@ -237,7 +206,6 @@ func (e *Engine) WaitHoldsSend(ctx context.Context, tx pgx.Tx, c supervise.Claim
 	return run.Wait.ID, d.Relaunch() || taken || HandsNoNewWork(*run.Wait, d.Entry, false, d.Interrupted), nil
 }
 
-// EndWaitAtSend compares the declaration id observed by the send guard before it ends new work.
 func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, id string) error {
 	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
 	if err != nil || !found || run.Claim != c.Token {
@@ -247,7 +215,6 @@ func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim
 	return err
 }
 
-// WaitTaskCurrent refuses a delayed timer task after its run, session or declaration changed.
 func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim, id string) (bool, error) {
 	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
 	if err != nil || !found || run.Wait == nil || run.Claim != c.Token || run.Wait.Session != c.Session || run.Wait.EndCause != "its time came" {
@@ -261,7 +228,6 @@ func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Cla
 	return cause == "" && err == nil, err
 }
 
-// endWaitForStart runs only when a start is actually queued, not while its row is composed.
 func endWaitForStart(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, start record.SuperviseRequest, at time.Time) error {
 	if start.Op != "start" || start.Task == "" || start.Role == claim.RoleArchitect || start.WaitID != "" {
 		return nil
