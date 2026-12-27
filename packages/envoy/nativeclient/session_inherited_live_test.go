@@ -143,6 +143,34 @@ func inheritedTailReports(t *testing.T, r *liveRig, tap *wireTap, pred string, s
 	}
 }
 
+func inheritedRefusals(t *testing.T, tap *wireTap, ctx string) int {
+	t.Helper()
+	requests, refused := inheritedRequests(t, tap, ctx), 0
+	for _, msg := range messagesOf(tap.carried.all(), false) {
+		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupInheritedAnswer](msg.body)
+		if err == nil && answer.Refusal != nil && slices.ContainsFunc(requests, func(q native.InheritedReadRequest) bool { return q.Request == answer.RequestID }) {
+			refused++
+		}
+	}
+	return refused
+}
+
+func (r *liveRig) inheritedPending(s *nativeclient.Session) bool {
+	r.t.Helper()
+	pending, err := nativeclient.InheritedPending(testwait.Context(r.t), s, r.ctx)
+	if err != nil {
+		r.t.Fatalf("the session's inherited read: %v", err)
+	}
+	return pending
+}
+
+func (r *liveRig) inheritedReadsEnded(s *nativeclient.Session, what string) {
+	r.t.Helper()
+	r.awaitView(s, what, func(v nativeclient.ContextView) bool {
+		return v.Held != "" && !v.Reading && !r.inheritedPending(s)
+	})
+}
+
 // inheritedInject publishes the copy stored at seq on the context's live subject: as a republished
 // live frame for request "", else as a catch-up frame of that request.
 func inheritedInject(t *testing.T, r *liveRig, seq uint64, request string) {
@@ -243,11 +271,25 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 				s = r.startWith([]string{proxy.URL()}, "inherited-"+t.Name(), func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
 			}
 			r.heldBack("own read after every inherited page", own)
+			// The session reads its own mailbox while a refused inherited read waits for its retry.
+			for refused := 0; r.inheritedPending(s); refused++ {
+				if inheritedRefusals(t, tap, r.ctx) <= refused {
+					t.Fatalf("own read sent before an inherited page that catch-up did not refuse: %+v", inheritedRequests(t, tap, r.ctx))
+				}
+				own.Drop()
+				own = proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx), "")
+				r.settled()
+				r.clock.Advance(sessionPeriods.CatchupAnswer)
+				r.heldBack("own read after every inherited page", own)
+			}
 			if got := r.copies(3); !slices.Equal(got, seqs) {
 				t.Fatalf("inherited stored host order %v, want %v", got, seqs)
 			}
 			requests := inheritedRequests(t, tap, r.ctx)
-			if len(requests) < 2 || requests[1].From != inheritedP0 || !slices.Equal(requests[1].Progress, native.ProgressReport{{Session: inheritedP, LastSeq: seqs[1]}}) {
+			next := slices.IndexFunc(requests, func(q native.InheritedReadRequest) bool { return q.From != "" })
+			if next < 1 || slices.ContainsFunc(requests[next:], func(q native.InheritedReadRequest) bool {
+				return q.From != inheritedP0 || !slices.Equal(q.Progress, native.ProgressReport{{Session: inheritedP, LastSeq: seqs[1]}})
+			}) {
 				t.Fatalf("page continuation/progress: %+v", requests)
 			}
 			v, err := s.View(testwait.Context(t))
@@ -316,25 +358,33 @@ func TestLibsVProtocolInheritedRestartReplaysAnUnreportedHandledCopyOnce(t *test
 	host, tap := r.durableHost(), newWireTap()
 	crash := newCrash("live-event-1", crashAfterRecord)
 	s := r.startWith(r.cluster.URLs(), "inherited-before-crash", func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(crash) })
-	testwait.Receive(t, "host durable record before reporting inherited progress", crash.reached)
+	r.until("host durable record before reporting inherited progress", func() bool {
+		select {
+		case <-crash.reached:
+			return true
+		default:
+			return false
+		}
+	})
 	if got := inheritedProgress(t, r, inheritedP).Progress; got != 0 {
 		t.Fatalf("progress %d reported before host returned", got)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+	before := len(inheritedRequests(t, tap, r.ctx))
 	s = r.startWith(r.cluster.URLs(), "inherited-after-crash", func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
-	awaitRecorded(t, "already-applied inherited replay", host.answers, func(answers []hostAnswer) (bool, bool) {
-		return true, slices.ContainsFunc(answers, func(a hostAnswer) bool {
+	r.until("already-applied inherited replay", func() bool {
+		return slices.ContainsFunc(host.answers.all(), func(a hostAnswer) bool {
 			return a.call.copy != nil && a.call.copy.MailboxSeq == seq && a.outcome == nativeclient.HostAlreadyApplied
 		})
 	})
-	r.awaitView(s, "restart own read complete", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	r.inheritedReadsEnded(s, "restart own read complete")
 	if shown := host.shown.all(); len(shown) != 1 {
 		t.Fatalf("inherited restart repeated a durable effect: %+v", shown)
 	}
 	requests := inheritedRequests(t, tap, r.ctx)
-	if len(requests) < 2 || requests[1].Request == requests[0].Request || requests[1].From != "" || len(requests[1].Progress) != 0 {
+	if before == 0 || len(requests) <= before || requests[before].Request == requests[0].Request || requests[before].From != "" || len(requests[before].Progress) != 0 {
 		t.Fatalf("restart did not begin from service durable progress: %+v", requests)
 	}
 	inheritedTailReports(t, r, tap, inheritedP, seq)
@@ -436,7 +486,7 @@ func TestLibsVProtocolInheritedRefusalLostAcknowledgementRestartUsesRealIntake(t
 		t.Fatalf("the repeated refusal changed the real intake's records: %+v; before %+v", got, letters)
 	}
 	heldControl.Release()
-	r.awaitView(s, "both acknowledged inherited refusals completed", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	r.inheritedReadsEnded(s, "both acknowledged inherited refusals completed")
 	inheritedTailReports(t, r, again, inheritedP, control)
 	got := r.deadLetters()
 	if len(got) != 2 || got[0] != letters[0] {
@@ -539,7 +589,7 @@ func TestLibsVProtocolAnInheritedDeadLetterRefusedForGoodLetsTheNextCopyThrough(
 	asked := len(r.sent())
 	inheritedTailReports(t, r.liveRig, r.tap, inheritedP, r.instruction.seq)
 	close(handling)
-	r.awaitView(s, "the reads' end", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	r.inheritedReadsEnded(s, "the reads' end")
 	inheritedTailReports(t, r.liveRig, r.tap, inheritedP, r.further)
 	if again := len(r.sent()); again != asked {
 		t.Fatalf("the session sent %d dead letters by its next tail check, want none after the %d up to its refusal", again, asked)
@@ -597,7 +647,7 @@ func TestLibsVProtocolAnInheritedReadWaitsForItsAnswer(t *testing.T) {
 	if len(r.sent()) == 0 {
 		t.Fatal("the tap carried no dead letter of the session, and the intake holds one")
 	}
-	r.awaitView(s, "the reads' end", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	r.inheritedReadsEnded(s, "the reads' end")
 	inheritedTailReports(t, r.liveRig, r.tap, inheritedP, r.further)
 	inheritedNoNativeReceipts(t, r.liveRig, r.tap)
 }
@@ -621,7 +671,7 @@ func TestLibsVProtocolInheritedPageLargerThanBufferResumesEachHandledPrefix(t *t
 	tap := newWireTap()
 	s := r.startWith(r.cluster.URLs(), "inherited-bounded-prefix", func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.BufferFrames = 1 })
 	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2), copyLine(seqs[2], 3), copyLine(seqs[3], 4))
-	r.awaitView(s, "bounded inherited page and own read complete", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	r.inheritedReadsEnded(s, "bounded inherited page and own read complete")
 	requests := inheritedRequests(t, tap, r.ctx)
 	var progress []native.ProgressReport
 	for i, req := range requests {
@@ -1122,7 +1172,7 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 				t.Fatal("B arrived only after the refused copy's expiry")
 			}
 			close(handling)
-			r.awaitView(s, "inherited and own reads complete", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+			r.inheritedReadsEnded(s, "inherited and own reads complete")
 			check()
 			for _, c := range standin.intake.of(refused.seq) {
 				refused.namedBy(t, c.req)

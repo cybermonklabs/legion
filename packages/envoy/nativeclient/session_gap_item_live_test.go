@@ -228,16 +228,16 @@ func checkItemReport(t *testing.T, r *liveRig, g nativeclient.Gap, mailbox strin
 	}
 }
 
-// awaitItemReport waits until host has a report, or the session's reads have gone past the item,
+// awaitItemReport waits until host has a report, or the session's inherited read has ended,
 // and fails t unless the host got exactly one report, a retention gap of mailbox at item.
 func awaitItemReport(t *testing.T, r *liveRig, s *nativeclient.Session, host *gapItemHost, mailbox string, item uint64) {
 	t.Helper()
-	r.until("the gap item reported, or the session's reads past it", func() bool {
+	r.until("the gap item reported, or the session's inherited read ended", func() bool {
 		if len(host.reports.all()) > 0 {
 			return true
 		}
 		v, err := s.View(testwait.Context(t))
-		return err == nil && v.Held != "" && !v.Reading
+		return err == nil && v.Held != "" && !r.inheritedPending(s)
 	})
 	reports := host.reports.all()
 	if len(reports) != 1 {
@@ -289,6 +289,20 @@ func awaitAnswered(t *testing.T, r *liveRig, host *gapItemHost) []hostAnswer {
 	return host.answers.all()
 }
 
+func releaseReport(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireTap, host *gapItemHost) {
+	t.Helper()
+	own := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
+	reads := len(sentOn(tap.carried.all(), own))
+	owed := r.view(s, "the view while the host holds the gap item's report", func(nativeclient.ContextView) bool { return true }).Reading
+	close(host.release)
+	if answers := awaitAnswered(t, r, host); len(answers) != 1 || answers[0].outcome != nativeclient.HostApplied {
+		t.Fatalf("the host answered %+v, want applied once", answers)
+	}
+	if owed {
+		r.until("the session's own read after the host answered the gap item's report", func() bool { return len(sentOn(tap.carried.all(), own)) > reads })
+	}
+}
+
 // heldThenPassed checks, while host holds its answer to the gap item's report, that a heartbeat
 // tail check goes and that neither it nor any earlier tail check or inherited read carries P's
 // progress at or past item, nor has catch-up stored it. Then it releases the answer and checks that
@@ -311,14 +325,8 @@ func heldThenPassed(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wire
 	if got := inheritedProgress(t, r, inheritedP).Progress; got >= item {
 		t.Fatalf("catch-up stored P's progress %d through the gap item at %d before the host answered its report", got, item)
 	}
-	own := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
-	reads := len(sentOn(tap.carried.all(), own))
-	close(host.release)
-	if answers := awaitAnswered(t, r, host); len(answers) != 1 || answers[0].outcome != nativeclient.HostApplied {
-		t.Fatalf("the host answered %+v, want applied once", answers)
-	}
-	r.until("the session's own read after the host answered the gap item's report", func() bool { return len(sentOn(tap.carried.all(), own)) > reads })
-	r.awaitView(s, "the own read after the inherited read", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	releaseReport(t, r, s, tap, host)
+	r.inheritedReadsEnded(s, "the own read after the inherited read")
 	inheritedTailReports(t, r, tap, inheritedP, item)
 	after := progressReports(t, tap, r.ctx)
 	if want := (native.ProgressReport{{Session: inheritedP, LastSeq: item}}); len(after) <= len(before) || !slices.Equal(after[len(before)], want) {
@@ -385,13 +393,14 @@ func TestGoVGapMarkersCase4APredecessorsRetentionGapItemIsToldOnceWithinARun(t *
 				return false
 			}
 		})
-		first := inheritedRequests(t, tap, r.ctx)[0].Request
+		asked := inheritedRequests(t, tap, r.ctx)
+		first := asked[len(asked)-1].Request
 		awaitItemFrame(t, r, tap, mailbox, item, first)
 		r.clock.Advance(sessionPeriods.CatchupAnswer)
 		var retried string
 		frame := testwait.Until(t, fmt.Sprintf("a gap item at %d sent again by an inherited read asked again", item), func() (wireMessage, bool) {
 			r.moveRetries()
-			for _, req := range inheritedRequests(t, tap, r.ctx)[1:] {
+			for _, req := range inheritedRequests(t, tap, r.ctx)[len(asked):] {
 				if m, ok := itemFrame(r, tap, mailbox, item, req.Request); ok {
 					retried = req.Request
 					return m, true
@@ -420,13 +429,7 @@ func TestGoVGapMarkersCase4APredecessorsRetentionGapItemIsToldOnceWithinARun(t *
 		awaitItemReport(t, r, s, host, mailbox, item)
 		proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx), "")
 		proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbInherited, r.ctx), "")
-		own := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
-		reads := len(sentOn(tap.carried.all(), own))
-		close(host.release)
-		if answers := awaitAnswered(t, r, host); len(answers) != 1 || answers[0].outcome != nativeclient.HostApplied {
-			t.Fatalf("the host answered %+v, want applied once", answers)
-		}
-		r.until("the session's own read after the host answered the gap item's report", func() bool { return len(sentOn(tap.carried.all(), own)) > reads })
+		releaseReport(t, r, s, tap, host)
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -443,7 +446,7 @@ func TestGoVGapMarkersCase4APredecessorsRetentionGapItemIsToldOnceWithinARun(t *
 		if answers := awaitAnswered(t, r, again); len(answers) != 1 || answers[0].outcome != nativeclient.HostAlreadyApplied {
 			t.Fatalf("the restarted session's report was answered %+v, want already_applied once", answers)
 		}
-		r.awaitView(s, "the restarted session's own read after the inherited read", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+		r.inheritedReadsEnded(s, "the restarted session's own read after the inherited read")
 		inheritedTailReports(t, r, restarted, inheritedP, item)
 		if first, second := host.reports.all(), again.reports.all(); len(first) != 1 || len(second) != 1 {
 			t.Fatalf("the host got %d reports before the stop and %d after, want one in each run", len(first), len(second))

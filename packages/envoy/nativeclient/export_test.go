@@ -300,11 +300,20 @@ func PendingWithheld(m *Machine, cid string) (request string, count uint64, live
 	return c.withheld.request, c.withheld.count, live
 }
 
-// TailPending reports whether context cid has a tail check outstanding. The machine sends no other
-// until that one is settled, and a heartbeat that falls due meanwhile sends none.
+// TailPending reports whether context cid has a tail check outstanding. A heartbeat that falls due
+// meanwhile sends none.
 func TailPending(m *Machine, cid string) bool {
 	c := m.contexts[cid]
 	return c != nil && c.tail != nil
+}
+
+// InheritedPending reports whether context cid of session s has an inherited read wanted, waiting
+// for its retry or open, read on the session's owner loop.
+func InheritedPending(ctx context.Context, s *Session, cid string) (bool, error) {
+	return onLoop(s, ctx, func() bool {
+		c := s.m.contexts[cid]
+		return c != nil && (c.inherited.wanted || c.inherited.attempt != nil)
+	})
 }
 
 // SessionRoleView is the session's machine's RoleView, read on the session's owner loop.
