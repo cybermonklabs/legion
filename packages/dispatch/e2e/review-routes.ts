@@ -201,6 +201,18 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    layers: ["scan"],
+    name: "issue-file-html",
+    path: (seed) => `/issues/${seed.issue}/artifacts/dashboard-html`,
+    pattern: "/issues/:key/*",
+    ready: (page) => [
+      page
+        .frameLocator('iframe[title="dashboard.html"]')
+        .getByText("Dashboard ready", { exact: true }),
+    ],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "issue-activity",
     path: (seed) => `/issues/${seed.issue}/activity`,

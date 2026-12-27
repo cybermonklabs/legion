@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Synthetic dashboard</title></head>
+  <body>
+    <p id="ready">Loading</p>
+    <p id="parent-access"></p>
+    <button id="tab" type="button">Tab two</button>
+    <script>
+      document.getElementById('ready').textContent = 'Dashboard ready';
+      document.getElementById('tab').addEventListener('click', () => {
+        history.replaceState(null, '', '#tab=two');
+        document.getElementById('ready').textContent = 'Tab two shown';
+      });
+      try {
+        document.getElementById('parent-access').textContent = parent.document.querySelector('#synthetic-parent-canary')?.textContent || 'missing';
+      } catch {
+        document.getElementById('parent-access').textContent = 'blocked';
+      }
+    </script>
+  </body>
+</html>

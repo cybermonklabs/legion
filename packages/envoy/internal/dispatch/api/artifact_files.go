@@ -147,6 +147,11 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 		w.WriteHeader(http.StatusOK)
 	}
+	s.writeFileBody(w, r, artifactID, number, content, sha, size, headers)
+}
+
+// writeFileBody serves a version from its row or its configured file store.
+func (s *server) writeFileBody(w http.ResponseWriter, r *http.Request, artifactID string, number int, content []byte, sha *string, size *int64, headers func(int64)) {
 	if content != nil {
 		headers(int64(len(content)))
 		_, _ = w.Write(content)

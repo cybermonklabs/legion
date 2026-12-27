@@ -1,0 +1,5 @@
+kind: Added
+body: An uploaded HTML file opens on its page in a sandboxed frame, with a full-screen control.
+time: 2026-12-26T00:03:37Z
+custom:
+    Issue: INFRA-3895
