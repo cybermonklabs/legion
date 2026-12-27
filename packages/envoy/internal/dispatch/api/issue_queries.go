@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -2015,6 +2016,7 @@ var issueRowColumnsBeforeDecisions = issueRowColumnsBeforeParent + "i.parent_key
 	issueRowColumnsAfterParent + refs.IssuePriorityColumns + issueRowColumnsAfterPriority
 
 var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
+		       ` + graphstore.RequirementsAsNodesSQL("i.key") + `,
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
 		       `
 
@@ -2095,7 +2097,8 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, &issue.ResolvedPriority, &issue.PriorityFrom)
 	targets = append(targets,
 		&issue.Assignee, &issue.Route, &createdBy, &issue.CreatedAt, &issue.UpdatedAt, &issue.ClosedAt,
-		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq, &issue.RankRevision,
+		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID,
+		&issue.RequirementsAsNodes, &issue.LastSeq, &issue.RankRevision,
 	)
 	targets = append(targets, claim.targets()...)
 	targets = append(targets, progress.targets()...)

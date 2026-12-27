@@ -25,6 +25,7 @@ go_library(
         "reasoning.go",
         "scope.go",
         "specification.go",
+        "specification_mark.go",
         "specification_record.go",
         "specification_write.go",
         "supertag_check.go",

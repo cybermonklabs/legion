@@ -75,7 +75,7 @@ var (
 
 func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, markdownRefusedRefusal, askBlockRefusedRefusal, ciCheckRuleBrokenRefusal, checkBranchesInvalidRefusal,
-		documentPastSizeBoundRefusal)
+		documentPastSizeBoundRefusal, apicode.Refusal{Condition: apicode.NodeBlockIntroduced, Code: apicode.RequirementIsANode})
 }
 
 func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {

@@ -52,6 +52,22 @@ func build(ctx context.Context, tx pgx.Tx, issue string, head Snap) (Answer, []b
 	return answer, record, err
 }
 
+// Initialize locks the first revision before reading any nodes that predate
+// the head protocol. Marking alone must not create a review snapshot.
+func Initialize(ctx context.Context, tx pgx.Tx, issue string) error {
+	tag, err := tx.Exec(ctx, `insert into spec_query_heads (issue_key,revision,digest,definition)
+		values ($1,0,$2,$3) on conflict do nothing`, issue, Digest(nil), Definition)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	query, err := Read(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `update spec_query_heads set digest=$2 where issue_key=$1`, issue, Digest(Record(query)))
+	return err
+}
+
 // Snapshot holds the same row as the writer until the surrounding approval
 // transaction commits. If two reviewers arrive together, both use the first
 // persisted answer, including the database's canonical JSON and timestamp.
@@ -62,21 +78,8 @@ func Snapshot(ctx context.Context, tx pgx.Tx, issue string) (Snap, error) {
 	}
 	err := lock()
 	if errors.Is(err, pgx.ErrNoRows) {
-		// An older, unmarked issue may already have nodes when this build
-		// starts. The first owner of the row initializes revision zero.
-		tag, err := tx.Exec(ctx, `insert into spec_query_heads (issue_key,revision,digest,definition)
-			values ($1,0,$2,$3) on conflict do nothing`, issue, Digest(nil), Definition)
-		if err != nil {
+		if err := Initialize(ctx, tx, issue); err != nil {
 			return Snap{}, err
-		}
-		if tag.RowsAffected() != 0 {
-			query, err := Read(ctx, tx, issue)
-			if err != nil {
-				return Snap{}, err
-			}
-			if _, err := tx.Exec(ctx, `update spec_query_heads set digest=$2 where issue_key=$1`, issue, Digest(Record(query))); err != nil {
-				return Snap{}, err
-			}
 		}
 		if err := lock(); err != nil {
 			return Snap{}, err

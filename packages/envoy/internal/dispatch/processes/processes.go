@@ -239,6 +239,20 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 // 0, is of an earlier build, which takes its project's rank lock before the owner locks.
 const RankLockOrder = 1
 
+// SpecQueryHeadsReady reads the registered writers under the admission lock.
+// An announcement records an earlier agreement, so it cannot rule out an
+// older writer that has joined the fleet since that announcement.
+func SpecQueryHeadsReady(ctx context.Context, tx pgx.Tx) (bool, error) {
+	if err := LockRegistry(ctx, tx); err != nil {
+		return false, err
+	}
+	var ready bool
+	err := tx.QueryRow(ctx, `select count(*)>0 and count(*)=count(s.instance)
+		from server_processes p left join server_process_spec_query_heads s using (instance)
+		where p.heartbeat_at > now() - make_interval(secs => $1)`, LiveWindow.Seconds()).Scan(&ready)
+	return ready, err
+}
+
 const selectEarlierRankLockOrder = `
 	select exists (
 		select from server_processes
@@ -625,6 +639,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
+		), spec_heads as (
+			insert into server_process_spec_query_heads (instance)
+			select instance from registered
+			on conflict (instance) do nothing
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
 			select instance, $14::integer from registered
@@ -835,6 +853,8 @@ const deregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1
 		returning instance
+	), spec_heads as (
+		delete from server_process_spec_query_heads s using removed where s.instance = removed.instance
 	), ranks as (
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
@@ -872,6 +892,8 @@ const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
 		returning instance
+	), spec_heads as (
+		delete from server_process_spec_query_heads s using pruned where s.instance = pruned.instance
 	), ranks as (
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), keywords as (

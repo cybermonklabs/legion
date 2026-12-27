@@ -529,6 +529,9 @@ func WithPointerCaller(ctx context.Context, caller model.Actor) context.Context 
 }
 
 func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
+	if err := refuseNodeBlocks(ctx, tx, artifactID, prior, offsets); err != nil {
+		return err
+	}
 	if err := pmdoc.CheckBlockPointers(tree, prior, func(pointers []pmdoc.BlockPointer) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {

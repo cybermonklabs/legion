@@ -5,4 +5,13 @@ import "net/http"
 var (
 	SnapshotNotStored = both("SNAPSHOT_NOT_STORED", http.StatusNotFound)
 	SnapshotMissing   = Condition{"no review or approval request stored the requested specification revision"}
+
+	BuildsRolling               = both("BUILDS_ROLLING", http.StatusServiceUnavailable)
+	IssueHoldsRequirementBlocks = both("ISSUE_HOLDS_REQUIREMENT_BLOCKS", http.StatusConflict)
+	MarkNotPermitted            = both("MARK_NOT_PERMITTED", http.StatusForbidden)
+	SpecificationWriterMissing  = Condition{"a live server has not registered support for specification revisions"}
+	RequirementBlocksPresent    = Condition{"the issue has a requirement or check block in a document"}
+	MarkNeedsPerson             = Condition{"the caller is not acting personally with approval authority"}
+	RequirementIsANode          = both("REQUIREMENT_IS_A_NODE", http.StatusBadRequest)
+	NodeBlockIntroduced         = Condition{"a document adds a requirement or check block on an issue that stores them as nodes"}
 )

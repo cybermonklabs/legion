@@ -1,0 +1,1 @@
+drop table server_process_spec_query_heads;

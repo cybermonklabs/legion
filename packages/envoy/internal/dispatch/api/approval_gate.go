@@ -56,7 +56,9 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 		return displaymodel.ApprovalGateLine{}
 	}
 	documents := approvalGateDocuments{primary: line(issue.PrimaryArtifactID)}
-	if len(steps) != 0 {
+	if issue.RequirementsAsNodes {
+		documents.verification = documents.primary
+	} else if len(steps) != 0 {
 		documents.verification = line(issue.VerificationArtifactID)
 	}
 	return approvalGate(steps, documents)

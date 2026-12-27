@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -141,6 +142,41 @@ type ErrInvalidCICheck struct {
 
 func (e *ErrInvalidCICheck) Error() string {
 	return fmt.Sprintf("check %s (%s %q): %s", e.BlockID, e.Attribute, e.Value, e.Rule)
+}
+
+var ErrRequirementIsANode = errors.New("requirements and checks on this issue are nodes")
+
+// Seed, edit and rebuild all check the rendered blocks in the owner's
+// transaction. A previously stored block can still be removed or repaired.
+func refuseNodeBlocks(ctx context.Context, tx pgx.Tx, artifactID string, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
+	var held map[string]string
+	for _, block := range offsets {
+		if block.Type != "requirement" && block.Type != "check" {
+			continue
+		}
+		if held == nil && prior != nil {
+			held = make(map[string]string)
+			pmdoc.Walk(prior, func(node *pmdoc.Node) bool {
+				if node.Type == "requirement" || node.Type == "check" {
+					held[node.ID()] = node.Type
+				}
+				return true
+			})
+		}
+		if block.ID != "" && held[block.ID] == block.Type {
+			continue
+		}
+		var marked bool
+		if err := tx.QueryRow(ctx, `select exists (select from artifacts a where a.id=$1
+			and `+graphstore.RequirementsAsNodesSQL("a.issue_key")+`)`, artifactID).Scan(&marked); err != nil {
+			return err
+		}
+		if marked {
+			return fmt.Errorf("%w. Use dispatch %s to add %s", ErrRequirementIsANode, block.Type, block.ID)
+		}
+		return nil
+	}
+	return nil
 }
 
 func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {

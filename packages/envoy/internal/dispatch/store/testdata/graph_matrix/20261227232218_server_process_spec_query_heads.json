@@ -1,0 +1,4 @@
+{
+  "basis": "The new process registration table has only its own primary key. It has no foreign key, default, backfill or reference to an existing table.",
+  "mode": "transactional"
+}

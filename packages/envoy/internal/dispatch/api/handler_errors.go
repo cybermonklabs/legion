@@ -136,6 +136,10 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, docs.ErrRequirementIsANode) {
+		writeError(w, r, apicode.RequirementIsANode, err.Error())
+		return
+	}
 	err = s.uploadRefusal(err)
 	closed := accesslog.ClosedByClient(w, err)
 	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
