@@ -98,8 +98,8 @@ Give the account the two Cloud SQL roles above and no other role.
 
 For the GKE federated-principal setup described here, set `impersonate_service_account` in the same change that turns `cloudsql-iam` on.
 A pod keeps the session flags it was created with for its whole life.
-A role launched again into an issue pod whose update round is still open keeps that pod's flags.
-So until the round replaces the pod, the role signs in as those flags say.
+A role that runs in an issue pod goes on signing in as that pod's flags say.
+A launch into an issue pod whose flags differ from the configured ones is refused: the role waits, its wait opens the pod's update round, and the role starts in the new pod.
 The controller's pod has no update round, so the next launch into it replaces it when its flags differ from the configured ones.
 
 A refused impersonation, such as a missing grant or a disabled API, fails the proof dial.
