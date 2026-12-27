@@ -450,15 +450,11 @@ func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-type BackfillIndex struct {
-	Name string
-}
-
-var BackfillIndexes = []BackfillIndex{
-	{Name: "events_artifact_version_number"},
-	{Name: "events_comment_created_id"},
-	{Name: "document_blocks_naming_no_node"},
-	{Name: "block_refs_naming_no_node"},
+var BackfillIndexes = []string{
+	"events_artifact_version_number",
+	"events_comment_created_id",
+	"document_blocks_naming_no_node",
+	"block_refs_naming_no_node",
 }
 
 const backfillIndexesNotUsable = `
@@ -470,11 +466,7 @@ const backfillIndexesNotUsable = `
 	order by wanted.place`
 
 func requireBackfillIndexes(ctx context.Context, database *store.Store) error {
-	names := make([]string, len(BackfillIndexes))
-	for i, index := range BackfillIndexes {
-		names[i] = index.Name
-	}
-	rows, err := database.Pool.Query(ctx, backfillIndexesNotUsable, names)
+	rows, err := database.Pool.Query(ctx, backfillIndexesNotUsable, BackfillIndexes)
 	if err != nil {
 		return fmt.Errorf("read whether the indexes the backfill reads through are valid: %w", err)
 	}

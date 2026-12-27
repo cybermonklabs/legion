@@ -308,8 +308,8 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheSearchIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the task's lines.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {

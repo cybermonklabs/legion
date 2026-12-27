@@ -59,27 +59,43 @@ func TestDropOwableIndexesDropsEachOwableIndex(t *testing.T) {
 	}
 }
 
+// An owable index that stands on what Open clones fails the Open under WithoutOwableIndexesEnv: a
+// clone of Open's template whose owable indexes are dropped and graph_tuples_current_in built
+// again by hand is the template of Open's own clone (clone), which fails its test naming
+// public.graph_tuples_current_in; without the variable the same clone opens. DropOwableIndexes,
+// given a clone with the index built so, drops it under the variable alone and leaves
+// graph_tuples' primary key. The control is an Open that does not check its clone, which opens it
+// under the variable too.
 func TestAnOwableIndexThatStandsFailsTheOpenUnderTheVariable(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := Open(t)
-	if err := dropOwableIndexes(ctx, database); err != nil {
-		t.Fatalf("drop the owable indexes: %v", err)
+	withTheIndex := func() *store.Store {
+		t.Helper()
+		database := Open(t)
+		if err := dropOwableIndexes(ctx, database); err != nil {
+			t.Fatalf("drop the owable indexes: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `create index graph_tuples_current_in on graph_tuples (to_kind, to_id, kind, from_kind, from_id, seq desc)`); err != nil {
+			t.Fatalf("build graph_tuples_current_in by hand: %v", err)
+		}
+		return database
 	}
-	if err := checkNoOwableIndexStands(ctx, database); err != nil {
-		t.Fatalf("the check of a clone without its owable indexes answers %v; want no error", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `create index graph_tuples_current_in on graph_tuples (to_kind, to_id, kind, from_kind, from_id, seq desc)`); err != nil {
-		t.Fatalf("build graph_tuples_current_in by hand: %v", err)
-	}
+	template := withTheIndex()
+	name := template.Pool.Config().ConnConfig.Database
+	template.Pool.Close()
 
-	err := checkNoOwableIndexStands(ctx, database)
+	failure := fatalOf(t, func(t testing.TB) { clone(t, name, nil) })
 
-	if err == nil || !strings.Contains(err.Error(), "public.graph_tuples_current_in") {
-		t.Fatalf("the check of a clone that holds graph_tuples_current_in answers %v; want an error that names public.graph_tuples_current_in", err)
+	switch {
+	case WithoutOwableIndexes() && !strings.Contains(failure, "public.graph_tuples_current_in"):
+		t.Fatalf("Open's clone of a database that holds graph_tuples_current_in failed with %q under %s=1; want a failure naming public.graph_tuples_current_in", failure, WithoutOwableIndexesEnv)
+	case !WithoutOwableIndexes() && failure != "":
+		t.Fatalf("Open's clone of a database that holds graph_tuples_current_in failed with %q without %s; want it opened", failure, WithoutOwableIndexesEnv)
 	}
-	DropOwableIndexes(t, database)
-	after := indexNames(t, database)
+	t.Logf("Open's clone answered %q", failure)
+	restored := withTheIndex()
+	DropOwableIndexes(t, restored)
+	after := indexNames(t, restored)
 	if stands := slices.Contains(after, "public.graph_tuples_current_in"); stands == WithoutOwableIndexes() {
 		t.Errorf("after restoring the fixture graph_tuples_current_in stands=%t with index-free mode=%t", stands, WithoutOwableIndexes())
 	}

@@ -52,7 +52,7 @@ type Store struct {
 	}
 	owedIndexBuildTimeout time.Duration
 	owedIndexDropTimeout  time.Duration
-	afterOwedBuildFailure func(ctx context.Context, index string)
+	afterOwedBuildFailure func(ctx context.Context, index IndexName)
 }
 
 func (s *Store) clk() clock.Clock {
@@ -168,6 +168,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
+	}
+	if config.ConnConfig.RuntimeParams["application_name"] == IndexBuildApplication {
+		return nil, fmt.Errorf("the connection config (%s or PGAPPNAME) sets application_name to %s, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
 	}
 	config.MaxConns = sizes.Shared
 	if maxConnIdleTime > 0 {
@@ -476,9 +479,9 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if len(plan.Steps) == 0 {
 		return applied, nil
 	}
-	ctx = withIndexBuildStep(ctx, &indexBuildStep{budget: s.budget})
+	step := &indexBuildStep{budget: s.budget}
 	for _, migration := range plan.Steps {
-		ran, err := s.applyMigrationWith(ctx, run, migrations, migration)
+		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step)
 		if ran {
 			applied = append(applied, migration.Version)
 		}
@@ -749,16 +752,16 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 }
 
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration)
+	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil)
 	return err
 }
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
-func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
-		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration)
+		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step)
 		ran = ran || recorded
 		return err
 	}
@@ -770,9 +773,9 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return ran, err
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
+func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
 	if migration.NonTransactional {
-		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
+		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
 	}
 	var fixes []pgmigrate.Fix
 	var ran bool
@@ -825,7 +828,7 @@ func (e executeError) Error() string { return "execute migration: " + e.err.Erro
 
 func (e executeError) Unwrap() error { return e.err }
 
-func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (ran bool, err error) {
+func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (ran bool, err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return false, err
@@ -852,10 +855,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, nil
 	}
 	if index, ok := indexBuildOf(migration); ok {
-		if err := s.applyMarkedBuild(ctx, locking, conn, migrations, migration, index); err != nil {
-			return false, err
-		}
-		return true, nil
+		return s.applyMarkedBuild(ctx, locking, conn, migrations, step, markedBuild{migration: migration, index: index, declare: !s.retires(index.Name())})
 	}
 	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return false, err

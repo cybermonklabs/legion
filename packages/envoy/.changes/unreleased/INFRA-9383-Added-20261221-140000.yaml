@@ -13,7 +13,9 @@ body: |-
   `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it`
   at WARN; it cancels the job at no other wait, so a long build goes on across a release that does
   not need its table. The cancel needs the migrating login to be the job's role or a member of
-  `pg_signal_backend`. The job writes `dispatch: an index build failed` at ERROR for a build that a
+  `pg_signal_backend`. Since that name marks the job's session alone, Dispatch refuses to open a
+  database whose connection settings (`DATABASE_URL` or `PGAPPNAME`) set `application_name` to
+  `dispatch-index-build`. The job writes `dispatch: an index build failed` at ERROR for a build that a
   retry does not fix (SQLSTATE classes 22, 23, 42 and 54, 0A000, or a relation of the index's name
   that is not that index), and builds that index no more until another process starts. Every
   process reads the owed indexes as it starts and then each hour, and writes

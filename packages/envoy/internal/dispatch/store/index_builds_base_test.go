@@ -89,8 +89,8 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 	if got := opened.IndexBuildBudget(); got != 6*time.Second {
 		t.Errorf("a store opened with WithIndexBuildBudget(6s) has the budget %v; want 6s", got)
 	}
-	if want := append(RetiredIndexes(), "public.extra_open_id", "public.extra_open_note"); !slices.Equal(opened.retiredNames(), want) {
-		t.Errorf("a store opened with WithRetiredIndexes retires %q; want %q", opened.retiredNames(), want)
+	if want := append(RetiredIndexes(), "public.extra_open_id", "public.extra_open_note"); !slices.Equal(retiredNamesOf(opened), want) {
+		t.Errorf("a store opened with WithRetiredIndexes retires %q; want %q", retiredNamesOf(opened), want)
 	}
 	for _, index := range opened.retired {
 		if index.table != "extra_open" {
@@ -119,14 +119,70 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 		if got := s.LargeTableBytes(); got != LargeTableBytes {
 			t.Errorf("%s reads the bound %d; want LargeTableBytes, %d", what, got, LargeTableBytes)
 		}
-		if s.IndexBuildBudget() != 0 || !slices.Equal(s.retiredNames(), RetiredIndexes()) {
-			t.Errorf("%s has the budget %v and retires %q; want no budget and RetiredIndexes alone", what, s.IndexBuildBudget(), s.retiredNames())
+		if s.IndexBuildBudget() != 0 || !slices.Equal(retiredNamesOf(s), RetiredIndexes()) {
+			t.Errorf("%s has the budget %v and retires %q; want no budget and RetiredIndexes alone", what, s.IndexBuildBudget(), retiredNamesOf(s))
 		}
 		set, err := s.migrationSet()
 		if err != nil || len(set) != len(embedded) || &set[0] != &embedded[0] {
 			t.Errorf("%s applies %d migrations (%v); want the embedded set as embeddedMigrations loaded it, %d", what, len(set), err, len(embedded))
 		}
 	}
+}
+
+func retiredNamesOf(s *Store) []string {
+	var names []string
+	for _, index := range s.retiredIndexes() {
+		names = append(names, index.schema+"."+index.name)
+	}
+	return names
+}
+
+// CheckRetiredIndexes refuses what WithRetiredIndexes' Open refuses, an entry not written
+// schema.table.index, naming it, and takes entries written so, and none. The control is a check
+// that takes every entry, which the bad rows fail.
+func TestCheckRetiredIndexesRefusesWhatOpenRefuses(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{"public.extra_open_id", "extra_open_id", "public..extra_open_id", "public.extra_open.extra_open_id.x"} {
+		if err := CheckRetiredIndexes("public.extra_open.extra_open_note", bad); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", bad)) {
+			t.Errorf("CheckRetiredIndexes(%q): %v; want the refusal naming the entry", bad, err)
+		}
+	}
+	if err := CheckRetiredIndexes("public.extra_open.extra_open_id", "other.extra_open.extra_open_note"); err != nil {
+		t.Errorf("CheckRetiredIndexes of two entries written schema.table.index: %v; want nil", err)
+	}
+	if err := CheckRetiredIndexes(); err != nil {
+		t.Errorf("CheckRetiredIndexes of no entry: %v; want nil", err)
+	}
+}
+
+// Open refuses a connection config whose application_name is IndexBuildApplication, which only
+// the background job's own session may carry, whether the URL or PGAPPNAME sets it, before it
+// connects: the refusal names application_name and the reserved name, though the URL names no
+// server. A config with another application_name opens. The control is an Open that reads no
+// application_name, which answers the unreachable server's connect error.
+func TestOpenRefusesTheIndexBuildsApplicationName(t *testing.T) {
+	// Not parallel: t.Setenv sets PGAPPNAME, which pgx reads as it parses a config.
+	ctx := context.Background()
+	const unreachable = "postgres://user@127.0.0.1:1/never-opened"
+	refused := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "application_name") || !strings.Contains(err.Error(), IndexBuildApplication) {
+			t.Errorf("Open with %s: %v; want the refusal naming application_name and %s", what, err, IndexBuildApplication)
+		}
+	}
+	_, err := Open(ctx, unreachable+"?application_name="+IndexBuildApplication)
+	refused("the URL's application_name", err)
+	admin := adminDatabaseURL(t)
+	other, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test", "application_name=dispatch-test-other"))
+	if err != nil {
+		t.Fatalf("Open with another application_name: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the other store's pool to come back, so the pool closes", other.Pool.Close)
+	})
+	t.Setenv("PGAPPNAME", IndexBuildApplication)
+	_, err = Open(ctx, unreachable)
+	refused("PGAPPNAME", err)
 }
 
 func TestOpenRefusesAnExtraBaselineThatOmitsTheEmbeddedBaselinesCoverage(t *testing.T) {

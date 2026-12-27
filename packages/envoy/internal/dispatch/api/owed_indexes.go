@@ -33,44 +33,47 @@ const OwedIndexBuildRetry = time.Minute
 // indexes each later round builds last, until a round builds it, so an index whose failure comes
 // back each round holds no other owed index behind it. ctx ending is no failure: it is how the
 // server stops the task, and a build whose statement was sent runs on in its backend, holding the
-// job's key, until it ends.
+// job's key, until it ends. A failure the store classified before ctx ended still writes its line,
+// even where the stop ended the drop of the INVALID index the build left.
 func RunOwedIndexBuild(ctx context.Context, database *store.Store, retry time.Duration, serving <-chan struct{}) {
 	runOwedIndexBuildOn(ctx, clock.Real(), database.BuildOwedIndexes, retry, serving)
 }
 
-func runOwedIndexBuildOn(ctx context.Context, c clock.Clock, build func(ctx context.Context, leftAlone func(index string) bool, last []string) ([]string, error), retry time.Duration, serving <-chan struct{}) {
+func runOwedIndexBuildOn(ctx context.Context, c clock.Clock, build func(ctx context.Context, leftAlone func(store.IndexName) bool, last []store.IndexName) ([]store.IndexName, error), retry time.Duration, serving <-chan struct{}) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-serving:
 	}
-	failed := make(map[string]bool)
-	leftAlone := func(index string) bool { return failed[index] }
-	var retryLast []string
+	failed := make(map[store.IndexName]bool)
+	leftAlone := func(index store.IndexName) bool { return failed[index] }
+	var retryLast []store.IndexName
 	for {
 		built, err := build(ctx, leftAlone, retryLast)
-		retryLast = slices.DeleteFunc(retryLast, func(index string) bool { return slices.Contains(built, index) })
-		if ctx.Err() != nil {
-			return
-		}
-		var failure *store.IndexBuildFailure
-		var retried *store.OwedIndexRetry
-		switch {
-		case err == nil:
-		case errors.As(err, &failure):
+		retryLast = slices.DeleteFunc(retryLast, func(index store.IndexName) bool { return slices.Contains(built, index) })
+		if failure, ok := errors.AsType[*store.IndexBuildFailure](err); ok {
 			var sqlstate string
 			if pgErr := failure.SQLState.PgError(); pgErr != nil {
 				sqlstate = pgErr.Code
 			}
-			slog.Error(indexBuildFailedLine, "index", failure.Index, "table", failure.Table, "sqlstate", sqlstate, "error", failure.Err)
+			slog.Error(indexBuildFailedLine, "index", failure.Index.String(), "table", failure.Table, "sqlstate", sqlstate, "error", failure.Err)
 			failed[failure.Index] = true
+			if ctx.Err() != nil {
+				return
+			}
 			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		switch {
+		case err == nil:
 		case errors.Is(err, store.ErrOwedIndexBuildHeld), errors.Is(err, store.ErrIndexBuildDeferred):
 			slog.Info(owedIndexBuildWaitsLine, "why", err)
 		default:
 			slog.Warn(owedIndexBuildRetryLine, "error", err)
-			if errors.As(err, &retried) {
-				retryLast = append(slices.DeleteFunc(retryLast, func(index string) bool { return index == retried.Index }), retried.Index)
+			if retried, ok := errors.AsType[*store.OwedIndexRetry](err); ok {
+				retryLast = append(slices.DeleteFunc(retryLast, func(index store.IndexName) bool { return index == retried.Index }), retried.Index)
 			}
 		}
 		if c.Sleep(ctx, retry) != nil {
@@ -99,16 +102,16 @@ func RunIndexBuildOverdueCheck(ctx context.Context, database *store.Store, every
 	runIndexBuildOverdueCheckOn(ctx, clock.Real(), owedIndexBuildReads(database), every, after)
 }
 
-func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, read func(context.Context) ([]store.OwedIndex, []store.DeclaredIndex, error), every, after time.Duration) {
+func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, read func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) {
 	for {
-		owed, declared, err := read(ctx)
+		owed, err := read(ctx)
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err != nil:
 			slog.Error(owedIndexReadFailedLine, "error", err)
 		default:
-			writeOverdueLines(owed, declared, after)
+			writeOverdueLines(owed, after)
 		}
 		if c.Sleep(ctx, every) != nil {
 			return
@@ -116,35 +119,29 @@ func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, read func(c
 	}
 }
 
-func owedIndexBuildReads(database *store.Store) func(context.Context) ([]store.OwedIndex, []store.DeclaredIndex, error) {
-	return func(ctx context.Context) ([]store.OwedIndex, []store.DeclaredIndex, error) {
+func owedIndexBuildReads(database *store.Store) func(context.Context) ([]store.OwedIndex, error) {
+	return func(ctx context.Context) ([]store.OwedIndex, error) {
 		owed, err := database.OwedIndexes(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		declared, err := database.DeclaredIndexes(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		return owed, declared, nil
+		return append(owed, declared...), nil
 	}
 }
 
-func writeOverdueLines(owed []store.OwedIndex, declared []store.DeclaredIndex, after time.Duration) {
-	written := make(map[[2]string]bool)
-	overdue := func(schema, table, index string, since time.Time, age time.Duration, building bool) {
-		key := [2]string{schema, index}
-		if age <= after || written[key] {
-			return
-		}
-		written[key] = true
-		slog.Error(indexBuildOverdueLine, "index", schema+"."+index, "table", schema+"."+table, "owed_since", since, "building", building)
-	}
+func writeOverdueLines(owed []store.OwedIndex, after time.Duration) {
+	written := make(map[store.IndexName]bool)
 	for _, index := range owed {
-		overdue(index.Schema, index.Table, index.Index, index.OwedSince, index.Age, index.Building)
-	}
-	for _, index := range declared {
-		overdue(index.Schema, index.Table, index.Index, index.OwedSince, index.Age, index.Building)
+		name := index.Name()
+		if index.Age <= after || written[name] {
+			continue
+		}
+		written[name] = true
+		slog.Error(indexBuildOverdueLine, "index", name.String(), "table", index.Schema+"."+index.Table, "owed_since", index.OwedSince, "building", index.Building)
 	}
 }
 

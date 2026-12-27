@@ -238,7 +238,7 @@ func migrateWithThisTree(databaseURL string) error {
 }
 
 func dropOwableIndexes(ctx context.Context, database *store.Store) error {
-	owable, standing, err := standingOwableIndexes(ctx, database)
+	owable, standing, err := database.StandingOwableIndexesForTest(ctx)
 	if err != nil {
 		return err
 	}
@@ -256,7 +256,7 @@ func dropOwableIndexes(ctx context.Context, database *store.Store) error {
 }
 
 func checkNoOwableIndexStands(ctx context.Context, database *store.Store) error {
-	_, standing, err := standingOwableIndexes(ctx, database)
+	_, standing, err := database.StandingOwableIndexesForTest(ctx)
 	if err != nil {
 		return err
 	}
@@ -268,33 +268,6 @@ func checkNoOwableIndexStands(ctx context.Context, database *store.Store) error 
 		names[i] = strings.Join(index, ".")
 	}
 	return fmt.Errorf("the owable indexes %s stand on the database, though %s=1 drops each from every template", strings.Join(names, ", "), WithoutOwableIndexesEnv)
-}
-
-func standingOwableIndexes(ctx context.Context, database *store.Store) (owable int, standing []pgx.Identifier, err error) {
-	indexes, err := database.OwableIndexes()
-	if err != nil {
-		return 0, nil, fmt.Errorf("read the owable indexes: %w", err)
-	}
-	schemas, names := make([]string, len(indexes)), make([]string, len(indexes))
-	for i, index := range indexes {
-		schemas[i], names[i] = index.Schema, index.Index
-	}
-	rows, err := database.Pool.Query(ctx, `select n.nspname::text, c.relname::text
-		from unnest($1::text[], $2::text[]) owable (schema, name)
-		join pg_namespace n on n.nspname = owable.schema
-		join pg_class c on c.relnamespace = n.oid and c.relname = owable.name and c.relkind in ('i', 'I')
-		order by 1, 2`, schemas, names)
-	if err == nil {
-		standing, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgx.Identifier, error) {
-			var schema, name string
-			err := row.Scan(&schema, &name)
-			return pgx.Identifier{schema, name}, err
-		})
-	}
-	if err != nil {
-		return 0, nil, fmt.Errorf("read which owable indexes stand: %w", err)
-	}
-	return len(indexes), standing, nil
 }
 
 func migrateWith(databaseURL string, set fs.FS) error {

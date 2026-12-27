@@ -159,15 +159,17 @@ func linesFor(lines []slog.Record, index string) []slog.Record {
 	return of
 }
 
-func recordedBuild(database *store.Store) (build func(context.Context, func(string) bool, []string) ([]string, error), lasts <-chan []string) {
-	calls := make(chan []string, 16)
-	return func(ctx context.Context, leftAlone func(string) bool, last []string) ([]string, error) {
+type ownedBuild = func(context.Context, func(store.IndexName) bool, []store.IndexName) ([]store.IndexName, error)
+
+func recordedBuild(database *store.Store) (build ownedBuild, lasts <-chan []store.IndexName) {
+	calls := make(chan []store.IndexName, 16)
+	return func(ctx context.Context, leftAlone func(store.IndexName) bool, last []store.IndexName) ([]store.IndexName, error) {
 		calls <- slices.Clone(last)
 		return database.BuildOwedIndexes(ctx, leftAlone, last)
 	}, calls
 }
 
-func startOwedIndexBuild(t *testing.T, fake *clocktest.Fake, build func(context.Context, func(string) bool, []string) ([]string, error), retry time.Duration, serving <-chan struct{}) {
+func startOwedIndexBuild(t *testing.T, fake *clocktest.Fake, build ownedBuild, retry time.Duration, serving <-chan struct{}) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -181,7 +183,7 @@ func startOwedIndexBuild(t *testing.T, fake *clocktest.Fake, build func(context.
 	})
 }
 
-func startOverdueCheck(t *testing.T, fake *clocktest.Fake, read func(context.Context) ([]store.OwedIndex, []store.DeclaredIndex, error), every, after time.Duration) (stop func()) {
+func startOverdueCheck(t *testing.T, fake *clocktest.Fake, read func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -202,8 +204,9 @@ func startOverdueCheck(t *testing.T, fake *clocktest.Fake, read func(context.Con
 // round at once, and builds that index no more: on a fake clock moved through three retries it
 // writes no second failed line and starts no second build, so one building line names the index.
 // The failed build left no INVALID index.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 func TestTheOwedIndexBuildWritesTheFailedLineOnceAndLeavesTheIndexAlone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 	_, later := owingStores(t, map[string]string{
 		"29991231000001_u.up.sql":   "create table u (k integer); insert into u select generate_series(1, 4000); insert into u values (1)",
 		"29991231000002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists \"u.k\" on u (k);",
@@ -254,18 +257,20 @@ func TestTheOwedIndexBuildWritesTheFailedLineOnceAndLeavesTheIndexAlone(t *testi
 // index's name, writes the failed line with an empty sqlstate, and the round the loop runs at once
 // after it leaves that index alone. The rounds are the test's own, so the loop meets that failure
 // with no database.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 func TestTheOwedIndexBuildWritesAnEmptySQLStateForAFailureThatCarriesNone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	refusal := errors.New("a relation of the index's name stands that is not the index the build would make")
 	leftAlone := make(chan bool, 2)
 	calls := 0
-	build := func(_ context.Context, alone func(string) bool, _ []string) ([]string, error) {
+	ibX := store.IndexName{Schema: "public", Index: "ib_x"}
+	build := func(_ context.Context, alone func(store.IndexName) bool, _ []store.IndexName) ([]store.IndexName, error) {
 		calls++
-		leftAlone <- alone("public.ib_x")
+		leftAlone <- alone(ibX)
 		if calls == 1 {
-			return nil, &store.IndexBuildFailure{Index: "public.ib_x", Table: "public.t", Err: refusal}
+			return nil, &store.IndexBuildFailure{Index: ibX, Table: "public.t", Err: refusal}
 		}
 		return nil, nil
 	}
@@ -291,12 +296,50 @@ func TestTheOwedIndexBuildWritesAnEmptySQLStateForAFailureThatCarriesNone(t *tes
 	}
 }
 
+// A stop that ends the drop of the INVALID index a failed build left still gets the failed line:
+// the store classifies the failure while ctx is live and returns it once the stop has ended that
+// drop, and the loop writes the line before it ends. The test's round returns its failure only
+// after the test stops the loop, as such a round does.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
+func TestTheOwedIndexBuildWritesTheFailedLineOfARoundTheStopEnds(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	ibX := store.IndexName{Schema: "public", Index: "ib_x"}
+	inRound := make(chan struct{})
+	build := func(ctx context.Context, _ func(store.IndexName) bool, _ []store.IndexName) ([]store.IndexName, error) {
+		close(inRound)
+		<-ctx.Done()
+		return nil, &store.IndexBuildFailure{Index: ibX, Table: "public.t", Err: errors.New("the test's build fails for good")}
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	serving := make(chan struct{})
+	close(serving)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runOwedIndexBuildOn(ctx, clocktest.New(time.Now()), build, time.Minute, serving)
+	}()
+	testwait.Receive(t, "the loop's first round", inRound)
+	stop()
+	testwait.Receive(t, "the loop to end once stopped", done)
+	failed := linesOf(records, slog.LevelError, indexBuildFailedLine)
+	if len(failed) != 1 {
+		t.Fatalf("the loop wrote %d failed lines for the round the stop ended; want 1", len(failed))
+	}
+	if value, ok := attrOf(failed[0], "index"); !ok || value.String() != "public.ib_x" {
+		t.Errorf("the failed line's index is %v (present %t); want public.ib_x", value, ok)
+	}
+}
+
 // The loop tries nothing until the process serves: with serving open it calls no build. Once
 // serving closes, its first round finds the job's key held by another session and writes the
 // wait at INFO with why; once the key is free, the round after the fake clock passes retry builds
 // the owed index.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 	_, later := owingStores(t, map[string]string{
 		"29991231000001_s.up.sql":   "create table s (k integer); insert into s select generate_series(1, 10)",
 		"29991231000002_s_k.up.sql": markedIndexBuild("s_k", "s (k)"),
@@ -368,8 +411,9 @@ func awaitJobLockWait(t *testing.T, database *store.Store) jobLockWait {
 // [a_k, b_k] last, meets a_k; so the fourth is given [b_k, a_k] last and, H committed, builds b_k
 // first and then a_k; the fifth is given no last. Each cancelled round wrote one WARN line with the
 // retry's error, and no round wrote a failed line.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 	_, later := owingStores(t, map[string]string{
 		"29991231000001_tables.up.sql": "create table a (k integer); insert into a select generate_series(1, 10); create table b (k integer); insert into b select generate_series(1, 10)",
 		"29991231000002_a_k.up.sql":    markedIndexBuild("a_k", "a (k)"),
@@ -392,13 +436,14 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 	close(serving)
 	build, lasts := recordedBuild(later)
 	startOwedIndexBuild(t, fake, build, retry, serving)
+	aK, bK := store.IndexName{Schema: "public", Index: "a_k"}, store.IndexName{Schema: "public", Index: "b_k"}
 	for round, want := range []struct {
-		last  []string
+		last  []store.IndexName
 		table string
 	}{
 		{nil, "a"},
-		{[]string{"public.a_k"}, "b"},
-		{[]string{"public.a_k", "public.b_k"}, "a"},
+		{[]store.IndexName{aK}, "b"},
+		{[]store.IndexName{aK, bK}, "a"},
 	} {
 		if round > 0 {
 			fake.Advance(retry)
@@ -420,7 +465,7 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 		}
 		value, _ := attrOf(warned[round], "error")
 		var retried *store.OwedIndexRetry
-		if !errors.As(errorOf(value), &retried) || retried.Index != "public."+want.table+"_k" || !store.ReadSQLState(retried).Is(pgerrcode.QueryCanceled) {
+		if !errors.As(errorOf(value), &retried) || retried.Index != (store.IndexName{Schema: "public", Index: want.table + "_k"}) || !store.ReadSQLState(retried).Is(pgerrcode.QueryCanceled) {
 			t.Fatalf("round %d's WARN line has the error %v; want the *store.OwedIndexRetry of public.%s_k with SQLSTATE 57014", round+1, value, want.table)
 		}
 	}
@@ -428,7 +473,7 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake.Advance(retry)
-	if last := testwait.Receive(t, "round 4's call", lasts); !slices.Equal(last, []string{"public.b_k", "public.a_k"}) {
+	if last := testwait.Receive(t, "round 4's call", lasts); !slices.Equal(last, []store.IndexName{bK, aK}) {
 		t.Fatalf("round 4 was given last %q; want [public.b_k public.a_k]", last)
 	}
 	fake.AwaitArmed(t, "the loop's wait after round 4", 1)
@@ -484,8 +529,9 @@ func requireOverdueLines(t *testing.T, records *logtest.Recorder, index, table s
 // false, and one more at the read after the fake clock moves an hour; t2_k, owed 1 hour, gets none;
 // t3_k, owed 7 hours, whose build another session holds in its table scan, gets one at each read
 // with building true.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
 func TestTheOverdueCheckWritesTheOverdueLineAtEachRead(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the check's lines.
 	_, later := owingStores(t, map[string]string{
 		"29991231000001_tables.up.sql": `create table t1 (k integer); insert into t1 select generate_series(1, 10);
 			create table t2 (k integer); insert into t2 select generate_series(1, 10);
@@ -516,8 +562,9 @@ func TestTheOverdueCheckWritesTheOverdueLineAtEachRead(t *testing.T) {
 // A failed read is written at ERROR with its error, and the check goes on: the test's reader fails
 // its first read, so the check writes the read's failed line and no overdue line, and the read
 // after the fake clock moves an hour writes the overdue line of t1_k, owed 7 hours.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
 func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the check's lines.
 	_, later := owingStores(t, map[string]string{
 		"29991231000001_t1.up.sql":   "create table t1 (k integer); insert into t1 select generate_series(1, 10)",
 		"29991231000002_t1_k.up.sql": markedIndexBuild("t1_k", "t1 (k)"),
@@ -527,10 +574,10 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 	logtest.SetDefault(t, records)
 	readFailure := errors.New("the test's reader fails its first read")
 	reads := 0
-	read := func(ctx context.Context) ([]store.OwedIndex, []store.DeclaredIndex, error) {
+	read := func(ctx context.Context) ([]store.OwedIndex, error) {
 		reads++
 		if reads == 1 {
-			return nil, nil, readFailure
+			return nil, readFailure
 		}
 		return owedIndexBuildReads(later)(ctx)
 	}
@@ -558,8 +605,9 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 // its owed set does not hold it; with the declaration 7 hours old, the earlier build's check
 // writes one overdue line at each of two reads. The later build's check, whose set owes t1_k and
 // which reads its declaration too, writes one line at a read, not two.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
 func TestTheOverdueCheckReportsADeclarationItsSetLacks(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the check's lines.
 	earlier, later := owingStores(t, map[string]string{
 		"29991231000001_t1.up.sql":   "create table t1 (k integer); insert into t1 select generate_series(1, 10)",
 		"29991231000002_t1_k.up.sql": markedIndexBuild("t1_k", "t1 (k)"),
@@ -581,6 +629,43 @@ func TestTheOverdueCheckReportsADeclarationItsSetLacks(t *testing.T) {
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 3, "at the later build's first read")
 }
 
+// A declaration of an index the reading build retires writes no overdue line, though its row
+// stands until the retirement deletes it: the later build's step declared t1_k, owed 7 hours, and
+// a build that retires t1_k (store.WithRetiredIndexes) reads that row at each of two reads and
+// reports nothing, and the row still stands after them.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
+func TestTheOverdueCheckReportsNoDeclarationOfAnIndexItsBuildRetires(t *testing.T) {
+	earlier, later := owingStores(t, map[string]string{
+		"29991231000001_t1.up.sql":   "create table t1 (k integer); insert into t1 select generate_series(1, 10)",
+		"29991231000002_t1_k.up.sql": markedIndexBuild("t1_k", "t1 (k)"),
+	})
+	since := owedHoursAgo(t, later, 29991231000002, 7)
+	ctx := context.Background()
+	retiring, err := store.Open(ctx, earlier.Pool.Config().ConnString(), store.WithRetiredIndexes("public.t1.t1_k"))
+	if err != nil {
+		t.Fatalf("open the store of a build that retires t1_k: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		testwait.Returns(t, "every connection of the retiring build's pool to come back, so the pool closes", retiring.Pool.Close)
+	})
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Now())
+	startOverdueCheck(t, fake, owedIndexBuildReads(retiring), time.Hour, 6*time.Hour)
+	fake.AwaitArmed(t, "the retiring build's check's wait after its first read", 1)
+	fake.Advance(time.Hour)
+	fake.AwaitArmed(t, "the retiring build's check's wait after its second read", 1)
+	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 0, "after two reads of a build that retires it")
+	var rows int
+	if err := later.Pool.QueryRow(ctx, `select count(*) from index_build_declarations where schema = 'public' and index_name = 't1_k'`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Errorf("index_build_declarations holds %d rows of t1_k after the retiring build's reads; want its 1 row still standing, since a read deletes nothing", rows)
+	}
+}
+
 //nolint:paralleltest // logtest.SetDefault changes the process logger.
 func TestTheOverdueCheckKeepsSchemaAndIndexIdentitySeparate(t *testing.T) {
 	since := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -594,10 +679,11 @@ func TestTheOverdueCheckKeepsSchemaAndIndexIdentitySeparate(t *testing.T) {
 	}
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	writeOverdueLines([]store.OwedIndex{first, second}, []store.DeclaredIndex{{
-		Schema: first.Schema, Table: first.Table, Index: first.Index,
-		OwedSince: since, Age: first.Age,
-	}}, 6*time.Hour)
+	declared := store.OwedIndex{
+		OwableIndex: store.OwableIndex{Schema: first.Schema, Table: first.Table, Index: first.Index},
+		OwedSince:   since, Age: first.Age,
+	}
+	writeOverdueLines([]store.OwedIndex{first, second, declared}, 6*time.Hour)
 	lines := linesOf(records, slog.LevelError, indexBuildOverdueLine)
 	var tables []string
 	for _, line := range lines {

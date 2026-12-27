@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"slices"
 	"strings"
@@ -15,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The job's and the check's reads name public's tables, so tables of the same names in a schema
-// ahead of public on the search_path change nothing: through ib_shadow, OwedIndexes and
-// DeclaredIndexes read t_k alone, the read deletes public's row of the retired issues_in_flight,
-// and ib_shadow's row of that name stays.
+// The overdue check's reads and the retirement's delete name public's tables, so tables of the same
+// names in a schema ahead of public on the search_path change nothing: through ib_shadow,
+// OwedIndexes and DeclaredIndexes read t_k alone, leaving out public's row of the retired
+// issues_in_flight, RetireIndexes deletes that row, and ib_shadow's row of that name stays.
 func TestOwedMetadataIgnoresShadowTables(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -42,6 +43,9 @@ func TestOwedMetadataIgnoresShadowTables(t *testing.T) {
 	}
 	if got := declaredNames(t, reader); !slices.Equal(got, []string{"public.t_k"}) {
 		t.Errorf("DeclaredIndexes through shadow metadata = %v, want [public.t_k]", got)
+	}
+	if dropped, err := reader.RetireIndexes(ctx); err != nil || len(dropped) != 0 {
+		t.Fatalf("RetireIndexes through shadow metadata answered %q, %v; want nothing dropped", dropped, err)
 	}
 	if got := declarations(t, database); !slices.Equal(got, []declaration{{Version: 2, Schema: "public", Table: "t", Index: "t_k", OwedSinceApplied: true}}) {
 		t.Errorf("public declarations = %+v, want only the owed t_k declaration", got)
@@ -130,11 +134,96 @@ func TestOwedBuildDefersALeftoverThatArrivesAfterItsOuterRead(t *testing.T) {
 	if oid, valid, found := indexValidity(t, database, "t_k"); !found || valid || oid != leftover {
 		t.Fatalf("t_k is oid %d, valid %t, found %t; want the late INVALID index %d untouched", oid, valid, found, leftover)
 	}
-	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, []string{"public.t_k"}) {
+	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, publicIndexes("t_k")) {
 		t.Fatalf("the next round = %v, %v; want [public.t_k]", built, err)
 	}
 	if oid, valid, found := indexValidity(t, database, "t_k"); !found || !valid || oid == leftover {
 		t.Errorf("the next round left oid %d, valid %t, found %t; want a rebuilt valid index, not %d", oid, valid, found, leftover)
+	}
+}
+
+// Each build reads again, right before its statement, whether another session builds a partial or
+// expression index (pgmigrate.ExecOptions.Before, pgmigrate.IndexBuild.Before): S starts a partial
+// build of scanned after the build's earlier read, while the executor's leftover read is held
+// (owedBoundaryGate), so only the later read can see it. The job's build of t_k, the search build
+// of search_items_kind_written_at and the meaning vector build of LABL's graph each answer
+// ErrIndexBuildDeferred naming a partial or expression index and leave their index unbuilt; once S
+// has ended, the next call builds it. The control is a build that reads only before the executor
+// sets its session up, which sends its statement beside S and waits for S's scan in its last phase.
+func TestEachBuildReadsAPartialBuildAgainRightBeforeItsStatement(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, index string
+		open        func(t *testing.T) *Store
+		build       func(ctx context.Context, store *Store) ([]string, error)
+	}{
+		{"the job", "t_k", func(t *testing.T) *Store {
+			database, _ := owedStore(t, map[string]string{
+				"0001_t.up.sql":   "create table t (k integer); insert into t values (1), (2)",
+				"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
+			})
+			return database
+		}, func(ctx context.Context, store *Store) ([]string, error) {
+			built, err := store.BuildOwedIndexes(ctx, nil, nil)
+			var names []string
+			for _, index := range built {
+				names = append(names, index.Index)
+			}
+			return names, err
+		}},
+		{"the search build", "search_items_kind_written_at", func(t *testing.T) *Store {
+			database := openTestStore(t)
+			if _, err := database.Pool.Exec(context.Background(), "drop index search_items_kind_written_at"); err != nil {
+				t.Fatal(err)
+			}
+			return database
+		}, func(ctx context.Context, store *Store) ([]string, error) { return store.BuildSearchIndexes(ctx) }},
+		{"the meaning vector build", "meaning_vectors_p_labl_hnsw", func(t *testing.T) *Store {
+			database := openLabelTestStore(t)
+			if err := database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(context.Background(), `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
+				t.Fatal(err)
+			}
+			return database
+		}, func(ctx context.Context, store *Store) ([]string, error) { return store.BuildMeaningVectorIndexes(ctx) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := row.open(t)
+			fillScanned(t, database)
+			gate := newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
+				return strings.Contains(data.SQL, "coalesce(i.indrelid = to_regclass($1), false)")
+			})
+			store := owedStoreAtBoundary(t, database, gate)
+			defer gate.open()
+			type answer struct {
+				built []string
+				err   error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				built, err := row.build(ctx, store)
+				answered <- answer{built, err}
+			}()
+			testwait.Receive(t, "the executor's leftover read, after the build's earlier read", gate.arrived)
+			_, end := startPartialScan(t, database, "scanned", "id")
+			gate.open()
+			got := testwait.Receive(t, "the build to answer beside S", answered)
+			if !errors.Is(got.err, ErrIndexBuildDeferred) || !strings.Contains(got.err.Error(), "partial or expression index") || slices.Contains(got.built, row.index) {
+				t.Fatalf("the build beside S answered %q, %v; want %s unbuilt and ErrIndexBuildDeferred naming a partial or expression index", got.built, got.err, row.index)
+			}
+			t.Logf("the deferral: %v", got.err)
+			if _, _, found := indexValidity(t, database, row.index); found {
+				t.Fatalf("%s stands after the deferred build, want no build started", row.index)
+			}
+			end()
+			if built, err := row.build(ctx, store); err != nil || !slices.Contains(built, row.index) {
+				t.Fatalf("the build once S ended answered %q, %v; want %s built", built, err, row.index)
+			}
+		})
 	}
 }
 
@@ -175,7 +264,7 @@ func TestOwedDropRechecksOrdinaryDeferralsAtItsFinalRead(t *testing.T) {
 				t.Fatalf("t_k is oid %d, valid %t, found %t; want the INVALID index %d preserved by the final read", oid, valid, found, leftover)
 			}
 			end()
-			if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, []string{"public.t_k"}) {
+			if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, publicIndexes("t_k")) {
 				t.Fatalf("the round after the deferral ended = %v, %v; want [public.t_k]", built, err)
 			}
 		})
@@ -195,7 +284,7 @@ func TestFailedOwedCleanupStillRechecksBuildProgressAtItsFinalRead(t *testing.T)
 	gate := owedFinalDropGate()
 	store := owedStoreAtBoundary(t, database, gate)
 	defer gate.open()
-	alone := func(index string) bool { return index == "public.t_k" }
+	alone := func(index IndexName) bool { return index == IndexName{"public", "t_k"} }
 	answered := startBuildOwedIndexes(ctx, store, alone, nil)
 	testwait.Receive(t, "the failed build cleanup's final state read", gate.arrived)
 	_, endBuild := startPartialScan(t, database, "t", "k")

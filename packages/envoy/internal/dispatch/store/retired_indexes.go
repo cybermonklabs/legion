@@ -83,16 +83,10 @@ func (s *Store) retiredIndexes() []retiredIndex {
 	return slices.Concat(retiredIndexes, s.retired)
 }
 
-func (s *Store) retiredNames() []string {
-	names := RetiredIndexes()
-	for _, index := range s.retired {
-		names = append(names, index.qualified(index.name))
-	}
-	return names
-}
-
-func (s *Store) retires(qualifiedName string) bool {
-	return slices.Contains(s.retiredNames(), qualifiedName)
+func (s *Store) retires(index IndexName) bool {
+	return slices.ContainsFunc(s.retiredIndexes(), func(retired retiredIndex) bool {
+		return retired.schema == index.Schema && retired.name == index.Index
+	})
 }
 
 const IndexRetirementLockKey int64 = 0x5245544952454958
@@ -103,7 +97,24 @@ var ErrIndexRetirementHeld = errors.New("another session holds the index retirem
 
 var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
 
+const deleteRetiredDeclarationsSQL = `delete from public.index_build_declarations d
+	using unnest($1::text[], $2::text[]) r (schema, index_name)
+	where d.schema = r.schema and d.index_name = r.index_name`
+
+// RetireIndexes deletes the rows of index_build_declarations of the indexes the store retires
+// (RetiredIndexes, WithRetiredIndexes), keyed by each one's schema and name, and then drops each of
+// those indexes that stands, with the leftovers of its concurrent rebuilds, under
+// IndexRetirementLockKey (store/README.md, "Retired indexes"). It answers each index it dropped, as
+// schema.name.
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
+	retired := s.retiredIndexes()
+	schemas, names := make([]string, len(retired)), make([]string, len(retired))
+	for i, index := range retired {
+		schemas[i], names[i] = index.schema, index.name
+	}
+	if _, err := s.Pool.Exec(ctx, deleteRetiredDeclarationsSQL, schemas, names); err != nil {
+		return nil, fmt.Errorf("delete the declarations of the retired indexes: %w", err)
+	}
 	owed, err := s.indexRetirementOwed(ctx)
 	if err != nil || !owed {
 		return nil, err
@@ -268,7 +279,7 @@ func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Loc
 			return nil
 		}}
 	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
-		if notOwed != nil && err == notOwed {
+		if notOwed != nil && errors.Is(err, notOwed) {
 			return true, nil
 		}
 		var timedOut *pgmigrate.LockTimeoutError

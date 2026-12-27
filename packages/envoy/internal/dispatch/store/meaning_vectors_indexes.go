@@ -159,17 +159,14 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	if !done || paused {
 		return meaningVectorIndexResult{paused: true}, nil
 	}
-	partial, err := partialIndexBuildInProgress(ctx, conn)
-	if err != nil {
+	if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
 		return meaningVectorIndexResult{}, err
-	}
-	if partial {
-		return meaningVectorIndexResult{}, partialIndexBuildDeferral()
 	}
 	build := pgmigrate.IndexBuild{
 		Name: "meaning vector index " + name, Schema: "public", Table: part, Index: name,
 		Definition: fmt.Sprintf(`using hnsw (embedding_prefix halfvec_cosine_ops)
 		with (m = %d, ef_construction = %d)`, meaningVectorsHNSWM, meaningVectorsHNSWEFConstruction),
+		Before: deferToPartialIndexBuilds,
 	}
 	start := time.Now()
 	slog.Info("dispatch: building a meaning vector index", "index", name, "leftover", state == searchIndexLeftover)

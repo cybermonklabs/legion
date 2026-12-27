@@ -146,8 +146,8 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // After a statement that succeeded, with a zero Deadline, that restore runs on ctx and arms no
 // timer, as the caller's version record after it does: a slow restore delays the boot instead of
 // failing a migration that applied. After an error, with a nonzero Deadline, or after a build that
-// outlives ctx (ExecNonTransactionalOutlivingCancel), it runs on ctx without its cancellation,
-// under diagnosisCleanupTimeout on l's Clock or by l's Deadline. The same lock watch observes waits
+// outlives ctx (ExecOptions.Sent), it runs on ctx without its cancellation, under
+// diagnosisCleanupTimeout on l's Clock or by l's Deadline. The same lock watch observes waits
 // of the leftover's drop and of the statement, reading every watchInterval of l's
 // IndexBuildTimeout. A timed-out wait of either comes back as a *LockTimeoutError naming that bound;
 // after the attempt releases its locks, RetryLockTimeouts diagnoses the holders and tries again
@@ -161,42 +161,45 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // leftover is dropped or a watch starts, so the session is left as it was found and nothing is
 // built or dropped.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, nil, nil, false)
+	return l.execNonTransactional(ctx, conn, migration, signIn, ExecOptions{})
 }
 
-// ExecNonTransactionalBefore runs migration as ExecNonTransactional does, except an INVALID index
-// of the build's own name on its target table returns ErrIndexBuildLeftover without sending a drop,
-// a build or calling before. A caller with a build budget can leave that cleanup to a background
-// job instead of waiting in setup before it can bound the build.
-// With no leftover, it calls before on conn's session right before the statement, once the session
-// is pinned and the statement's bounds and build settings are set. An error of before comes back
-// unchanged, with the statement unsent. Settings are restored on every return, including a deferred
-// build; a setting before makes holds for the statement, and one ExecNonTransactional reads first,
-// such as statement_timeout, is given its earlier value back on return.
-func (l Locking) ExecNonTransactionalBefore(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, before func(context.Context, *pgx.Conn) error) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, nil, before, true)
+// ExecOptions are what ExecNonTransactionalWith does beyond ExecNonTransactional.
+type ExecOptions struct {
+	// Sent, where set, is called once the build's statement is sent; from then on ctx's cancel no
+	// longer cancels the statement, which runs on in its backend, and the settings restore runs on
+	// ctx without its cancellation. A drop ignores it.
+	Sent func()
+	// Before, where set, runs on conn's session right before the statement: after the pin, the
+	// statement's bounds, the build settings and the leftover's drop or deferral. Its error comes
+	// back unchanged, with the statement unsent; settings are restored on every return, so a setting
+	// Before makes holds for the statement, and one ExecNonTransactional reads first, such as
+	// statement_timeout, is given its earlier value back on return.
+	Before func(context.Context, *pgx.Conn) error
+	// DeferLeftover makes an INVALID index of the build's own name on its target table return
+	// ErrIndexBuildLeftover with nothing dropped or built and Before not called, so a caller with a
+	// build budget, or with bounds and progress checks of its own, can leave that cleanup to a
+	// background job rather than wait in setup before it can bound the build.
+	DeferLeftover bool
 }
 
-// ErrIndexBuildLeftover means an executor deferring leftover cleanup found an INVALID index of
-// the build's own name on its target table. It leaves the index untouched so its caller can defer.
+// ExecNonTransactionalWith runs migration as ExecNonTransactional does, with what options add.
+func (l Locking) ExecNonTransactionalWith(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, options ExecOptions) error {
+	return l.execNonTransactional(ctx, conn, migration, signIn, options)
+}
+
+// ErrIndexBuildLeftover means an executor deferring leftover cleanup (ExecOptions.DeferLeftover)
+// found an INVALID index of the build's own name on its target table. It leaves the index untouched
+// so its caller can defer.
 var ErrIndexBuildLeftover = errors.New("an INVALID index of this build's own name stands on its target table")
-
-func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, sent, nil, false)
-}
-
-// ExecNonTransactionalOutlivingCancelDeferringLeftover runs migration as
-// ExecNonTransactionalOutlivingCancel does, except an INVALID index of the build's own name on
-// its target table returns ErrIndexBuildLeftover without sending a drop or a build. A background
-// job can keep its cleanup's bounds and progress checks separate from the build's.
-func (l Locking) ExecNonTransactionalOutlivingCancelDeferringLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, sent, nil, true)
-}
 
 type IndexBuild struct {
 	Name                 string
 	Schema, Table, Index string
 	Definition           string
+	// Before, where set, runs on conn's session right before the build's statement, as
+	// ExecOptions.Before does.
+	Before func(ctx context.Context, conn *pgx.Conn) error
 }
 
 func (b IndexBuild) migration() (Migration, concurrentStatement) {
@@ -218,7 +221,7 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, false)
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, ExecOptions{Sent: sent, Before: build.Before})
 }
 
 type IndexDrop struct {
@@ -244,7 +247,7 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	err := l.execConcurrent(ctx, conn, migration, statement, signIn, nil, drop.Before, false)
+	err := l.execConcurrent(ctx, conn, migration, statement, signIn, ExecOptions{Before: drop.Before})
 	var timedOut *LockTimeoutError
 	if errors.As(err, &timedOut) {
 		timedOut.CallerRetries = true
@@ -252,7 +255,7 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	return err
 }
 
-func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, deferLeftover bool) error {
+func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, options ExecOptions) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -272,10 +275,14 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err := statement.declarationRefusal(migration.StatementTimeout); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, before, deferLeftover)
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, options)
 }
 
-func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, deferLeftover bool) (err error) {
+func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, options ExecOptions) (err error) {
+	sent := options.Sent
+	if statement.Drop {
+		sent = nil
+	}
 	pinned := l.pinSettings()
 	names := make([]string, 0, len(pinned)+len(resetSettings)+len(indexBuildSettingNames))
 	for _, s := range pinned {
@@ -328,15 +335,12 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem); err != nil {
 			return fmt.Errorf("migration %s: set the index build's settings: %w", migration.Name, err)
 		}
-		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn, deferLeftover); err != nil {
+		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn, options.DeferLeftover); err != nil {
 			return err
 		}
 	}
-	if statement.Drop {
-		sent = nil
-	}
-	if before != nil {
-		if err := before(ctx, conn); err != nil {
+	if options.Before != nil {
+		if err := options.Before(ctx, conn); err != nil {
 			return err
 		}
 	}

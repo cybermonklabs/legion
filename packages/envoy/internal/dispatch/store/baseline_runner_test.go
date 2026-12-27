@@ -639,8 +639,9 @@ func stampedBaseline(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 // 57014. The control is the same build in a session of another application_name, which the run
 // does not cancel: each attempt's lock wait is refused until the budget ends the vacuum, and S
 // still builds.
+//
+//nolint:paralleltest // it holds the vacuum to a retry budget of 6 s of wall time.
 func TestTheBaselineVacuumGivesWayToTheJobsBuild(t *testing.T) {
-	// Not parallel: it holds the vacuum to a retry budget of 6 s of wall time.
 	ctx := context.Background()
 	_, migrations := stampedBaseline(t)
 	for _, row := range giveWayRows {

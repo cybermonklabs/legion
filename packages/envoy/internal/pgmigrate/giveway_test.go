@@ -147,10 +147,62 @@ func TestTheWatchCancelsABuildThatHoldsTheTableAMigrationWaitsFor(t *testing.T) 
 	requireOneGiveWayLine(t, records, "s_c", "t", pid)
 }
 
-func holdRowAfterCancels(query string) string {
-	return "select * from (" + query + ") q where q.locktype::text || pg_sleep(0.5)::text is not null"
+func awaitTheRunnerBehind(t *testing.T, ctx context.Context, admin *pgx.Conn, runner, holder uint32) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the runner, session %d, to wait for t behind session %d", runner, holder), func() (bool, bool) {
+		var waits bool
+		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'relation'
+				and relation = 't'::regclass and database = (select oid from pg_database where datname = current_database()))
+			and $2::int = any(pg_blocking_pids($1))`, runner, holder).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits, waits
+	})
 }
 
+type heldAnswer struct {
+	answered chan (<-chan struct{})
+	stop     *tracedStop
+	release  func()
+}
+
+func holdTheFirstGiveWayAnswer(t *testing.T, url string, locking Locking) (Locking, heldAnswer) {
+	t.Helper()
+	forwarder := startForwarder(t, url)
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarder.route(config)
+	config.DefaultQueryExecMode = pgx.QueryExecModeExec
+	held := heldAnswer{answered: make(chan (<-chan struct{}), 1), release: forwarder.releaseResponses}
+	config.Tracer = &cuttingReadings{onStart: func(_ context.Context, n int32) {
+		if n == 1 {
+			held.answered <- forwarder.holdResponses()
+		}
+	}}
+	locking.WatchConn = func(ctx context.Context) (*pgx.Conn, func(), error) {
+		conn, err := pgx.ConnectConfig(ctx, config)
+		return conn, nil, err
+	}
+	var stopDecided watchOption
+	held.stop, stopDecided = newTracedStop()
+	locking.watchOptions = append(locking.watchOptions, stopDecided)
+	return locking, held
+}
+
+func (h heldAnswer) await(t *testing.T) {
+	t.Helper()
+	testwait.Receive(t, "the answer to the watch's first give-way reading to reach the forwarder", testwait.Receive(t, "the watch's first give-way reading", h.answered))
+}
+
+func (h heldAnswer) releaseAfterTheStop(t *testing.T) {
+	t.Helper()
+	testwait.Receive(t, "the first lock's watch to begin its stop", h.stop.decided)
+	h.release()
+}
+
+//nolint:paralleltest // logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
 func TestTheWatchLogsACancelWhoseRowComesAfterItsStop(t *testing.T) {
 	ctx := context.Background()
 	records := &logtest.Recorder{}
@@ -163,17 +215,29 @@ func TestTheWatchLogsACancelWhoseRowComesAfterItsStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	held := Locking{GiveWayTo: giveWayApplication, watchOptions: []watchOption{withRewrittenReadings(holdRowAfterCancels)}}
-	if err := held.Exec(ctx, tx, alterT(), nil); err != nil {
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	locking, held := holdTheFirstGiveWayAnswer(t, url, Locking{GiveWayTo: giveWayApplication, Clock: fake, Deadline: giveUp(t)})
+	applied := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		return locking.Exec(ctx, tx, alterT(), nil)
+	})
+	interval := watchInterval(locking.firstLockTimeout())
+	fake.AwaitArmedAt(t, "the first lock's first watch tick", start.Add(interval))
+	awaitTheRunnerBehind(t, ctx, connect(t, ctx, url), runner.PgConn().PID(), pid)
+	fake.Advance(interval)
+	held.await(t)
+	requireCancelled(t, ended)
+	held.releaseAfterTheStop(t)
+	if err := testwait.Receive(t, "Exec to return", applied); err != nil {
 		t.Fatalf("Exec = %v, want nil: the lock watch cancels the build that holds t", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireCancelled(t, ended)
 	requireOneGiveWayLine(t, records, "s_c", "t", pid)
 }
 
+//nolint:paralleltest // logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
 func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
 	ctx := context.Background()
 	records := &logtest.Recorder{}
@@ -189,16 +253,19 @@ func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	const budget = time.Second
-	held := Locking{GiveWayTo: giveWayApplication, RetryBudget: budget, Clock: fake, Deadline: giveUp(t), watchOptions: []watchOption{withRewrittenReadings(holdRowAfterCancels)}}.ForRun()
+	locking, held := holdTheFirstGiveWayAnswer(t, url, Locking{GiveWayTo: giveWayApplication, RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun())
 	applied := goUntilCleanup(t, ctx, func(ctx context.Context) error {
-		return held.Exec(ctx, tx, alterT(), nil)
+		return locking.Exec(ctx, tx, alterT(), nil)
 	})
-	interval := watchInterval(held.firstLockTimeout())
+	interval := watchInterval(locking.firstLockTimeout())
 	fake.AwaitArmedAt(t, "the first lock's first watch tick", start.Add(interval))
 	fake.AwaitArmedAt(t, "the attempt's cut", start.Add(budget))
+	awaitTheRunnerBehind(t, ctx, connect(t, ctx, url), runner.PgConn().PID(), pid)
 	fake.Advance(interval)
+	held.await(t)
 	requireCancelled(t, ended)
 	fake.Advance(budget - interval)
+	held.releaseAfterTheStop(t)
 	if err := testwait.Receive(t, "Exec to return", applied); err != nil {
 		t.Fatalf("Exec = %v, want nil: the lock watch cancels the build that holds t", err)
 	}
@@ -208,6 +275,7 @@ func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
 	requireOneGiveWayLine(t, records, "s_c", "t", pid)
 }
 
+//nolint:paralleltest // logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
 func TestTheWatchLogsAGiveWayCancelFromACuttingReadingAfterItsStop(t *testing.T) {
 	ctx := context.Background()
 	records := &logtest.Recorder{}
@@ -223,13 +291,16 @@ func TestTheWatchLogsAGiveWayCancelFromACuttingReadingAfterItsStop(t *testing.T)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	const budget = time.Millisecond
-	held := Locking{GiveWayTo: giveWayApplication, RetryBudget: budget, Clock: fake, Deadline: giveUp(t), watchOptions: []watchOption{withRewrittenReadings(holdRowAfterCancels)}}.ForRun()
+	locking, held := holdTheFirstGiveWayAnswer(t, url, Locking{GiveWayTo: giveWayApplication, RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun())
 	applied := goUntilCleanup(t, ctx, func(ctx context.Context) error {
-		return held.Exec(ctx, tx, alterT(), nil)
+		return locking.Exec(ctx, tx, alterT(), nil)
 	})
 	fake.AwaitArmedAt(t, "the attempt's cut before the first watch tick", start.Add(budget))
+	awaitTheRunnerBehind(t, ctx, connect(t, ctx, url), runner.PgConn().PID(), pid)
 	fake.Advance(budget)
+	held.await(t)
 	requireCancelled(t, ended)
+	held.releaseAfterTheStop(t)
 	if err := testwait.Receive(t, "Exec to return after its cutting reading gives way", applied); err != nil {
 		t.Fatalf("Exec = %v, want nil: the cutting reading cancels only the build blocking its first lock", err)
 	}
@@ -308,23 +379,39 @@ func TestTheWatchCancelsAJobsDropThatHoldsTheTable(t *testing.T) {
 	}
 }
 
-func TestTheWatchCancelsNoSessionOfAnotherApplication(t *testing.T) {
+func TestNoSessionOutsideGiveWayToIsCancelled(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	url := testpg.URL(t)
-	pid, ended := buildHoldingT(t, ctx, url, "other")
-	runner := connect(t, ctx, url)
-	tx, err := runner.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name, application string
+		locking           Locking
+	}{
+		{"a session of another application under GiveWayTo", "other", Locking{GiveWayTo: giveWayApplication, Timeout: time.Second}},
+		{"a session of the job's name under a zero Locking", giveWayApplication, Locking{}},
+		{"a session with an empty application_name under a zero Locking", "", Locking{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			url := testpg.URL(t)
+			pid, ended := buildHoldingT(t, ctx, url, row.application)
+			admin := connect(t, ctx, url)
+			if err := row.locking.GiveWayOn(ctx, admin, alterT().Name, "t", ShareUpdateExclusiveLock); err != nil {
+				t.Fatalf("GiveWayOn = %v, want nil", err)
+			}
+			runner := connect(t, ctx, url)
+			tx, err := runner.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			err = row.locking.Exec(ctx, tx, alterT(), nil)
+			var timedOut *LockTimeoutError
+			if !errors.As(err, &timedOut) {
+				t.Fatalf("Exec after GiveWayOn = %v, want a *LockTimeoutError: neither GiveWayOn nor the lock watch cancels S, whose build holds t", err)
+			}
+			requireStillBuilding(t, ctx, admin, pid, ended)
+		})
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	err = (Locking{GiveWayTo: giveWayApplication, Timeout: time.Second}).Exec(ctx, tx, alterT(), nil)
-	var timedOut *LockTimeoutError
-	if !errors.As(err, &timedOut) {
-		t.Fatalf("Exec = %v, want a *LockTimeoutError", err)
-	}
-	requireStillBuilding(t, ctx, connect(t, ctx, url), pid, ended)
 }
 
 func TestTheWatchCancelsNoBuildThatDoesNotBlockTheWait(t *testing.T) {
@@ -348,6 +435,48 @@ func TestTheWatchCancelsNoBuildThatDoesNotBlockTheWait(t *testing.T) {
 		t.Fatalf("the error's wait is %+v, want the relation lock AccessExclusiveLock on u, which the watch read", wait)
 	}
 	requireStillBuilding(t, ctx, connect(t, ctx, url), pid, ended)
+}
+
+func TestTheWatchCancelsNoJobSessionThatHoldsNoLockOnTheWaitedTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	pid, ended := buildHoldingT(t, ctx, url, giveWayApplication)
+	runner := connect(t, ctx, url)
+	tx, err := runner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	locked := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		_, err := tx.Exec(ctx, "lock table t in share update exclusive mode")
+		return err
+	})
+	admin := connect(t, ctx, url)
+	runnerPID := runner.PgConn().PID()
+	awaitTheRunnerBehind(t, ctx, admin, runnerPID, pid)
+	cancelOver := func(table string) []gaveWay {
+		t.Helper()
+		var row bool
+		var signalled []gaveWay
+		if err := admin.QueryRow(ctx, `select true`+giveWayColumn("$1", "$2")+`
+			from (select 'relation'::text as locktype, to_regclass($3::text)::oid as relation, d.oid as database, $1::int as pid
+				from pg_database d where d.datname = current_database()) w`, runnerPID, giveWayApplication, table).Scan(&row, &signalled); err != nil {
+			t.Fatal(err)
+		}
+		return signalled
+	}
+	if signalled := cancelOver("u"); len(signalled) != 0 {
+		t.Fatalf("over a reading of a wait for u that has ended, the cancel signalled %v, want none: S holds no lock on u, though it blocks the runner's wait for t", signalled)
+	}
+	requireStillBuilding(t, ctx, admin, pid, ended)
+	if signalled := cancelOver("t"); len(signalled) != 1 || signalled[0].PID != pid {
+		t.Fatalf("over a reading of the wait for t, the cancel signalled %v, want S, %d, which holds t", signalled, pid)
+	}
+	requireCancelled(t, ended)
+	if err := testwait.Receive(t, "the runner's lock of t once S is cancelled", locked); err != nil {
+		t.Fatalf("the runner's lock of t = %v, want nil", err)
+	}
 }
 
 func TestTheWatchCancelsNoBuildThatAWaitForOlderSnapshotsMeets(t *testing.T) {
@@ -401,25 +530,6 @@ func TestTheWatchCancelsNoBuildThatAWaitForOlderSnapshotsMeets(t *testing.T) {
 	requireStillBuilding(t, ctx, admin, sPID, scanned)
 }
 
-func TestAZeroLockingCancelsNoSession(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	url := testpg.URL(t)
-	pid, ended := buildHoldingT(t, ctx, url, giveWayApplication)
-	runner := connect(t, ctx, url)
-	tx, err := runner.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	err = Locking{}.Exec(ctx, tx, alterT(), nil)
-	var timedOut *LockTimeoutError
-	if !errors.As(err, &timedOut) {
-		t.Fatalf("Exec = %v, want a *LockTimeoutError", err)
-	}
-	requireStillBuilding(t, ctx, connect(t, ctx, url), pid, ended)
-}
-
 func TestADeadlockWithAProcessThatNoLongerExistsIsRetried(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -462,6 +572,45 @@ func TestADeadlockWithAProcessThatNoLongerExistsIsRetried(t *testing.T) {
 	_, err = deadlock(otherPID)
 	if got := (Locking{GiveWayTo: giveWayApplication}).giveWayDeadlock(ctx, runner, "0002_drop.up.sql", err); got != err {
 		t.Fatalf("a deadlock with a live session of another application is %v, want the error itself", got)
+	}
+}
+
+func TestADeadlockWhoseDetailIsInAnotherLanguageIsRetriedWhileASessionOfGiveWayToStands(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		application string
+		locking     Locking
+		retried     bool
+	}{
+		{"an idle session of GiveWayTo that holds no lock", giveWayApplication, Locking{GiveWayTo: giveWayApplication}, true},
+		{"a session of another application", "other", Locking{GiveWayTo: giveWayApplication}, false},
+		{"a session of the job's name under a zero Locking", giveWayApplication, Locking{}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			url := testpg.URL(t)
+			s := applicationSession(t, ctx, url, row.application)
+			runner := connect(t, ctx, url)
+			runnerPID, sPID := runner.PgConn().PID(), s.PgConn().PID()
+			pgErr := &pgconn.PgError{Severity: "FEHLER", Code: "40P01", Message: "Verklemmung (Deadlock) entdeckt", Detail: fmt.Sprintf(
+				"Prozess %d wartet auf ShareUpdateExclusiveLock-Sperre auf Relation 16384 der Datenbank 16385; blockiert von Prozess %d.\n"+
+					"Prozess %d wartet auf ShareLock-Sperre auf virtuelle Transaktion 4/12; blockiert von Prozess %d.",
+				runnerPID, sPID, sPID, runnerPID)}
+			err := fmt.Errorf("migration 0002_drop.up.sql: %w", pgErr)
+			got := row.locking.giveWayDeadlock(ctx, runner, "0002_drop.up.sql", err)
+			if !row.retried {
+				if got != err {
+					t.Fatalf("the deadlock is %v, want the error itself: no session of the Locking's GiveWayTo stands", got)
+				}
+				return
+			}
+			var gaveWay *GiveWayDeadlockError
+			if !errors.As(got, &gaveWay) || gaveWay.Migration != "0002_drop.up.sql" || !slices.Equal(gaveWay.PIDs, []uint32{sPID}) || gaveWay.Err != pgErr {
+				t.Fatalf("the deadlock is %#v, want a *GiveWayDeadlockError of 0002_drop.up.sql naming S, %d, and Postgres's error: S is a session of %s", got, sPID, giveWayApplication)
+			}
+		})
 	}
 }
 

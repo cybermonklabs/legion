@@ -61,8 +61,9 @@ func meaningVectorGraph(t *testing.T, database *store.Store, key string) (found,
 // awaiting its graph, S builds a partial index of scanned, held in its scan, and the pass beside it
 // builds no graph, writes the wait at INFO and no failure at ERROR; once S has ended, the next pass
 // builds MVWAIT's graph.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
 func TestTheMeaningVectorIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the pass's lines.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('MVWAIT', 'Wait', 'alice')`); err != nil {

@@ -1446,7 +1446,10 @@ var withoutOwableIndexes = os.Getenv("DISPATCH_TEST_WITHOUT_OWABLE_INDEXES") == 
 
 func dropOwableIndexesOfTemplate(t *testing.T, database *Store) {
 	t.Helper()
-	owable, standing := standingOwableIndexes(t, database)
+	owable, standing, err := database.StandingOwableIndexesForTest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	template := database.Pool.Config().ConnConfig.Database
 	if len(standing) > 0 {
 		names := make([]string, len(standing))
@@ -1465,41 +1468,17 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 	if !withoutOwableIndexes {
 		return
 	}
-	if _, standing := standingOwableIndexes(t, database); len(standing) > 0 {
+	_, standing, err := database.StandingOwableIndexesForTest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(standing) > 0 {
 		names := make([]string, len(standing))
 		for i, index := range standing {
 			names[i] = strings.Join(index, ".")
 		}
 		t.Fatalf("the copy of %s holds the owable indexes %s, though DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1 drops each from every template", template, strings.Join(names, ", "))
 	}
-}
-
-func standingOwableIndexes(t *testing.T, database *Store) (owable int, standing []pgx.Identifier) {
-	t.Helper()
-	indexes, err := database.OwableIndexes()
-	if err != nil {
-		t.Fatalf("read the owable indexes: %v", err)
-	}
-	schemas, names := make([]string, len(indexes)), make([]string, len(indexes))
-	for i, index := range indexes {
-		schemas[i], names[i] = index.Schema, index.Index
-	}
-	rows, err := database.Pool.Query(context.Background(), `select n.nspname::text, c.relname::text
-		from unnest($1::text[], $2::text[]) owable (schema, name)
-		join pg_namespace n on n.nspname = owable.schema
-		join pg_class c on c.relnamespace = n.oid and c.relname = owable.name and c.relkind in ('i', 'I')
-		order by 1, 2`, schemas, names)
-	if err == nil {
-		standing, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgx.Identifier, error) {
-			var schema, name string
-			err := row.Scan(&schema, &name)
-			return pgx.Identifier{schema, name}, err
-		})
-	}
-	if err != nil {
-		t.Fatalf("read which owable indexes stand: %v", err)
-	}
-	return len(indexes), standing
 }
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test

@@ -106,12 +106,12 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	}
 }
 
-// A boot starts the owed index build and the overdue check (startStoreLoops). At bound 1 the boot's
-// runner records the extra marked build ib_boot_k, on ib_boot_t, a table with rows, as owed, and
-// once the process serves the job logs that it builds ib_boot_k and leaves it valid. With the job
-// off (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and H holding ib_boot_t as a writer does, which would
-// keep a build that started anyway in progress, the process logs no build, and a read of its
-// overdue check after it serves reports ib_boot_k, owed longer than
+// A boot starts the owed index build (startStoreLoops) and the overdue check (openDatabase). At
+// bound 1 the boot's runner records the extra marked build ib_boot_k, on ib_boot_t, a table with
+// rows, as owed, and once the process serves the job logs that it builds ib_boot_k and leaves it
+// valid. With the job off (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and H holding ib_boot_t as a writer
+// does, which would keep a build that started anyway in progress, the process logs no build, and a
+// read of its overdue check after it serves reports ib_boot_k, owed longer than
 // DISPATCH_TEST_INDEX_BUILD_OVERDUE's second, with no build of it in progress.
 func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 	t.Parallel()
@@ -153,20 +153,22 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 	})
 }
 
-// c-index-declarations part (4): a process on a database migrated from empty by an open without the
-// index build budget and with the size bound at its default, so the step built every marked build
-// whatever the machine's load, with no transaction held open, reports no index of that set overdue,
-// and index_build_declarations holds no row for issues_in_flight, which a later migration drops and
-// store.RetiredIndexes retires, nor for the other three indexes RetiredIndexes lists with the
-// migration that drops each (store's TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires). The
-// process's boot, at bound 1,
-// records the extra marked build ib_empty_k, on ib_empty_t, a table with rows, as owed, and with the
-// job off (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second,
-// each read of the overdue check, a second apart, reports it. The check writes each read's lines
-// whole before its next read begins, so the third line of ib_empty_k follows every line of two
-// whole reads, and over those the process writes no overdue line of another index; a process whose
-// check never reads fails on ib_empty_k's lines. A step that declares a row whatever its own set
-// retires leaves issues_in_flight's row and fails this test, which is its control.
+// c-index-declarations part (4): on a database migrated from empty by an open without the index
+// build budget and with the size bound at its default, so the step built every marked build
+// whatever the machine's load, with no transaction held open, index_build_declarations holds, right
+// after that migration and before any process runs on the database, no row for issues_in_flight,
+// which a later migration drops and store.RetiredIndexes retires, nor for the other three indexes
+// RetiredIndexes lists with the migration that drops each (store's
+// TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires); and a process on that database reports no
+// index of that set overdue. The process's boot, at bound 1, records the extra marked build
+// ib_empty_k, on ib_empty_t, a table with rows, as owed, and with the job off
+// (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second, each read
+// of the overdue check, a second apart, reports it. The check writes each read's lines whole before
+// its next read begins, so the third line of ib_empty_k follows every line of two whole reads, and
+// over those the process writes no overdue line of another index; a process whose check never reads
+// fails on ib_empty_k's lines. A step that declares a row whatever its own set retires leaves
+// issues_in_flight's row, which the read before the process finds, and fails this test, which is
+// its control.
 func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -178,6 +180,18 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the empty database through the embedded set without the budget: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `select format('%s.%s of version %s', schema, index_name, version) from index_build_declarations
+		where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight"})
+	if err != nil {
+		t.Fatalf("read index_build_declarations: %v", err)
+	}
+	declared, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read index_build_declarations: %v", err)
+	}
+	if len(declared) != 0 {
+		t.Errorf("right after the migration from empty, index_build_declarations holds %q, whose indexes store.RetiredIndexes retires; want none of them", declared)
 	}
 	tableWithRows(t, database, "ib_empty_t")
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: map[string]string{
@@ -196,18 +210,6 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 	})
 	if len(others) != 0 {
 		t.Errorf("a process on a database migrated from empty wrote %q; want no index overdue but ib_empty_k, which its job, off, leaves owed", others)
-	}
-	rows, err := database.Pool.Query(ctx, `select format('%s.%s of version %s', schema, index_name, version) from index_build_declarations
-		where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight"})
-	if err != nil {
-		t.Fatalf("read index_build_declarations: %v", err)
-	}
-	declared, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read index_build_declarations: %v", err)
-	}
-	if len(declared) != 0 {
-		t.Errorf("index_build_declarations holds %q, whose indexes store.RetiredIndexes retires; want none of them", declared)
 	}
 }
 

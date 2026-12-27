@@ -25,35 +25,42 @@ const giveWayIndexName = `coalesce(
 						where l.pid = a.pid and l.database = a.datid and l.granted and l.locktype = 'relation'
 							and c.relkind = 'i'))`
 
-func giveWayJobSession(runner string) string {
+func giveWayJobSession(runner, application string) string {
 	return `a.datid = (select oid from pg_database where datname = current_database())
-				and a.application_name = $2::text
+				and a.application_name = ` + application + `::text
 				and a.pid <> ` + runner
 }
 
-func giveWayCancel(runner, blockers string) string {
+func giveWayCancel(runner, application, blockers string) string {
 	return `coalesce((
 		select json_agg(json_build_object('pid', g.pid, 'index', g.index_name)) filter (where pg_cancel_backend(g.pid))
 		from (
 			select a.pid, ` + giveWayIndexName + ` as index_name
 			from pg_stat_activity a
-			where ` + giveWayJobSession(runner) + `
+			where ` + giveWayJobSession(runner, application) + `
 				and (` + blockers + `)
 			offset 0
 		) g
 	), '[]')`
 }
 
+func giveWayColumn(runner, application string) string {
+	return `,
+	` + giveWayCancel(runner, application, `w.locktype = 'relation' and a.pid = any((select pg_blocking_pids(w.pid))::int[])
+					and exists (select 1 from pg_locks h
+						where h.pid = a.pid and h.database = w.database and h.locktype = 'relation' and h.relation = w.relation)`)
+}
+
 var (
-	giveWayColumn = `,
-	` + giveWayCancel("$1", `w.locktype = 'relation' and a.pid = any((select pg_blocking_pids(w.pid))::int[])`)
-	giveWayLockWaitQuery   = lockWaitColumns + giveWayColumn + lockWaitRows
-	giveWayCancelWaitQuery = lockWaitColumns + cancelWaitColumn + strings.ReplaceAll(giveWayColumn, "$2", "$3") + lockWaitRows
-	giveWayOnQuery         = `select ` + giveWayCancel("pg_backend_pid()", `exists (select 1 from pg_locks h
+	giveWayLockWaitQuery   = lockWaitColumns + giveWayColumn("$1", "$2") + lockWaitRows
+	giveWayCancelWaitQuery = lockWaitColumns + cancelWaitColumn + giveWayColumn("$1", "$3") + lockWaitRows
+	giveWayOnQuery         = `select ` + giveWayCancel("pg_backend_pid()", "$2", `exists (select 1 from pg_locks h
 					where h.pid = a.pid and h.database = a.datid and h.locktype = 'relation' and h.relation = to_regclass($1::text))`)
-	giveWayDeadlockQuery = `select coalesce(bool_or(` + giveWayJobSession("pg_backend_pid()") + `), false) or count(*) < cardinality($1::int[])
+	giveWaySessionsQuery = `select coalesce(array_agg(a.pid order by a.pid), '{}')
 	from pg_stat_activity a
-	where a.pid = any($1::int[]) and a.datid = (select oid from pg_database where datname = current_database())`
+	where ` + giveWayJobSession("pg_backend_pid()", "$1")
+	giveWayEndedQuery = `select coalesce(array_agg(p order by p), '{}') from unnest($1::int[]) p
+	where not exists (select 1 from pg_stat_activity a where a.pid = p)`
 )
 
 type gaveWay struct {
@@ -148,13 +155,18 @@ func (l Locking) LockTableGivingWay(ctx context.Context, tx pgx.Tx, migration, t
 
 const deadlockDetected = "40P01"
 
-// GiveWayDeadlockError is a marked build's or drop's deadlock under Locking.GiveWayTo with a
-// session that gives way, or with one that has ended (giveWayDeadlock). A concurrent build of a
+// GiveWayDeadlockError is a marked build's or drop's deadlock under Locking.GiveWayTo where a
+// session of GiveWayTo stands in the current database when Postgres ends the statement, holding a
+// lock or not, or else where Postgres's detail names a process, other than the runner's, that has
+// ended (giveWayDeadlock); PIDs are those sessions, or the ended processes. A concurrent build of a
 // session that gives way can begin its wait for older snapshots after the runner's build or drop
 // has taken its snapshot and queued behind that build's SHARE UPDATE EXCLUSIVE on the table:
 // Postgres ends the one of the two whose deadlock check runs first, and where that is the runner's,
-// the other runs on to its end, so the next attempt meets it no more. RetryLockTimeouts tries it
-// again within the run's retry budget, as it does a lock timeout.
+// the other runs on to its end, so the next attempt meets it no more. That build's wait for older
+// snapshots is its last, so the build has finished, and freed the table, by the time the runner can
+// read its locks: the session's name decides, not a lock it holds. Only Postgres's detail, which the
+// server writes in its lc_messages, names an ended process, and only an English detail is read.
+// RetryLockTimeouts tries it again within the run's retry budget, as it does a lock timeout.
 type GiveWayDeadlockError struct {
 	Migration string
 	PIDs      []uint32
@@ -166,11 +178,11 @@ func (e *GiveWayDeadlockError) Error() string {
 	for i, pid := range e.PIDs {
 		pids[i] = strconv.FormatUint(uint64(pid), 10)
 	}
-	with := "process " + strings.Join(pids, ", ") + ", a session that gives way to the runner's migrations or has ended"
+	which := "process " + strings.Join(pids, ", ") + " is a session that gives way to the runner's migrations, or a process the deadlock named that has ended"
 	if len(pids) > 1 {
-		with = "processes " + strings.Join(pids, ", ") + ", at least one of them a session that gives way to the runner's migrations or has ended"
+		which = "processes " + strings.Join(pids, ", ") + " are sessions that give way to the runner's migrations, or processes the deadlock named that have ended"
 	}
-	return fmt.Sprintf("migration %s deadlocked with %s, so the runner tries it again: %v", e.Migration, with, e.Err)
+	return fmt.Sprintf("migration %s deadlocked, and %s, so the runner tries it again: %v", e.Migration, which, e.Err)
 }
 
 func (e *GiveWayDeadlockError) Unwrap() error { return e.Err }
@@ -183,22 +195,26 @@ func (l Locking) giveWayDeadlock(ctx context.Context, conn *pgx.Conn, migration 
 		return err
 	}
 	var pids []uint32
-	for _, match := range deadlockProcess.FindAllStringSubmatch(pgErr.Detail, -1) {
-		pid, parseErr := strconv.ParseUint(match[1], 10, 31)
-		if parseErr != nil || uint32(pid) == conn.PgConn().PID() || slices.Contains(pids, uint32(pid)) {
-			continue
-		}
-		pids = append(pids, uint32(pid))
-	}
-	if len(pids) == 0 {
+	if readErr := conn.QueryRow(ctx, giveWaySessionsQuery, l.GiveWayTo).Scan(&pids); readErr != nil {
 		return err
 	}
-	named := make([]int32, len(pids))
-	for i, pid := range pids {
-		named[i] = int32(pid)
+	if len(pids) == 0 {
+		var named []int32
+		for _, match := range deadlockProcess.FindAllStringSubmatch(pgErr.Detail, -1) {
+			pid, parseErr := strconv.ParseUint(match[1], 10, 31)
+			if parseErr != nil || uint32(pid) == conn.PgConn().PID() || slices.Contains(named, int32(pid)) {
+				continue
+			}
+			named = append(named, int32(pid))
+		}
+		if len(named) == 0 {
+			return err
+		}
+		if readErr := conn.QueryRow(ctx, giveWayEndedQuery, named).Scan(&pids); readErr != nil {
+			return err
+		}
 	}
-	var givesWay bool
-	if readErr := conn.QueryRow(ctx, giveWayDeadlockQuery, named, l.GiveWayTo).Scan(&givesWay); readErr != nil || !givesWay {
+	if len(pids) == 0 {
 		return err
 	}
 	return &GiveWayDeadlockError{Migration: migration, PIDs: pids, Err: pgErr}

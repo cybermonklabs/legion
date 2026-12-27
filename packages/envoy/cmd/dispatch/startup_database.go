@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -79,6 +80,7 @@ func (startup *startupState) openDatabase() {
 		if database == nil {
 			startup.exitBoot()
 		}
+		startIndexBuildOverdueCheck(ctx, database, boot)
 		go startup.gate.poll(ctx, database.Pool, release)
 		select {
 		case <-startup.gate.prerequisites:
@@ -99,6 +101,7 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
+		startIndexBuildOverdueCheck(ctx, database, boot)
 	}
 	if err := settleSearchRanking(ctx, database); err != nil {
 		slog.Error("dispatch: settle how keyword search ranks", "error", err)
@@ -207,6 +210,11 @@ func (startup *startupState) openDatabase() {
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
+}
+
+func startIndexBuildOverdueCheck(ctx context.Context, database *store.Store, boot bootConfig) {
+	go api.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery),
+		cmp.Or(boot.IndexBuildOverdue, api.IndexBuildOverdueAfter))
 }
 
 const textTreePartitionBootWindow = time.Minute

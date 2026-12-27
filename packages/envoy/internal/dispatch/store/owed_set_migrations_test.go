@@ -33,10 +33,10 @@ func heldStore(t *testing.T, extra fstest.MapFS) *Store {
 
 // buildOwedSet runs the job until a call builds nothing, as a process's job does, each call
 // leaving alone the indexes whose build failed for good before, and answers those failures.
-func buildOwedSet(t *testing.T, store *Store) map[string]SQLState {
+func buildOwedSet(t *testing.T, store *Store) map[IndexName]SQLState {
 	t.Helper()
-	failed := map[string]SQLState{}
-	leftAlone := func(index string) bool { _, ok := failed[index]; return ok }
+	failed := map[IndexName]SQLState{}
+	leftAlone := func(index IndexName) bool { _, ok := failed[index]; return ok }
 	for {
 		built, err := store.BuildOwedIndexes(context.Background(), leftAlone, nil)
 		var failure *IndexBuildFailure
@@ -96,7 +96,7 @@ func TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed(t *testing.T) {
 		var want []string
 		for _, index := range owable {
 			if !covered[index.Version] {
-				want = append(want, index.qualified())
+				want = append(want, index.Name().String())
 			}
 		}
 		owed := owedNames(t, store)
@@ -168,7 +168,7 @@ func TestALaterMigrationThatReliesOnAHeldBuildFails(t *testing.T) {
 		if err := store.Migrate(ctx); err != nil {
 			t.Fatalf("migrate answered %v; want nil", err)
 		}
-		if failed := buildOwedSet(t, store); len(failed) != 1 || !failed["public.ib_held_k"].Is(pgerrcode.UndefinedColumn) {
+		if failed := buildOwedSet(t, store); len(failed) != 1 || !failed[IndexName{"public", "ib_held_k"}].Is(pgerrcode.UndefinedColumn) {
 			t.Errorf("the job's failures were %v; want ib_held_k's alone, with SQLSTATE 42703", failed)
 		}
 	})

@@ -1129,10 +1129,10 @@ Each Dispatch server process has a ceiling of `ConnectionsPerProcess` connection
 The HNSW freeze uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
-Two kinds of connection are outside `ConnectionsPerProcess`.
-While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection.
+Two kinds of connection are outside `ConnectionsPerProcess`, four at most across the deployment.
+While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection; one process migrates at a time.
 A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search, meaning-vector and owed index builds.
-A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
+A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections` and those four: `floor((max_connections - superuser_reserved_connections - 4) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
 
@@ -1503,7 +1503,8 @@ with `SET LOCAL statement_timeout`.
 A migration that declares a statement timeout for a concurrent index build is refused; a concurrent
 index drop runs under its declared bound (`-- pgmigrate:statement-timeout`) or ten minutes.
 A migration that exceeds its timeout fails that run.
-A migrate run or a start builds no index on a table larger than 64 MiB: it records the build as
+A migrate run or a start runs no marked index build, a migration marked `-- pgmigrate:non-transactional`
+whose statement is `CREATE INDEX CONCURRENTLY`, on a table larger than 64 MiB: it records the build as
 owed and goes on, and a background job of the running servers builds the index, with no statement
 timeout and without holding a release (`packages/envoy/internal/dispatch/store/README.md`,
 "Background index builds").

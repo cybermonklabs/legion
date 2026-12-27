@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -146,13 +145,14 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		if !boot.TestHooksEnabled {
 			problems.invalid("DISPATCH_TEST_RETIRED_INDEXES", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_RETIRED_INDEXES"))
 		} else {
-			for _, entry := range strings.Split(raw, ",") {
-				entry = strings.TrimSpace(entry)
-				if parts := strings.Split(entry, "."); len(parts) != 3 || slices.Contains(parts, "") {
-					problems.invalid("DISPATCH_TEST_RETIRED_INDEXES", fmt.Errorf("DISPATCH_TEST_RETIRED_INDEXES entry %q (expected schema.table.index)", entry))
-					break
-				}
-				boot.RetiredIndexes = append(boot.RetiredIndexes, entry)
+			entries := strings.Split(raw, ",")
+			for i, entry := range entries {
+				entries[i] = strings.TrimSpace(entry)
+			}
+			if err := store.CheckRetiredIndexes(entries...); err != nil {
+				problems.invalid("DISPATCH_TEST_RETIRED_INDEXES", fmt.Errorf("DISPATCH_TEST_RETIRED_INDEXES=%q (expected schema.table.index): %w", raw, err))
+			} else {
+				boot.RetiredIndexes = entries
 			}
 		}
 	}

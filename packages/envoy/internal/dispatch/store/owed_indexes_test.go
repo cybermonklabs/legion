@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -15,10 +14,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const thingsRows = "create table things (id integer, kind text); insert into things select i, 'kind ' || i % 7 from generate_series(1, 100) i"
@@ -228,11 +225,11 @@ func startPartialScan(t *testing.T, store *Store, table, column string) (pid uin
 }
 
 type buildAnswer struct {
-	built []string
+	built []IndexName
 	err   error
 }
 
-func startBuildOwedIndexes(ctx context.Context, store *Store, leftAlone func(string) bool, last []string) <-chan buildAnswer {
+func startBuildOwedIndexes(ctx context.Context, store *Store, leftAlone func(IndexName) bool, last []IndexName) <-chan buildAnswer {
 	answered := make(chan buildAnswer, 1)
 	go func() {
 		built, err := store.BuildOwedIndexes(ctx, leftAlone, last)
@@ -241,7 +238,15 @@ func startBuildOwedIndexes(ctx context.Context, store *Store, leftAlone func(str
 	return answered
 }
 
-func requireDeferred(t *testing.T, built []string, err error, why string) {
+func publicIndexes(names ...string) []IndexName {
+	indexes := make([]IndexName, len(names))
+	for i, name := range names {
+		indexes[i] = IndexName{Schema: "public", Index: name}
+	}
+	return indexes
+}
+
+func requireDeferred(t *testing.T, built []IndexName, err error, why string) {
 	t.Helper()
 	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), why) || len(built) != 0 {
 		t.Fatalf("BuildOwedIndexes answered %q, %v; want nothing built and ErrIndexBuildDeferred naming %q", built, err, why)
@@ -249,7 +254,7 @@ func requireDeferred(t *testing.T, built []string, err error, why string) {
 	t.Logf("the deferral: %v", err)
 }
 
-func requireFailure(t *testing.T, err error, index, table string) *IndexBuildFailure {
+func requireFailure(t *testing.T, err error, index IndexName, table string) *IndexBuildFailure {
 	t.Helper()
 	var failure *IndexBuildFailure
 	if !errors.As(err, &failure) || failure.Index != index || failure.Table != table {
@@ -266,11 +271,11 @@ func requireFailure(t *testing.T, err error, index, table string) *IndexBuildFai
 // things_kind, neither store reads a declaration, and both rows stay; a hand drop of things_kind
 // makes the second read it again. A drop of the table small keeps small_k's row, which the next read
 // answers as not built, since only retirement takes a row away; a third store that retires
-// things_kind and small_k deletes both rows at its read. A database migrated from empty through the
-// embedded set reads no declaration. The controls: a read of the store's own owed set alone reads
-// nothing in the second store; a table of owed builds alone, its row deleted once the index is
-// valid, reads nothing after the hand drop; a read that deletes a row once its table is gone loses
-// small_k's.
+// things_kind and small_k reads neither, its read leaves both rows, and its RetireIndexes deletes
+// both. A database migrated from empty through the embedded set reads no declaration. The controls:
+// a read of the store's own owed set alone reads nothing in the second store; a table of owed
+// builds alone, its row deleted once the index is valid, reads nothing after the hand drop; a read
+// that deletes a row once its table is gone loses small_k's.
 func TestTheDeclarationsOutliveTheBuildThatWroteThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -317,7 +322,7 @@ func TestTheDeclarationsOutliveTheBuildThatWroteThem(t *testing.T) {
 	if _, _, found := indexValidity(t, first, "things_kind"); found {
 		t.Fatal("things_kind stands after the second store's job, which does not declare it")
 	}
-	if built, err := first.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, []string{"public.things_kind"}) {
+	if built, err := first.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, publicIndexes("things_kind")) {
 		t.Fatalf("the first store's BuildOwedIndexes answered %q, %v; want [public.things_kind]", built, err)
 	}
 	for which, store := range map[string]*Store{"first": first, "second": second} {
@@ -347,8 +352,14 @@ func TestTheDeclarationsOutliveTheBuildThatWroteThem(t *testing.T) {
 	if got := declaredNames(t, third); len(got) != 0 {
 		t.Errorf("a store that retires things_kind and small_k reads %v, want none", got)
 	}
+	if got := declarations(t, first); !slices.Equal(got, want) {
+		t.Errorf("once that store read the declarations, index_build_declarations holds %+v, want both rows still %+v", got, want)
+	}
+	if dropped, err := third.RetireIndexes(ctx); err != nil || len(dropped) != 0 {
+		t.Fatalf("that store's RetireIndexes answered %q, %v; want nothing dropped, since neither index stands", dropped, err)
+	}
 	if got := declarations(t, first); len(got) != 0 {
-		t.Errorf("once that store read the declarations, index_build_declarations holds %+v, want none", got)
+		t.Errorf("once that store retired them, index_build_declarations holds %+v, want none", got)
 	}
 	if got := declaredNames(t, openTestStore(t)); len(got) != 0 {
 		t.Errorf("a database migrated from empty through the embedded set reads the declarations %v, want none", got)
@@ -428,7 +439,7 @@ func TestOnlyRetirementTakesAnIndexOutOfTheOwedSet(t *testing.T) {
 	}
 	var names []string
 	for _, index := range owable {
-		names = append(names, index.qualified())
+		names = append(names, index.Name().String())
 	}
 	if want := []string{"public.b1", "public.b2", "public.b3", "public.b4", "public.b6", "public.b7"}; !slices.Equal(names, want) {
 		t.Errorf("OwableIndexes holds %v, want %v", names, want)
@@ -448,10 +459,10 @@ func TestOnlyRetirementTakesAnIndexOutOfTheOwedSet(t *testing.T) {
 	if want := []string{"b1", "b2", "b3", "b4", "b6", "b7"}; !slices.Equal(declared, want) {
 		t.Errorf("index_build_declarations holds %v, want %v", declared, want)
 	}
-	failed := map[string]SQLState{}
-	var built []string
+	failed := map[IndexName]SQLState{}
+	var built []IndexName
 	for range len(owed) + 1 {
-		got, err := store.BuildOwedIndexes(ctx, func(index string) bool { _, ok := failed[index]; return ok }, nil)
+		got, err := store.BuildOwedIndexes(ctx, func(index IndexName) bool { _, ok := failed[index]; return ok }, nil)
 		built = append(built, got...)
 		var failure *IndexBuildFailure
 		if errors.As(err, &failure) {
@@ -465,10 +476,11 @@ func TestOnlyRetirementTakesAnIndexOutOfTheOwedSet(t *testing.T) {
 			break
 		}
 	}
-	if want := []string{"public.b1", "public.b2"}; !slices.Equal(built, want) {
+	if want := publicIndexes("b1", "b2"); !slices.Equal(built, want) {
 		t.Errorf("the job built %v, want %v", built, want)
 	}
-	if len(failed) != 3 || !failed["public.b3"].Is(pgerrcode.UndefinedTable) || !failed["public.b6"].Is(pgerrcode.UndefinedColumn) || !failed["public.b7"].Is(pgerrcode.UndefinedTable) {
+	if b3, b6, b7 := failed[IndexName{"public", "b3"}], failed[IndexName{"public", "b6"}], failed[IndexName{"public", "b7"}]; len(failed) != 3 ||
+		!b3.Is(pgerrcode.UndefinedTable) || !b6.Is(pgerrcode.UndefinedColumn) || !b7.Is(pgerrcode.UndefinedTable) {
 		t.Errorf("the job's failures were %v, want b3 and b7 with SQLSTATE 42P01 and b6 with 42703", failed)
 	}
 }
@@ -501,66 +513,6 @@ func TestAnIndexBuiltByHandIsNotOwed(t *testing.T) {
 	}
 }
 
-// The job defers while a session holds SearchIndexLockKey, as a search build does: BuildOwedIndexes
-// of an owed partial build answers ErrIndexBuildDeferred naming that key and starts no build; once
-// the key is free, the next call builds it. The control is a job that reads no key.
-func TestTheJobDefersWhileASearchIndexBuildHoldsItsKey(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_t.up.sql":      "create table t (k integer); insert into t select generate_series(1, 100)",
-		"0002_t_part.up.sql": markedSQL("t_part", "t (k) where k > 0"),
-	})
-	free := holdKey(t, store, SearchIndexLockKey, false)
-	built, err := store.BuildOwedIndexes(ctx, nil, nil)
-	requireDeferred(t, built, err, "SearchIndexLockKey")
-	if _, _, found := indexValidity(t, store, "t_part"); found {
-		t.Fatal("t_part stands after the deferred call, want no build started")
-	}
-	free()
-	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, []string{"public.t_part"}) {
-		t.Fatalf("BuildOwedIndexes once the key was free answered %q, %v; want [public.t_part]", built, err)
-	}
-	if _, valid, _ := indexValidity(t, store, "t_part"); !valid {
-		t.Error("t_part is not valid after its build")
-	}
-}
-
-// A retryable failure holds no later owed index behind it: a_k, the earlier by version, waits for
-// H's lock on a past its build's lock bound, shortened to 1 s, so the first call answers an
-// *OwedIndexRetry naming it and builds nothing more; the next call, whose last names a_k, builds
-// b_k first and then tries a_k, which fails the same way; once H commits, a_k builds. The control
-// is a job that ignores last, which never reaches b_k.
-func TestARetryableFailureLetsLaterOwedIndexesBuild(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_tables.up.sql": "create table a (k integer); insert into a select generate_series(1, 10); create table b (k integer); insert into b select generate_series(1, 10)",
-		"0002_a_k.up.sql":    markedSQL("a_k", "a (k)"),
-		"0003_b_k.up.sql":    markedSQL("b_k", "b (k)"),
-	})
-	store.owedIndexBuildTimeout = time.Second
-	commit := lockTable(t, store, "a", "share")
-	built, err := store.BuildOwedIndexes(ctx, nil, nil)
-	var retry *OwedIndexRetry
-	if !errors.As(err, &retry) || retry.Index != "public.a_k" || len(built) != 0 {
-		t.Fatalf("the first call answered %q, %v; want nothing built and an *OwedIndexRetry of public.a_k", built, err)
-	}
-	if _, _, found := indexValidity(t, store, "b_k"); found {
-		t.Fatal("b_k stands after the first call, which was to stop at a_k")
-	}
-	built, err = store.BuildOwedIndexes(ctx, nil, []string{"public.a_k"})
-	if !errors.As(err, &retry) || retry.Index != "public.a_k" || !slices.Equal(built, []string{"public.b_k"}) {
-		t.Fatalf("the call with a_k last answered %q, %v; want [public.b_k] built and an *OwedIndexRetry of public.a_k", built, err)
-	}
-	if err := commit(); err != nil {
-		t.Fatal(err)
-	}
-	if built, err := store.BuildOwedIndexes(ctx, nil, []string{"public.a_k"}); err != nil || !slices.Equal(built, []string{"public.a_k"}) {
-		t.Fatalf("the call once H committed answered %q, %v; want [public.a_k]", built, err)
-	}
-}
-
 // A valid index of an owed name on another table hides no owed build: ib_x of t is recorded owed,
 // and an operator builds ib_x on u by hand. OwedIndexes holds public.ib_x and DeclaredIndexes reads
 // its declaration as not valid, since each reads the index of that name on t alone, and the job's
@@ -588,7 +540,7 @@ func TestAValidIndexOfTheNameOnAnotherTableHidesNoOwedBuild(t *testing.T) {
 		t.Errorf("DeclaredIndexes answered %v, want [public.ib_x]", got)
 	}
 	_, err := store.BuildOwedIndexes(ctx, nil, nil)
-	failure := requireFailure(t, err, "public.ib_x", "public.t")
+	failure := requireFailure(t, err, IndexName{"public", "ib_x"}, "public.t")
 	var taken *pgmigrate.IndexNameTakenError
 	if !errors.As(err, &taken) || failure.SQLState != (SQLState{}) {
 		t.Errorf("the failure is %v with SQLState %+v; want pgmigrate's *IndexNameTakenError and the zero SQLState", err, failure.SQLState)
@@ -633,14 +585,17 @@ func TestANonUniqueIndexOfAUniqueBuildsNameHidesNoOwedBuild(t *testing.T) {
 	if got := declaredNames(t, second); !slices.Equal(got, []string{"public.u_k"}) {
 		t.Errorf("a store whose set lacks u_k's migration reads the declarations %v, want [public.u_k]", got)
 	}
+	if declared, err := second.DeclaredIndexes(ctx); err != nil || len(declared) != 1 || !declared[0].Unique || declared[0].Table != "u" || declared[0].Migration != "" {
+		t.Errorf("the second store's DeclaredIndexes answered %+v, %v; want u_k of u alone, a unique build, with no migration", declared, err)
+	}
 	_, err := store.BuildOwedIndexes(ctx, nil, nil)
-	failure := requireFailure(t, err, "public.u_k", "public.u")
+	failure := requireFailure(t, err, IndexName{"public", "u_k"}, "public.u")
 	var taken *pgmigrate.IndexNameTakenError
 	if !errors.As(err, &taken) || failure.SQLState != (SQLState{}) || !strings.Contains(err.Error(), "not UNIQUE") {
 		t.Errorf("the failure is %v with SQLState %+v; want pgmigrate's *IndexNameTakenError of an index that is not unique, and the zero SQLState", err, failure.SQLState)
 	}
 	t.Logf("the failure: %v", err)
-	if built, err := store.BuildOwedIndexes(ctx, func(index string) bool { return index == "public.u_k" }, nil); err != nil || len(built) != 0 {
+	if built, err := store.BuildOwedIndexes(ctx, func(index IndexName) bool { return index == IndexName{"public", "u_k"} }, nil); err != nil || len(built) != 0 {
 		t.Errorf("the call that leaves u_k alone answered %q, %v; want nothing built", built, err)
 	}
 	if oid, valid, found := indexValidity(t, store, "u_k"); !found || !valid || oid != hand {
@@ -687,543 +642,47 @@ func TestTheOwedAgeIsReadOnTheDatabasesClock(t *testing.T) {
 	}
 }
 
-// BuildOwedIndexes builds each owed index, in version order, and answers each by its schema and
-// name: both are valid after it, and it logs the building line, with the index, its table and
-// owed_since, and the built line, with the index, its table and took, for each. A second call,
-// with nothing owed, builds nothing.
-func TestBuildOwedIndexesBuildsEachOwedIndex(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the job's lines.
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_things.up.sql":      thingsRows,
-		"0002_things_kind.up.sql": markedSQL("things_kind", "things (kind)"),
-		"0003_things_id.up.sql":   markedSQL("things_id", "things (id)"),
-	})
-	built, err := store.BuildOwedIndexes(ctx, nil, nil)
-	if err != nil || !slices.Equal(built, []string{"public.things_kind", "public.things_id"}) {
-		t.Fatalf("BuildOwedIndexes answered %q, %v; want [public.things_kind public.things_id]", built, err)
-	}
-	for _, index := range []string{"things_kind", "things_id"} {
-		if _, valid, _ := indexValidity(t, store, index); !valid {
-			t.Errorf("%s is not valid after the call", index)
-		}
-	}
-	building, finished := loggedLines(records, owedIndexBuildingLine), loggedLines(records, owedIndexBuiltLine)
-	if len(building) != 2 || len(finished) != 2 {
-		t.Fatalf("the call logged %d building and %d built lines, want two each", len(building), len(finished))
-	}
-	for i, index := range []string{"public.things_kind", "public.things_id"} {
-		for _, line := range []slog.Record{building[i], finished[i]} {
-			if got := loggedAttr(t, line, "index").String(); got != index {
-				t.Errorf("the line %q names the index %q, want %q", line.Message, got, index)
-			}
-			if got := loggedAttr(t, line, "table").String(); got != "public.things" {
-				t.Errorf("the line %q names the table %q, want public.things", line.Message, got)
-			}
-		}
-		if since := loggedAttr(t, building[i], "owed_since").Time(); since.IsZero() {
-			t.Errorf("the building line of %s names no owed_since", index)
-		}
-		if took := loggedAttr(t, finished[i], "took").Duration(); took <= 0 {
-			t.Errorf("the built line of %s names took %v, want the build's time", index, took)
-		}
-	}
-	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || len(built) != 0 {
-		t.Errorf("the second call answered %q, %v; want nothing built", built, err)
-	}
-}
-
-// BuildOwedIndexes builds nothing while another session holds OwedIndexLockKey: it answers
-// ErrOwedIndexBuildHeld; once the key is free, the next call builds.
-func TestBuildOwedIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
+// The declaration of a retired index is read by no one and goes at its retirement: beside
+// things_kind's row, index_build_declarations holds a row of public.issues_in_flight, which
+// RetiredIndexes retires, and one of ib_other.issues_in_flight, which nothing retires, both of
+// absent indexes on absent tables, owed for 30 days. DeclaredIndexes answers things_kind and
+// ib_other.issues_in_flight, and the read leaves every row; RetireIndexes drops nothing and deletes
+// public.issues_in_flight's row alone. The controls: a read that does not leave out a retired
+// index answers public.issues_in_flight; a retirement that deletes no row leaves it.
+func TestTheDeclarationOfARetiredIndexIsReadByNoOneAndGoesAtItsRetirement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store, _ := owedStore(t, map[string]string{
 		"0001_things.up.sql":      thingsRows,
 		"0002_things_kind.up.sql": markedSQL("things_kind", "things (kind)"),
 	})
-	free := holdKey(t, store, OwedIndexLockKey, false)
-	if built, err := store.BuildOwedIndexes(ctx, nil, nil); !errors.Is(err, ErrOwedIndexBuildHeld) || len(built) != 0 {
-		t.Fatalf("BuildOwedIndexes beside a holder of its key answered %q, %v; want nothing built and ErrOwedIndexBuildHeld", built, err)
+	if !IndexRetired("public.issues_in_flight") {
+		t.Fatal("RetiredIndexes does not retire public.issues_in_flight, which this test's row needs")
 	}
-	if _, _, found := indexValidity(t, store, "things_kind"); found {
-		t.Fatal("things_kind stands, want no build started")
-	}
-	free()
-	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, []string{"public.things_kind"}) {
-		t.Fatalf("BuildOwedIndexes once the key was free answered %q, %v; want [public.things_kind]", built, err)
-	}
-}
-
-// The job's reads keep to its own database: a second database on the same server whose session
-// holds SearchIndexLockKey and whose other session builds a partial index held in its scan defers
-// nothing here, and BuildOwedIndexes builds the owed t_k. The control is a read of pg_locks and
-// pg_stat_progress_create_index over every database, which defers it.
-func TestTheJobIgnoresASearchKeyAndAPartialBuildOfAnotherDatabase(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
-		"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
-	})
-	other, _ := openStepTestStore(t)
-	holdKey(t, other, SearchIndexLockKey, false)
-	fillScanned(t, other)
-	startPartialScan(t, other, "scanned", "id")
-	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, []string{"public.t_k"}) {
-		t.Fatalf("BuildOwedIndexes beside another database's search key and partial build answered %q, %v; want [public.t_k]", built, err)
-	}
-}
-
-// The job defers to another session's build of a partial index of the same database, which its own
-// build's last wait would wait for: S builds a partial index of scanned, held in its table scan,
-// and BuildOwedIndexes answers ErrIndexBuildDeferred naming S's pid and starts no build; once S has
-// ended, the next call builds t_k.
-func TestBuildOwedIndexesDefersToAPartialBuildOfAnotherSession(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
-		"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
-	})
-	fillScanned(t, store)
-	pid, end := startPartialScan(t, store, "scanned", "id")
-	built, err := store.BuildOwedIndexes(ctx, nil, nil)
-	requireDeferred(t, built, err, fmt.Sprintf("pid %d", pid))
-	if _, _, found := indexValidity(t, store, "t_k"); found {
-		t.Fatal("t_k stands, want no build started beside S")
-	}
-	end()
-	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, []string{"public.t_k"}) {
-		t.Fatalf("BuildOwedIndexes once S ended answered %q, %v; want [public.t_k]", built, err)
-	}
-}
-
-// The job leaves a build of its index's table alone: S builds t_k itself and waits for H's
-// snapshot. BuildOwedIndexes answers ErrIndexBuildDeferred naming S's pid, S's INVALID t_k stands
-// under its oid and S still runs, and once H commits S's index turns valid. The control is a job
-// that drops the leftover, which ends S's build with a deadlock.
-func TestTheJobLeavesABuildOfTheTableInProgressAlone(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
-		"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
-	})
-	end, _ := holdSnapshot(t, store)
-	s := connectForTest(t, ctx, store)
-	built := startStatement(t, s, store, "create index concurrently t_k on t (k)")
-	pid := waitForBuild(t, store, "t", "waiting for old snapshots")
-	oid, valid, found := indexValidity(t, store, "t_k")
-	if !found || valid {
-		t.Fatalf("t_k found %t, valid %t while S builds it; want INVALID", found, valid)
-	}
-	answer, err := store.BuildOwedIndexes(ctx, nil, nil)
-	requireDeferred(t, answer, err, fmt.Sprintf("pid %d", pid))
-	if now, valid, found := indexValidity(t, store, "t_k"); !found || valid || now != oid {
-		t.Fatalf("t_k is oid %d, valid %t, found %t after the call; want S's INVALID index %d", now, valid, found, oid)
-	}
-	if state := backendState(t, store, pid); state != "active" {
-		t.Fatalf("S (pid %d) is %q after the call, want still active", pid, state)
-	}
-	if err := end(); err != nil {
+	if _, err := store.Pool.Exec(ctx, `insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
+		values (20261206010103, 'public', 'issues', 'issues_in_flight', false, now() - interval '30 days'),
+			(20261206010103, 'ib_other', 'issues', 'issues_in_flight', false, now() - interval '30 days')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "S's build to end once H committed", built); err != nil {
-		t.Fatalf("S's build: %v", err)
-	}
-	if now, valid, _ := indexValidity(t, store, "t_k"); !valid || now != oid {
-		t.Errorf("t_k is oid %d, valid %t; want S's index %d valid", now, valid, oid)
-	}
-}
-
-// The job drops an INVALID leftover of an owed name itself, on its own session, before it builds:
-// with H holding t in share mode, the drop waits on the session whose application_name is
-// IndexBuildApplication, before any build of t; once H commits, the call answers t_k built, valid
-// under a new oid, and pgmigrate's own drop of a leftover logs nothing. With H holding t again over
-// a new leftover and the drop's lock bound shortened to 1 s, the drop times out: the call answers
-// ErrIndexBuildDeferred with the drop's *pgmigrate.LockTimeoutError, and the leftover stands
-// unbuilt. The control is a job that leaves the leftover to the build's own drop
-// (pgmigrate's dropOwnLeftover), which logs its line.
-func TestTheJobDropsALeftoverUnderTheDropsBoundBeforeItBuilds(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read pgmigrate's line.
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
-		"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
-	})
-	leftover := leaveInvalidIndex(t, store, "t_k", "t", "k")
-	commit := lockTable(t, store, "t", "share")
-	answered := startBuildOwedIndexes(ctx, store, nil, nil)
-	dropping := testwait.Until(t, "the job's drop of t_k to wait for H's lock on t", func() (int32, bool) {
-		var pid int32
-		err := store.Pool.QueryRow(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and application_name = $1 and starts_with(query, 'drop index concurrently')
-			  and `+lockwaittest.WaitingOn("relation"), IndexBuildApplication).Scan(&pid)
-		return pid, err == nil
-	})
-	if builds := buildsOf(t, store, "t"); len(builds) != 0 {
-		t.Errorf("while the job's drop waits, pids %v build an index of t, want none", builds)
-	}
-	if err := commit(); err != nil {
-		t.Fatal(err)
-	}
-	got := testwait.Receive(t, "BuildOwedIndexes to answer once H committed", answered)
-	if got.err != nil || !slices.Equal(got.built, []string{"public.t_k"}) {
-		t.Fatalf("BuildOwedIndexes answered %q, %v; want [public.t_k]", got.built, got.err)
-	}
-	t.Logf("the job dropped the leftover on pid %d", dropping)
-	if oid, valid, _ := indexValidity(t, store, "t_k"); !valid || oid == leftover {
-		t.Errorf("t_k is oid %d, valid %t; want a valid index built in place of the leftover %d", oid, valid, leftover)
-	}
-	for _, record := range records.Records() {
-		if strings.HasPrefix(record.Message, "pgmigrate: dropping an INVALID index") {
-			t.Errorf("pgmigrate logged %q, want its leftover drop to find none", record.Message)
+	rows := func() []string {
+		t.Helper()
+		var names []string
+		for _, row := range declarations(t, store) {
+			names = append(names, row.Schema+"."+row.Index)
 		}
+		slices.Sort(names)
+		return names
 	}
-
-	if _, err := store.Pool.Exec(ctx, "drop index t_k"); err != nil {
-		t.Fatal(err)
+	if got, want := declaredNames(t, store), []string{"public.things_kind", "ib_other.issues_in_flight"}; !slices.Equal(got, want) {
+		t.Errorf("DeclaredIndexes answered %v, want %v", got, want)
 	}
-	leftover = leaveInvalidIndex(t, store, "t_k", "t", "k")
-	lockTable(t, store, "t", "share")
-	store.owedIndexDropTimeout = time.Second
-	built, err := store.BuildOwedIndexes(ctx, nil, nil)
-	requireDeferred(t, built, err, "public.t_k")
-	var timedOut *pgmigrate.LockTimeoutError
-	if !errors.As(err, &timedOut) {
-		t.Errorf("the deferral %v holds no *pgmigrate.LockTimeoutError", err)
+	if got, want := rows(), []string{"ib_other.issues_in_flight", "public.issues_in_flight", "public.things_kind"}; !slices.Equal(got, want) {
+		t.Errorf("after the read index_build_declarations holds %v, want %v: a read deletes nothing", got, want)
 	}
-	if oid, valid, found := indexValidity(t, store, "t_k"); !found || valid || oid != leftover {
-		t.Errorf("t_k is oid %d, valid %t, found %t; want the INVALID leftover %d standing", oid, valid, found, leftover)
+	if dropped, err := store.RetireIndexes(ctx); err != nil || len(dropped) != 0 {
+		t.Fatalf("RetireIndexes answered %q, %v; want nothing dropped, since no retired index stands", dropped, err)
 	}
-}
-
-// A job's build runs on past its context: H holds a snapshot, so t_k's build waits in its last
-// phase, and ctx ends once pg_stat_progress_create_index lists it there waiting for H, with t_k in
-// the catalog. The call answers ctx's error, the same backend still builds t_k, which OwedIndexes
-// reads as building, a second call answers ErrOwedIndexBuildHeld, and once H commits t_k turns
-// valid under the oid it was built as. The control is a build under ExecNonTransactional, which
-// ctx's end cancels.
-func TestAJobsBuildRunsOnPastItsContext(t *testing.T) {
-	t.Parallel()
-	store, _ := owedStore(t, map[string]string{
-		"0001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
-		"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
-	})
-	end, holder := holdSnapshot(t, store)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	answered := startBuildOwedIndexes(ctx, store, nil, nil)
-	pid := testwait.UntilBeforeAnswer(t, "t_k's build to wait in its last phase for H's snapshot", "BuildOwedIndexes", answered, func() (int32, bool) {
-		var pid int32
-		err := store.Pool.QueryRow(context.Background(), `select p.pid from pg_stat_progress_create_index p join pg_class c on c.oid = p.index_relid
-			where p.relid = to_regclass('t') and c.relname = 't_k' and p.phase = 'waiting for old snapshots' and p.current_locker_pid = $1
-			  and p.datid = (select oid from pg_database where datname = current_database())`, holder).Scan(&pid)
-		return pid, err == nil
-	})
-	cancel()
-	got := testwait.Receive(t, "BuildOwedIndexes to answer once its context ended", answered)
-	if !errors.Is(got.err, context.Canceled) || len(got.built) != 0 {
-		t.Fatalf("BuildOwedIndexes answered %q, %v; want nothing built and the context's end", got.built, got.err)
-	}
-	if builds := buildsOf(t, store, "t"); !slices.Equal(builds, []int32{pid}) {
-		t.Fatalf("once the call answered, pids %v build t_k; want the same backend %d", builds, pid)
-	}
-	owed, err := store.OwedIndexes(context.Background())
-	if err != nil || len(owed) != 1 || !owed[0].Building {
-		t.Errorf("OwedIndexes answered %+v, %v; want t_k building", owed, err)
-	}
-	if built, err := store.BuildOwedIndexes(context.Background(), nil, nil); !errors.Is(err, ErrOwedIndexBuildHeld) || len(built) != 0 {
-		t.Fatalf("a second call answered %q, %v; want ErrOwedIndexBuildHeld", built, err)
-	}
-	oid, _, _ := indexValidity(t, store, "t_k")
-	if err := end(); err != nil {
-		t.Fatal(err)
-	}
-	awaitIndexValid(t, store, "t_k", oid, pid)
-}
-
-// The job's application_name lives on its own session alone and leaves with its connection: on a
-// database whose default statement_timeout is 1 s, while the job's drop of t_k's leftover waits for
-// H's lock on t and then while its build of t_k waits for H2's snapshot, the one session of the
-// database that carries IndexBuildApplication is that drop's and that build's; each waits 2 s and
-// succeeds. Once the call has answered, no session of
-// the database carries the name and no idle connection of the store's pool does. The control is a
-// job that sets the name on a pooled connection it gives back.
-func TestTheJobsApplicationNameLeavesWithItsConnection(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	files := map[string]string{
-		"0001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
-		"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
-	}
-	first, databaseURL := owedStore(t, files)
-	leaveInvalidIndex(t, first, "t_k", "t", "k")
-	var database string
-	if err := first.Pool.QueryRow(ctx, "select current_database()").Scan(&database); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := first.Pool.Exec(ctx, "alter database "+pgx.Identifier{database}.Sanitize()+" set statement_timeout = '1s'"); err != nil {
-		t.Fatal(err)
-	}
-	store := openSecondStore(t, databaseURL, files)
-	var timeout string
-	if err := store.Pool.QueryRow(ctx, "show statement_timeout").Scan(&timeout); err != nil || timeout != "1s" {
-		t.Fatalf("the store's sessions read statement_timeout %q, %v; want the database's 1s", timeout, err)
-	}
-	commitLock := lockTable(t, store, "t", "share")
-	endSnapshot, _ := holdSnapshot(t, store)
-	answered := startBuildOwedIndexes(ctx, store, nil, nil)
-	dropping := testwait.Until(t, "the job's drop of t_k to wait for H's lock on t", func() (int32, bool) {
-		var pid int32
-		err := store.Pool.QueryRow(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and application_name = $1 and starts_with(query, 'drop index concurrently')
-			  and `+lockwaittest.WaitingOn("relation"), IndexBuildApplication).Scan(&pid)
-		return pid, err == nil
-	})
-	if sessions := jobSessions(t, store); !slices.Equal(sessions, []int32{dropping}) {
-		t.Errorf("during the drop the sessions carrying %s are %v, want the drop's alone, %d", IndexBuildApplication, sessions, dropping)
-	}
-	committed := make(chan error, 1)
-	commitTimer := time.AfterFunc(2*time.Second, func() { committed <- commitLock() })
-	defer commitTimer.Stop()
-	building := waitForBuild(t, store, "t", "waiting for old snapshots")
-	if building != dropping {
-		t.Errorf("pid %d builds t_k, want the job's session %d that dropped its leftover", building, dropping)
-	}
-	if sessions := jobSessions(t, store); !slices.Equal(sessions, []int32{building}) {
-		t.Errorf("during the build the sessions carrying %s are %v, want the build's alone, %d", IndexBuildApplication, sessions, building)
-	}
-	ended := make(chan error, 1)
-	endTimer := time.AfterFunc(2*time.Second, func() { ended <- endSnapshot() })
-	defer endTimer.Stop()
-	got := testwait.Receive(t, "BuildOwedIndexes to answer once H2 committed", answered)
-	if got.err != nil || !slices.Equal(got.built, []string{"public.t_k"}) {
-		t.Fatalf("BuildOwedIndexes answered %q, %v; want [public.t_k]", got.built, got.err)
-	}
-	for what, ch := range map[string]chan error{"H's commit": committed, "H2's commit": ended} {
-		if err := testwait.Receive(t, what, ch); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	testwait.Until(t, "no session of the database to carry "+IndexBuildApplication, func() (struct{}, bool) {
-		return struct{}{}, len(jobSessions(t, store)) == 0
-	})
-	for _, idle := range store.Pool.pool.AcquireAllIdle(ctx) {
-		var application string
-		err := idle.Conn().QueryRow(ctx, "select current_setting('application_name')").Scan(&application)
-		idle.Release()
-		if err != nil || application == IndexBuildApplication {
-			t.Errorf("an idle connection of the store's pool reads application_name %q, %v", application, err)
-		}
-	}
-}
-
-// A unique build over two rows that share its key fails for good and drops its INVALID index: the
-// call answers an *IndexBuildFailure of public.u_k with SQLSTATE 23505, and no INVALID u_k stands.
-// With a writer holding u until the job's build waits for it, the failure's drop still runs at once
-// once the writer commits. With another session's partial build of u started from
-// afterOwedBuildFailure and held in its scan, the INVALID u_k stands past the call, and past a later
-// call whose leftAlone names it, which answers ErrIndexBuildDeferred; once that build has ended, a
-// call whose leftAlone names u_k drops it, builds nothing and answers nil. The control is a job
-// that leaves the drop to a later round, which leaves u_k after the first call.
-func TestAUniqueBuildOverSharedKeysFailsForGoodAndDropsItsIndex(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_u.up.sql":   "create table u (k integer); insert into u select generate_series(1, 4000); insert into u values (1)",
-		"0002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists u_k on u (k);",
-	})
-	_, err := store.BuildOwedIndexes(ctx, nil, nil)
-	failure := requireFailure(t, err, "public.u_k", "public.u")
-	if !failure.SQLState.Is(pgerrcode.UniqueViolation) {
-		t.Errorf("the failure's SQLState is %+v, want 23505", failure.SQLState)
-	}
-	t.Logf("the failure: %v", err)
-	if _, _, found := indexValidity(t, store, "u_k"); found {
-		t.Fatal("an INVALID u_k stands once the failed call answered, want it dropped at once")
-	}
-
-	commitWriter := lockTable(t, store, "u", "row exclusive")
-	answered := startBuildOwedIndexes(ctx, store, nil, nil)
-	waitForBuild(t, store, "u", "waiting for writers before build")
-	if err := commitWriter(); err != nil {
-		t.Fatal(err)
-	}
-	got := testwait.Receive(t, "the build to fail once the writer committed", answered)
-	requireFailure(t, got.err, "public.u_k", "public.u")
-	if _, _, found := indexValidity(t, store, "u_k"); found {
-		t.Fatal("an INVALID u_k stands once the call that waited for the writer answered, want it dropped at once")
-	}
-
-	var endScan func()
-	store.afterOwedBuildFailure = func(context.Context, string) {
-		_, endScan = startPartialScan(t, store, "u", "k")
-	}
-	_, err = store.BuildOwedIndexes(ctx, nil, nil)
-	store.afterOwedBuildFailure = nil
-	requireFailure(t, err, "public.u_k", "public.u")
-	oid, valid, found := indexValidity(t, store, "u_k")
-	if !found || valid {
-		t.Fatalf("u_k found %t, valid %t once the failed call answered beside a build of u; want its INVALID index standing", found, valid)
-	}
-	leftAlone := func(index string) bool { return index == "public.u_k" }
-	built, err := store.BuildOwedIndexes(ctx, leftAlone, nil)
-	requireDeferred(t, built, err, "public.u")
-	if now, _, found := indexValidity(t, store, "u_k"); !found || now != oid {
-		t.Fatalf("u_k is oid %d, found %t after the call left alone; want the INVALID index %d standing", now, found, oid)
-	}
-	endScan()
-	if built, err := store.BuildOwedIndexes(ctx, leftAlone, nil); err != nil || len(built) != 0 {
-		t.Fatalf("the call left alone once the build of u ended answered %q, %v; want nothing built and nil", built, err)
-	}
-	if _, _, found := indexValidity(t, store, "u_k"); found {
-		t.Error("u_k stands after the call left alone, want its INVALID index dropped")
-	}
-}
-
-// Each permanent failure comes back as an *IndexBuildFailure of its index and table: class 22 (a
-// cast of the text x to integer), class 42 (a column the table lacks), class 54 (a btree key over
-// 9,600 bytes of md5 text), 0A000 (a hash index with included columns), a table of the index's name
-// and an INVALID index of the name on another table (each *pgmigrate.IndexNameTakenError, with the
-// zero SQLState). Each call's leftAlone names the indexes that failed before, so each call meets
-// the next; the last builds nothing, and no INVALID index of any of their names stands on its
-// table, while the INVALID p_other on other_dup still stands. The control is a job that tries a
-// failed index again, which meets p22 at every call.
-func TestEachPermanentFailureIsTold(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, _ := owedStore(t, map[string]string{
-		"0001_tables.up.sql": `create table t22 (c text); insert into t22 values ('x');
-			create table t42 (c text); insert into t42 values ('x');
-			create table t54 (c text); insert into t54 select string_agg(md5(i::text), '') from generate_series(1, 300) i;
-			create table t0a (c integer, d integer); insert into t0a values (1, 1);
-			create table taken (c integer); insert into taken values (1);
-			create table p_taken (x integer);
-			create table other (c integer); insert into other values (1);
-			create table other_dup (c integer); insert into other_dup values (1), (1)`,
-		"0002_p22.up.sql":     markedSQL("p22", "t22 ((c::int))"),
-		"0003_p42.up.sql":     markedSQL("p42", "t42 (nosuch)"),
-		"0004_p54.up.sql":     markedSQL("p54", "t54 (c)"),
-		"0005_p0a.up.sql":     markedSQL("p0a", "t0a using hash (c) include (d)"),
-		"0006_p_taken.up.sql": markedSQL("p_taken", "taken (c)"),
-		"0007_p_other.up.sql": markedSQL("p_other", "other (c)"),
-	})
-	if _, err := store.Pool.Exec(ctx, "create unique index concurrently p_other on other_dup (c)"); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
-		t.Fatalf("the unique build of p_other on other_dup answered %v, want SQLSTATE 23505", err)
-	}
-	notTaken := func(s SQLState) bool { return s == (SQLState{}) }
-	rows := []struct {
-		index, table string
-		class        func(SQLState) bool
-		taken        bool
-	}{
-		{"p22", "t22", SQLState.DataException, false},
-		{"p42", "t42", SQLState.SyntaxErrorOrAccessRuleViolation, false},
-		{"p54", "t54", SQLState.ProgramLimitExceeded, false},
-		{"p0a", "t0a", func(s SQLState) bool { return s.Is(pgerrcode.FeatureNotSupported) }, false},
-		{"p_taken", "taken", notTaken, true},
-		{"p_other", "other", notTaken, true},
-	}
-	var failed []string
-	leftAlone := func(index string) bool { return slices.Contains(failed, index) }
-	for _, row := range rows {
-		_, err := store.BuildOwedIndexes(ctx, leftAlone, nil)
-		failure := requireFailure(t, err, "public."+row.index, "public."+row.table)
-		if !row.class(failure.SQLState) {
-			t.Errorf("the failure of %s has the SQLState %+v, of another class", row.index, failure.SQLState)
-		}
-		var taken *pgmigrate.IndexNameTakenError
-		if errors.As(err, &taken) != row.taken {
-			t.Errorf("the failure of %s is %v; want an *IndexNameTakenError %t", row.index, err, row.taken)
-		}
-		t.Logf("%s: %v", row.index, err)
-		failed = append(failed, "public."+row.index)
-	}
-	if built, err := store.BuildOwedIndexes(ctx, leftAlone, nil); err != nil || len(built) != 0 {
-		t.Fatalf("the call that leaves every failed index alone answered %q, %v; want nothing built", built, err)
-	}
-	for _, row := range rows {
-		if invalidOn(t, store, row.index, row.table) {
-			t.Errorf("an INVALID %s stands on %s", row.index, row.table)
-		}
-	}
-	if !invalidOn(t, store, "p_other", "other_dup") {
-		t.Error("the INVALID p_other on other_dup is gone, want it left as it was")
-	}
-}
-
-// A lock timeout is no permanent failure: with the build's lock bound shortened to 1 s and H
-// holding a in share mode, errors.As finds an *OwedIndexRetry of public.a_k, with the build's
-// *pgmigrate.LockTimeoutError in it, and no *IndexBuildFailure.
-func TestARetryableOwedBuildFailureIsNotPermanent(t *testing.T) {
-	t.Parallel()
-	store, _ := owedStore(t, map[string]string{
-		"0001_a.up.sql":   "create table a (k integer); insert into a select generate_series(1, 10)",
-		"0002_a_k.up.sql": markedSQL("a_k", "a (k)"),
-	})
-	store.owedIndexBuildTimeout = time.Second
-	lockTable(t, store, "a", "share")
-	_, err := store.BuildOwedIndexes(context.Background(), nil, nil)
-	var retry *OwedIndexRetry
-	var failure *IndexBuildFailure
-	var timedOut *pgmigrate.LockTimeoutError
-	if !errors.As(err, &retry) || retry.Index != "public.a_k" || errors.As(err, &failure) || !errors.As(err, &timedOut) {
-		t.Fatalf("BuildOwedIndexes behind H answered %v; want an *OwedIndexRetry of public.a_k holding a lock timeout, and no *IndexBuildFailure", err)
-	}
-	t.Logf("the retry: %v", err)
-}
-
-// The builds a step's budget records as owed are the job's: the run of
-// TestTheStepsSmallBuildsShareOneBudget records t1_k, t2_k and t3_k owed while H stays open, the
-// first cancelled at the budget's end; once H has committed, BuildOwedIndexes drops t1_k's leftover
-// and builds all three, in version order.
-func TestTheStepsOwedBuildsAreBuiltOnceTheTransactionEnds(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store, _ := openStepTestStore(t)
-	store.budget = 3 * time.Second
-	tables := fstest.MapFS{"migrations/0001_tables.up.sql": {Data: []byte("create table t1 (k integer); create table t2 (k integer); create table t3 (k integer)")}}
-	if err := store.migrate(ctx, tables); err != nil {
-		t.Fatalf("migrate through 0001: %v", err)
-	}
-	set := fstest.MapFS{
-		"migrations/0001_tables.up.sql": tables["migrations/0001_tables.up.sql"],
-		"migrations/0002_t1_k.up.sql":   {Data: markedBuildText("t1_k", "t1 (k)")},
-		"migrations/0003_t2_k.up.sql":   {Data: markedBuildText("t2_k", "t2 (k)")},
-		"migrations/0004_t3_k.up.sql":   {Data: markedBuildText("t3_k", "t3 (k)")},
-	}
-	end, _ := holdSnapshot(t, store)
-	bounded, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if err := store.migrate(bounded, set); err != nil {
-		t.Fatalf("migrate three small builds under one budget of 3s = %v, want nil", err)
-	}
-	for _, index := range []string{"t1_k", "t2_k", "t3_k"} {
-		if _, valid, _ := indexValidity(t, store, index); valid {
-			t.Fatalf("%s is valid after the run, want it owed", index)
-		}
-	}
-	if err := end(); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := pgmigrate.LoadBuilt(set, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store.migrations = loaded
-	built, err := store.BuildOwedIndexes(ctx, nil, nil)
-	if err != nil || !slices.Equal(built, []string{"public.t1_k", "public.t2_k", "public.t3_k"}) {
-		t.Fatalf("BuildOwedIndexes once H committed answered %q, %v; want all three", built, err)
-	}
-	for _, index := range []string{"t1_k", "t2_k", "t3_k"} {
-		if _, valid, _ := indexValidity(t, store, index); !valid {
-			t.Errorf("%s is not valid after the job's call", index)
-		}
+	if got, want := rows(), []string{"ib_other.issues_in_flight", "public.things_kind"}; !slices.Equal(got, want) {
+		t.Errorf("after RetireIndexes index_build_declarations holds %v, want %v", got, want)
 	}
 }

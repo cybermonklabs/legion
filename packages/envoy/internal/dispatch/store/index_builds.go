@@ -89,13 +89,20 @@ func WithIndexBuildBudget(budget time.Duration) OpenOption {
 }
 
 // WithRetiredIndexes retires the named indexes beside RetiredIndexes, each written
-// schema.table.index: the store's owed set and its declarations leave them out, and RetireIndexes
-// drops each by its name, as it drops a listed index. It is a test's own retirement of a marked
-// build of its extra migrations.
+// schema.table.index: the store's owed set and its declarations (DeclaredIndexes) leave them out,
+// and RetireIndexes deletes their declarations and drops each by its name, as it does a listed
+// index. It is a test's own retirement of a marked build of its extra migrations.
 func WithRetiredIndexes(indexes ...string) OpenOption {
 	return func(options *openOptions) {
 		options.retired = append(options.retired, indexes...)
 	}
+}
+
+// CheckRetiredIndexes refuses an entry that is not written schema.table.index, as WithRetiredIndexes'
+// Open does.
+func CheckRetiredIndexes(entries ...string) error {
+	_, err := parseRetiredIndexes(entries)
+	return err
 }
 
 func parseRetiredIndexes(entries []string) ([]retiredIndex, error) {
@@ -136,6 +143,13 @@ func tableSize(ctx context.Context, q pgmigrate.Querier, table string) (bytes in
 	return bytes, kind, nil
 }
 
+// IndexName names an index by its schema and its name, held apart, so no quoted name that holds a
+// dot stands for another.
+type IndexName struct{ Schema, Index string }
+
+// String writes the name as schema.index, for log lines only.
+func (n IndexName) String() string { return n.Schema + "." + n.Index }
+
 // OwableIndex is a marked build of a migration set whose index that set owes wherever its version
 // is recorded and the catalog reads no index of its name on its table as built
 // (pgmigrate.BuiltIndexSQL): the release does not retire it (RetiredIndexes). An index lives in
@@ -146,11 +160,35 @@ type OwableIndex struct {
 	Version              int
 	Schema, Table, Index string
 	Unique               bool
+	statementTable       string
 }
 
-func (o OwableIndex) qualified() string { return o.Schema + "." + o.Index }
+// Name is the index's schema and name.
+func (o OwableIndex) Name() IndexName { return IndexName{Schema: o.Schema, Index: o.Index} }
 
 func (o OwableIndex) qualifiedTable() string { return o.Schema + "." + o.Table }
+
+func statementTableElsewhereSQL(statementTable, owedTable string) string {
+	return `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.oid = to_regclass(` + statementTable + `) and c.oid is distinct from to_regclass(` + owedTable + `)`
+}
+
+func readStatementTableElsewhere(ctx context.Context, q pgmigrate.Querier, index OwableIndex) (string, error) {
+	var elsewhere string
+	err := q.QueryRow(ctx, statementTableElsewhereSQL("$1", "$2"), index.statementTable, pgx.Identifier{index.Schema, index.Table}.Sanitize()).Scan(&elsewhere)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the relation %s names on the session's search_path: %w", index.statementTable, err)
+	}
+	return elsewhere, nil
+}
+
+func (o OwableIndex) elsewhereRefusal(elsewhere string) error {
+	return fmt.Errorf("its statement names the table %s, which the session's search_path resolves to %s, not to %s, the table of the index %s, so no build of it runs on a table its reads did not measure; give the connection a search_path on which %s is %s",
+		o.statementTable, elsewhere, o.qualifiedTable(), o.Name(), o.statementTable, o.qualifiedTable())
+}
 
 // OwableIndexes is each marked build of the store's set that the set owes (OwableIndex), in
 // version order: the marked builds of the set Migrate applies, the embedded set or, in a test
@@ -177,7 +215,7 @@ func (s *Store) OwableIndexes() ([]OwableIndex, error) {
 
 func (s *Store) owableIndexOf(migration pgmigrate.Migration) (OwableIndex, bool) {
 	index, ok := indexBuildOf(migration)
-	return index, ok && !s.retires(index.qualified())
+	return index, ok && !s.retires(index.Name())
 }
 
 func indexBuildOf(migration pgmigrate.Migration) (OwableIndex, bool) {
@@ -188,13 +226,18 @@ func indexBuildOf(migration pgmigrate.Migration) (OwableIndex, bool) {
 	if !ok {
 		return OwableIndex{}, false
 	}
+	statementTable := pgx.Identifier{build.Table}
+	if build.Schema != "" {
+		statementTable = pgx.Identifier{build.Schema, build.Table}
+	}
 	return OwableIndex{
-		Migration: migration.Name,
-		Version:   migration.Version,
-		Schema:    cmp.Or(build.Schema, migrationSchema),
-		Table:     build.Table,
-		Index:     build.Index,
-		Unique:    build.Unique,
+		Migration:      migration.Name,
+		Version:        migration.Version,
+		Schema:         cmp.Or(build.Schema, migrationSchema),
+		Table:          build.Table,
+		Index:          build.Index,
+		Unique:         build.Unique,
+		statementTable: statementTable.Sanitize(),
 	}, true
 }
 
@@ -242,51 +285,48 @@ type indexBuildStep struct {
 	spent  time.Duration
 }
 
-type indexBuildStepKey struct{}
-
-func withIndexBuildStep(ctx context.Context, step *indexBuildStep) context.Context {
-	return context.WithValue(ctx, indexBuildStepKey{}, step)
+type markedBuild struct {
+	migration pgmigrate.Migration
+	index     OwableIndex
+	declare   bool
 }
 
-func indexBuildStepOf(ctx context.Context) *indexBuildStep {
-	step, _ := ctx.Value(indexBuildStepKey{}).(*indexBuildStep)
-	return step
-}
-
-func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, index OwableIndex) error {
-	_, declare := s.owableIndexOf(migration)
+func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, step *indexBuildStep, build markedBuild) (bool, error) {
+	migration, index := build.migration, build.index
+	elsewhere, err := readStatementTableElsewhere(ctx, conn, index)
+	if err != nil {
+		return false, fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if elsewhere != "" {
+		return false, fmt.Errorf("migration %s refused, with nothing built or recorded: %w", migration.Name, index.elsewhereRefusal(elsewhere))
+	}
 	exception, err := windowIndexException(ctx, conn, migrations, migration)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if exception {
-		return s.buildInStep(ctx, locking, conn, migration, index, declare)
+		return s.buildInStep(ctx, locking, conn, build)
 	}
-	table := pgx.Identifier{index.Schema, index.Table}.Sanitize()
-	bytes, kind, err := tableSize(ctx, conn, table)
+	bytes, kind, err := tableSize(ctx, conn, index.statementTable)
 	if err != nil {
-		return stepReadError(locking, migration, err)
+		return false, stepReadError(locking, migration, err)
 	}
 	if kind == "p" {
-		return partitionedBuildRefusal(migration, index)
+		return false, partitionedBuildRefusal(migration, index)
 	}
 	if s.markedBuildBytes != nil {
-		if bytes, err = s.markedBuildBytes(ctx, conn, table); err != nil {
-			return stepReadError(locking, migration, err)
+		if bytes, err = s.markedBuildBytes(ctx, conn, index.statementTable); err != nil {
+			return false, stepReadError(locking, migration, err)
 		}
 	}
 	if limit := s.LargeTableBytes(); bytes > limit {
-		if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
-			return err
-		}
-		slog.Info("dispatch: recorded an index build on a large table as owed; the background job builds it",
-			"migration", migration.Name, "index", index.qualified(), "table", index.qualifiedTable(), "table_bytes", bytes, "limit_bytes", limit)
-		return nil
+		return recordMarkedBuild(ctx, conn, build, "dispatch: recorded an index build on a large table as owed; the background job builds it",
+			"table_bytes", bytes, "limit_bytes", limit)
 	}
-	if step := indexBuildStepOf(ctx); step != nil && step.budget > 0 {
-		return s.buildUnderBudget(ctx, locking, step, conn, migration, index, declare)
+	if step != nil && step.budget > 0 {
+		return s.buildUnderBudget(ctx, locking, step, conn, build)
 	}
-	return s.buildInStep(ctx, locking, conn, migration, index, declare)
+	return s.buildInStep(ctx, locking, conn, build)
 }
 
 // PartitionedIndexBuildError is the step's refusal of a marked build whose table it reads right
@@ -307,7 +347,7 @@ func partitionedBuildRefusal(migration pgmigrate.Migration, index OwableIndex) *
 	if index.Unique {
 		form = "create unique index concurrently"
 	}
-	return &PartitionedIndexBuildError{Migration: migration.Name, Statement: form, Table: index.qualifiedTable(), Index: index.qualified()}
+	return &PartitionedIndexBuildError{Migration: migration.Name, Statement: form, Table: index.qualifiedTable(), Index: index.Name().String()}
 }
 
 func stepReadError(locking pgmigrate.Locking, migration pgmigrate.Migration, err error) error {
@@ -317,51 +357,47 @@ func stepReadError(locking pgmigrate.Locking, migration pgmigrate.Migration, err
 	return err
 }
 
-func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
+const builtInTheStepLine = "dispatch: built an index in the step"
+
+func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, build markedBuild) (bool, error) {
 	started := s.clk().Now()
-	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
-		return err
+	if err := locking.ExecNonTransactional(ctx, conn, build.migration, s.Pool.Config().BeforeConnect); err != nil {
+		return false, err
 	}
 	took := s.clk().Now().Sub(started)
 	if err := s.afterStatement(ctx, conn); err != nil {
-		return err
+		return false, err
 	}
-	if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
-		return err
-	}
-	logBuiltInStep(migration, index, took)
-	return nil
+	return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
 }
 
 var errIndexBuildBudgetSpent = errors.New("the step's index build budget is spent")
 
-func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking, step *indexBuildStep, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
+func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking, step *indexBuildStep, conn *pgx.Conn, build markedBuild) (bool, error) {
 	if step.spent >= step.budget {
-		return s.recordOwedByTheBudget(ctx, conn, step, migration, index, declare)
+		return recordOwedByTheBudget(ctx, conn, step, build)
 	}
 	left := step.budget - step.spent
 	bounded := locking
 	bounded.IndexBuildTimeout = max(left.Truncate(time.Millisecond), time.Millisecond)
 	started := s.clk().Now()
 	end := started.Add(left)
-	err := bounded.ExecNonTransactionalBefore(ctx, conn, migration, s.Pool.Config().BeforeConnect, func(ctx context.Context, conn *pgx.Conn) error {
-		left := end.Sub(s.clk().Now()).Truncate(time.Millisecond)
-		if left < indexBuildBudgetFloor {
-			return errIndexBuildBudgetSpent
-		}
-		if _, err := conn.Exec(ctx, `select set_config('statement_timeout', $1, false)`, pgx.QueryExecModeExec, strconv.FormatInt(left.Milliseconds(), 10)+"ms"); err != nil {
-			return fmt.Errorf("migration %s: bound the build by the budget's remainder, statement_timeout %s: %w", migration.Name, left, err)
-		}
-		return nil
+	err := bounded.ExecNonTransactionalWith(ctx, conn, build.migration, s.Pool.Config().BeforeConnect, pgmigrate.ExecOptions{
+		DeferLeftover: true,
+		Before: func(ctx context.Context, conn *pgx.Conn) error {
+			left := end.Sub(s.clk().Now()).Truncate(time.Millisecond)
+			if left < indexBuildBudgetFloor {
+				return errIndexBuildBudgetSpent
+			}
+			if _, err := conn.Exec(ctx, `select set_config('statement_timeout', $1, false)`, pgx.QueryExecModeExec, strconv.FormatInt(left.Milliseconds(), 10)+"ms"); err != nil {
+				return fmt.Errorf("migration %s: bound the build by the budget's remainder, statement_timeout %s: %w", build.migration.Name, left, err)
+			}
+			return nil
+		},
 	})
 	took := s.clk().Now().Sub(started)
-	if err == pgmigrate.ErrIndexBuildLeftover {
-		if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
-			return err
-		}
-		slog.Info("dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it",
-			"migration", migration.Name, "index", index.qualified(), "table", index.qualifiedTable())
-		return nil
+	if errors.Is(err, pgmigrate.ErrIndexBuildLeftover) {
+		return recordMarkedBuild(ctx, conn, build, "dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it")
 	}
 	step.spent += took
 	var timedOut *pgmigrate.LockTimeoutError
@@ -369,31 +405,37 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 	switch {
 	case err == nil:
 		if err := s.afterStatement(ctx, conn); err != nil {
-			return err
+			return false, err
 		}
-		if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
-			return err
-		}
-		logBuiltInStep(migration, index, took)
-		return nil
+		return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
 	case errors.Is(err, errIndexBuildBudgetSpent), errors.As(err, &timedOut), errors.As(err, &deadlock), ReadSQLState(err).Is(pgerrcode.QueryCanceled):
 		step.spent = step.budget
-		return s.recordOwedByTheBudget(ctx, conn, step, migration, index, declare)
+		return recordOwedByTheBudget(ctx, conn, step, build)
 	}
-	return err
+	return false, err
 }
 
-func (s *Store) recordOwedByTheBudget(ctx context.Context, conn *pgx.Conn, step *indexBuildStep, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
-	if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
-		return err
-	}
-	slog.Info("dispatch: the step's index build budget is spent; recorded the index build as owed",
-		"migration", migration.Name, "index", index.qualified(), "table", index.qualifiedTable(), "budget", step.budget)
-	return nil
+func recordOwedByTheBudget(ctx context.Context, conn *pgx.Conn, step *indexBuildStep, build markedBuild) (bool, error) {
+	return recordMarkedBuild(ctx, conn, build, "dispatch: the step's index build budget is spent; recorded the index build as owed", "budget", step.budget)
 }
 
-func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
-	if !declare {
+func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, build markedBuild, line string, attrs ...any) (bool, error) {
+	err := recordMarkedVersion(ctx, conn, build)
+	about := []any{"migration", build.migration.Name, "index", build.index.Name().String(), "table", build.index.qualifiedTable()}
+	if versionRecordedFirst(err) {
+		slog.Info("dispatch: another process recorded the migration's version first; the run takes it as recorded", about...)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	slog.Info(line, append(about, attrs...)...)
+	return true, nil
+}
+
+func recordMarkedVersion(ctx context.Context, conn *pgx.Conn, build markedBuild) error {
+	migration, index := build.migration, build.index
+	if !build.declare {
 		return pgmigrate.Record(ctx, conn, versionTable, migration)
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
@@ -407,7 +449,8 @@ func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, migration pgmigrate.
 	})
 }
 
-func logBuiltInStep(migration pgmigrate.Migration, index OwableIndex, took time.Duration) {
-	slog.Info("dispatch: built an index in the step",
-		"migration", migration.Name, "index", index.qualified(), "table", index.qualifiedTable(), "took", took.Round(time.Millisecond))
+func versionRecordedFirst(err error) bool {
+	pgErr := ReadSQLState(err).PgError()
+	return pgErr != nil && pgErr.Code == pgerrcode.UniqueViolation && pgErr.SchemaName == migrationSchema &&
+		pgErr.TableName == versionTable && pgErr.ConstraintName == versionTable+"_pkey"
 }

@@ -171,12 +171,8 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if state == searchIndexValid {
 			continue
 		}
-		partial, err := partialIndexBuildInProgress(ctx, conn)
-		if err != nil {
+		if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
 			return built, err
-		}
-		if partial {
-			return built, partialIndexBuildDeferral()
 		}
 		bm25 := index.bm25()
 		if bm25 {
@@ -198,7 +194,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		var buildErr error
 		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", func(sent func()) error {
 			migration := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
-			return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
+			return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: deferToPartialIndexBuilds})
 		})
 		if buildErr != nil {
 			if outlived {
@@ -206,6 +202,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 					logBM25Repack(ranking.version, index.Name)
 				}
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
+			}
+			if errors.Is(buildErr, ErrIndexBuildDeferred) {
+				return built, buildErr
 			}
 			failedIndex = index.Name
 			return built, buildErr

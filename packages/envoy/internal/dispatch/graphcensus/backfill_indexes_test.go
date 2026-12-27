@@ -19,16 +19,16 @@ func TestTheBackfillRefusesToRunWithoutItsIndexes(t *testing.T) {
 	definitions := indexDefinitions(t, pool)
 	written := backfillWrites(t, pool, document.artifactID)
 	for _, index := range BackfillIndexes {
-		if _, err := pool.Exec(ctx, "drop index "+index.Name); err != nil {
-			t.Fatalf("drop %s: %v", index.Name, err)
+		if _, err := pool.Exec(ctx, "drop index "+index); err != nil {
+			t.Fatalf("drop %s: %v", index, err)
 		}
 		_, err := Backfill(ctx, database, io.Discard)
 		requireRefusal(t, err, index)
 		if blocks, horizons := written(); blocks != 0 || horizons != 0 {
-			t.Errorf("the refused run with %s dropped named %d block node(s) and recorded %d horizon(s), want none", index.Name, blocks, horizons)
+			t.Errorf("the refused run with %s dropped named %d block node(s) and recorded %d horizon(s), want none", index, blocks, horizons)
 		}
 		buildInTheBackground(t, database, index)
-		requireDefinition(t, pool, index.Name, definitions[index.Name])
+		requireDefinition(t, pool, index, definitions[index])
 	}
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("the backfill with every index built again by the background job, the control: %v", err)
@@ -43,17 +43,17 @@ func TestTheBackfillRefusesToRunOverAnInvalidIndex(t *testing.T) {
 	database := storetest.Open(t)
 	pool := database.Pool
 	document := seedPreStoreDocument(t, database, "first", "second")
-	index := BackfillIndexes[slices.IndexFunc(BackfillIndexes, func(i BackfillIndex) bool { return i.Name == "document_blocks_naming_no_node" })]
-	definition := indexDefinitions(t, pool)[index.Name]
-	if _, err := pool.Exec(ctx, "drop index "+index.Name); err != nil {
-		t.Fatalf("drop %s: %v", index.Name, err)
+	const index = "document_blocks_naming_no_node"
+	definition := indexDefinitions(t, pool)[index]
+	if _, err := pool.Exec(ctx, "drop index "+index); err != nil {
+		t.Fatalf("drop %s: %v", index, err)
 	}
-	if _, err := pool.Exec(ctx, "create unique index concurrently "+index.Name+" on document_blocks (artifact_id)"); err == nil {
-		t.Fatalf("the unique build of %s over two blocks of one document succeeded; this test needs it to fail", index.Name)
+	if _, err := pool.Exec(ctx, "create unique index concurrently "+index+" on document_blocks (artifact_id)"); err == nil {
+		t.Fatalf("the unique build of %s over two blocks of one document succeeded; this test needs it to fail", index)
 	}
 	var valid bool
-	if err := pool.QueryRow(ctx, `select indisvalid from pg_index where indexrelid = to_regclass($1)`, index.Name).Scan(&valid); err != nil || valid {
-		t.Fatalf("%s after the failed build: valid %t, %v; want an INVALID index of that name", index.Name, valid, err)
+	if err := pool.QueryRow(ctx, `select indisvalid from pg_index where indexrelid = to_regclass($1)`, index).Scan(&valid); err != nil || valid {
+		t.Fatalf("%s after the failed build: valid %t, %v; want an INVALID index of that name", index, valid, err)
 	}
 	written := backfillWrites(t, pool, document.artifactID)
 	_, err := Backfill(ctx, database, io.Discard)
@@ -62,7 +62,7 @@ func TestTheBackfillRefusesToRunOverAnInvalidIndex(t *testing.T) {
 		t.Errorf("the refused run named %d block node(s) and recorded %d horizon(s), want none", blocks, horizons)
 	}
 	buildInTheBackground(t, database, index)
-	requireDefinition(t, pool, index.Name, definition)
+	requireDefinition(t, pool, index, definition)
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("the backfill with the index built again by the background job, the control: %v", err)
 	}
@@ -76,10 +76,10 @@ func indexDefinitions(t *testing.T, pool *store.Pool) map[string]string {
 	definitions := map[string]string{}
 	for _, index := range BackfillIndexes {
 		var definition string
-		if err := pool.QueryRow(context.Background(), `select pg_get_indexdef(to_regclass($1))`, index.Name).Scan(&definition); err != nil || definition == "" {
-			t.Fatalf("read the definition of %s (%q): %v", index.Name, definition, err)
+		if err := pool.QueryRow(context.Background(), `select pg_get_indexdef(to_regclass($1))`, index).Scan(&definition); err != nil || definition == "" {
+			t.Fatalf("read the definition of %s (%q): %v", index, definition, err)
 		}
-		definitions[index.Name] = definition
+		definitions[index] = definition
 	}
 	return definitions
 }
@@ -97,36 +97,36 @@ func backfillWrites(t *testing.T, pool *store.Pool, artifactID string) func() (i
 	}
 }
 
-func requireRefusal(t *testing.T, err error, index BackfillIndex) {
+func requireRefusal(t *testing.T, err error, index string) {
 	t.Helper()
 	if err == nil {
-		t.Fatalf("the backfill ran with %s unusable", index.Name)
+		t.Fatalf("the backfill ran with %s unusable", index)
 	}
 	message := err.Error()
-	if !strings.HasPrefix(message, "refused: the index(es) "+index.Name+" are absent or invalid") {
-		t.Fatalf("the backfill with %s unusable failed with %q, want a refusal naming it", index.Name, message)
+	if !strings.HasPrefix(message, "refused: the index(es) "+index+" are absent or invalid") {
+		t.Fatalf("the backfill with %s unusable failed with %q, want a refusal naming it", index, message)
 	}
 	for _, other := range BackfillIndexes {
-		if other != index && strings.Contains(message, other.Name) {
-			t.Errorf("the refusal with only %s unusable names %s too: %q", index.Name, other.Name, message)
+		if other != index && strings.Contains(message, other) {
+			t.Errorf("the refusal with only %s unusable names %s too: %q", index, other, message)
 		}
 	}
 	for _, want := range []string{"the background index build of a serving Dispatch process builds it", `"Background index builds"`} {
 		if !strings.Contains(message, want) {
-			t.Errorf("the refusal with %s unusable is %q, want it to name its remedy: %q", index.Name, message, want)
+			t.Errorf("the refusal with %s unusable is %q, want it to name its remedy: %q", index, message, want)
 		}
 	}
 	if strings.Contains(message, "create index") {
-		t.Errorf("the refusal with %s unusable prints a statement to run by hand: %q", index.Name, message)
+		t.Errorf("the refusal with %s unusable prints a statement to run by hand: %q", index, message)
 	}
-	t.Logf("with %s unusable: %s", index.Name, message)
+	t.Logf("with %s unusable: %s", index, message)
 }
 
-func buildInTheBackground(t *testing.T, database *store.Store, index BackfillIndex) {
+func buildInTheBackground(t *testing.T, database *store.Store, index string) {
 	t.Helper()
 	built, err := database.BuildOwedIndexes(context.Background(), nil, nil)
-	if err != nil || !slices.Equal(built, []string{"public." + index.Name}) {
-		t.Fatalf("the background index build with %s unusable answered %q, %v; want it built alone", index.Name, built, err)
+	if err != nil || !slices.Equal(built, []store.IndexName{{Schema: "public", Index: index}}) {
+		t.Fatalf("the background index build with %s unusable answered %v, %v; want it built alone", index, built, err)
 	}
 }
 
