@@ -208,7 +208,8 @@ if locale -a 2>/dev/null | grep -qix 'en_US.utf8'; then locale_name=en_US.UTF-8;
   --encoding=UTF8 --locale-provider=libc --locale="$locale_name" --no-sync >"$work/pg/initdb.log" 2>&1 ||
   fail "initdb failed; see $work/pg/initdb.log"
 iam_user="precheck_iam_$(hex8)"
-printf 'local all %s trust\nlocal all %s trust\nlocal all all scram-sha-256\n' "$superuser" "$iam_user" >"$pg_data/pg_hba.conf"
+cleartext_user="precheck_cleartext_$(hex8)"
+printf 'local all %s trust\nlocal all %s trust\nlocal all %s password\nlocal all all scram-sha-256\n' "$superuser" "$iam_user" "$cleartext_user" >"$pg_data/pg_hba.conf"
 cat >>"$pg_data/postgresql.conf" <<EOF
 listen_addresses = ''
 port = 5432
@@ -247,6 +248,7 @@ sql() { psql -X -qAt -v ON_ERROR_STOP=1 -h "$pg_sock" -p 5432 -U "$superuser" -d
 pg_user="precheck_fixture_$(hex8)"
 pg_password="Px:$(hex8)@/%$(hex8)"
 wrong_password="Wx:$(hex8)@/%$(hex8)"
+cleartext_password="Cx:$(hex8)@/%$(hex8)"
 fake_host=fixture-host.example
 decoy_host=127.0.0.2
 psql_super template1 <<'SQL'
@@ -257,6 +259,7 @@ psql_super postgres <<SQL
 set log_statement = 'none';
 create role "$pg_user" login password '$pg_password';
 create role "$iam_user" login;
+create role "$cleartext_user" login password '$cleartext_password';
 grant pg_signal_backend, pg_monitor to "$pg_user", "$iam_user";
 grant set on parameter session_replication_role to "$pg_user", "$iam_user";
 SQL
@@ -269,6 +272,8 @@ sentinel user "$pg_user"
 sentinel iam-user "$iam_user"
 sentinel password "$pg_password"
 sentinel wrong-password "$wrong_password"
+sentinel cleartext-user "$cleartext_user"
+sentinel cleartext-password "$cleartext_password"
 sentinel socket-host "$pg_sock"
 sentinel decoy-host "$decoy_host"
 sentinel fake-host "$fake_host"
@@ -1173,6 +1178,39 @@ case_iam_proxy() {
   expect_step post-stop "status is clean" '.result.status == "clean"'
 }
 
+cleartext_file() {
+  local name=$1 host=$2 extra=$3 file
+  file=$case_work/dsn/$name
+  mkdir -p "$case_work/dsn"
+  (umask 077 && printf 'postgres://%s@%s:5432/postgres?sslmode=disable%s\n' "$(login_part "$cleartext_user" "$cleartext_password")" "$host" "$extra" >"$file")
+  sentinel "file-dsn:$case_name:$name" "$(<"$file")"
+  printf '%s' "$file"
+}
+case_require_auth() {
+  local mode host extra step file
+  for mode in proxy direct; do
+    host=$decoy_host
+    [ "$mode" = proxy ] || host=127.0.0.1
+    step=$mode-control
+    file=$(cleartext_file "$step" "$host" '')
+    if [ "$mode" = proxy ]; then precheck_file "$step" "$file" PROOF; else precheck_file "$step" "$file" PROOF control; fi
+    expect_step "$step" "the server asked for a clear-text password and let the login in, so the password went to it" \
+      '[.proxy.forwarder.connections[] | select(.startup != null) | .authentication] as $a | ($a | length) >= 1 and all($a[]; . == [3, 0])'
+    expect_step "$step" "the decoy took no connection" '.proxy.decoy.accepted == 0'
+    for extra in '&require_auth=scram-sha-256' '&channel_binding=require'; do
+      step=$mode-${extra#&}
+      step=${step%%=*}
+      file=$(cleartext_file "$step" "$host" "$extra")
+      if [ "$mode" = proxy ]; then precheck_file "$step" "$file" PROOF; else precheck_file "$step" "$file" PROOF control; fi
+      expect_step "$step" "exits 3 with connect or permission" '.exit == 3 and (.result.error == "connect" or .result.error == "permission") and .stderr == ""'
+      expect_step "$step" "the server asked for a clear-text password and got nothing back: no login, no refused password" \
+        '[.proxy.forwarder.connections[] | select(.startup != null)] as $c | ($c | length) >= 1
+         and all($c[]; .authentication == [3] and (.server_errors | index("28P01")) == null)'
+      expect_step "$step" "the decoy took no connection" '.proxy.decoy.accepted == 0'
+    done
+  done
+}
+
 case_boot_late_finding() {
   local db
   new_database db store
@@ -1573,6 +1611,7 @@ run_case missing-file case_missing_file
 run_case invocation case_invocation
 run_case loopback-proxy case_loopback_proxy
 run_case iam-proxy case_iam_proxy
+run_case require-auth case_require_auth
 run_case boot-late-finding case_boot_late_finding
 run_case boot-late-writer case_boot_late_writer
 run_case unknown-before-refusal case_unknown_before_refusal
