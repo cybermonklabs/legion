@@ -56,8 +56,10 @@ structure Backend where
 /-- What the server keeps between requests. -/
 structure Server where
   backend : Backend
-  /-- What stands for all that a module sees. A test puts a wrong one here. -/
+  /-- What stands for all that a module sees, and what for all that the project gives under a question. A test puts a
+  wrong one here. -/
   view : Closure → Option Digest → Digest
+  forAll : Question → BaseIO Digest
   out : IO.FS.Stream
   lock : Std.Mutex Unit
   numbers : Std.Mutex Numbers
@@ -100,7 +102,7 @@ def Server.answer (s : Server) (asker? : Option Name) (q : Json) : IO Json := do
     let some q := ofText? kind key | return .null
     let some asker := asker?
       | return Json.mkObj [("by_asker", .bool true),
-          ("answer", digestJson (← s.backend.records.free s.backend.githash q))]
+          ("answer", digestJson (← s.forAll q))]
     let .ok a ← s.backend.seen asker | return .null
     let (d?, text) ← answerFor a q
     return Json.mkObj [("answer", d?.elim .null digestJson), ("text", .str text)]
@@ -156,6 +158,9 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
   s.say <| Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "done"),
     ("asked", .arr asked), ("parts", .arr parts),
     ("complete", if c.missing.isEmpty then .bool true else .str ("; ".intercalate c.missing.toList)),
+    -- `lean --reads` lists what the process read, started and connected to, `readsOf` puts what no question stands for
+    -- in `missing`, and `unsupported?` refuses native code, which could do more than Lean can list
+    ("observed_by", .str "plug-in"),
     ("outputs", Json.mkObj outputs.toList)])]
 
 /-- Compiles these modules, one after the other, and says how each ended. -/
@@ -194,11 +199,12 @@ def Project.backend (p : Project) : IO Backend := do
     seen := fun m => return match ← closure m with | .ok (_, a) => .ok a | .error r => .error r.render }
 
 /-- Answers requests until the input ends. -/
-def serve (backend : Backend) (view : Closure → Option Digest → Digest := standpoint) : IO UInt32 := do
+def serve (backend : Backend) (view : Closure → Option Digest → Digest := standpoint)
+    (forAll : Question → BaseIO Digest := backend.records.free backend.githash) : IO UInt32 := do
   let s : Server := {
-    backend, view, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Std.Mutex.new {}
+    backend, view, forAll, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Std.Mutex.new {}
     counts := ← IO.mkRef {}, asked := ← IO.mkRef #[] }
-  s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 2), ("name", .str "lean"),
+  s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
     ("version", .str s!"1, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
   let stdin ← IO.getStdin
   let mut running : Array (Task (Except IO.Error Unit)) := #[]

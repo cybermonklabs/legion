@@ -24,7 +24,7 @@ def own(kind, key):
 class PlugIn:
     def __init__(self, options, project):
         env = {"HOME": options.work, "PATH": f"{options.toolchain}/bin:/usr/bin:/bin", "LEAN_SYSROOT": options.toolchain}
-        command = [*options.wrap.split(), options.plugin, options.cache]
+        command = [*options.wrap.split(), *options.plugin.split(), options.cache]
         self.process = subprocess.Popen(command, cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.names, self.facts, self.runs = [], [], 0
         assert "plugin" in self.read()
@@ -61,7 +61,10 @@ class PlugIn:
             if ran := message.get("ran"):
                 if ran["ended"] != "done" or ran["complete"] is not True:
                     sys.exit(f"{ran['unit']}: {ran.get('word')} {ran.get('complete')}")
-                facts = [self.facts[n] for n in ran["asked"] if isinstance(n, int)]
+                stated = ran["asked"] + [n for part in ran["parts"] for n in part["asked"]]
+                facts = [self.facts[n] for n in stated if isinstance(n, int)]
+                if not facts:
+                    sys.exit(f"{ran['unit']} asked nothing of the plug-in's own")
                 asked[ran["unit"]] = {json.dumps(self.names[q]): a for q, a in facts}
         return asked
 
@@ -98,18 +101,20 @@ def main():
         asked |= lean.run(unit)
     check("a module whose imports have records may be kept", lean.one({"may_keep": "Garden.Near"}) is not None)
 
-    differ = 0
     wrong = 0
     for unit, facts in asked.items():
         questions = list(facts)
         for question, given in zip(questions, lean.answer(*map(json.loads, questions), asker=unit), strict=True):
             wrong += given["answer"] != facts[question]
-    check("asked again, every question has the answer that the compile saw", wrong == 0, f"{sum(map(len, asked.values()))} answers")
-    both = asked["Garden.Near"].keys() & asked["Garden.Seeds"].keys()
-    two = [q for q in both if asked["Garden.Near"][q] != asked["Garden.Seeds"][q]]
-    for question in two:
-        differ += lean.one(json.loads(question), "Garden.Near") != lean.one(json.loads(question), "Garden.Seeds")
-    check("an answer for one module is not given to another (test 5)", two and differ == len(two), f"{len(two)} of {len(both)} shared questions differ")
+    counts = {unit: len(facts) for unit, facts in asked.items()}
+    check("asked again, every question has the answer that the compile saw", len(counts) == 6 and wrong == 0, counts)
+
+    # Test 5: one question, two modules, two answers
+    pairs = [(a, b) for a in asked for b in asked if a < b]
+    two = [(a, b, q) for a, b in pairs for q in asked[a].keys() & asked[b].keys() if asked[a][q] != asked[b][q]]
+    differ = sum(lean.one(json.loads(q), a) == asked[a][q] and lean.one(json.loads(q), b) == asked[b][q] for a, b, q in two)
+    seen = f"{len(two)} questions differ in {len(pairs)} pairs of modules"
+    check("an answer for one module is not given to another (test 5)", two and differ == len(two), seen)
 
     # Test 11: `Garden.Near` looks for `rake` in `Garden.Shed` first and does not find it there
     nearer = own("resolve", "Garden.Shed.rake @privateConst")

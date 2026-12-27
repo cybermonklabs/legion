@@ -103,10 +103,17 @@ def main (args : List String) : IO UInt32 := do
   -- whether a question's asker-free answer changed, found once
   let moved ← Std.Mutex.new ({} : Std.HashMap Question Bool)
   let said ← Std.Mutex.new ({} : Std.HashMap Question (Option Digest × Bool × Nat))
+  -- what the answer for all costs, by kind: how many were found, and in how many nanoseconds
+  let cost ← Std.Mutex.new ({} : Std.HashMap String (Nat × Nat))
   let freeMoved (q : Question) : IO Bool := do
     if let some b := (← moved.atomically (m := BaseIO) get)[q]? then return b
+    let start ← nanos
     let b ← if ps.free.contains q.kind.label then pure false
       else pure ((← old.records.free githash q) != (← new.records.free githash q))
+    let took := (← nanos) - start
+    cost.atomically (m := BaseIO) <| modify fun c =>
+      let (n, ns) := c.getD q.kind.label (0, 0)
+      c.insert q.kind.label (n + 1, ns + took)
     moved.atomically (m := BaseIO) (modify (·.insert q b))
     return b
   let decide (m : Name) (t : Trace) : IO Outcome := do
@@ -189,4 +196,7 @@ def main (args : List String) : IO UInt32 := do
     if ofText? q.kind.label (keyText q) != some q then lost := lost + 1
   IO.eprintln s!"{results.size} modules decided in {((← nanos) - t1) / 1000000} ms; {said.size} different questions, {distinct} of them had their asker-free answer looked at; {lost} do not come back from their text"
   IO.eprintln s!"{differ.1} questions have more than one answer among these modules; {differ.2.1} of the {differ.2.2} asks are of such a question"
+  let cost ← cost.atomically (m := BaseIO) get
+  for (kind, n, ns) in cost.toArray.qsort (·.2.2 > ·.2.2) do
+    IO.eprintln s!"  answer for all, {kind}: {n} questions, {ns / 1000000} ms, {ns / (max n 1) / 1000} µs each"
   return if results.size == modules.length && lost == 0 then 0 else 1

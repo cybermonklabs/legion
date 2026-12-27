@@ -1,14 +1,23 @@
 import LeanPlug
 
-/-! The plug-in with one thing left out of what a module sees, to show which test finds it: `planted CACHE order`
-forgets the order of the imports, and `planted CACHE empty` forgets the modules that declare nothing. -/
+/-!
+The plug-in with one thing left out on purpose, to show that the tests can fail: `planted FAULT CACHE`.
 
-open Lean Lake.Usage
+- `order`: what a module sees forgets the order of the imports.
+- `empty`: what a module sees forgets the modules that declare nothing.
+- `deaf`: the answer for all to a name is always the same, whatever the project gives under it.
+-/
+
+open Lean Lean.ModuleUsage Lake.Usage
 
 def main (args : List String) : IO UInt32 := do
-  match args with
-  | [cache, "order"] => LeanPlug.serve (← (← LeanPlug.Project.load cache).backend) fun c =>
+  let [fault, cache] := args | IO.eprintln "usage: planted FAULT CACHE"; return 2
+  let backend ← (← LeanPlug.Project.load cache).backend
+  match fault with
+  | "order" => LeanPlug.serve backend fun c =>
       LeanPlug.standpoint {c with modules := c.modules.qsort (Name.quickLt ·.name ·.name)}
-  | [cache, "empty"] => LeanPlug.serve (← (← LeanPlug.Project.load cache).backend) fun c =>
+  | "empty" => LeanPlug.serve backend fun c =>
       LeanPlug.standpoint {c with modules := c.modules.filter fun m => !m.loaded.contrib.consts.isEmpty}
-  | _ => IO.eprintln "usage: planted CACHE order|empty"; return 2
+  | "deaf" => LeanPlug.serve backend (forAll := fun q =>
+      if q.kind == .resolve || q.kind == .const then return .absent else backend.records.free backend.githash q)
+  | _ => IO.eprintln s!"no fault is named {fault}"; return 2

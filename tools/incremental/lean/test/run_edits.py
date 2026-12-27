@@ -49,8 +49,8 @@ class Builds:
     def with_engine(self, tree):
         """The units that ran, with why, and the whole output."""
         store, cache = self.work / "engine-store", self.work / "engine-cache"
-        command = [self.engine, "run", "--store", str(store), "--root", str(tree), "--jobs", self.jobs, "--", self.plugin, str(cache)]
-        done, took = self.run(command, tree, {})
+        command = [self.engine, "run", "--store", str(store), "--root", str(tree), "--jobs", self.jobs, "--", *self.plugin.split(), str(cache)]
+        done, took = self.run(command, tree, {"LEANPLUG_COUNTS": str(self.work / "counts.jsonl")})
         ran = {}
         for line in done.stdout.splitlines():
             word, _, rest = line.partition(" ")
