@@ -836,9 +836,26 @@ type commitHead struct {
 
 var errCommitsOfNoHead = errors.New("the commit list names no head to file it under")
 
+// proves reports whether list, GitHub's list of a pull request's commits (PullRequestCommits), is
+// the list of the commits at: a merged pull request's list is its final head's, since GitHub moves
+// no merged head, and any other list is at's only when all its commits came from the first page
+// and its last commit is at's commit. Nonempty later pages may join commits GitHub answered at
+// different heads; empty continuation probes cannot. A list that names no last commit, one of
+// no commits included, names no head: GitHub answers the commits of the head the pull request
+// stands at when it reads them, which a head or base move can change under the read. Where the
+// list proves nothing, the head's own commits are read through GitHub's comparison of the base
+// and the head (fetchCommitMessagesWithToken), which names both.
+//
+// The list names no base either. The reconcile's refresh and the results read-through take the
+// base from GitHub's answer of the same read (baseRead, payloadCommitHead), so their pair is one
+// read's and their keys are filed under it. An intake takes the base from its envelope
+// (baseEvent): GitHub may have retargeted the pull request between the event and this read, so
+// the list can be of another base. It decides that event's own issue, as every read before the
+// stored keys did, and the write files no keys from it (readCommitKeys), so no later event is
+// attributed from a pair no read named.
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
-		list.Pages == 1 && list.Last == at.sha
+		list.FirstPageOnly && list.Last == at.sha
 }
 
 func sessionTrailers(messages []string) []string {

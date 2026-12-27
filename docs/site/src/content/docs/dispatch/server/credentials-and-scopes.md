@@ -215,7 +215,7 @@ The REST transport records a limit GitHub answers in `github_rate_limits` for ev
 So every read at the present time asks GitHub what a writer's read at that moment asks.
 For each result commit of a `before_merge` check, in a repository the read can read, whose plan finds no stored head, writer's completed or failed claim, settle or long hold covering it, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`); a stored head at that commit left incomplete and not credited to the check's issue covers nothing, and nor does a writer's claim still in flight, unless that writer's fetch of the commit's pull requests on the same process is one the request joins: the request then waits for that fetch's answer and makes no pulls read of its own, except where the writer's deadline cut that fetch before it held a whole answer, when the request waits on a fetch of that commit another read has registered since, or else makes the pulls read itself (`packages/envoy/ARCHITECTURE.md`).
 It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.commitPullPages`), each page read within 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
-A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
+When a conditional read replays a full page without a next link, it probes the following page within that same cap; a page beyond the cap fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, it reads the pull request's whole history only for a head in the repository its credit is held to (`delivery.heldHeadRepository`): the pull request's own repository, or, for a parent's pull request that GitHub names for a fork's commit, the fork the read goes through.
 A parent's pull request is read from the parent with the parent's installation token where the App is installed there, and otherwise with the fork's.
 A refresh whose installed-parent read returns 404 can fall back to the fork's own pull request.
@@ -235,6 +235,10 @@ An omitted base can join an explicit base only when the captured pull-request pa
 A fetch that runs on after a writer's caller leaves reads again a history whose own caller context ended.
 A validated process-memo hit at a known repository/base/head can avoid history calls.
 If the reader finds that memo only after list or detail reads, those calls have already occurred and still count.
+The GitHub response cache is different: it sends a conditional GET, still occupying a request slot, and keeps no response above 1 MiB even when the reader accepts a larger page.
+Replayed full commit-list pages can require an empty continuation probe.
+That probe counts as a physical request but adds no commits, so it preserves proof that all commits came from the first page.
+Comparison paging uses `total_commits` and page 1's size, not that generic continuation probe.
 Stored commit keys can stand in only for the same captured history and attribution proof, including its actual source repository; a matching row repository and base branch name alone are insufficient.
 [`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/commit_history.go) defines the history read, and [`intake.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) its bounds (`maxCommitPages`, `comparePageSize`, `maxHistoryCommits` and `commitPageLimit`).
 A read at the present time that names no commit and has a GitHub reader can also reread each unproven head and merge once: an incomplete row of any stored source, or a row whose credit a history could change and no whole read has proved.
@@ -252,11 +256,13 @@ A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks
 It answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED`.
 A read at the present time that names a commit with `?at=` can fill a missing time of merge (`fillMergeTimes`), with a merged pull request's whole history where that history can decide its credit, to order an issue's merged heads when it has no open pull request.
 In legacy serving that read also lists check runs for the heads it compares.
-Those reads spend the rate limit of the installation whose token they carry: the GitHub App installation's, the one the writers' reads and the delivery reconcile spend, or, where Dispatch reads results through the secrets broker, that of the installation behind the broker's repository-scoped token.
+For counted REST requests, responses other than `304 Not Modified` spend the primary rate limit of the installation whose token the request carries: the GitHub App installation's, the one the writers' reads and the delivery reconcile spend, or, where Dispatch reads results through the secrets broker, that of the installation behind the broker's repository-scoped token.
+A conditional `304` still makes a physical request but spends no primary rate-limit point.
+The access log and fixture request trace count validations and continuation probes; the installation's primary-rate counter excludes `304`.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
-A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour:
-a read of three calls polled every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits of `before_merge` checks can make 300 pulls reads, one for each, so 17 such reads can spend 5,000.
-A history that requires comparison adds up to three list-page calls, a pull-request detail call where the captured payload supplies no usable count/base/head, and one call for each comparison page, where each answers on its first try.
+A poll every N seconds with R charged REST responses spends R × 3600 / N points an hour:
+three charged responses polled every 10 seconds spend 1,080 points an hour, and 300 charged pulls reads per poll spend 5,000 in about 17 polls.
+A history that requires comparison makes up to three nonempty list-page requests, any required empty continuation probe, a pull-request detail request where the captured payload supplies no usable count/base/head, and one request for each comparison page, where each answers on its first try.
 Exactly 250 commits can require comparison as well.
 A memo hit before those calls costs none; one found after list/detail calls does not erase their cost.
 A comparison that counts 10,000 or more, or disagrees with the captured pull-request count, is refused on its first page; each retry adds a call.

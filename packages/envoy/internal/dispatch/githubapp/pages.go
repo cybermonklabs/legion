@@ -32,6 +32,7 @@ func WithInstallationReadRetry(ctx context.Context, retry PageRetry) context.Con
 }
 
 func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[K, V], key K, fetch func(context.Context) (V, error)) (V, error) {
+	ctx = context.WithValue(ctx, unconditionalKey{}, nil)
 	retry, _ := ctx.Value(installationReadRetryKey{}).(PageRetry)
 	if retry == nil {
 		return cache.get(ctx, key, installationLookupCalls, fetch)
@@ -55,6 +56,7 @@ type pageWalk struct {
 	perPage, maxPages int
 	capped            error
 	consecutive       bool
+	items             *int
 }
 
 func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, error) {
@@ -72,6 +74,7 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 	if err != nil {
 		return err
 	}
+	page := 1
 	q.Set("page", "1")
 	for count := 1; ; count++ {
 		target.RawQuery = q.Encode()
@@ -86,81 +89,44 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		if err != nil {
 			return err
 		}
-		if stop || !hasNext {
+		if stop {
 			return nil
 		}
-		if walk.consecutive {
-			if response.NextPage < 2 {
-				return fmt.Errorf("the next page link names no page after the first")
+		switch {
+		case hasNext:
+			if walk.consecutive {
+				if response.NextPage < 2 {
+					return fmt.Errorf("the next page link names no page after the first")
+				}
+				if response.NextPage != count+1 {
+					return fmt.Errorf("the Link after page %d names page %d", count, response.NextPage)
+				}
 			}
-			if response.NextPage != count+1 {
-				return fmt.Errorf("the Link after page %d names page %d", count, response.NextPage)
+			if response.NextPage == 0 {
+				return errors.New("the next page link names no page number")
 			}
+			page = response.NextPage
+		case walk.items != nil && *walk.items >= walk.perPage && replayedPage(response):
+			page++
+		default:
+			return nil
 		}
-		if response.NextPage == 0 {
-			return errors.New("the next page link names no page number")
-		}
-		q.Set("page", strconv.Itoa(response.NextPage))
+		q.Set("page", strconv.Itoa(page))
 		if walk.maxPages > 0 && count == walk.maxPages {
 			return walk.capped
 		}
 	}
 }
 
-func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, read func(string) ([]byte, *github.Response, error), visit func([]byte) (bool, error)) error {
-	target, q, err := c.pageTarget(path, perPage)
-	if err != nil {
-		return err
+func replayedPage(response *github.Response) bool {
+	if response == nil || response.Request == nil {
+		return false
 	}
-	target.RawQuery = q.Encode()
-	firstBody, response, err := read(target.String())
-	if err != nil {
-		return err
-	}
-	page, err := c.linkedPage(response.Header, "last", response.LastPage)
-	if err != nil {
-		return err
-	}
-	if page == 0 {
-		next, err := c.checkPageRelation(response.Header, "next")
-		if err != nil {
-			return err
-		}
-		if next {
-			return fmt.Errorf("%s link names a next page but no last page", what)
-		}
-		_, err = visit(firstBody)
-		return err
-	}
-	for fetched := 1; fetched < maxPages; fetched++ {
-		q.Set("page", strconv.Itoa(page))
-		target.RawQuery = q.Encode()
-		body, response, err := read(target.String())
-		if err != nil {
-			return err
-		}
-		stop, err := visit(body)
-		if stop || err != nil {
-			return err
-		}
-		page, err = c.linkedPage(response.Header, "prev", response.PrevPage)
-		if err != nil {
-			return err
-		}
-		if page == 0 {
-			return nil
-		}
-		first, err := c.linkedPage(response.Header, "first", response.FirstPage)
-		if err != nil {
-			return err
-		}
-		if page == first {
-			_, err := visit(firstBody)
-			return err
-		}
-	}
-	return fmt.Errorf("%s exceed the %d-page limit", what, maxPages)
+	call, _ := response.Request.Context().Value(restCallKey{}).(*restCall)
+	return call != nil && call.replayed
 }
+
+const numberedPerPage = 100
 
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var response *github.Response
@@ -405,7 +371,8 @@ func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, n
 		return ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/files", number)
-	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
+	var items int
+	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages, items: &items}, func(target string, page int) (*github.Response, bool, error) {
 		token, err := c.RepositoryToken(ctx, owner, repo)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, err)
@@ -425,6 +392,7 @@ func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, n
 		if err := visit(body); err != nil {
 			return nil, false, fmt.Errorf("decode the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, ShownErr(err))
 		}
+		items = replayedItems(response, body)
 		return response, false, nil
 	})
 }
@@ -451,7 +419,8 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 		return ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/pulls"
-	return c.walkPages(path, pageWalk{perPage: commitPullsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, page int) (*github.Response, bool, error) {
+	var items int
+	return c.walkPages(path, pageWalk{perPage: commitPullsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages), items: &items}, func(target string, page int) (*github.Response, bool, error) {
 		token, err := c.RepositoryToken(ctx, owner, repo)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)
@@ -469,6 +438,7 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 		if err := visit(body); err != nil {
 			return nil, false, fmt.Errorf("decode the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, ShownErr(err))
 		}
+		items = replayedItems(response, body)
 		return response, false, nil
 	})
 }
@@ -490,11 +460,14 @@ type Commit struct {
 
 // CommitList holds a read's ordered commits and messages, its last SHA, and its page count.
 // Pages includes a failed page but not a token mint that failed before the page was asked.
+// FirstPageOnly is true only for a nonempty list whose commits all came from its first page:
+// an empty continuation probe counts in Pages but cannot mix commits from another head.
 type CommitList struct {
-	Commits  []Commit
-	Messages []string
-	Last     string
-	Pages    int
+	Commits       []Commit
+	Messages      []string
+	Last          string
+	Pages         int
+	FirstPageOnly bool
 }
 
 type commitEntry struct {
@@ -524,7 +497,8 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/commits", number)
 	what := fmt.Sprintf("PR #%d", number)
 	var list CommitList
-	err := c.walkPages(path, pageWalk{perPage: pullRequestCommitsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, page int) (*github.Response, bool, error) {
+	var items int
+	err := c.walkPages(path, pageWalk{perPage: pullRequestCommitsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages), items: &items}, func(target string, page int) (*github.Response, bool, error) {
 		current, err := token(ctx)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the commits of %s page %d: %w", what, page, err)
@@ -541,10 +515,25 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 		if err := json.Unmarshal(body, &entries); err != nil {
 			return nil, false, fmt.Errorf("%w of %s page %d: %w", ErrCommitPageUndecodable, what, page, ShownErr(err))
 		}
+		items = len(entries)
+		if items > 0 {
+			list.FirstPageOnly = page == 1
+		}
 		list.add(entries)
 		return response, false, nil
 	})
 	return list, err
+}
+
+func replayedItems(response *github.Response, body []byte) int {
+	if !replayedPage(response) {
+		return 0
+	}
+	var items []struct{}
+	if json.Unmarshal(body, &items) != nil {
+		return 0
+	}
+	return len(items)
 }
 
 // CompareCommits reads the commits of base...head (`GET
@@ -773,6 +762,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 	if c == nil {
 		return BranchRuleResult{}, ErrNoAppKey
 	}
+	ctx = Unconditional(ctx)
 	const pageSize = 100
 	path := RepoPath(owner, repo) + "/rules/branches/" + url.PathEscape(branch)
 	names := make(map[string]struct{})

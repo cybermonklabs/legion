@@ -15,6 +15,7 @@ See “Field names in the order write emits them” in [`accesslog.go`](https://
 From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
 
 A request that sent GitHub any call of a pull request's history read (its commit list's pages, its read of the pull request and its comparison's pages, all of caller kind `commit_history`) also writes `github_history_calls`, the number of those calls among `github_calls`, right after `github_calls`; the line of a request that sent none leaves the field out.
+These are physical requests, including conditional validations answered `304` and empty continuation probes, not primary rate-limit points.
 
 A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) writes `log_id`, an id the request makes for the lines of its own work, among the optional fields, once it has read the checks of the issue's Verification document and their results.
 A read of an issue with no Verification document, a read that fails before then and a read at a cut (`as_of`) write none.
