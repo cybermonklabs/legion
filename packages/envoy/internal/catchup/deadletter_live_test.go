@@ -1121,13 +1121,9 @@ func TestANoticeHeldPastTheRequestsWaitLandsOnceWithNoRetry(t *testing.T) {
 	c.oneNotice("the notice that outlived its request", letterNotice, letters[0])
 }
 
-// A notice whose replica's hub check comes to refuse once its dead letter is durable is not sent:
-// the stop of serving ends the request, which answers unavailable, and the notice's sender, which
-// runs on for the replica and not for the request, asks the hub check and the record form before
-// each publish, so while the check refuses it publishes nothing on the sender's subject and that
-// subject holds no notice beside the one record. The hub seam refuses the replica's connections
-// once its pinned connection is dialled again, which leaves the answering connection, and so the
-// request's answer, untouched.
+// While its replica's hub check refuses, a durable dead letter gets no answer or notice, even
+// though the answering connection remains open. Its notice must wait for the check to pass, then
+// land once under the stored record's nonce; the same refusal must answer that one record.
 func TestANoticeIsNotSentWhileItsReplicasHubCheckRefuses(t *testing.T) {
 	var refuse atomic.Bool
 	r := newRig(t, rigConfig{})
@@ -1135,8 +1131,9 @@ func TestANoticeIsNotSentWhileItsReplicasHubCheckRefuses(t *testing.T) {
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{NoticePublishing: held.hook}, hubGate: refusingHubGate(t, &refuse)})
 	c := r.contextOf(1, rigSession, 0)
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	request := c.refusal(seq)
 	before := a.count(t, letterNotice)
-	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, request))
 	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
 	original, err := catchup.PinnedForTest(a.service)
 	if err != nil {
@@ -1151,25 +1148,37 @@ func TestANoticeIsNotSentWhileItsReplicasHubCheckRefuses(t *testing.T) {
 		a.service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 		return recorder.Code, err == nil && current != original && recorder.Code == http.StatusServiceUnavailable
 	})
+	letters := c.deadLetters()
+	if len(letters) != 1 || letters[0].record.PublicationDigest != digest {
+		t.Fatalf("the dead-letter subject holds %v before the notice is released, want its one record of %s", letterSeqs(letters), digest)
+	}
+	letter := letters[0]
 	close(held.proceeds)
-	got, answered := testwait.Within(answers, 2*catchup.DeadLetterOperationWait)
-	if !answered {
-		t.Fatalf("the dead letter was not answered within %s", 2*catchup.DeadLetterOperationWait)
-	}
-	if got.err != nil {
-		t.Fatalf("the dead letter's answer: %v", got.err)
-	}
-	unavailableWithRetry(t, "the dead letter whose replica's hub check refuses", got.answer)
-	testwait.Span(t, 2*time.Second, "a notice sender that may publish publishes at once and again every retryPause; only the absence of a publish across this span shows one that waits")
+	testwait.Quiet(t, "the dead letter's answer while its replica's hub check refuses", answers, 2*time.Second,
+		"a notice sender that may publish publishes at once and again every retryPause; only the absence of an answer and a publish across this span shows that both wait")
 	if sent := a.count(t, letterNotice) - before; sent != 0 {
 		t.Errorf("the replica published the notice %d times while its hub check refuses, want none", sent)
 	}
 	if notices := r.notices(letterNotice, c.letterKey(digest)); len(notices) != 0 {
 		t.Errorf("the sender's subject holds %d notices of a replica whose hub check refuses, want none", len(notices))
 	}
-	if letters := lettersOf(c.deadLetters(), digest); len(letters) != 1 {
-		t.Fatalf("the dead-letter subject holds %v of the refused copy, want its one record", letterSeqs(letters))
+	if letters := c.deadLetters(); len(letters) != 1 || letters[0].seq != letter.seq || letters[0].record != letter.record {
+		t.Fatalf("the dead-letter subject holds %v while the hub check refuses, want its one unchanged record at %d", letterSeqs(letters), letter.seq)
 	}
+	passHub(t, a, &refuse)
+	testwait.Until(t, "the sender's subject to hold the notice after the hub check passes", func() (int, bool) {
+		n := len(r.notices(letterNotice, c.letterKey(digest)))
+		return n, n > 0
+	})
+	c.oneNotice("the notice after the hub check passes", letterNotice, letter)
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, c.subject(listenerwire.CatchupVerbDeadLetter))
+	if recordSeq := c.deadLettered(request); recordSeq != letter.seq {
+		t.Errorf("the same refusal sent after the hub check passes was answered %d, want the stored record's %d", recordSeq, letter.seq)
+	}
+	if letters := c.deadLetters(); len(letters) != 1 || letters[0].seq != letter.seq || letters[0].record != letter.record {
+		t.Fatalf("the dead-letter subject holds %v after the retry, want its one unchanged record at %d", letterSeqs(letters), letter.seq)
+	}
+	c.oneNotice("the notice after the refusal is sent again", letterNotice, letter)
 }
 
 // guardedReplica starts a replica whose guard reads go through seam.
