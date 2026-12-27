@@ -1,0 +1,345 @@
+//! Reads of a process that waits in a call: its memory, its working directory, its descriptors.
+
+use libc::*;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
+
+const PAGE: usize = 4096;
+
+/// Reads up to `buf.len()` bytes at `at`; fewer where the memory ends at a page boundary.
+fn read(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
+    // The kernel does not split one remote piece, so each page is a piece of its own.
+    let mut parts = [iovec {
+        iov_base: std::ptr::null_mut(),
+        iov_len: 0,
+    }; 3];
+    let (mut n, mut done) = (0, 0);
+    while done < buf.len() && n < parts.len() {
+        let from = at as usize + done;
+        let len = (PAGE - from % PAGE).min(buf.len() - done);
+        parts[n] = iovec {
+            iov_base: from as *mut c_void,
+            iov_len: len,
+        };
+        n += 1;
+        done += len;
+    }
+    let to = iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: done,
+    };
+    match unsafe { process_vm_readv(tid, &to, 1, parts.as_ptr(), n as c_ulong, 0) } {
+        r if r < 0 => Err(errno()),
+        r => Ok(r as usize),
+    }
+}
+
+pub fn words<const N: usize>(tid: i32, at: u64) -> Result<[u64; N], i32> {
+    let mut b = [0u8; 64];
+    let len = N * 8;
+    if read(tid, at, &mut b[..len])? < len {
+        return Err(EFAULT);
+    }
+    Ok(std::array::from_fn(|i| {
+        u64::from_ne_bytes(b[i * 8..i * 8 + 8].try_into().unwrap())
+    }))
+}
+
+pub fn is_empty(tid: i32, at: u64) -> bool {
+    let mut b = [1u8];
+    at == 0 || (read(tid, at, &mut b) == Ok(1) && b[0] == 0)
+}
+
+/// A path argument, made absolute. Empty where the call gave an empty path.
+pub fn path(tid: i32, dir: i32, at: u64) -> Result<Vec<u8>, i32> {
+    let mut b = [0u8; PATH_MAX as usize];
+    // Most paths are short: read one small piece first.
+    let mut got = read(tid, at, &mut b[..256])?;
+    let end = loop {
+        match b[..got].iter().position(|c| *c == 0) {
+            Some(i) => break i,
+            None if got >= b.len() => return Err(EFAULT), // the kernel refuses it too: too long
+            None => match read(tid, at + got as u64, &mut b[got..])? {
+                0 => return Err(EFAULT),
+                n => got += n,
+            },
+        }
+    };
+    if end == 0 {
+        return Ok(Vec::new());
+    }
+    if b[0] == b'/' {
+        return Ok(clean(&b[..end]));
+    }
+    let mut base = if dir == AT_FDCWD {
+        link(&format!("/proc/{tid}/cwd"))?
+    } else {
+        fd_path(tid, dir)?
+    };
+    base.push(b'/');
+    base.extend_from_slice(&b[..end]);
+    Ok(clean(&base))
+}
+
+pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
+    if path.starts_with(b"/") {
+        return clean(path);
+    }
+    let base = if dir == AT_FDCWD {
+        link(&format!("/proc/{tid}/cwd"))
+    } else {
+        fd_path(tid, dir)
+    };
+    let mut base = base.unwrap_or_default();
+    base.push(b'/');
+    base.extend_from_slice(path);
+    clean(&base)
+}
+
+/// Drops empty and `.` names. A `..` stays: over a link it is not the name before it.
+fn clean(p: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(p.len());
+    for name in p.split(|b| *b == b'/') {
+        if !name.is_empty() && name != b"." {
+            out.push(b'/');
+            out.extend_from_slice(name);
+        }
+    }
+    if out.is_empty() {
+        out.push(b'/');
+    }
+    out
+}
+
+fn link(p: &str) -> Result<Vec<u8>, i32> {
+    std::fs::read_link(p)
+        .map(|p| p.into_os_string().into_vec())
+        .map_err(|e| e.raw_os_error().unwrap_or(EIO))
+}
+
+pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
+    link(&format!("/proc/{tid}/fd/{fd}"))
+}
+
+/// A link of a process in /proc: `cwd`, `root`, `exe`, `fd/N`.
+pub fn proc_link(pid: i32, what: &[u8]) -> Result<Vec<u8>, i32> {
+    link(&format!("/proc/{pid}/{}", String::from_utf8_lossy(what)))
+}
+
+pub fn cwd(tid: i32) -> Result<Vec<u8>, i32> {
+    proc_link(tid, b"cwd")
+}
+
+pub fn realpath(p: &[u8]) -> Option<Vec<u8>> {
+    std::fs::canonicalize(Path::new(std::ffi::OsStr::from_bytes(p)))
+        .ok()
+        .map(|p| p.into_os_string().into_vec())
+}
+
+/// Where a chain of links that ends at nothing ends.
+pub fn link_end(p: &[u8]) -> Vec<u8> {
+    let mut at = p.to_vec();
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(Path::new(std::ffi::OsStr::from_bytes(&at))) else {
+            break;
+        };
+        let to = to.into_os_string().into_vec();
+        at = if to.starts_with(b"/") {
+            to
+        } else {
+            let dir = at.iter().rposition(|b| *b == b'/').unwrap_or(0);
+            clean(&[&at[..dir], b"/", &to].concat())
+        };
+    }
+    at
+}
+
+/// The start of a program's file.
+pub fn head(p: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let f = std::fs::File::open(Path::new(std::ffi::OsStr::from_bytes(p))).ok()?;
+    let mut b = Vec::with_capacity(PAGE);
+    f.take(PAGE as u64).read_to_end(&mut b).ok()?;
+    Some(b)
+}
+
+/// The loader that a dynamic program names (PT_INTERP), which the kernel opens itself.
+pub fn elf_loader(p: &[u8], head: &[u8]) -> Result<Option<Vec<u8>>, ()> {
+    use std::os::unix::fs::FileExt;
+    let num = |at: usize, n: usize| -> Result<u64, ()> {
+        let mut v = [0u8; 8];
+        v[..n].copy_from_slice(head.get(at..at + n).ok_or(())?);
+        Ok(u64::from_le_bytes(v))
+    };
+    if head.get(4) != Some(&2) {
+        return Err(()); // a 32-bit program
+    }
+    let (off, size, count) = (
+        num(32, 8)? as usize,
+        num(54, 2)? as usize,
+        num(56, 2)? as usize,
+    );
+    for i in 0..count {
+        let ph = off + i * size;
+        if num(ph, 4)? == 3 {
+            let (at, len) = (num(ph + 8, 8)?, num(ph + 32, 8)? as usize);
+            let mut b = vec![0u8; len.min(PAGE)];
+            let f =
+                std::fs::File::open(Path::new(std::ffi::OsStr::from_bytes(p))).map_err(|_| ())?;
+            f.read_exact_at(&mut b, at).map_err(|_| ())?;
+            return Ok(Some(b.split(|c| *c == 0).next().unwrap_or(b"").to_vec()));
+        }
+    }
+    Ok(None)
+}
+
+pub fn sockaddr(tid: i32, at: u64, len: usize) -> Result<Vec<u8>, i32> {
+    let mut b = vec![0u8; len.min(128)];
+    if at == 0 || b.is_empty() {
+        return Ok(b);
+    }
+    let n = read(tid, at, &mut b)?;
+    b.truncate(n);
+    Ok(b)
+}
+
+/// The kernel's number for a socket, the same for every process that holds it.
+pub fn socket_inode(tid: i32, fd: i32) -> Option<u64> {
+    let l = fd_path(tid, fd).ok()?;
+    std::str::from_utf8(&l)
+        .ok()?
+        .strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+/// TCP or UDP, by the name the kernel gives a socket's file (lsof asks the same way).
+pub fn socket_protocol(tid: i32, fd: i32) -> Result<i32, i32> {
+    let p = std::ffi::CString::new(format!("/proc/{tid}/fd/{fd}")).unwrap();
+    let mut b = [0u8; 32];
+    let n = unsafe {
+        getxattr(
+            p.as_ptr(),
+            c"system.sockprotoname".as_ptr(),
+            b.as_mut_ptr().cast(),
+            b.len(),
+        )
+    };
+    if n < 0 {
+        return Err(errno());
+    }
+    match b[..n as usize].split(|c| *c == 0).next().unwrap_or(b"") {
+        b"TCP" | b"TCPv6" => Ok(IPPROTO_TCP),
+        b"UDP" | b"UDPv6" => Ok(IPPROTO_UDP),
+        _ => Err(EPROTONOSUPPORT),
+    }
+}
+
+/// The errno of the last call.
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+fn status(pid: i32, key: &str) -> Option<i32> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    s.lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
+}
+
+/// The process that a thread belongs to.
+pub fn group(tid: i32) -> i32 {
+    status(tid, "Tgid").unwrap_or(tid)
+}
+
+/// The thread's process and every process above it, up to and without the recorder. The kernel uses its numbers again, so
+/// a caller forgets these at each mark.
+pub fn parents(tid: i32) -> Vec<i32> {
+    let me = std::process::id() as i32;
+    let mut chain = Vec::new();
+    let mut at = group(tid);
+    while at > 1 && at != me && chain.len() < 64 {
+        chain.push(at);
+        match status(at, "PPid") {
+            Some(up) => at = up,
+            None => break,
+        }
+    }
+    chain
+}
+
+/// Whether a process is alive.
+pub fn alive(pid: i32) -> bool {
+    pid > 0 && (unsafe { kill(pid, 0) } == 0 || errno() == EPERM)
+}
+
+/// The processes that a [`crate::Watched`] waits for itself. Nothing else may bury one of them: two recorders can run in
+/// one process, and each has to hear how its own work ended.
+static OWNED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+/// Says that this process is waited for by its own recorder.
+pub fn own(pid: i32) {
+    OWNED
+        .lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .push(pid);
+}
+
+/// Says that nobody waits for it any more.
+pub fn disown(pid: i32) {
+    OWNED
+        .lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .retain(|other| *other != pid);
+}
+
+fn is_owned(pid: i32) -> bool {
+    OWNED
+        .lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .contains(&pid)
+}
+
+/// Buries the orphans of the work, which this process is given (`PR_SET_CHILD_SUBREAPER`). Without this the chain of
+/// parents breaks, and a process that nobody buried still holds the filter.
+pub fn bury() {
+    loop {
+        // Looks at the next one that ended without taking it, so that another recorder's own process stays.
+        let mut about: siginfo_t = unsafe { std::mem::zeroed() };
+        if unsafe { waitid(P_ALL, 0, &raw mut about, WEXITED | WNOHANG | WNOWAIT) } != 0 {
+            return;
+        }
+        let pid = unsafe { about.si_pid() };
+        if pid == 0 || is_owned(pid) {
+            return;
+        }
+        let mut status = 0;
+        if unsafe { waitpid(pid, &raw mut status, WNOHANG) } <= 0 {
+            return;
+        }
+    }
+}
+
+/// Whether a process descends from the observer. An orphan is given to the observer, which asked
+/// for that (PR_SET_CHILD_SUBREAPER), so the chain does not break.
+pub fn in_tree(pid: i32) -> bool {
+    let me = std::process::id() as i32;
+    let mut p = pid;
+    while p > 1 {
+        if p == me {
+            return true;
+        }
+        match status(p, "PPid") {
+            Some(up) => p = up,
+            None => return true, // gone or never there: nothing outside answered
+        }
+    }
+    false
+}
+
+pub fn age_ms(t: (i64, i64)) -> i64 {
+    let mut now: timespec = unsafe { std::mem::zeroed() };
+    unsafe { clock_gettime(CLOCK_REALTIME, &mut now) };
+    (now.tv_sec - t.0) * 1000 + (now.tv_nsec - t.1) / 1_000_000
+}

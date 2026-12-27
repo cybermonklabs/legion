@@ -1,0 +1,78 @@
+//! A toy worker for the tests of the marks: it does one unit at a time in one process, and says where each begins and
+//! ends by looking at the path that the engine gave it.
+//!
+//! It takes one order a line and answers `ok` a line. Nothing of the recorder is in it: a worker in any language does the
+//! same with the calls that its own standard library has.
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+/// The name of a unit in a mark: every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex.
+fn name(unit: &str) -> String {
+    let mut name = String::with_capacity(unit.len());
+    for byte in unit.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => {
+                name.push(char::from(byte))
+            }
+            _ => name.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    name
+}
+
+/// Looks at the mark. Nothing is there, and that is right: the look is the message.
+fn mark(mark: &Path, word: &str, unit: &str) {
+    let at: PathBuf = mark.join(word).join(name(unit));
+    let _ = std::fs::symlink_metadata(&at);
+}
+
+fn read(path: &str) -> usize {
+    std::fs::read(path).map(|bytes| bytes.len()).unwrap_or(0)
+}
+
+fn main() {
+    let mark_at = std::env::var_os("INCREMENTAL_MARK").map(PathBuf::from);
+    let mut over: Vec<std::process::Child> = Vec::new();
+    let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    for line in std::io::stdin().lock().lines() {
+        let line = line.expect("an order");
+        let mut words = line.split_whitespace();
+        let (order, what) = (
+            words.next().unwrap_or(""),
+            words.next().unwrap_or("").to_owned(),
+        );
+        match order {
+            "begin" | "end" => {
+                if let Some(at) = &mark_at {
+                    mark(at, order, &what);
+                }
+            }
+            "read" => drop(read(&what)),
+            "make" => std::fs::write(&what, "made\n").expect("a file"),
+            // A process that the unit starts and that is still running when the unit ends.
+            "child" => {
+                let line = format!("sleep 0.3; cat {what} > /dev/null");
+                let child = std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(line)
+                    .spawn();
+                over.extend(child);
+            }
+            // A thread that goes on after the end mark.
+            "thread" => threads.push(std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                read(&what);
+            })),
+            "wait" => {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                over.iter_mut().for_each(|child| drop(child.wait()));
+                threads.drain(..).for_each(|thread| drop(thread.join()));
+            }
+            "" => continue,
+            other => panic!("the toy worker does not know the order {other}"),
+        }
+        println!("ok");
+        std::io::stdout().flush().expect("its answer");
+    }
+}

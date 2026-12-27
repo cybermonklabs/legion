@@ -1,0 +1,126 @@
+//! Watches through ptrace: the same filter, but each stopped call wakes a tracer. One thread serves all, because the kernel
+//! answers only the thread that traces. It is the only way under gVisor.
+
+use crate::child;
+use crate::world::{Call, World};
+use libc::*;
+use std::io::{Error, Result};
+use std::sync::Arc;
+use std::sync::mpsc::channel;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const GET_SYSCALL_INFO: c_uint = 0x420e;
+const EVENT_SECCOMP: i32 = 7;
+const EVENT_STOP: i32 = 128;
+/// How long a process of the work may still take to end once the first one ended.
+const LINGER: Duration = Duration::from_millis(500);
+
+#[repr(C)]
+#[derive(Default)]
+struct Info {
+    op: u8,
+    pad: [u8; 3],
+    arch: u32,
+    ip: u64,
+    sp: u64,
+    nr: u64,
+    args: [u64; 6],
+    data: u32,
+    pad2: u32,
+}
+
+/// The call at which a process is stopped. The first way is Linux 5.3; gVisor has only the second.
+fn stopped_call(tid: i32) -> Option<Call> {
+    let mut info = Info::default();
+    if unsafe { ptrace(GET_SYSCALL_INFO as _, tid, size_of::<Info>(), &raw mut info) } > 0 {
+        return Some(Call {
+            tid,
+            nr: info.nr as i32,
+            arch: info.arch,
+            args: info.args,
+        });
+    }
+    let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+    if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 {
+        return None;
+    }
+    let arch = if regs.cs == 0x33 { 0xc000_003e } else { 0 };
+    let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
+    Some(Call {
+        tid,
+        nr: regs.orig_rax as i32,
+        arch,
+        args,
+    })
+}
+
+/// Serves the stops of this process and of all that it starts. The thread gives how the first process ended, and whether
+/// another one lived on.
+pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
+    let (say, said) = channel();
+    let thread = std::thread::spawn(move || {
+        let options = PTRACE_O_TRACESECCOMP
+            | PTRACE_O_TRACECLONE
+            | PTRACE_O_TRACEFORK
+            | PTRACE_O_TRACEVFORK
+            | PTRACE_O_TRACEEXEC
+            | PTRACE_O_EXITKILL;
+        let seized = unsafe { ptrace(PTRACE_SEIZE, pid, 0, options as c_ulong) };
+        let _ = say.send(if seized == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        });
+        if seized == 0 {
+            serve(pid, &world)
+        } else {
+            (126, false)
+        }
+    });
+    said.recv()
+        .unwrap_or_else(|_| Err(Error::from_raw_os_error(EIO)))?;
+    Ok(thread)
+}
+
+fn serve(first: i32, world: &World) -> (i32, bool) {
+    let mut ended: Option<(i32, Instant)> = None;
+    loop {
+        let mut status = 0;
+        let flags = if ended.is_some() {
+            __WALL | __WNOTHREAD | WNOHANG
+        } else {
+            __WALL | __WNOTHREAD
+        };
+        let tid = unsafe { waitpid(-1, &raw mut status, flags) };
+        if tid <= 0 {
+            match (tid, ended) {
+                (0, Some((code, at))) if at.elapsed() > LINGER => return (code, true),
+                (0, _) => std::thread::sleep(Duration::from_micros(200)),
+                _ if Error::last_os_error().raw_os_error() == Some(EINTR) => {}
+                (_, ended) => return (ended.map_or(125, |(code, _)| code), false), // no process is left
+            }
+            continue;
+        }
+        if !WIFSTOPPED(status) {
+            if tid == first {
+                ended = Some((child::code(status), Instant::now()));
+            }
+            continue;
+        }
+        let (signal, event) = (WSTOPSIG(status), status >> 16);
+        let (mut how, mut deliver) = (PTRACE_CONT, 0);
+        match event {
+            EVENT_SECCOMP => match stopped_call(tid) {
+                Some(call) => world.take(&call),
+                None => world.blind("a stopped call could not be read".to_owned()),
+            },
+            EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => {
+                how = PTRACE_LISTEN
+            }
+            0 => deliver = signal,
+            _ => {}
+        }
+        unsafe { ptrace(how, tid, 0, deliver as c_ulong) };
+    }
+}
