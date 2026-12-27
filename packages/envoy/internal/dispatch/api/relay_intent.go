@@ -29,6 +29,7 @@ func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	ctx = store.OnRelayPool(ctx)
+	earlier := deref(intent.LastError)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence)
 	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)
@@ -36,17 +37,16 @@ func (s *server) relayIntent(
 			return outcome, errors.Join(err, clockErr)
 		}
 		intent.PastBound = true
-		ended := intent
-		if deref(ended.LastError) == "" {
-			ended.LastError = new(err.Error())
+		if earlier == "" {
+			intent.LastError = new(err.Error())
 		}
-		outcome, err = s.tryIntent(ctx, ended, turn, fence)
+		outcome, err = s.tryIntent(ctx, intent, turn, fence)
 	}
-	if err == nil || !intent.GivesUp() || !isUndecodable(err) {
+	if !isUndecodable(err) {
 		return outcome, err
 	}
 	failure := err.Error()
-	if earlier := deref(intent.LastError); earlier != "" {
+	if earlier != "" {
 		failure = earlier + "; " + failure
 	}
 	outcome, settleErr := s.endUnreadableIntent(ctx, intent, failure, fence)

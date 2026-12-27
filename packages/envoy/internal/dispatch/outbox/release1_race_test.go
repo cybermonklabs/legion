@@ -141,7 +141,6 @@ func laterThenSent(take laterRace) laterRace {
 			`update comment_deliveries set state = 'sent' where comment_id = $1 and attempt = 2`, run.post)
 		execOne(t, run.rig, "send the taken attempt on the message side",
 			`update message_deliveries set state = 'sent' where message_id = $1 and attempt = 2`, run.post)
-		run.before = run.rows(t)
 		return verdict
 	}
 }
