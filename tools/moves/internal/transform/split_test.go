@@ -239,8 +239,6 @@ func TestSplitTransform(t *testing.T) {
 				func(m *manifest.Manifest) { m.Destinations = []string{"docs/[!e]*.md"} }},
 			{"a character-class destination that selects the shared file", "destination docs/[[:lower:]]uide.md selects the shared file docs/guide.md",
 				func(m *manifest.Manifest) { m.Destinations = []string{"docs/[[:lower:]]uide.md"} }},
-			{"a glob destination that is no pattern", "destination docs/entry-[ is no valid glob",
-				func(m *manifest.Manifest) { m.Destinations = []string{"docs/entry-["} }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				m := good
@@ -253,6 +251,43 @@ func TestSplitTransform(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("a glob destination whose [ no ] closes", func(t *testing.T) {
+		bracket := splittest.Beside(splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs", "^entry "), "docs/entry-[")
+		t.Run("beside a file of that name", func(t *testing.T) {
+			r, dir, tree := repo(t, map[string]string{"docs/guide.md": "# The guide.\n\n@entry docs/entry-[\n", "docs/entry-[": "entry bracket\n"})
+			tree, m := splittest.WithRegistry(t, r, tree, bracket)
+			got, err := transform.Rejoin(ctx, r, tree, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var paths []string
+			for _, p := range testrepo.Paths(t, dir, got) {
+				if !strings.HasPrefix(p, manifest.RegistryDir+"/") {
+					paths = append(paths, p)
+				}
+			}
+			joined, err := r.Run(ctx, nil, "cat-file", "blob", got+":docs/guide.md")
+			if !slices.Equal(paths, []string{"docs/guide.md"}) || err != nil || string(joined) != "# The guide.\n\nentry bracket\n" {
+				t.Fatalf("Rejoin gives a tree holding %v outside the registry, docs/guide.md = %q (%v); want docs/guide.md alone, joined with docs/entry-[", paths, joined, err)
+			}
+		})
+		t.Run("with no file of that name", func(t *testing.T) {
+			r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
+			tree, m := splittest.WithRegistry(t, r, tree, bracket)
+			if got, err := transform.Rejoin(ctx, r, tree, m); err != nil || got != tree {
+				t.Fatalf("Rejoin = %s, %v; want the tree %s as it was, since the destination selects no file", got, err, tree)
+			}
+			_, err := transform.Apply(ctx, r, tree, m)
+			const outside = "output the carry cannot place:\n" +
+				"  record 1 (docs/entry-alpha): an entry outside the map's destinations (docs/entry-[)\n" +
+				"  record 2 (docs/entry-beta): an entry outside the map's destinations (docs/entry-[)"
+			var refusal *refuse.Refusal
+			if !errors.As(err, &refusal) || refusal.Kind != "malformed-split" || !strings.HasSuffix(refusal.Reason, outside) || refusal.Next == "" {
+				t.Fatalf("Apply = %v, want a malformed-split refusal whose reason ends %q, with a Next line", err, outside)
+			}
+		})
 	})
 
 	t.Run("no registry tree", func(t *testing.T) {
