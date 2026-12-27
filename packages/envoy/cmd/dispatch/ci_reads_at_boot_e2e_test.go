@@ -140,6 +140,7 @@ type bootReadsServer struct {
 	short, partial, unplaced             bootReadsRerun
 	restartSeq                           uint64
 	repairFloor                          uint64
+	repairCopyTail                       uint64
 	firstMetrics                         string
 	readsBeforeResults, readsAfterWindow []string
 	preBindSeq                           uint64
@@ -342,6 +343,11 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 		run, held := bootReadsRunIn(head, bootReadsRunR2)
 		return fmt.Sprintf("held %t: %+v", held, run), held && !run.Unresolved && run.Status == "completed" && run.Conclusion == "success"
 	})
+	copies, err := s.lane.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatalf("read the copy stream once R2 resolved: %v", err)
+	}
+	s.repairCopyTail = copies.State.LastSeq
 }
 
 func (s *bootReadsServer) purge(seq uint64) string {
@@ -676,15 +682,12 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		answer := repairs[0]
 		read := answer.read
 		// The boundary is a sequence of the copy stream, in its epoch; the answer is a message of the
-		// notification stream, so the copy stream, not the answer's sequence, bounds it.
-		copies, err := s.lane.js.StreamInfo(cievidence.CopiesStream)
-		if err != nil {
-			t.Fatalf("read the copy stream: %v", err)
-		}
+		// notification stream, so the copy stream's last sequence when R2 resolved, not the answer's
+		// sequence, bounds it.
 		if read.Kind != contracts.GithubCheckRun || read.ObjectID != bootReadsRunR2 || read.Repo != bootReadsRepo ||
 			read.HeadSHA != bootReadsH1 || read.Status != http.StatusOK ||
-			read.BoundaryEpoch != s.lostRunEpoch || read.Boundary < s.lostRun.RawSequence || read.Boundary > copies.State.LastSeq {
-			t.Fatalf("unexpected repair answer at sequence %d: %+v (the copy stream ends at %d)", answer.seq, read, copies.State.LastSeq)
+			read.BoundaryEpoch != s.lostRunEpoch || read.Boundary < s.lostRun.RawSequence || read.Boundary > s.repairCopyTail {
+			t.Fatalf("unexpected repair answer at sequence %d: %+v (the copy stream ended at %d when R2 resolved)", answer.seq, read, s.repairCopyTail)
 		}
 		rows := bootReadsRows(t, s.database.Pool, bootReadsH1)
 		if stored := rows[fmt.Sprintf("check_run %d", bootReadsRunR2)]; stored.delivery != answer.id {
