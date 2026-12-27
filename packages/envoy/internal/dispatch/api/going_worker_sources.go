@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -249,11 +250,11 @@ func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller,
 	}
 	actor := goingReadCaller(caller).actor
 	if hold {
-		if err := lockGoingSourceProjects(ctx, tx, issues, projects, sessions, asks); err != nil {
+		if err := lockGoingSources(ctx, tx, model.CanonicalLogin(actor.ID), issues, projects, sessions, asks); err != nil {
 			return err
 		}
 	}
-	if hold || needsFullMember {
+	if needsFullMember {
 		var memberKind string
 		readKind := func(row pgx.Row) error {
 			if err := row.Scan(&memberKind); !errors.Is(err, pgx.ErrNoRows) {
@@ -262,16 +263,10 @@ func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller,
 			return nil
 		}
 		login := model.CanonicalLogin(actor.ID)
-		if hold {
-			batch := store.NewWriteBatch(ctx)
-			batch.QueueLockWait("hold the command worker's member row", `select member_kind from people where email = $1 for share`, login).QueryRow(readKind)
-			if err := batch.Send(ctx, tx); err != nil {
-				return err
-			}
-		} else if err := readKind(tx.QueryRow(ctx, `select member_kind from people where email = $1`, login)); err != nil {
+		if err := readKind(tx.QueryRow(ctx, `select member_kind from people where email = $1`, login)); err != nil {
 			return err
 		}
-		if needsFullMember && memberKind == string(model.MemberRestricted) {
+		if memberKind == string(model.MemberRestricted) {
 			return goingAgentRefusal(agentwire.CodeCallRefused, "a released source requires full membership")
 		}
 	}
@@ -318,11 +313,13 @@ func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller,
 	return nil
 }
 
-func lockGoingSourceProjects(ctx context.Context, tx pgx.Tx, issues, projects, sessions, asks []string) error {
-	if len(issues)+len(projects)+len(sessions)+len(asks) == 0 {
-		return nil
-	}
-	rows, err := tx.Query(ctx, `
+type goingSourceLocks struct {
+	projects, logins, sessions []string
+}
+
+func discoverGoingSources(ctx context.Context, tx pgx.Tx, login string, issues, projects, sessions, asks []string) (goingSourceLocks, error) {
+	var locks goingSourceLocks
+	err := tx.QueryRow(ctx, `
 		with asked as (
 			select coalesce(i.project_key, artifact.project_key) as project_key,
 				artifact.session_id
@@ -332,27 +329,78 @@ func lockGoingSourceProjects(ctx context.Context, tx pgx.Tx, issues, projects, s
 		), sessions as (
 			select unnest($3::text[]) as id
 			union select session_id from asked where session_id is not null
+		), projects_to_hold as (
+			select unnest($1::text[]) as key
+			union select project_key from issues where key = any($2::text[])
+			union select project_key from asked where project_key is not null
+			union select pairs.project_key from session_projects pairs join sessions on sessions.id = pairs.session_id
+			union select reached.project_key from session_reached_projects reached join sessions on sessions.id = reached.session_id
+			union select project.key from sessions cross join route_roster_session_projects roster
+			cross join lateral jsonb_array_elements_text(roster.projects -> sessions.id) as project(key)
+		), people_to_hold as (
+			select $5::text as login
+			union select login from session_owners tied join sessions on sessions.id = tied.session_id
 		)
-		select unnest($1::text[])
-		union select project_key from issues where key = any($2::text[])
-		union select project_key from asked where project_key is not null
-		union select pairs.project_key from session_projects pairs join sessions on sessions.id = pairs.session_id
-		union select project.key from sessions cross join route_roster_session_projects roster
-		cross join lateral jsonb_array_elements_text(roster.projects -> sessions.id) as project(key)
-	`, projects, issues, sessions, asks)
-	if err != nil {
-		return err
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	slices.Sort(keys)
-	owners := make([]store.Owner, len(keys))
-	for i, key := range keys {
+		select array(select key from projects_to_hold order by key),
+			array(select login from people_to_hold order by login),
+			array(select id from sessions order by id)
+	`, projects, issues, sessions, asks, login).Scan(&locks.projects, &locks.logins, &locks.sessions)
+	return locks, err
+}
+
+func (locks goingSourceLocks) hold(ctx context.Context, tx pgx.Tx) error {
+	owners := make([]store.Owner, len(locks.projects))
+	for i, key := range locks.projects {
 		owners[i] = store.ProjectOwner(key)
 	}
-	return store.LockOwners(ctx, tx, owners...)
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return err
+	}
+	batch := store.NewWriteBatch(ctx)
+	if len(locks.sessions) != 0 {
+		batch.QueueLockWait("hold the session visibility predicates", `lock table session_projects_filled in share mode`)
+	}
+	batch.QueueLockWait("hold command source members", `select email from people
+		where email = any($1::text[]) order by email for share`, locks.logins)
+	batch.QueueLockWait("hold command source grants", `select pg_advisory_xact_lock_shared(hashtext('`+accessrule.SessionOwnerLock+`'), key)
+		from (select distinct hashtext(login) as key from unnest($1::text[]) people(login) order by 1 offset 0) ordered`, locks.logins)
+	if len(locks.sessions) != 0 {
+		batch.QueueLockWait("hold command source sessions", `select pg_advisory_xact_lock_shared(hashtext('dispatch-command-session'), key)
+			from (select distinct hashtext(id) as key from unnest($1::text[]) sessions(id) order by 1 offset 0) ordered`, locks.sessions)
+	}
+	return batch.Send(ctx, tx)
+}
+
+func lockGoingSources(ctx context.Context, tx pgx.Tx, login string, issues, projects, sessions, asks []string) error {
+	if len(issues)+len(projects)+len(sessions)+len(asks) == 0 {
+		return (goingSourceLocks{logins: []string{login}}).hold(ctx, tx)
+	}
+	for {
+		locks, err := discoverGoingSources(ctx, tx, login, issues, projects, sessions, asks)
+		if err != nil {
+			return err
+		}
+		phase, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := locks.hold(ctx, phase); err != nil {
+			return err
+		}
+		if len(sessions)+len(asks) == 0 {
+			return phase.Commit(ctx)
+		}
+		current, err := discoverGoingSources(ctx, phase, login, issues, projects, sessions, asks)
+		if err != nil {
+			return err
+		}
+		if slices.Equal(locks.projects, current.projects) && slices.Equal(locks.logins, current.logins) && slices.Equal(locks.sessions, current.sessions) {
+			return phase.Commit(ctx)
+		}
+		if err := phase.Rollback(ctx); err != nil {
+			return err
+		}
+	}
 }
 
 // workerPublicationConfirm is the confirmation a private worker's publication carries, and nil for

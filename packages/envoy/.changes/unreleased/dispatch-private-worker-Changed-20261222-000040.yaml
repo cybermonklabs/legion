@@ -8,3 +8,5 @@ body: |-
   key. The worker cancels its active work when the private connection closes or
   stops answering renewals. The public HTTP server does not serve this protocol,
   and it no longer starts a local command bar worker outside test fixtures.
+  The server checks each source again before it publishes an answer or plan.
+  Changes to a session's projects, owners or group grants cannot race that check.
