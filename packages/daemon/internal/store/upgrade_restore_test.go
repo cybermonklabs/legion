@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -279,6 +280,46 @@ func TestAConversionHoldsTheTasksAndTheIssuesThatWaitForAPerson(t *testing.T) {
 	}
 }
 
+type stopFence struct {
+	token  string
+	lo, hi int64
+}
+
+func checkStopFences(t *testing.T, st *Store, fenced []stopFence, unfenced []string) {
+	t.Helper()
+	for _, want := range fenced {
+		fence := stopFenceOf(t, st, want.token)
+		if fence <= 0 || fence < want.lo || fence >= want.hi {
+			t.Errorf("the stopped start row of %s = %d, want a nonzero row at or above %d and below %d: every start "+
+				"handed before the stop is at or below it and every start after the stop above it",
+				want.token, fence, want.lo, want.hi)
+		}
+	}
+	for _, token := range unfenced {
+		if fence := stopFenceOf(t, st, token); fence != 0 {
+			t.Errorf("the stopped start row of %s = %d, want 0: no claims stop retired it", token, fence)
+		}
+	}
+}
+
+func stopFenceOf(t *testing.T, st *Store, token string) int64 {
+	t.Helper()
+	fence, err := strconv.ParseInt(oneRow(t, st, `select stopped_start_row::text from claims where token = $1`, token), 10, 64)
+	if err != nil {
+		t.Fatalf("read the stopped start row of %s: %v", token, err)
+	}
+	return fence
+}
+
+func nextOutboxRow(t *testing.T, st *Store) int64 {
+	t.Helper()
+	next, err := strconv.ParseInt(oneRow(t, st, `select nextval(pg_get_serial_sequence('outbox', 'id'))::text`), 10, 64)
+	if err != nil {
+		t.Fatalf("read the id the next outbox row takes: %v", err)
+	}
+	return next
+}
+
 func TestAClaimsStopArchivesTheStartsWrittenBeforeItAndHoldsNoClaim(t *testing.T) {
 	t.Parallel()
 	const stopped = "legion-legion-legion-208-tester"
@@ -287,20 +328,27 @@ func TestAClaimsStopArchivesTheStartsWrittenBeforeItAndHoldsNoClaim(t *testing.T
 			('LEGION-208', 'LEGION-208', 'legion', 'a stopped worker with a newer start', 'implementing', 1, 'in_progress', 'A', 1),
 			('LEGION-209', 'LEGION-209', 'legion', 'a stopped worker with no newer start', 'implementing', 1, 'in_progress', 'B', 1),
 			('LEGION-210', 'LEGION-210', 'legion', 'a stopped worker whose stop outlived no start', 'implementing', 1,
-				'in_progress', 'C', 1)`,
+				'in_progress', 'C', 1),
+			('LEGION-211', 'LEGION-211', 'legion', 'a stopped worker with no start at all', 'implementing', 1,
+				'in_progress', 'D', 1)`,
 		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
-			stopped_at, last_start_row, retired_at_write_mark) values
+			stopped_at, last_start_row, retired_at_write_mark, locator) values
 			('`+stopped+`', 'legion', 'LEGION-208', 'LEGION-208', 'tester', 1, 7, 'ses-t', '',
-				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100),
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100, null),
 			('legion-legion-legion-208-reviewer', 'legion', 'LEGION-208', 'LEGION-208', 'reviewer', 1, 7, 'ses-r', '',
-				'queued', 0, 0, 0, 0, 1, 3, null, 0, 0),
+				'queued', 0, 0, 0, 0, 1, 3, null, 0, 0, null),
 			('legion-legion-legion-208-planner', 'legion', 'LEGION-208', 'LEGION-208', 'planner', 1, 7, 'ses-p', '',
-				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T11:00:00Z', 900, 0),
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T11:00:00Z', 900, 0, null),
+			('legion-legion-legion-208-implementer', 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 7, 'ses-i', '',
+				'idle', 0, 0, 0, 0, 1, 3, null, 950, 70,
+				'`+locatorOf("legion-legion-legion-208-implementer", "4545:3")+`'),
 			('legion-legion-legion-209-tester', 'legion', 'LEGION-209', 'LEGION-209', 'tester', 1, 7, 'ses-u', '',
-				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100),
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100, null),
 			('legion-legion-legion-210-tester', 'legion', 'LEGION-210', 'LEGION-210', 'tester', 1, 7, 'ses-v', '',
-				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100)`,
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100, null),
+			('legion-legion-legion-211-tester', 'legion', 'LEGION-211', 'LEGION-211', 'tester', 1, 7, 'ses-w', '',
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 0, 100, null)`,
 		`insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at,
 			marked_by, interrupted)
 			values ('`+stopped+`', 'outbox:42', 'Carry on.', 'implementing', 1, now(), '', false)`,
@@ -332,17 +380,47 @@ func TestAClaimsStopArchivesTheStartsWrittenBeforeItAndHoldsNoClaim(t *testing.T
 		from claims c where c.token = $1`, stopped); got != "queued 1" {
 		t.Errorf("the stopped claim reads %q, want it queued with the one start written after its stop", got)
 	}
-	fences := rowsOf(t, st, `select token || ' ' || stopped_start_row::text from claims order by token`)
-	wantFences := []string{
-		"legion-legion-legion-208-planner 0",
-		"legion-legion-legion-208-reviewer 0",
-		stopped + " 1001",
-		"legion-legion-legion-209-tester 1004",
-		"legion-legion-legion-210-tester 900",
-	}
-	if strings.Join(fences, "|") != strings.Join(wantFences, "|") {
-		t.Errorf("the stopped start rows = %q, want %q: each stop's place among the outbox rows, below every start "+
-			"written after it, and 0 where no stop reached the claim", fences, wantFences)
+	next := nextOutboxRow(t, st)
+	checkStopFences(t, st, []stopFence{
+		{token: stopped, lo: 1001, hi: 1002},
+		{token: "legion-legion-legion-209-tester", lo: 1006, hi: next},
+		{token: "legion-legion-legion-210-tester", lo: 900, hi: 1006},
+		{token: "legion-legion-legion-211-tester", lo: 1006, hi: next},
+	}, []string{"legion-legion-legion-208-reviewer", "legion-legion-legion-208-planner", "legion-legion-legion-208-implementer"})
+}
+
+func TestAClaimsStopOfAClaimWithNoStartFencesEveryRowTheOutboxHandedOut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		sequence string
+		handed   int64
+	}{
+		{name: "the outbox handed out its sequence's last value", sequence: "5000, true", handed: 5000},
+		{name: "the outbox has not handed out its sequence's last value", sequence: "5000, false", handed: 4999},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st, _ := convertedStore(t, conversionRun{seed: seedRows(
+				`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+					('LEGION-212', 'LEGION-212', 'legion', 'a stopped worker over an empty outbox', 'implementing', 1,
+						'in_progress', 'A', 1)`,
+				`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
+					launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
+					stopped_at, last_start_row, retired_at_write_mark) values
+					('legion-legion-legion-212-tester', 'legion', 'LEGION-212', 'LEGION-212', 'tester', 1, 7, 'ses-t', '',
+						'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 4990, 100),
+					('legion-legion-legion-212-reviewer', 'legion', 'LEGION-212', 'LEGION-212', 'reviewer', 1, 7, 'ses-r', '',
+						'queued', 0, 0, 0, 0, 1, 3, null, 4980, 0)`,
+				`select setval(pg_get_serial_sequence('outbox', 'id'), `+tc.sequence+`)`,
+			)})
+			if rows := oneRow(t, st, `select count(*)::text from outbox`); rows != "0" {
+				t.Fatalf("the outbox holds %s rows after the conversion, want it empty, as the store left it", rows)
+			}
+			checkStopFences(t, st, []stopFence{
+				{token: "legion-legion-legion-212-tester", lo: tc.handed, hi: nextOutboxRow(t, st)},
+			}, []string{"legion-legion-legion-212-reviewer"})
+		})
 	}
 }
 
@@ -592,25 +670,35 @@ func TestAConversionKeepsThePhaseTaskOfAHeldClaim(t *testing.T) {
 
 func TestAConversionRefusesTwoCurrentDeliveriesOfOneAttempt(t *testing.T) {
 	t.Parallel()
-	_, _, err := conversionRun{seed: seedRows(
+	st, _, err := conversionRun{seed: seedRows(
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 			('LEGION-208', 'LEGION-208', 'legion', 'one attempt, two deliveries', 'implementing', 1, 'in_progress', 'A', 1)`,
 		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry) values
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
+			stopped_at, last_start_row, retired_at_write_mark) values
 			('legion-legion-legion-208-tester', 'legion', 'LEGION-208', 'LEGION-208', 'tester', 1, 7, 'ses-t', '',
-				'idle', 0, 0, 0, 0, 1, 3),
+				'idle', 0, 0, 0, 0, 1, 3, null, 0, 0),
 			('legion-legion-legion-208-reviewer', 'legion', 'LEGION-208', 'LEGION-208', 'reviewer', 1, 7, 'ses-r', '',
-				'idle', 0, 0, 0, 0, 1, 3)`,
+				'idle', 0, 0, 0, 0, 1, 3, null, 0, 0),
+			('legion-legion-legion-208-implementer', 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 7, 'ses-i', '',
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 0, 100)`,
 		`insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at, marked_by,
 			interrupted) values
 			('legion-legion-legion-208-tester', 'outbox:42', 'Carry on.', 'implementing', 1, now(), '', false),
 			('legion-legion-legion-208-reviewer', 'outbox:42', 'Carry on.', 'implementing', 1, now(), '', false)`,
+		`select setval(pg_get_serial_sequence('outbox', 'id'), 2000, true)`,
+		`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
+			(3000, 'controller_notice', 'LEGION-208', '{"kind":"tick","body":"y"}', 0, now(), '')`,
 	)}.convert(t)
 	if err == nil || !strings.Contains(err.Error(), "two current deliveries claim one attempt") {
 		t.Fatalf("the conversion ended %v, want a refusal naming the two deliveries of one attempt", err)
 	}
 	if !strings.Contains(err.Error(), "outbox:42") {
 		t.Fatalf("the refusal = %v, want the delivery named", err)
+	}
+	if next := nextOutboxRow(t, st); next != 2001 {
+		t.Fatalf("the next outbox row id after the refused conversion = %d, want 2001: the stopped claim's fence moved "+
+			"the outbox ids past row 3000 only inside the conversion, which wrote nothing", next)
 	}
 }
 

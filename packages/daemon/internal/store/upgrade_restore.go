@@ -164,14 +164,33 @@ var supersededByStopMark = `marks as (
 			and ` + claimNamedBy("q.row_image->'payload'") + ` = c.token)`
 
 func restoreStopMarks(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
-	if _, err := tx.Exec(ctx, `with `+supersededByStopMark+`
-		update claims c set stopped_start_row = greatest(0, least(
-			greatest(c.last_start_row, coalesce((select max(s.id) from superseded s where s.token = c.token), 0)),
-			coalesce((select min(o.id) - 1 from outbox o where `+startOfClaim+`
-				and not exists (select 1 from superseded s where s.id = o.id)), 9223372036854775807)))
-		from marks m where m.token = c.token`,
-		c.id, versionStopRuleMarksRemoved); err != nil {
+	var sequence string
+	if err := tx.QueryRow(ctx, `select pg_get_serial_sequence('outbox', 'id')`).Scan(&sequence); err != nil {
+		return fmt.Errorf("find the sequence of the outbox row ids: %w", err)
+	}
+	var position, present int64
+	if err := tx.QueryRow(ctx, `select case when s.is_called then s.last_value else s.last_value - 1 end,
+		(select coalesce(max(o.id), 0) from outbox o) from `+sequence+` s`).Scan(&position, &present); err != nil {
+		return fmt.Errorf("read the highest outbox row id handed out: %w", err)
+	}
+	var highest int64
+	if err := tx.QueryRow(ctx, `with `+supersededByStopMark+`,
+		fenced as (
+			update claims c set stopped_start_row = coalesce(
+				(select min(o.id) - 1 from outbox o where `+startOfClaim+`
+					and not exists (select 1 from superseded s where s.id = o.id)),
+				greatest(1, $3::bigint, c.last_start_row,
+					coalesce((select max(s.id) from superseded s where s.token = c.token), 0)))
+			from marks m where m.token = c.token
+			returning c.stopped_start_row)
+		select coalesce(max(stopped_start_row), 0) from fenced`,
+		c.id, versionStopRuleMarksRemoved, max(position, present)).Scan(&highest); err != nil {
 		return fmt.Errorf("fence the launches of each claim an operator stopped: %w", err)
+	}
+	if highest > position {
+		if _, err := tx.Exec(ctx, `select setval($1::regclass, $2::bigint, true)`, sequence, highest); err != nil {
+			return fmt.Errorf("move the outbox row ids past each stopped claim's fence: %w", err)
+		}
 	}
 	if _, err := tx.Exec(ctx, `with `+supersededByStopMark+`
 		insert into upgrade_archived_rows (conversion_id, relation, row_key, reason, row_image)
