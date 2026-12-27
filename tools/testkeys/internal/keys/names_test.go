@@ -295,3 +295,62 @@ func TestARegistrationWithoutAKeyIsCountedAsTestingCountsIt(t *testing.T) {
 		},
 	})
 }
+
+// uncounted are registrations that the source does not count, each beside a name that holds a
+// number, so a closure after them runs under that number: the code computes a name, a loop
+// registers the name, and a goto runs a registration again.
+const uncounted = `package subs
+
+import "testing"
+
+func name() string { return "x" }
+
+func TestComputed(t *testing.T) {
+	t.Run(name(), func(t *testing.T) {})
+	t.Run("x", func(t *testing.T) { t.Log("computed") })
+	t.Run("x#01", func(t *testing.T) {})
+}
+
+func TestLooped(t *testing.T) {
+	for range 2 {
+		t.Run("x", func(t *testing.T) {})
+	}
+	t.Run("x", func(t *testing.T) { t.Log("looped") })
+	t.Run("x#02", func(t *testing.T) {})
+}
+
+func TestAgain(t *testing.T) {
+	n := 0
+again:
+	t.Run("x", func(t *testing.T) { t.Log("again") })
+	if n++; n < 2 {
+		goto again
+	}
+	t.Run("x#01", func(t *testing.T) {})
+}
+`
+
+// What the source does not count can push a closure onto a name that another registration writes
+// with its number, so that name has no key, and each name whose result an edit turns moves its key.
+func TestWhatTheSourceDoesNotCountCostsANumberedNameItsKey(t *testing.T) {
+	t.Parallel()
+	c := newCheckout(t, map[string]string{"subs/subs.go": "package subs\n", "subs/subs_test.go": uncounted})
+	c.pkg = "./subs"
+	fails := func(text, test string) func(c *checkout) []string {
+		return func(c *checkout) []string {
+			c.edit("subs/subs_test.go", `t.Log("`+text+`")`, `t.Error("`+text+`")`)
+			return []string{test}
+		}
+	}
+	c.turns(map[string]func(c *checkout) []string{
+		"a closure after a name that the code computes": fails("computed", "TestComputed"),
+		"a closure after a loop":                        fails("looped", "TestLooped"),
+		"a closure that a goto runs again":              fails("again", "TestAgain"),
+	})
+	keyed := keyedNames(c.run(engine()))
+	for _, name := range []string{"TestComputed/x#01", "TestLooped/x#02", "TestAgain/x#01"} {
+		if slices.Contains(keyed, name) {
+			t.Errorf("%s has a key, and testing can give its name to the closure before it", name)
+		}
+	}
+}

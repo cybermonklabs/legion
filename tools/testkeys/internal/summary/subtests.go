@@ -71,6 +71,7 @@ type Site struct {
 
 const (
 	inLoop    = "a loop registers it, so the source does not say how often"
+	inGoto    = "a goto can run it again, so the source does not say how often"
 	inLiteral = "a function literal registers it, so the source does not say when or how often"
 	byType    = "the method that registers it is called by the name of its type"
 )
@@ -107,6 +108,9 @@ func (a *analysis) scope(sc scope) Scope {
 	var parts, writers []string
 	observed := false
 	cut, callees := []*ast.BlockStmt{}, map[*ast.Ident]bool{}
+	// A goto back to a label before it can run any statement of the body again, as a loop does.
+	again := jumpsBack(sc.body)
+	repeated := func(stack []ast.Node) bool { return again || insideLoop(stack) }
 	ast.PreorderStack(sc.body, nil, func(n ast.Node, stack []ast.Node) bool {
 		t, ok := n.(*ast.Ident)
 		if !ok || a.p.Info.Uses[t] != sc.t {
@@ -120,7 +124,7 @@ func (a *analysis) scope(sc scope) Scope {
 			// where a closure or a loop decides when it runs, and the source does not say when
 			// that is; a read whose value the code drops, such as t.Log, decides nothing.
 			observed = observed || len(parts) > 0 ||
-				usedValue(stack) && (insideFuncLit(stack) || insideLoop(stack))
+				usedValue(stack) && (insideFuncLit(stack) || repeated(stack))
 			return true
 		}
 		if sel != nil {
@@ -130,11 +134,13 @@ func (a *analysis) scope(sc scope) Scope {
 				return true
 			}
 			lit, declared, why := a.runBody(call)
-			many := insideFuncLit(stack) || insideLoop(stack)
+			many := insideFuncLit(stack) || repeated(stack)
 			if insideFuncLit(stack) {
 				out.Escaping, why = true, inLiteral
 			} else if insideLoop(stack) {
 				why = inLoop
+			} else if again {
+				why = inGoto
 			}
 			name, constant := a.constantName(call)
 			if !constant {
@@ -169,7 +175,7 @@ func (a *analysis) scope(sc scope) Scope {
 			observed = true
 			id := declID(a.p.Info.Uses[callee])
 			parts, callees[callee] = append(parts, id), true
-			out.Items = append(out.Items, Item{Call: id, Many: insideLoop(stack)})
+			out.Items = append(out.Items, Item{Call: id, Many: repeated(stack)})
 			return true
 		}
 		if !a.handsOver(parent, t) {
@@ -183,7 +189,7 @@ func (a *analysis) scope(sc scope) Scope {
 			if insideFuncLit(stack) {
 				why = inLiteral
 			}
-			out.Items = append(out.Items, Item{Call: declID(fn), Refused: why, Many: insideFuncLit(stack) || insideLoop(stack)})
+			out.Items = append(out.Items, Item{Call: declID(fn), Refused: why, Many: insideFuncLit(stack) || repeated(stack)})
 		} else {
 			out.Open = true
 		}
@@ -507,6 +513,27 @@ func usedValue(stack []ast.Node) bool {
 	}
 	_, statement := stack[len(stack)-3].(*ast.ExprStmt)
 	return !statement
+}
+
+// jumpsBack reports whether a goto in body names a label that stands before it, which runs the
+// statements between them again.
+func jumpsBack(body *ast.BlockStmt) bool {
+	labels := map[string][]token.Pos{}
+	var gotos []*ast.BranchStmt
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.LabeledStmt:
+			labels[n.Label.Name] = append(labels[n.Label.Name], n.Pos())
+		case *ast.BranchStmt:
+			if n.Tok == token.GOTO && n.Label != nil {
+				gotos = append(gotos, n)
+			}
+		}
+		return true
+	})
+	return slices.ContainsFunc(gotos, func(g *ast.BranchStmt) bool {
+		return slices.ContainsFunc(labels[g.Label.Name], func(at token.Pos) bool { return at < g.Pos() })
+	})
 }
 
 func insideLoop(stack []ast.Node) bool {
