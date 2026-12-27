@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -96,4 +97,24 @@ func runLeft(t *testing.T) time.Duration {
 		return time.Until(deadline)
 	}
 	return pastTheRun
+}
+
+type relayAwaitingClock struct {
+	clock.Clock
+	test *testing.T
+}
+
+func (c relayAwaitingClock) NewTimer(bound time.Duration) clock.Timer {
+	if bound == relayOutcomeBound {
+		bound = runLeft(c.test) - testwait.Margin()
+	}
+	return c.Clock.NewTimer(bound)
+}
+
+func relayWaitClock(t testing.TB, options testServerOptions) clock.Clock {
+	test, isTest := t.(*testing.T)
+	if !isTest || !options.relay || options.clock != nil || options.boundedRelayWait {
+		return options.clock
+	}
+	return relayAwaitingClock{Clock: clock.Real(), test: test}
 }

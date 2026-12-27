@@ -277,9 +277,27 @@ func postgresTableStats(t *testing.T, db *store.Store, expr string, tables []str
 		from pg_stat_user_tables where schemaname = 'public' and ($1::text[] is null or relname = any($1))`, tables)
 }
 
-func waitForPostgresStats(t *testing.T) {
+const reportingServer = "server-whose-statistics-are-read"
+
+// namesItsConnections gives the server that env starts the connections that reportPostgresStats ends.
+func namesItsConnections(t *testing.T, env map[string]string) {
 	t.Helper()
-	testwait.Receive(t, "idle Postgres statistics to flush", time.After(10*time.Second))
+	env["DATABASE_URL"] = releaseDSN(t, env["DATABASE_URL"], "application_name", reportingServer)
+}
+
+// reportPostgresStats ends the server's connections and waits until PostgreSQL has let each go. An
+// idle connection keeps the counts of its last reads and writes for up to ten seconds, and one that
+// ends reports them before it leaves pg_stat_activity.
+func reportPostgresStats(t *testing.T, db *store.Store) {
+	t.Helper()
+	ended := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid), '{}') from pg_stat_activity
+		where datname = current_database() and application_name in ($1, 'dispatch-health') and pg_terminate_backend(pid)`, reportingServer)
+	if len(ended) == 0 {
+		t.Fatalf("no connection of %s to report its statistics", reportingServer)
+	}
+	testwait.Eventually(t, "PostgreSQL to let go of the server's connections", func() bool {
+		return migrateRead[int](t, db, `select count(*) from pg_stat_activity where pid = any($1)`, ended) == 0
+	})
 }
 
 func assertTableStatsUnchanged(t *testing.T, before, after map[string]int64) {
@@ -371,11 +389,13 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	}
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
+	namesItsConnections(t, env)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
-	waitForPostgresStats(t)
+	testwait.Receive(t, "ten seconds of a ready server", time.After(10*time.Second))
 	requireReadyz(t, p.url(""), time.Second)
+	reportPostgresStats(t, db)
 	before.tableStats["dashboard_builds"]++
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
 	assertNoDDL()
