@@ -185,8 +185,8 @@ const json = (value: unknown): string => {
 const same = (a: Binding | undefined, b: Binding | undefined): boolean =>
   a === b || json(a ?? null) === json(b ?? null);
 
-/** What `read` answers for a syntax node, or another object read from a tree, kept with it: no
- *  reader changes a tree, and each asks for the same readings many times. */
+/** What `read` answers for a syntax node, or for a unit that holds a tree, kept with it: no reader
+ *  changes a tree, and each asks for the same readings many times. */
 export function once<T, K extends object = Node>(read: (of: K) => T): (of: K) => T {
   const known = new WeakMap<K, { answer: T }>();
   return (of) => {
@@ -392,11 +392,14 @@ function parseTexts(texts: readonly string[]): void {
     maxBuffer: 1 << 30,
   });
   const answers = run.stdout?.split("\n") ?? [];
-  const cut = answers.pop() ? ", and its output ends inside another answer" : "";
-  if (run.status !== 0 || cut !== "" || answers.length !== unread.length)
+  const unfinished = answers.pop();
+  if (run.status !== 0 || unfinished || answers.length !== unread.length) {
+    const cut = unfinished ? ", and its output ends inside another answer" : "";
+    const said = (run.stderr || (run.error ? String(run.error) : "")).trim();
     throw new Error(
-      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts${cut}: ${(run.stderr || String(run.error)).trim()}`
+      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts${cut}${said && `: ${said}`}`
     );
+  }
   unread.forEach((text, at) => {
     const answer = JSON.parse(answers[at] as string) as { tree: Node } | { error: string };
     parsedTexts.set(

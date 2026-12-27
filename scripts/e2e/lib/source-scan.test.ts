@@ -1060,9 +1060,18 @@ describe("the parser", () => {
   });
 
   test.each([
-    ["none", "", "0 of 1 texts:"],
-    ["two", '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"File"}}\\n', "2 of 1 texts:"],
-    ["one cut short", '{"tree":{"Type":"Fi', "0 of 1 texts, and its output ends inside another"],
+    ["none", "", "0 of 1 texts"],
+    ["two", '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"File"}}\\n', "2 of 1 texts"],
+    [
+      "one cut short",
+      '{"tree":{"Type":"Fi',
+      "0 of 1 texts, and its output ends inside another answer",
+    ],
+    [
+      "one, and another cut short",
+      '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"Fi',
+      "1 of 1 texts, and its output ends inside another answer",
+    ],
   ])(
     "a parser that answers one text with %s fails the scan, naming both counts",
     (_name, answers, counts) => {
@@ -1075,7 +1084,7 @@ describe("the parser", () => {
       }, 'parseShellText("counted", "echo hi"); console.log("parsed");');
       expect(run.status).not.toBe(0);
       expect(run.stdout).toBe("");
-      expect(run.stderr).toContain(`shelltree answered ${counts}`);
+      expect(run.stderr).toMatch(new RegExp(`shelltree answered ${counts}$`, "m"));
     }
   );
 

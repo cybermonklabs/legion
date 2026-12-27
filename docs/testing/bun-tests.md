@@ -77,8 +77,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So every gate and every PATH a test builds from it holds real programs (`hostToolsBin` links them into a directory of the test's own), and on a host without mise it runs no mise at all.
   `hostTool` sees through a link to mise alone: a `python3` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
   A test that runs a rig's children under a `HOME` of its own, where they start tools by name, gives them `callerMiseEnvironment(stateDir)` (`@legion/test-fixtures/mise-environment`), which makes their mise state directory and fills it with the caller's trust records, so a shim they reach finds the caller's installs, configuration and trust records, and applies none of that configuration's `[env]` over the variables the test gives them (`MISE_NO_ENV=1`).
-  Forwarding `XDG_CONFIG_HOME` only when it is set misses the caller's default `~/.config/mise` when it is unset; resolve the caller's mise configuration before changing the child's `HOME`.
-  The mise state directory is private so mise's writes stay out of the caller's state; copying trust and ignore records preserves the caller's decisions without sharing the writable directory.
+  It names the caller's mise configuration directory itself, because a forwarded `XDG_CONFIG_HOME` is not enough: where the caller has none, mise looks for its default `~/.config/mise` under the child's `HOME`.
+  The state directory is the child's own so that mise's writes stay out of the caller's state; the copied trust and ignore records keep the caller's decisions without sharing the writable directory.
 
 - `mock.module` at module scope outlives the file that wrote it:
   a filtered run that selects no row of the file still applies it, Bun 1.4.4 has no API that takes a module mock off again, and every later file of the process reads the mocked module (`packages/pi-shared/test/host-registry.ts` says what that costs the suites that mock the host package).

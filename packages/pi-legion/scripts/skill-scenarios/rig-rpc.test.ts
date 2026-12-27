@@ -70,14 +70,14 @@ report() {
       body: {at: $at, backgroundWork: {running: $r.running, kinds: ($r.kinds // [])}, phase: {nextReminderAt: ($r.next // null)}}}' >>"$evidence/daemon.log"
   if jq -e '.malformedActivity' "$plan" >/dev/null; then printf '{bad}\n{' >>"$evidence/daemon.log"; fi
 }
-begin_turn() {
+begin_turn_and_await_its_record() {
   local start="\"type\":\"agent_start\",\"turn\":\"$BASHPID-$EPOCHREALTIME\""
   : >"$run/fake-omp.streaming"
   echo "{$start}"
   until grep -qF "$start" "$run/rpc-events.jsonl" || ! kill -0 $$ 2>/dev/null; do sleep 0.02; done
 }
 turn() {
-  begin_turn
+  begin_turn_and_await_its_record
   sleep "$(jq -r '.turnSeconds // 0.2' "$plan")"
   report 0
   rm -f "$run/fake-omp.streaming"
@@ -86,7 +86,7 @@ turn() {
 notice() {
   local acts ends i=0
   acts=$(jq -r '.notice.acts // -1' "$plan") ends=$(jq -r '.notice.ends // "abort"' "$plan")
-  begin_turn
+  begin_turn_and_await_its_record
   while { [ "$ends" = abort ] || [ "$i" -lt "$ends" ]; } && [ ! -e "$run/fake-omp.aborted" ] && kill -0 $$ 2>/dev/null; do
     [ "$i" != "$acts" ] || : >"$run/acts-made"
     sleep 0.1
@@ -98,7 +98,7 @@ notice() {
 }
 wake_turn() {
   printf '{"woke":1}\n' >>"$ENVOY_CARD_WAKE_RECORD_FILE"
-  begin_turn
+  begin_turn_and_await_its_record
   echo '{"type":"message_end","message":{"role":"custom","customType":"envoy-message","content":"1 Envoy message above arrived with no turn to read it: read it and act on it.","details":{"localNotice":true}}}'
   sleep 0.2
   rm -f "$run/fake-omp.streaming"
