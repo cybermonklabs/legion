@@ -916,6 +916,12 @@ func (l *standInListener) refuseKeeps(role string, refused bool) {
 	l.keepsRefused[role] = refused
 }
 
+func (l *standInListener) keepAnother() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.envelopes++
+}
+
 func (l *standInListener) nextKeep() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -335,6 +335,9 @@ func TestCompatibleEditMentionRefusedLeavesTheCopiesInOrder(t *testing.T) {
 			rig.listener.answer(compatibleClaimant, answersModeRefused)
 			release()
 			testwait.Receive(t, "the scan that sent the mention", scanned)
+			// A copy that waited for the mention is due later than this test scans, and a late copy is no lost one.
+			rig.dueEvent(t, first)
+			rig.dueEvent(t, second)
 			rig.scan(t)
 			rig.scan(t)
 
@@ -383,6 +386,8 @@ func TestCompatibleRoleMentionOfAnEditLeavesTheClaimantItsCopy(t *testing.T) {
 			edit := rig.edit(t, post, mentionOfTheRole)
 			row.change(rig.listener)
 			rig.scan(t)
+			// A copy that waited for T's mention is late, not lost.
+			rig.dueEvent(t, edit)
 			rig.scan(t)
 
 			attempt := commentAttempt(t, rig.database, post, "role:"+unheldRole, 1)
@@ -730,6 +735,7 @@ func TestCompatibleEditMentionKeptForARoleEndsWithItsOwnCopy(t *testing.T) {
 	post := rig.moved(t, untargeted("The message before the move."))[0]
 	target := "role:" + unheldRole
 	before := len(rig.listener.lanes.of(compatibleClaimant))
+	rig.listener.keepAnother()
 	first := rig.edit(t, post, mentionOfTheRole)
 	rig.scan(t)
 	var envelope string
