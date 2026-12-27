@@ -1130,6 +1130,52 @@ func TestGoVAccessChangeCase7HeldCopiesOutliveANewReadOfTheSameContextOnRealNATS
 	}
 }
 
+func TestGoVAccessChangeCase7ACopyQueuedFromAPageOutlivesANewStartOfTheViewOnRealNATS(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	r.position()
+	host, tap := r.durableHost(), newWireTap()
+	first, second := newPublication(1), newPublication(2)
+	firstSeq := r.copyIn(r.ctx, first, "")
+	storeRegistrationMarkerUnder(t, r, r.writer.NotificationsIdentity(), r.registration+1)
+	secondSeq := r.copyIn(r.ctx, second, "")
+	var ready atomic.Bool
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Host = accessWaits(host.run(nil), func(c nativeclient.Copy) bool { return c.Envelope.EventID == "live-event-1" && !ready.Load() })
+	})
+	r.until("the host's wait", func() bool { return len(host.answers.all()) > 0 })
+	if _, _, read := r.readResult(tap, serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx), prefixOf(t, r.ctx), 0); read.LastFrameSeq != secondSeq {
+		t.Fatalf("the first page ended at %d, want it to bring copy %d", read.LastFrameSeq, secondSeq)
+	}
+	r.flushed(s)
+	r.view(s, "the page queued behind the waiting copy", func(v nativeclient.ContextView) bool {
+		return v.HostWaiting && v.Reading && v.RegistrationSeq == r.registration
+	})
+	registration := r.recordRegistration(r.ctx, liveToken)
+	storeRegistrationMarkerUnder(t, r, r.writer.NotificationsIdentity(), registration)
+	mailboxes, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seq := range []uint64{firstSeq, secondSeq} {
+		if err := mailboxes.DeleteMsg(testwait.Context(t), seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready.Store(true)
+	r.copyIn(r.ctx, newPublication(3), "")
+	accessSawMail(r, host, 1, 2, 3)
+	accessKeptDigest(t, r, second, 1)
+	r.positionOf(r.ctx, "the later mail handled", func(p native.NativePosition) bool { return p.SourceSeq == 3 })
+	written := positionsWritten(t, tap.carried.all(), r.ctx)
+	if !slices.ContainsFunc(written, func(p native.NativePosition) bool {
+		return p.Outcome == native.OutcomeRegistered && p.ReadSeq == 0 && p.RegistrationSeq == registration && p.MailboxSeq >= firstSeq && p.MailboxSeq < secondSeq
+	}) {
+		t.Fatalf("the context wrote %q, want its view started again under registration %d between copies %d and %d", writeLines(written), registration, firstSeq, secondSeq)
+	}
+}
+
 func TestGoVAccessChangeAHeldKnownRefusalEndsWithinTheBoundOnRealNATS(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
