@@ -27,7 +27,7 @@ func here(t *testing.T) *Pkg {
 	for at := range decls {
 		decls[at] = herePath + "." + decls[at]
 	}
-	p := Package(herePath, decls, make([]string, len(decls)), 0)
+	p := Package(herePath, decls, make([]string, len(decls)), make([]string, len(decls)), 0)
 	if p == nil {
 		t.Fatal("Package gave no handle while the process records")
 	}
@@ -240,7 +240,7 @@ func TestAFrameNoTableNamesSharesAllTheTestRan(t *testing.T) {
 func TestAFrameIsNamedByEitherRegistrationOfItsPath(t *testing.T) {
 	recordInto(t)
 	library := here(t)
-	tests := Package(herePath, []string{herePath + ".inATestFile"}, []string{"h"}, 0)
+	tests := Package(herePath, []string{herePath + ".inATestFile"}, []string{"h"}, []string{""}, 0)
 	t.Cleanup(func() {
 		raw.mu.Lock()
 		defer raw.mu.Unlock()
