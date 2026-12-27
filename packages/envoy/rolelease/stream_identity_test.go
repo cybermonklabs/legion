@@ -31,16 +31,22 @@ func helperOver(w startWorld, s moveSteps, streams rolelease.StreamIdentities) *
 	return h
 }
 
+// streamRaises are the raises for a replaced stream. One for a stamp that differs from the object's is
+// lawful after two helpers ended one move, and is not among them.
+func (w startWorld) streamRaises() []string {
+	return slices.DeleteFunc(w.startRaises(), func(id string) bool { return !strings.HasPrefix(id, "stream-identity:") })
+}
+
 func (w startWorld) raisedOnce(streams rolelease.StreamIdentities, token string) error {
 	want := "stream-identity:" + streams.Lease + ":" + streams.Mailbox + ":" + token
-	if ids := w.startRaises(); len(ids) != 1 || ids[0] != want {
+	if ids := w.streamRaises(); len(ids) != 1 || ids[0] != want {
 		return fmt.Errorf("the replaced stream raises with %q, want once with %s", ids, want)
 	}
 	return nil
 }
 
 // moveServes ends the raised move over streams, and checks that a fresh start then serves generation
-// and raises nothing more.
+// and raises for no replaced stream again.
 func (w startWorld) moveServes(ctx context.Context, s moveSteps, streams rolelease.StreamIdentities, generation, from uint64) error {
 	h := helperOver(w, s, streams)
 	if err := h.run(ctx, actID(41)); err != nil {
@@ -49,12 +55,12 @@ func (w startWorld) moveServes(ctx context.Context, s moveSteps, streams rolelea
 	if got := h.copy.Body; got.Generation != generation || got.From == nil || *got.From != from {
 		return fmt.Errorf("the move over the new stream serves %+v, want generation %d from %d", got, generation, from)
 	}
-	raises := len(w.startRaises())
+	raises := len(w.streamRaises())
 	if err := replicaOver(w, s, streams).serve(ctx, generation); err != nil {
 		return fmt.Errorf("a fresh start after the move: %w", err)
 	}
-	if ids := w.startRaises(); len(ids) != raises {
-		return fmt.Errorf("a fresh start after the move raises: %q", ids)
+	if ids := w.streamRaises(); len(ids) != raises {
+		return fmt.Errorf("a fresh start after the move raises for a replaced stream: %q", ids)
 	}
 	return nil
 }
@@ -182,61 +188,50 @@ func (h *helper) stampValue() []byte {
 	return value
 }
 
-// threeReplicasOnOneMove has three replicas join one move whose copy takes longer than a start: they take
-// turns, one step each, and the copy is several steps long.
-func threeReplicasOnOneMove(t testing.TB, s moveSteps) error {
-	ctx := context.Background()
-	w := newStartWorld(t, 5)
-	advanced(w.obj, 6)
-	const copying = 4
-	type joined struct {
-		h     *helper
-		pin   rolelease.RecoveryPin
-		stamp rolelease.Stamp
-		at    int
-	}
-	var replicas []*joined
-	for range 3 {
-		replicas = append(replicas, &joined{h: helperOver(w, s, testStreams)})
-	}
-	idle := func(context.Context) error { return nil }
-	for turn := range 60 {
-		for i, r := range replicas {
-			steps := []func(context.Context) error{r.h.begin, r.h.markMoving}
-			for range copying {
-				steps = append(steps, idle)
-			}
-			pinned := len(steps) + 1
-			steps = append(steps, r.h.copyNow,
-				func(context.Context) (err error) { r.pin, err = r.h.pin(); return err },
-				func(ctx context.Context) (err error) { r.pin, err = r.h.completeAt(ctx, r.pin); return err },
-				func(ctx context.Context) (err error) {
-					if r.pin, err = r.h.finishAt(ctx, r.pin); err == nil {
-						r.stamp, err = r.h.stampAt(ctx, r.pin, actID(50+turn*3+i))
-					}
-					return err
-				},
-				func(ctx context.Context) error { return r.h.serve(ctx, r.stamp) })
-			err := steps[r.at](ctx)
-			switch {
-			case err == nil && r.at == len(steps)-1:
-				got := w.current().Body
-				if got.Generation != 6 || got.State != rolelease.GenerationServing {
-					return fmt.Errorf("the move ends with the object %+v, want generation 6 serving", got)
-				}
-				return replicaOver(w, s, testStreams).serve(ctx, 6)
-			case err == nil:
-				r.at++
-			case r.at >= pinned && !s.ownSequences && (errors.Is(err, rolelease.ErrConditionFailed) || errors.Is(err, rolelease.ErrPinLost)):
-				r.at = pinned
-			case errors.Is(err, rolelease.ErrConditionFailed), errors.Is(err, rolelease.ErrPinLost), errors.Is(err, rolelease.ErrStampChanged), errors.Is(err, rolelease.ErrRecoveryOver):
-				r.at = 0
-			default:
-				return fmt.Errorf("replica %d at step %d: %w", i, r.at, err)
+// heldAttempt has one helper wait after its first put, or after its moving stamp, while another puts the
+// stamp again with the same value and stops there. The first one's same attempt must end the move.
+func heldAttempt(moving bool) func(testing.TB, moveSteps) error {
+	return func(t testing.TB, s moveSteps) error {
+		ctx := context.Background()
+		w := newStartWorld(t, 5)
+		advanced(w.obj, 6)
+		held, other := helperOver(w, s, testStreams), helperOver(w, s, testStreams)
+		before, after := []func(context.Context) error{held.begin}, []func(context.Context) error{held.markMoving, held.copyNow, held.complete}
+		if moving {
+			before, after = append(before, held.markMoving), after[1:]
+		}
+		for _, step := range before {
+			if err := step(ctx); err != nil {
+				return err
 			}
 		}
+		stood := mustPeek(w.b, rolelease.StampKey)
+		if err := other.begin(ctx); err != nil {
+			return err
+		}
+		if again := mustPeek(w.b, rolelease.StampKey); !bytes.Equal(again.Value, stood.Value) || again.Revision == stood.Revision {
+			return fmt.Errorf("the other helper leaves the stamp %s at %d, want %s again above %d", again.Value, again.Revision, stood.Value, stood.Revision)
+		}
+		for _, step := range after {
+			if err := step(ctx); err != nil {
+				return fmt.Errorf("the held attempt goes on with %w", err)
+			}
+		}
+		stamp, err := held.servingStamp(ctx, actID(47))
+		if err != nil {
+			return fmt.Errorf("the held attempt goes on with %w", err)
+		}
+		if err := held.serve(ctx, stamp); err != nil {
+			return err
+		}
+		if got := w.current().Body; got.Generation != 6 || got.Stamp == nil || *got.Stamp != stamp.String() {
+			return fmt.Errorf("the object is %+v, want generation 6 under the held attempt's stamp %s", got, stamp)
+		}
+		if err := other.markMoving(ctx); !errors.Is(err, rolelease.ErrStampChanged) {
+			return fmt.Errorf("the other helper goes on after the move with %v, want ErrStampChanged", err)
+		}
+		return replicaOver(w, s, testStreams).serve(ctx, 6)
 	}
-	return errors.New("three replicas on one move end it in none of 60 turns")
 }
 
 func replacedStreamRuns(t testing.TB, s moveSteps) error {
@@ -278,6 +273,7 @@ func replacedStreamFaults() []recFault[moveSteps] {
 			}
 		})
 	}
+	ownSequences := realMove.with(func(s *moveSteps) { s.ownSequences = true })
 	return []recFault[moveSteps]{
 		{"look-at-the-mailboxs-identity-alone", "replaced-stream", judged(func(present *rolelease.StreamIdentities, stamp rolelease.StreamIdentities) {
 			present.Lease = stamp.Lease
@@ -288,7 +284,8 @@ func replacedStreamFaults() []recFault[moveSteps] {
 		{"take-an-identity-that-was-not-read-for-the-stamps", "replaced-stream", judged(func(present *rolelease.StreamIdentities, stamp rolelease.StreamIdentities) {
 			present.Lease, present.Mailbox = cmp.Or(present.Lease, stamp.Lease), cmp.Or(present.Mailbox, stamp.Mailbox)
 		})},
-		{"condition-steps-2-and-4-on-the-step-before", "three-replicas-on-one-long-move", realMove.with(func(s *moveSteps) { s.ownSequences = true })},
+		{"condition-steps-2-and-4-on-the-step-before", "attempt-held-after-its-first-put", ownSequences},
+		{"condition-steps-2-and-4-on-the-step-before", "attempt-held-after-its-moving-stamp", ownSequences},
 		{"raise-on-the-first-reading-of-another-identity", "replaced-stream", realMove.with(func(s *moveSteps) {
 			s.start = func(reads rolelease.StartReads, anchor string) (rolelease.StartDecision, error) {
 				d, err := rolelease.DecideStart(reads, anchor)

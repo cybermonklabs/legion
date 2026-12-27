@@ -27,8 +27,7 @@ type moveSteps struct {
 	raiseStart func(ctx context.Context, object rolelease.Object, raise rolelease.StartDecision) error
 	serveFrom  func(copy rolelease.GenerationCopy, anchor string) rolelease.StartDecision
 	object     func(obj *leasetest.GenerationObject) rolelease.Object
-	// ownSequences has steps 2 and 4 rest on the helper's own write before them, not on a new read, and
-	// has a helper that loses either begin again at step 1.
+	// ownSequences has steps 2 and 4 rest on the helper's own write before them, not on a new read.
 	ownSequences bool
 }
 
@@ -1647,7 +1646,8 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 		{"generation-object", func(s moveSteps) error { return generationObjectRuns(t, s) }},
 		{"replaced-stream", func(s moveSteps) error { return replacedStreamRuns(t, s) }},
 		{"serving-over-another-token", func(s moveSteps) error { return servingOverAnotherToken(t, s) }},
-		{"three-replicas-on-one-long-move", func(s moveSteps) error { return threeReplicasOnOneMove(t, s) }},
+		{"attempt-held-after-its-first-put", func(s moveSteps) error { return heldAttempt(false)(t, s) }},
+		{"attempt-held-after-its-moving-stamp", func(s moveSteps) error { return heldAttempt(true)(t, s) }},
 		{"moved-bucket", func(s moveSteps) error {
 			const gen = 7
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
