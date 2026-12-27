@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 // kind is a kind of value that differs between two replays of a set: the functions whose call in
@@ -229,7 +230,7 @@ func checkKind(ctx context.Context, databaseURL, label string, c column, k varyi
 // guard is a set of statements of a covered file that test the database itself and leave nothing
 // in it, which no dump carries: a baseline repeats them right after its dump's pre-data section,
 // copied from the file, so it refuses each database the whole set refuses. statements is the
-// leading text of each, as pgmigrate.Statements splits the file, each matching one statement.
+// leading text of each, as pglex.Statements splits the file, each matching one statement.
 type guard struct {
 	file       string
 	statements []string
@@ -255,7 +256,7 @@ func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([
 		if i < 0 || source[i].Version > cut {
 			continue
 		}
-		held := pgmigrate.Statements(source[i].SQL)
+		held := pglex.Statements(source[i].SQL)
 		for _, leading := range g.statements {
 			var matched []string
 			for _, statement := range held {

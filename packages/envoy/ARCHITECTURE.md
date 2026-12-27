@@ -26,6 +26,9 @@ The three share one module, which pins their dependency versions, and one image;
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.
   After a repository's first run, it reads pull request facts from the event store alone.
 
+- `pglex` owns PostgreSQL tokenization, comment masking and statement splitting.
+  The append-only and lock-wait analyzers use it without linking `internal/pgmigrate`, which owns migration execution, schema parsing and database access.
+
 ### The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).

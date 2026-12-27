@@ -16,7 +16,7 @@ go_library(
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/sqltext",
-        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/pglex",
         "@org_golang_x_tools//go/analysis",
     ],
 )
