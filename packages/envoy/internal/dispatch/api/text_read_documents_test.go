@@ -138,6 +138,9 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Run("ask threads on a second document name it to both readers", func(t *testing.T) {
 		requireSecondDocumentAskThreads(t, rig, f, reads)
 	})
+	t.Run("quoted messages on a reserved spec name it to their author alone", func(t *testing.T) {
+		requireReservedQuotedMessage(t, rig, f, reads)
+	})
 	t.Run("every listed place holds a text whose document is judged", func(t *testing.T) {
 		requireEveryListedPlaceJudged(t, rig, f, reads)
 	})
@@ -571,6 +574,40 @@ func requireSecondDocumentAskThreads(t *testing.T, rig *liveSocketRig, f *scoped
 	requireReaderPlaces(t, rig, scopes, reads, map[string]map[string]map[string][]string{
 		"/api/v1/me/replies": {"rows[]": subjects, "rows[].reply": newest},
 		"/api/v2/me/threads": {"items[]": subjects, "items[].reply": newest},
+	})
+}
+
+func requireReservedQuotedMessage(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
+	t.Helper()
+	key := createProjectIssue(t, rig.handler, scopedReadProject, "Quoted message on a spec its author keeps",
+		"# Spec\n\nThe kept spec.\n\n"+questionBlockText("km1", "Which kept message?"))
+	spec, specKey := scopedIssueSpec(t, rig.database, key)
+	scopedBlockAsk(t, rig.handler, spec, "km1")
+	root := createIssueMessage(t, rig.handler, key, map[string]any{"body": "A message on #km1."}, "alice").ID
+	f.add("kMq", "message", root)
+	f.add("kMqb", "message", createIssueMessage(t, rig.handler, key,
+		map[string]any{"body": "Quoting #km1.", "in_reply_to": root, "in_reply_to_block": "b1"}, "bob").ID)
+	awaitSettled(t, rig.database, spec)
+	reserveScopedDocument(t, rig.database, specKey)
+
+	issue := *f
+	issue.ids = maps.Clone(f.ids)
+	issue.ids["mR"] = root
+	scopes := &scopedExpectations{database: rig.database, f: &issue, cache: map[string]string{}}
+	for _, name := range []string{"kMq", "kMqb"} {
+		for _, reader := range scopedReaders {
+			want := ""
+			if reader.login == scopedReaders[0].login {
+				want = spec
+			}
+			if got := scopes.scope(t, reader.actor, "message", f.id(name), false); got != want {
+				t.Fatalf("the fixture decides nothing: %s's scope of %s is %q, want %q", reader.login, name, got, want)
+			}
+		}
+	}
+	requireReaderPlaces(t, rig, scopes, reads, map[string]map[string]map[string][]string{
+		"GET /api/v1/messages/{id} [a thread on a reserved spec]": {"replies[].reply_block": scopedNamesOfBoth("kMq")},
+		"GET /api/v2/messages/{id} [a thread on a reserved spec]": {"replies[].reply_block": scopedNamesOfBoth("kMq")},
 	})
 }
 
