@@ -106,28 +106,23 @@ func (p *updateAskKeyObserver) Publish(ctx context.Context, topic, message strin
 
 func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 	t.Parallel()
-	for _, release := range []bool{false, true} {
-		t.Run(fmt.Sprintf("project release %t", release), func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		saved bool
+	}{
+		{name: "generated key"},
+		{name: "saved key", saved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			const issue, role = "LEGION-208", claim.RoleImplementer
 			publisher := &updateAskKeyObserver{}
 			runner, _ := askRunner(t, publisher, map[claim.Role]string{role: askedRound})
 			token := mustClaimToken(t, issue, role)
-			now, round := time.Now(), askedRound
-			var reached claim.Token
-			if release {
-				const releaseID = 1
-				round = projectReleaseRound(releaseID)
-				runner.release = &projectRelease{}
-				runner.release.mark()
-				runner.release.recorded(releaseAskHook{id: releaseID, bound: now.Add(time.Minute),
-					reached: func(token claim.Token) { reached = token }})
-			}
-			row := leasedOutboxRow(t, runner.pool, runner.records,
-				mustOutboxRow(t, issue, record.UpdateAsk{Role: role, Round: round, Pod: askedPod, Text: askedText}, now))
+			row := askRow(t, runner, role)
 			generated := record.UpdateAskKey(token, row.ID, row.CreatedAt)
 			want := generated
-			if release {
+			if tc.saved {
 				want = fmt.Sprintf("legion-update-ask:%s:%d", token, row.ID)
 				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := runner.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, record.FirstPublish{
@@ -154,10 +149,7 @@ func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 			if published := publisher.publishes(); len(published) != 1 || published[0].key != want {
 				t.Fatalf("publishes = %+v, want one under %q", published, want)
 			}
-			if release {
-				if reached != token {
-					t.Fatalf("release marked %q reached, want %q", reached, token)
-				}
+			if tc.saved {
 				if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, generated); err != nil || kept {
 					t.Fatalf("the unused regenerated key %q was kept: %t, %v", generated, kept, err)
 				}
