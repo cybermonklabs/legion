@@ -485,15 +485,13 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	var gates map[string][]displaymodel.ApprovalGateLine
 	var titles map[string]string
-	if len(issueKeys) != 0 {
-		var batch pgx.Batch
-		gates = queueApprovalGates(ctx, &batch, issueKeys)
-		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
-		}
-	}
-	if len(sessions) != 0 {
-		if titles, err = deliverystore.ResolveSessionTitles(ctx, tx, sessions); err != nil {
+	if len(issueKeys) != 0 || len(sessions) != 0 {
+		var undeclared pgx.Batch
+		gates = queueApprovalGates(ctx, &undeclared, issueKeys)
+		var batch store.Batch
+		batch.Include(&undeclared)
+		titles = deliverystore.QueueSessionTitles(&batch, sessions)
+		if err := batch.Send(ctx, tx).Close(); err != nil {
 			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 		}
 	}

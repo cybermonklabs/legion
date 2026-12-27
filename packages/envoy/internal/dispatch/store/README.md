@@ -218,6 +218,8 @@ The same change makes the keyed-write lint, the attempt-rework guard and the loc
 `store.Batch` queues declared statements with their own arguments and result callbacks.
 `Batch.Send` validates every item's class before sending any item and returns results the caller must close.
 Its write hooks run once at the transaction's commit, not once per queued write.
+`Batch.Include` adds the statements of a `pgx.Batch` that holds SQL not declared yet, for a caller that reads them and declared statements in one round trip.
+An included statement keeps its observed class and has no name, and inside an owner store the SQL lint refuses the raw batch as it refuses a raw `SendBatch`.
 `store.BatchClass` is the class of a batch observation; it is not a statement batch value.
 `Statement.QueueWrite` preserves the declaration when joining an existing `store.WriteBatch`.
 The statement lock-wait helpers use the same declared timeout-control statements around the lock.

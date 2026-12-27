@@ -123,6 +123,7 @@ func (lookalike) ExecStatement(context.Context, store.Statement, ...any) {}
 		{"a statement built in place", `func Use(ctx context.Context, db *store.Pool) { db.ExecStatement(ctx, store.NewStatement("alpha.local", "delete from entries", store.Write)) }`, "package-level declaration", 1},
 		{"the pool's own call", `func Use(ctx context.Context, db *store.Pool) { db.Exec(ctx, remove.SQL()) }`, "raw SQL execution", 1},
 		{"the pool's raw batch", `func Use(ctx context.Context, db *store.Pool, batch *pgx.Batch) { db.SendBatch(ctx, batch) }`, "raw batch execution", 1},
+		{"a raw batch in a typed one", `func Use(ctx context.Context, tx pgx.Tx, raw *pgx.Batch) { var batch store.Batch; batch.Include(raw); batch.Send(ctx, tx) }`, "raw batch execution", 1},
 		{"raw SQL in an argument", `func Use(ctx context.Context, db *store.Pool) { db.ExecStatement(ctx, remove, db.QueryRow(ctx, remove.SQL())) }`, "raw SQL execution", 2},
 		{"an unrelated method", `func Use(ctx context.Context, db lookalike) { db.ExecStatement(ctx, remove) }`, "", 0},
 	} {
@@ -147,6 +148,20 @@ func (lookalike) ExecStatement(context.Context, store.Statement, ...any) {}
 				t.Fatalf("the inventory holds %d executions, want %d: %+v", executions, test.executions, result.Inventory)
 			}
 		})
+	}
+}
+
+func TestARawBatchInATypedOneCountsOnlyItsSend(t *testing.T) {
+	fixture := newTypedFixture(t)
+	const header = `import "context"
+import "github.com/jackc/pgx/v5"
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+var _ store.Batch
+`
+	direct := fixture.scan(t, header+`func Use(ctx context.Context, tx pgx.Tx, raw *pgx.Batch) { tx.SendBatch(ctx, raw) }`)
+	included := fixture.scan(t, header+`func Use(ctx context.Context, tx pgx.Tx, raw *pgx.Batch) { var batch store.Batch; batch.Include(raw); batch.Send(ctx, tx) }`)
+	if direct.SQLSites != 1 || included.SQLSites != direct.SQLSites {
+		t.Fatalf("a batch sent directly counts %d sites and the same batch in a typed one %d, want 1 each", direct.SQLSites, included.SQLSites)
 	}
 }
 

@@ -296,8 +296,10 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, declarations *tabl
 					consumed = expr
 					s.inventory(fset, result, file, holder, call.Pos(), "execution", "", "unsupported", "prepared execution refers to SQL declared elsewhere")
 					s.untyped(fset, result, file, holder, call.Pos(), "prepared execution is not a declared store.Statement")
-				case BatchArgument:
-					visit(call.Pos(), &sqlDetails{})
+				case BatchArgument, IncludedBatchArgument:
+					if arg.Kind == BatchArgument {
+						visit(call.Pos(), &sqlDetails{})
+					}
 					s.inventory(fset, result, file, holder, call.Pos(), "execution", "", "unsupported", "raw batch contents are inventoried at their queue sites")
 					s.untyped(fset, result, file, holder, call.Pos(), "raw batch execution requires store.Batch")
 				case IdentifierArgument:

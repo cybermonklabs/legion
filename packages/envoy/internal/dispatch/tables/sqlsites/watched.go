@@ -24,6 +24,8 @@ const (
 	StatementArgument ArgumentKind = iota
 	IdentifierArgument
 	BatchArgument
+	// IncludedBatchArgument is a raw batch that joins a typed one, whose Send is the execution.
+	IncludedBatchArgument
 	PreparedNameArgument
 	PreparedStatementArgument
 	ReceiverStatementArgument
@@ -65,8 +67,9 @@ var watchedTypes = map[typeName]map[string]ExecutionArgument{
 		"QueueWriteLockWait": {ReceiverStatementArgument, 0},
 	},
 	{storePath, "Batch"}: {
-		"Queue": {TypedStatementArgument, 0},
-		"Send":  {ReceiverBatchArgument, 0},
+		"Queue":   {TypedStatementArgument, 0},
+		"Include": {IncludedBatchArgument, 0},
+		"Send":    {ReceiverBatchArgument, 0},
 	},
 	{storePath, "Pool"}:       storePoolCalls,
 	{storePath, "WriteBatch"}: {"Queue": {StatementArgument, 1}, "QueueBuilt": {StatementArgument, 1}, "QueueLockWait": {StatementArgument, 1}},

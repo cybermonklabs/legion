@@ -106,6 +106,9 @@ func inventoryKind(id typeName, method string, p *types.Var) (ArgumentKind, bool
 	case typeName{pgconnPath, "Batch"}:
 		return BatchArgument, id.pkg == pgconnPath
 	case typeName{pgxPath, "Batch"}:
+		if id == (typeName{storePath, "Batch"}) {
+			return IncludedBatchArgument, true
+		}
 		return BatchArgument, true
 	case typeName{pgconnPath, "StatementDescription"}:
 		return PreparedStatementArgument, method == "ExecStatement" || method == "SendQueryStatement"
