@@ -8,6 +8,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":record_contract.bzl", "nogo_choice", "nogo_choice_test", "nogo_choice_under_the_setting_test")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
 
 all_files()
@@ -60,9 +61,18 @@ tool_harness_test(
     tools = ["go"],
 )
 
+# Under //bazel/go:record a Go package compiles from the recorder's rewritten copies, and nogo
+# would judge those. It has judged the files a person wrote already, in the ordinary build of the
+# same commit, so in the recorded configuration it can only repeat itself or be wrong: at
+# cf33494c4fb it reported 227 lockwaits and 48 itemwriters findings that the ordinary build of the
+# same tree does not, because an analyser that reads a statement out of a body meets a body with a
+# mark in it. The recorded configuration therefore takes rules_go's own empty nogo. What that
+# gives up is a finding in the few lines the rewriter generates, which no analyser of this
+# repository is written for; nogo_test holds the other side, that the ordinary build keeps it.
 alias(
     name = "nogo",
     actual = select({
+        ":recording": "@rules_go//:default_nogo",
         ":race": ":nogo_race",
         "//conditions:default": ":nogo_full",
     }),
@@ -73,6 +83,22 @@ alias(
 config_setting(
     name = "race",
     flag_values = {"@rules_go//go/config:race": "true"},
+)
+
+nogo_choice(name = "nogo_choice")
+
+nogo_choice_test(
+    name = "nogo_in_the_ordinary_configuration_test",
+    size = "small",
+    target_under_test = ":nogo_choice",
+    want = "@@//bazel/go:nogo_full",
+)
+
+nogo_choice_under_the_setting_test(
+    name = "nogo_in_the_recorded_configuration_test",
+    size = "small",
+    target_under_test = ":nogo_choice",
+    want = "@@rules_go+//:default_nogo",
 )
 
 bool_flag(
