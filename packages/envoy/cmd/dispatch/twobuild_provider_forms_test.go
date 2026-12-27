@@ -103,13 +103,13 @@ func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
 					copies := stream.StoredMessages(t, ctx, recipient)
 					return copies, len(copies) == 3 && stream.StoredCount(t, canonical) == 3
 				})
-				var markPID int32
-				testwait.Until(t, "the stored batch waiting before its database mark", func() (int32, bool) {
-					if err := builds.database.Pool.QueryRow(ctx, `select coalesce(max(pid), 0) from pg_stat_activity
-						where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, gatePID).Scan(&markPID); err != nil {
+				testwait.Until(t, "the stored batch waiting before its database mark", func() (int, bool) {
+					var waiting int
+					if err := builds.database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+						where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, gatePID).Scan(&waiting); err != nil {
 						t.Fatal(err)
 					}
-					return markPID, markPID != 0
+					return waiting, waiting != 0
 				})
 				var marked int
 				if err := builds.database.Pool.QueryRow(ctx, `select count(*) from events where id = any($1) and published_at is not null`, []int64{written[0].ID, written[1].ID}).Scan(&marked); err != nil || marked != 0 {
@@ -119,10 +119,14 @@ func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
 					t.Fatalf("SIGKILL the first build after it stored both copies: %v", err)
 				}
 				holder.WaitExit(t, "SIGKILL after it stored both copies")
-				var terminated bool
-				if err := builds.database.Pool.QueryRow(ctx, `select coalesce((select pg_terminate_backend(pid, 5000) from pg_stat_activity where datname = current_database() and pid = $1), true)`, markPID).Scan(&terminated); err != nil || !terminated {
-					t.Fatalf("terminate the dead writer's backend: %v, %v", terminated, err)
-				}
+				testwait.Until(t, "no backend of the killed build left waiting to mark an event", func() (int, bool) {
+					var waiting int
+					if err := builds.database.Pool.QueryRow(ctx, `select count(pg_terminate_backend(pid)) from pg_stat_activity
+						where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, gatePID).Scan(&waiting); err != nil {
+						t.Fatalf("terminate the killed build's backends: %v", err)
+					}
+					return waiting, waiting == 0
+				})
 				if err := gate.Rollback(ctx); err != nil && err != pgx.ErrTxClosed {
 					t.Fatal(err)
 				}
