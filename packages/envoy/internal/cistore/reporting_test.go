@@ -2848,6 +2848,56 @@ func TestAListingLeavesAnOverflowedRecordUnknown(t *testing.T) {
 	}
 }
 
+func TestASettlementIsMarkedOnlyInARecordItStillFits(t *testing.T) {
+	settle := func(t *testing.T, pad int, late bool) (published int, size int, left State) {
+		r := newMissedRig(t)
+		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+		r.record(passedAppRun(h))
+		r.put(h, func(st *State) {
+			run := st.Checks["test"]
+			run.URL = "https://example.test/" + strings.Repeat("x", pad)
+			st.Checks["test"] = run
+		})
+		siblingOf(t, r, func(st *State) {
+			run := st.Checks["test"]
+			run.URL = "https://example.test/" + strings.Repeat("y", 2000)
+			st.Checks["test"] = run
+		})
+		publish := r.claimed(h)
+		if late {
+			r.pub.beforePublish = func() {
+				before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+				recordWorkflowDelivery(t, r, h, "777", "ci", 701, 1)
+				if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); after.Overflowed || after.Generation != before.Generation || len(after.SuiteFacts) != 1 {
+					t.Errorf("the late workflow facts left the claimed record %+v, want them kept at its generation", after)
+				}
+			}
+		}
+		publish()
+		entry, err := r.store.watcher.KV().WatchHandle().Get(testnats.Context(t), h.key())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.pub.count(), len(entry.Value()), getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	}
+	room := 0
+	t.Run("the size its settlement leaves", func(t *testing.T) {
+		_, small, _ := settle(t, 0, false)
+		room = maxRecordBytes - small
+	})
+	t.Run("at its bound", func(t *testing.T) {
+		if published, size, left := settle(t, room, false); published != 1 || size != maxRecordBytes || !left.SettledEmitted {
+			t.Fatalf("a record its settlement leaves at %d bytes, its bound of %d, published %d settlements, settled %t", size, maxRecordBytes, published, left.SettledEmitted)
+		}
+	})
+	t.Run("grown as its settlement goes out", func(t *testing.T) {
+		if published, size, left := settle(t, room, true); published != 1 || size > maxRecordBytes || left.SettledEmitted || !left.Overflowed {
+			t.Fatalf("the record holds %d bytes of %d after %d settlements, settled %t, overflowed %t, want it stopped within its bound",
+				size, maxRecordBytes, published, left.SettledEmitted, left.Overflowed)
+		}
+	})
+}
+
 func TestTheSizeCheckedIsTheSizeAVerifiedSettlementLeaves(t *testing.T) {
 	st := reportingState(reportingCheck(101, "501", "failure", "2026-12-18T21:55:12Z", 1))
 	st.Generation = 3

@@ -723,6 +723,10 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.Uint64("verify_request", requested),
 	)
 	marked, err := store.MarkSettled(key, state)
+	if errors.Is(err, bus.ErrTooLarge) {
+		logger.Error("checks head stopped: its record has no room for its settlement", slog.String("sha", state.SHA), slog.String("error", err.Error()))
+		err = store.markOverflowed(key)
+	}
 	if err != nil {
 		logger.Warn("checks mark-settled failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 		return publishEnded

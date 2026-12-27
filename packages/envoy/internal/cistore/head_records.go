@@ -398,11 +398,7 @@ func (s *Store) reviewHead(key string, row cachedRecord) error {
 			rearm(st)
 			st.LastEventAt = s.clock.Now().UnixMilli()
 		}
-		raw, err := encodeRecord(st)
-		if err != nil {
-			return false, err
-		}
-		return true, boundsRefusal(key, len(raw), 0)
+		return true, recordBound(key, st)
 	})
 	if !errors.Is(err, bus.ErrTooLarge) {
 		return err

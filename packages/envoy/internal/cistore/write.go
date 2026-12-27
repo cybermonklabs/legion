@@ -298,6 +298,14 @@ func boundsRefusal(key string, record, settlement int) error {
 	return nil
 }
 
+func recordBound(key string, st *State) error {
+	record, err := encodeRecord(st)
+	if err != nil {
+		return err
+	}
+	return boundsRefusal(key, len(record), 0)
+}
+
 func settlementSize(st State) (int, error) {
 	env, err := settlementEnvelope(st, time.Now().UnixMilli())
 	if err != nil {

@@ -2852,7 +2852,8 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // published's Others, SettledDigest and SettledUnheld are what the head's other records held in the
 // settlement, a digest of what it reported, and the runs it reported that no record held any more
 // (headReport), so a later change to one, or the return of such a run, settles this record again
-// (reviewHead). The loss of a record is neither.
+// (reviewHead). The loss of a record is neither. A record that a write enlarged since that read, so that
+// the mark would leave it past its bound, is refused with bus.ErrTooLarge and left as it was.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
@@ -2863,7 +2864,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			return false, nil
 		}
 		state.settle(published)
-		return true, nil
+		return true, recordBound(key, state)
 	})
 	return marked, err
 }
