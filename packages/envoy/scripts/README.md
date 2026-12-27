@@ -1949,6 +1949,38 @@ read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 
+## listener-floor-census-judge.sh
+
+Judges a hub connection census record for the callout listener-protocol floor (`listener-protocol@1`) before or after a callout rollout:
+
+```bash
+packages/envoy/scripts/listener-floor-census-judge.sh \
+  --mode <pre|post> \
+  --floor-commit <40-hex-commit> \
+  --repo <git-dir> \
+  <census-record.json>
+```
+
+`--mode pre` qualifies a pre-deploy census before moving a hub's Cipher callout to or past `--floor-commit`.
+`--mode post` qualifies a post-deploy census after the rollout.
+`--repo` names a local git checkout holding `--floor-commit` so ancestry checks run offline through `git --no-replace-objects` without calling GitHub.
+
+A record must be one JSON object with an RFC 3339 `timestamp`, a `stage` (`pre` or `post`) matching `--mode`, a readable `hub.name`, a non-empty list of distinct `hub.servers`, no `hub.error` or `census.error`, and a complete `census.lines` log ending in `leg: "end"` (`rc: 0`).
+Every server in `hub.servers` must answer every page with its requested offset, consistent `server.id`, consistent `total`, overlapping boundary connection IDs across consecutive pages, exhausted pagination (`max(offset + len(connections)) == total`), exact distinct connection count, and non-empty `authorized_user` (`auth: true`).
+Silent servers, stranger servers, duplicate server answers, failed or policy-violating requests, and partial pages hold the rollout.
+
+On a complete record:
+
+- At least one `envoy-broker-callout` connection (Cipher's own connection) must be present, and a callout-admitted listener connection cannot stand in for it.
+  In `--mode pre`, every `envoy-broker-callout` connection must carry a readable `legion@<40-hex>` build token (at the last word, or second-to-last before `privacy-required`) strictly below `--floor-commit` (an ancestor of and not equal to `--floor-commit`); one valid connection never excuses another at, above, unrelated to, missing from the repository, or lacking a build.
+  In `--mode post`, every `envoy-broker-callout` connection must carry a readable `legion@<40-hex>` build token at or above `--floor-commit`.
+- Every callout-admitted `listener/<machine>`, `webhook-listener/<machine>`, and `edge-listener/<machine>` connection must carry one canonical `listener-protocol@<n>` marker (`n >= 1`, no leading zeros except `0`, no 64-bit overflow, no control characters or `U+FFFD`, and before any `legion@<40-hex>` build token).
+  The callout build ancestry rule does not apply to callout-admitted listener connections.
+- Unmarked `dispatch/<machine>` connections, other non-listener callout kinds, and static-user listeners are ignored.
+
+Exits `0` with one `PASS:` line when the census qualifies, `1` with one `HOLD:` diagnostic line per violation (naming hub, server, connection ID, kind, build, and reason) when it does not, and `2` on a usage error.
+Its test suite runs as `bazel test //packages/envoy/scripts:listener_floor_census_judge_test`.
+
 ## Measuring search on a copy of the corpus
 
 Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.

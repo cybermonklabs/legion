@@ -724,3 +724,16 @@ harness_test(
         "//bazel/sh:test-lib.sh",
     ],
 )
+
+harness_test(
+    name = "listener_floor_census_judge_test",
+    size = "small",
+    src = "listener-floor-census-judge.test.sh",
+    data = [
+        "lib/legacy-subjects-gate-census.sh",
+        "lib/legacy-subjects-gate-forms.jq",
+        "lib/listener-floor-census-judge.jq",
+        "listener-floor-census-judge.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
