@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1166,15 +1167,12 @@ const (
 
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
-const takeoverFillIssues = max(store.EmbeddingProjectKeyBatch, store.SearchItemsFillBatch) + 1
-
 var workerTakeovers = []workerTakeover{
 	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
-	{name: "embeddings-project-key-fill", fill: "embeddings_project_key_backfill",
-		doneSQL: `select done and not exists (select from embeddings where kind = 'issue' and id like 'TFILL-%' and project_key is null) from embeddings_project_key_backfill`},
-	{name: "search-items-fill", fill: "search_items_fill",
-		doneSQL: fmt.Sprintf(`select done and (select count(*) from search_items where kind = 'issue' and project_key = 'TFILL') = %d from search_items_fill`, takeoverFillIssues)},
-	{name: "search-word-counts-fill", otherTest: "TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree"},
+	{name: "search-word-counts-fill", fill: "search_word_projects",
+		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
+			and exists (select from search_word_counts c where c.project_key = 'TAKE' and c.word = 'test' and c.items = (
+				select count(*) from search_items s where s.project_key = 'TAKE' and s.search @@ 'test'::tsquery))`},
 	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
@@ -1544,11 +1542,13 @@ func (r *workerTakeoverRig) pushHolder(live bool) string {
 }
 
 func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
-	where := ""
-	if row.fill == "text_tree_rebuild" {
-		where = fmt.Sprintf(" where version = %d", pmdoc.DisplayTreeVersion)
+	switch row.fill {
+	case "search_word_projects":
+		return r.sqlBool(`select listed from search_word_projects where project_key = 'TAKE'`)
+	case "text_tree_rebuild":
+		return r.sqlBool(`select not done from text_tree_rebuild where version = $1`, pmdoc.DisplayTreeVersion)
 	}
-	return r.sqlBool("select not done from " + row.fill + where)
+	return r.sqlBool("select not done from " + row.fill)
 }
 
 func (r *workerTakeoverRig) fillHeld(row workerTakeover, tag string) bool {
@@ -1709,21 +1709,30 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	t.Cleanup(legion.Close)
 	tx := r.begin()
 	r.exec(tx, `insert into legion_settings (project, state_url, created_by) values ('TAKE', $1, '{"kind":"user","id":"alice"}')`, legion.URL)
-	r.exec(tx, `insert into projects (key, name, default_assignee) values ('TFILL', 'Fill inputs', 'alice')`)
-	r.exec(tx, `insert into issues (key, project_key, number, title, created_by, rank)
-		select 'TFILL-' || n, 'TFILL', n, 'Fill issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from generate_series(1, $1::int) n`, takeoverFillIssues)
-	r.exec(tx, `update embeddings set project_key = null where kind = 'issue' and id like 'TFILL-%'`)
-	r.exec(tx, `update embeddings_project_key_backfill set kind = '', id = '', done = false`)
-	r.exec(tx, `delete from search_items`)
-	r.exec(tx, `update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
 	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
-	r.exec(tx, `delete from search_items_queue`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
 	if err := tx.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the fill seeds: %v", err)
+	}
+	listSearchWordCounts(t, r.database, "TAKE")
+}
+
+func listSearchWordCounts(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	for {
+		taken, err := database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
+		if err != nil {
+			t.Fatalf("drain the search items queue: %v", err)
+		}
+		if taken == 0 {
+			break
+		}
+	}
+	if err := database.RecountSearchWordCounts(ctx, project); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1731,12 +1740,13 @@ func (r *workerTakeoverRig) holdFillCursors() pgx.Tx {
 	r.t.Helper()
 	tx := r.begin()
 	for _, row := range workerTakeovers {
-		if row.fill == "" {
-			continue
-		}
-		if row.fill == "text_tree_rebuild" {
+		switch row.fill {
+		case "":
+		case "search_word_projects":
+			r.exec(tx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`)
+		case "text_tree_rebuild":
 			r.exec(tx, `select 1 from text_tree_rebuild where version = $1 for update`, pmdoc.DisplayTreeVersion)
-		} else {
+		default:
 			r.exec(tx, `select 1 from `+row.fill+` for update`)
 		}
 	}
@@ -2042,9 +2052,6 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobOutboxPublisher, wait: 6 * time.Second, seed: (*workerAloneRig).seedOutbox, check: (*workerAloneRig).checkOutbox},
 	{job: jobEmbeddingQueue, wait: 5 * time.Second, check: workerAloneSQL(`select exists (
 		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedding is not null and model <> '' and embedded_at is not null)`)},
-	{job: jobEmbeddingProjectKeyFill, seed: (*workerAloneRig).seedEmbeddingProjectKey, check: workerAloneSQL(`select
-		(select done from embeddings_project_key_backfill)
-		and exists (select from embeddings where kind = 'issue' and id = 'ACME-1' and project_key = 'ACME')`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
@@ -2054,31 +2061,15 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobFileTextExtractor, seed: (*workerAloneRig).seedFileText, check: workerAloneSQL(`select exists (
 		select from file_text f join artifacts a on a.id = f.artifact_id
 		where a.slug = 'alone.txt' and f.number = 1 and f.state = 'text' and f.text = 'A file the worker reads.')`)},
-	{job: jobSearchItemsFill, seed: (*workerAloneRig).seedSearchFill, check: workerAloneSQL(`select
-		(select done from search_items_fill)
-		and exists (select from search_items where kind = 'issue' and id = 'ACME-1')
-		and exists (select from search_items s join comments c on s.kind = 'comment' and s.id = c.id::text
-			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')
-		and exists (select from search_word_projects where project_key = 'ACME' and not listed)
+	{job: jobSearchWordCountsWalk, seed: (*workerAloneRig).seedSearchWordCounts, check: workerAloneSQL(`select
+		exists (select from search_word_projects where project_key = 'ACME' and not listed)
 		and exists (select from search_word_counts where project_key = 'ACME' and word = 'zqxpl')`)},
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
-	{job: jobPriorityMembersFill, seed: (*workerAloneRig).seedPriorityMembersFill, check: workerAloneSQL(`select
-		(select done from priority_members_fill)
-		and exists (select from priority_members where priority_id = 'alone-priority' and issue_key = 'ACME-1' and own)`)},
-	{job: jobPriorityMembersFieldsFill, seed: (*workerAloneRig).seedPriorityMembersFieldsFill, check: workerAloneSQL(`select
-		(select done from priority_members_fields_fill)
-		and exists (select from priority_members m join issues i on i.key = m.issue_key
-			where m.priority_id = 'alone-priority' and m.issue_key = 'ACME-1' and m.status = i.status)
-		and not exists (select from priority_members where issue_key = 'GONE-1')`)},
-	{job: jobPriorityMembersOrderFill, seed: (*workerAloneRig).seedPriorityMembersOrderFill, check: workerAloneSQL(`select done from priority_members_order_fill`)},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
-	{job: jobIssueResolvedFill, seed: (*workerAloneRig).seedIssueResolvedFill, check: workerAloneSQL(`select
-		(select done from issue_resolved_fill)
-		and exists (select from issue_resolved where issue_key = 'ACME-1')`)},
 	{job: jobSettlementResumption, seed: (*workerAloneRig).seedSettlement, check: (*workerAloneRig).checkSettlement},
 	{job: jobTermStatisticsRefresh, check: workerAloneSQL(`select
 		exists (select from search_term_totals where project_key = 'ACME' and items > 0)
@@ -2530,18 +2521,8 @@ func requireOneDuePush(t *testing.T, service *webpushtest.Service, device webpus
 	}
 }
 
-func (r *workerAloneRig) seedEmbeddingProjectKey() {
-	r.exec(`update embeddings set project_key = null where kind = 'issue' and id = 'ACME-1'`)
-	r.exec(`update embeddings_project_key_backfill set kind = '', id = '', done = false`)
-}
-
-func (r *workerAloneRig) seedSearchFill() {
-	r.exec(`delete from search_items`)
-	r.exec(`delete from search_items_queue`)
-	r.exec(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
-	if err := r.db.RecountSearchWordCounts(testwait.Context(r.t), "ACME"); err != nil {
-		r.t.Fatal(err)
-	}
+func (r *workerAloneRig) seedSearchWordCounts() {
+	listSearchWordCounts(r.t, r.db, "ACME")
 }
 
 func (r *workerAloneRig) seedRetiredIndexes() {
@@ -2555,32 +2536,11 @@ func (r *workerAloneRig) seedDeferredIndex() {
 	r.exec(`drop index issue_task_progress_rules_rule`)
 }
 
-func (r *workerAloneRig) seedPriorityMembersFill() {
-	r.exec(`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('issue', 'ACME-1', 'advances', 'priority', 'alone-priority', now(), ` + workerAloneActor + `, 0, true)`)
-	r.exec(`delete from priority_members`)
-	r.exec(`update priority_members_fill set cursor = '', done = false, completed_at = null`)
-}
-
-func (r *workerAloneRig) seedPriorityMembersFieldsFill() {
-	r.exec(`insert into priority_members (priority_id, issue_key, own, inherited) values ('alone-priority', 'GONE-1', true, false)`)
-	r.exec(`update priority_members_fields_fill set cursor = '', done = false, completed_at = null`)
-}
-
-func (r *workerAloneRig) seedIssueResolvedFill() {
-	r.exec(`delete from issue_resolved`)
-	r.exec(`update issue_resolved_fill set cursor = '', done = false, completed_at = null`)
-}
-
 func (r *workerAloneRig) seedMergeWindowJournal() {
 	r.exec(`insert into merge_window_events (repo, number, head, kind, source, event_at)
 		values ('acme/alone', 1, 'h', 'push', 'github', now() - interval '31 days')`)
 	r.exec(`insert into merge_window_dispatch_changes (issue, kind, source_id, changed_at)
 		values ('ACME-1', 'result', 'alone', now() - interval '2 days')`)
-}
-
-func (r *workerAloneRig) seedPriorityMembersOrderFill() {
-	r.exec(`update priority_members_order_fill set cursor = '', done = false, completed_at = null`)
 }
 
 func (r *workerAloneRig) seedMeaningVectorsFill() {
@@ -2596,7 +2556,6 @@ func (r *workerAloneRig) checkHNSWFreeze() {
 }
 
 func (r *workerAloneRig) seedLiveSearch() {
-	r.waitSQL(`select done from search_items_fill`)
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
 		textversionstest.InsertIssue(r.t, tx, 4, "Live search queue issue")
 		if _, err := tx.Exec(r.ctx, `insert into comments (issue_key, author, body)
@@ -2850,6 +2809,7 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 
 func (r *workerAloneRig) seedCoverage() {
 	for _, stmt := range []string{
+		`delete from search_coverage_counts`,
 		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
 		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 			values ('ACME', 'acme/coverage', 'main', false, 1, ` + workerAloneActor + `)`,
@@ -2864,8 +2824,8 @@ func (r *workerAloneRig) seedCoverage() {
 }
 
 func (r *workerAloneRig) checkCoverage() {
-	r.waitSQL(`select exists (select from search_coverage_filled where done_at is not null)`)
-	r.waitFor(coverageFilledLine, func() bool { return r.p.logged(coverageFilledLine) })
+	r.waitSQL(`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)
+	r.waitFor(coverageRecountedLine, func() bool { return r.p.logged(coverageRecountedLine) })
 }
 
 func (r *workerAloneRig) seedDisplayTrees() {
@@ -4464,21 +4424,15 @@ func sampleRoleStatements(t *testing.T, ctx context.Context, database *store.Sto
 	return stop
 }
 
-const (
-	bm25WaitsLine = `msg="dispatch: BM25 count fill waits for the search items fill to finish"`
-	bm25BeganLine = `msg="dispatch: BM25 count fill began"`
-)
-
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
-func TestNoAPIProcessStartsABM25PassWhileTheSearchItemsFillIsOwed(t *testing.T) {
-	dispatchSlots.reserve(t, 4)
+func TestAPIProcessesRunTheBM25CountsFillWithNoWorkerRunning(t *testing.T) {
+	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	for _, statement := range []string{
 		`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		 select 'document', 'bm25-' || i, now(), 'document', 'bm25-' || i, repeat('orchard ', 600), ''::tsvector from generate_series(1, 2) i`,
 		`delete from search_items_bm25_terms where kind = 'document'`,
-		`update search_items_fill set done = false`,
 		`update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -4486,41 +4440,9 @@ func TestNoAPIProcessStartsABM25PassWhileTheSearchItemsFillIsOwed(t *testing.T) 
 		}
 	}
 	options := dispatchOptions{Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "2s"}, SigningKey: multiprocessSigningKey}
-	var api []*dispatchProcess
-	for _, tag := range []string{"bm25-a", "bm25-b"} {
-		api = append(api, startTaggedRole(t, database, tag, "api,rooms", options))
-	}
-	for _, p := range api {
-		p.waitHealthy(t)
-	}
-	noPassYet := func() {
-		t.Helper()
-		for i, p := range api {
-			if began := p.logLines(bm25BeganLine); len(began) > 0 {
-				t.Fatalf("with no worker running, api process %d started a BM25 pass while the search items fill's record reads not done: %s", i, began[0])
-			}
-		}
-	}
-	testwait.Until(t, "each api process's BM25 job to read the search items fill's record twice", func() (string, bool) {
-		noPassYet()
-		for i, p := range api {
-			if reads := len(p.logLines(bm25WaitsLine)); reads < 2 {
-				return fmt.Sprintf("api process %d read it %d times", i, reads), false
-			}
-		}
-		return "", true
-	})
-	noPassYet()
-	if holder, _ := roleSweepLeaseHolder(t, ctx, database, "search-items-fill"); holder != "" {
-		t.Fatalf("with no worker running, %s holds the lease search-items-fill", holder)
-	}
-	if done, err := database.BM25CountsFillDone(ctx); err != nil || done {
-		t.Fatalf("with no worker running, the BM25 fill's record reads done %v (error %v), want not done", done, err)
-	}
-
-	for _, tag := range []string{"bm25-c", "bm25-d"} {
-		startTaggedRole(t, database, tag, "worker", options).waitHealthy(t)
-	}
+	a, b := startTaggedRole(t, database, "bm25-a", "api,rooms", options), startTaggedRole(t, database, "bm25-b", "api,rooms", options)
+	a.waitHealthy(t)
+	b.waitHealthy(t)
 	testwait.Until(t, "the BM25 counts fill's record to read done", func() (string, bool) {
 		done, err := database.BM25CountsFillDone(ctx)
 		if err != nil {
@@ -4534,12 +4456,5 @@ func TestNoAPIProcessStartsABM25PassWhileTheSearchItemsFillIsOwed(t *testing.T) 
 	}
 	if counted != 2 {
 		t.Fatalf("the long items have %d rows of BM25 counts, want 2", counted)
-	}
-	passes := 0
-	for _, p := range api {
-		passes += len(p.logLines(bm25BeganLine))
-	}
-	if passes == 0 {
-		t.Fatal("no api process started the BM25 pass that counted the long items")
 	}
 }

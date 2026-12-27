@@ -61,7 +61,7 @@ A tab opened before the deploy needs a reload:
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
-The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server once it is ready ([The parent status repair](#parent-status-repair)).
+The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server whose roles include `worker` once it is ready ([The parent status repair](#parent-status-repair)).
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
@@ -83,7 +83,8 @@ The earlier server's sweep can send any such pending attempt once its claim laps
 What the two processes share, and what each keeps to itself:
 
 - One process whose roles include `worker` holds the outbox at a time: it relays the delivery intents, with NATS on or off, on the relay's own pool of 4 connections (`store.Pool.OpenRelay`), and with NATS on it also publishes the events outbox; a process without that role runs no outbox and opens no relay pool.
-  Each such process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while another holds it; `/healthz` says which (`outbox_publisher`).
+  Each such process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while another holds it.
+  With NATS on, `/healthz` says which (`outbox_publisher`); with NATS off it reads false in every process, the one that relays included.
   A holder that stops sends nothing more, records what NATS already answered, releases the rest of each batch in flight and then the hold, which wakes the standby at once.
   Before closing the database pool, a graceful stop waits for the outbox until the serving exit deadline (25 seconds after shutdown starts).
   If the outbox is still stopping when Dispatch gives up waiting, the warning includes that deadline.
@@ -223,7 +224,7 @@ What the two processes share, and what each keeps to itself:
 - A lease or a hold keeps one holder, and it does not stop the late write of a holder that lost it, such as a pass whose lease connection died while its GitHub read ran on.
   Three loops would do harm with such a write: the merge window reconcile (`merge-window-reconcile`), the check states settler (`check-states:<KEY>`) and the Legion state intake (hold `delivery-intake-legion-state-events`).
   Each writes under a generation of its lease's name, a row of `duty_lease_generations` that a holder advances once it holds the lease and before its first write (`duty.ExclusiveFenced`, `duty.AdvanceGeneration`).
-  Each of their writes reads that row `for share` in its own transaction (`duty.BeginFenced`); where the generation has moved past the holder's, the write writes nothing and the pass ends.
+  Each of their writes, save a wake (`pg_notify`), the GitHub client's rate ledger and the intake's age-based read prune, reads that row `for share` in its own transaction (`duty.BeginFenced`); where the generation has moved past the holder's, the write writes nothing and the pass ends.
   An advance that timed out and landed late can move it under a holder that still owns its hold.
   Once a write of the Legion state intake is refused for that, the intake stops delivering at a later check, and its next take-over advances the generation again.
   A build older than migration `20261225072844` advances no generation and checks none, so while a roll from it runs, a late write of its processes, or of a process one of them took the lease from, still commits.
@@ -231,7 +232,6 @@ What the two processes share, and what each keeps to itself:
   Its row lock ends at most ten seconds after its last statement ends.
   A waiting advance then proceeds; one that already timed out must be tried again.
   Every other leased loop's late write is a claim, a compare-and-set or an idempotent write, except that a late GitHub readiness repair or sweep can clear a retry that a newer read set, which leaves that observation to the next sweep; no admission reads it.
-  The Legion intake's age-based read prune (`PruneReads`) needs no fence.
 
 - Leased woken loops take their lease with no period:
   a process that finds it held tries again until a pass of its own runs, since the other process's pass may have read before the change that woke this one.
@@ -239,11 +239,9 @@ What the two processes share, and what each keeps to itself:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself.
   The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
 
-- The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot in each process whose roles include `worker`, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
-  That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each such process's goroutine and its lease-pool connection go back for good once the rows are labelled.
-  The [search items fill](/legion/dispatch/server/search/) (lease `search-items-fill`, `api.RunSearchItemsFill`) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Once that record reads done, each process whose roles include `api` runs the BM25 counts fill (`api.RunBM25CountsFillAfterSearchItems`) under the same lease name, on a lease caller of its own, since it pauses on the answers reads its own process serves, as the keyword fill does; a BM25 pass that took the lease first would hold it through its pauses while search answers `SEARCH_ITEMS_NOT_FILLED`.
-  When the search items fill returns, its goroutine runs the search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`) on the same lease caller, in each process whose roles include `worker`: it walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
+- The BM25 counts fill (lease `search-items-fill`, `api.RunBM25CountsFill`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot in each process whose roles include `api`, since it pauses on the answers reads its own process serves, as the keyword fill does, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
+  A process that finds the lease held logs the skip and tries again every five minutes until that record reads done, so a holder killed mid-pass costs the fill one wait rather than lasting until something next boots.
+- The search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`) runs in each process whose roles include `worker`, on a lease caller of its own: it walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
   The walk and the BM25 counts fill can run at the same time, in processes of different roles, and each takes the search items lock for one bounded batch.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
@@ -260,7 +258,8 @@ What the two processes share, and what each keeps to itself:
   Either way it runs before granting fallback project owners, and a step-off process runs it before starting the events outbox or serving HTTP.
   It then records its end for the release build in `release_pass_receipts`, and a step-on process's `/readyz` names `pass parent-status-repair` until that receipt is recorded.
   A step-on process listens before it opens the database: its readiness gate serves only `/livez`, `/readyz` and `/metrics` until the receipt is recorded and the registry of live servers admits the process, and it starts the events outbox and its background loops only once both hold, some (the boot repairs, the decisions step, the search index build, the meaning vector partitions and index build, the display tree fill, the event store's ClickHouse migrations and the `server.started` announcer below) only after the gate opens.
-  A step-on process runs the repair again once its readiness gate has opened, as a one-shot boot repair under the lease `parent-status-repair-once-ready` (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`).
+  A step-on process whose roles include `worker` runs the repair again once its readiness gate has opened, as a one-shot boot repair under the lease `parent-status-repair-once-ready` (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`).
+  A restart of a step-on process without `worker`, such as an `api` pod, repairs nothing.
   During a roll that adds a project, a process of the earlier list can still close a newly listed issue over an open one until it stops; the next start or migrate run repairs it.
   With the step off, the optional profiler, the NATS stream presence loop and receipt-stream checkpoint work can already be running during repair.
   Dispatch reopens each closed issue in a listed project with an open descendant, regardless of that descendant's project.
@@ -836,12 +835,15 @@ The same-tree pairing (`//packages/envoy/cmd/dispatch:dispatch_twobuild_same_tes
 A build of the deleted mark keeps the row, marks it deleted and removes no row, so beside it the orders of a removal skip and this build's own removal covers the pairing.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
 On a database the previous build alone migrated, at its schema, it records what the previous build answers for every version it wrote through each route that returns version text, at the present and at a past time, and holds this build, once its migrations have run there, and the previous build beside it to the same answers; then each build writes versions, the CLI of each reads them, and each build reads every version the other wrote (`twobuild_versions_test.go`).
-Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
-The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
+Beside the previous release, `TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go` checks the census and expected rows of `priority_members` after each write to priority membership, issue parents and stored issue fields.
+It compares this build's `GET /api/v1/priorities` answers, including the project-filtered and summary forms, with the previous build's answers, allowing fields this build adds.
+Its negative controls change a stored row and require the read to expose that change; its newest-event check includes an append through the previous build.
 Beside the previous release it holds that this tree's delete writes no mark (`TestTwoBuildsS1WritesNoDeleteMark` in `twobuild_documents_test.go`): at `/api/v1` and `/api/v2`, a delete of a written document, and of one a release of the marked delete deleted and restored before, answers 409 `ARTIFACT_NOT_UNTOUCHED` for a person who names no page, for a page that holds the document-delete capability and for an earlier page, adds no row of `artifact_deletions`, and leaves the count of deletes and the document as they stand.
 The delete-mark test hook stands in for that earlier delete and restore, since this tree serves no delete that marks.
 The row sends the table through the previous build too where that build answers a restore of a live document 409 `RESTORE_NOT_AVAILABLE`, and through this tree alone beside a release that serves the marked delete (200) or a build before the restore route (404 `NOT_FOUND`, no route); any other answer fails the row.
-Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
+Beside the previous release, `TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go` checks that the census of `issue_resolved` matches the walks after each write to an issue's parent, priority, repository or component attachment.
+It compares this build's listing and page with their walks at a cut taken after the write, excluding members the historical response names as absent, and checks that the previous build lists the same issue keys.
+It also stops this build, writes through the previous build alone, and starts this build again to check the rollback and roll forward.
 Beside the previous release, [`TestTwoBuildsKeepADependencyBothWays`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_dependencies_test.go) checks the dependency list on issues of one project.
 Its `current_server_to_previous_server` case writes the same list under `needs` and `blocked_by` on this server and reads it back under `blocked_by` on the previous server.
 Its `previous_server_to_current_cli` case writes `blocked_by` on the previous server, reads that answer with this tree's `dispatch read`, and checks the `blocked_by` that `dispatch api` prints.

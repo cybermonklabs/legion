@@ -276,7 +276,7 @@ A view of a newer run can ask for another read.
 Otherwise, a refresh that reads the pull request for another reason answers the check, or the next repair pass reads it.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The repair passes, the cold starts and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so none runs beside another.
-A process that lost that lease in the middle of a pass writes nothing once another process has taken it ([Processes](/legion/dispatch/server/processes/)).
+A process that lost that lease in the middle of a pass writes nothing more once the new holder has advanced the lease's generation, which it does before its first write ([Processes](/legion/dispatch/server/processes/)).
 The `merge-window-github-readiness-repair` lease covers the separate reader for pull requests whose GitHub observations an event invalidated.
 The `merge-window-github-readiness-sweep` lease covers the periodic sweep.
 Neither readiness reader needs the ordinary reconcile lease.

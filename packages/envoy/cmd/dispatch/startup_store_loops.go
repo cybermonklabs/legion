@@ -23,9 +23,6 @@ const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	boot, decisionStep := startup.boot, startup.decisionStep
-	if boot.CursorFillBatchSize != 0 {
-		database.CursorFillBatchSize = boot.CursorFillBatchSize
-	}
 	listenerHub, wakes, leases, runner := startup.listenerHub, startup.wakes, startup.leases, &startup.runner
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
@@ -43,9 +40,6 @@ func (startup *startupState) startStoreLoops() {
 			},
 		}).Run(poolguard.WithTransactionTracking(ctx))
 	})
-	runner.startJob(jobEmbeddingProjectKeyFill, func() {
-		api.RunEmbeddingProjectKeyFill(ctx, database, leases.jobs[jobEmbeddingProjectKeyFill], boot.LeaseInterval)
-	})
 	runner.startJob(jobMeaningVectorsFill, func() {
 		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
@@ -54,21 +48,16 @@ func (startup *startupState) startStoreLoops() {
 	}
 	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
 	runner.startJob(jobFileTextExtractor, func() { api.RunFileTextExtractor(ctx, database, startup.fileStore) })
-	runner.startJob(jobSearchItemsFill, func() {
-		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
-		api.RunSearchWordCountsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
+	runner.startJob(jobSearchWordCountsWalk, func() {
+		api.RunSearchWordCountsFill(ctx, database, leases.jobs[jobSearchWordCountsWalk], boot.LeaseInterval)
 	})
 	runner.startJob(jobBM25CountsFill, func() {
-		api.RunBM25CountsFillAfterSearchItems(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
+		api.RunBM25CountsFill(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
 		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	})
-	runner.startJob(jobPriorityMembersFill, func() { api.RunPriorityMembersFill(ctx, database) })
-	runner.startJob(jobIssueResolvedFill, func() { api.RunIssueResolvedFill(ctx, database) })
-	runner.startJob(jobPriorityMembersFieldsFill, func() { api.RunPriorityMembersFieldsFill(ctx, database) })
-	runner.startJob(jobPriorityMembersOrderFill, func() { api.RunPriorityMembersOrderFill(ctx, database) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)

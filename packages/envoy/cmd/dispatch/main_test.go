@@ -1770,7 +1770,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
 	}
-	eager, filled := !set, []storetest.Filled{issueSessionsBootTemplate, restoreTemplate}
+	eager, filled := !set, []storetest.Filled{restoreTemplate}
 	if lazyTemplates == "filled" {
 		eager, filled = true, nil
 	}
