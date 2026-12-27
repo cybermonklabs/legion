@@ -240,6 +240,8 @@ impl<'a, 'b> Drive<'a, 'b> {
     /// Asks for all units again, because what ran may have changed which there are and what they need. False where nothing
     /// is left to do. A unit is decided again where it needs one that got its result after this one was decided.
     fn list_again(&mut self) -> Result<bool> {
+        // What each unit made is read from its record.
+        self.engine.flush()?;
         self.plan = Plan::default();
         self.list(None)?;
         loop {

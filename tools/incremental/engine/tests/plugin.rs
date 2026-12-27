@@ -834,3 +834,27 @@ fn a_host_can_give_the_answer_for_an_asker_before_the_one_for_all() {
         engine.hold(&[asker("u", "A")]).unwrap();
     }
 }
+
+#[test]
+fn a_unit_that_was_kept_before_another_one_made_what_it_reads() {
+    let scratch = Scratch::new();
+    scratch.write("made", "1");
+    let is_new = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) if is_new.get() => value(json!([unit("reads"), unit("makes")])),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name == "makes" {
+            scratch.write("made", "2");
+            return with_path(done(name, Vec::new()), "text", "made");
+        }
+        scratch.write("copy", &scratch.read("made"));
+        with_path(done(name, vec![Asked::Alone(file("made"))]), "text", "copy")
+    };
+    let mut plugin = Closures::new(vec![unit("reads")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    is_new.set(true);
+    scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("copy"), "2", "the same run makes it right");
+}
