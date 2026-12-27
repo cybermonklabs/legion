@@ -52,7 +52,6 @@
 ["TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAnswer"]	300
 ["TestAServerCancelStillAnswers500WithItsErrorLine"]	300
 ["TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive"]	300
-["TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable"]	300
 ["TestAWindowThatMovedAloneSendsNothing"]	300
 ["TestAWrittenIDIsFoundWhereASearchOfTheTextFindsIt"]	300
 ["TestAcceptsEncodingReadsEachCoding"]	300
@@ -154,8 +153,6 @@
 ["TestServedOpenAPIDocument"]	300
 ["TestShutdownEndsPendingLateStopWork"]	300
 ["TestShutdownStillHandsAnInTimeStopAnswerToTheCaller"]	300
-["TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot"]	300
-["TestSubscribersShowADeadSessionsLastHeartbeat"]	300
 ["TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames"]	300
 ["TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable"]	300
 ["TestTheApprovePolicyStampsTheRowsTheListNames"]	300

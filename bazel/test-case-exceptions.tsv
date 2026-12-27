@@ -14530,7 +14530,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAnswer"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAServerCancelStillAnswers500WithItsErrorLine"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAWindowThatMovedAloneSendsNothing"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAWrittenIDIsFoundWhereASearchOfTheTextFindsIt"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAcceptsEncodingReadsEachCoding"]	300	-
@@ -14632,8 +14631,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestServedOpenAPIDocument"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestShutdownEndsPendingLateStopWork"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestShutdownStillHandsAnInTimeStopAnswerToTheCaller"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestSubscribersShowADeadSessionsLastHeartbeat"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheApprovePolicyStampsTheRowsTheListNames"]	300	-
