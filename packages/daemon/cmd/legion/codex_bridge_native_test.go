@@ -413,6 +413,11 @@ func testPinnedNativeBridgeRecovery(t *testing.T, ctx context.Context, wrapper, 
 		}
 	}
 	recovered.stop()
+	stopped, _ := readNativeBridgeProcess(t, nativeProcess)
+	if err := syscall.Kill(stopped, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("the stopped bridge left its native Codex process %d behind: %v", stopped, err)
+	}
+	awaitNativeClaimUnlock(t, ctx, contender)
 	t.Setenv("LEGION_CODEX_THREAD_FILE", filepath.Join(home, "thread-9.json"))
 	t.Setenv("LEGION_CODEX_RESUME_MARKER", origin)
 	t.Setenv("LEGION_CODEX_RESUME_THREAD_ID", binding["threadId"])
