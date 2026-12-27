@@ -999,6 +999,7 @@ describe("the parser", () => {
         env: {
           ...process.env,
           LEGION_TEST_SHELLTREE: declared(dir),
+          FORCE_COLOR: undefined,
           PATH: bin,
           TMPDIR: dir,
           TEST_SRCDIR: dir,
@@ -1087,6 +1088,21 @@ describe("the parser", () => {
       expect(run.stderr).toMatch(new RegExp(`shelltree answered ${counts}$`, "m"));
     }
   );
+
+  test("a parser that answers right and then fails ends the scan with its exit and its words", () => {
+    const { run } = scanWith((dir) => {
+      const standIn = join(dir, "bin", "shelltree");
+      writeFileSync(
+        standIn,
+        `#!/bin/sh\n/bin/cat >/dev/null\necho '{"tree":{"Type":"File"}}'\necho broken >&2\nexit 3\n`,
+        { mode: 0o755 }
+      );
+      return standIn;
+    }, 'parseShellText("failed", "echo hi"); console.log("parsed");');
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toMatch(/shelltree answered 1 of 1 texts, and ended with exit 3: broken$/m);
+  });
 
   test("a LEGION_TEST_SHELLTREE that names no executable file fails the scan, naming the variable", () => {
     for (const kind of ["missing", "directory", "not-executable"]) {

@@ -395,9 +395,10 @@ function parseTexts(texts: readonly string[]): void {
   const unfinished = answers.pop();
   if (run.status !== 0 || unfinished || answers.length !== unread.length) {
     const cut = unfinished ? ", and its output ends inside another answer" : "";
+    const failed = run.signal ?? (run.status ? `exit ${run.status}` : "");
     const said = (run.stderr || (run.error ? String(run.error) : "")).trim();
     throw new Error(
-      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts${cut}${said && `: ${said}`}`
+      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts${cut}${failed && `, and ended with ${failed}`}${said && `: ${said}`}`
     );
   }
   unread.forEach((text, at) => {

@@ -9,7 +9,8 @@
   A shell process a row starts can take that same deadline as `Date.now() + Math.floor(timeLeft())`.
   Its fact loops compare epoch milliseconds with `LEGION_PROOF_DEADLINE_MS`, so the shared wait's margin leaves time for their diagnostic before the case guard ends the process (`controller-p0-run.test.ts`).
 
-- A row that reads which deadline the code arms with `AbortSignal.timeout` can hold it through `@legion/test-fixtures/held-deadlines`: `holdDeadlines(ms)` holds every deadline of that length the code arms until the row calls `end`, and `restore` puts the real `AbortSignal.timeout` back.
+- A row that reads which deadline the code arms with `AbortSignal.timeout` can hold it through `@legion/test-fixtures/held-deadlines`: `holdDeadlines(ms)` holds every deadline of that length the code arms.
+  `end` times out the deadlines held so far, and one armed later is held until the next `end`; `restore` puts the real `AbortSignal.timeout` back and times out none.
   A hold proves which deadline ends the wait: one the code armed at another length is never held, and a row that waits for the held one to be armed fails at its deadline, naming the wait.
   It does not prove that the code did not end before that deadline, because holding one deadline stops no other real timer.
   A row that must show "not before" runs the code on the fake clock, moves it to `ms - 1` and reads the code there, then moves the last 1 ms (`atDeadline` in `packages/envoy-client/src/__tests__/nats-credential-deadlines.test.ts`).
