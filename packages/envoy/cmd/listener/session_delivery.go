@@ -721,10 +721,12 @@ func versionPart(version string, i int) (int, bool) {
 // a reconnect whose hook has not yet read the cutover marker or while the client's recovery waits
 // to read it again, reads the marker on the current connection itself (bus.Client.OpenMarker)
 // before any consumer call, and is refused naming the marker only when that read does not open the
-// gate. Each call the hub answers 503 err_code 10008 is sent again within ctx (retryLeaderless):
-// the marker read, the stream read and the consumer's read, create or update. A create or update so
-// answered may still have been made (bus.ErrConsumerWriteUnconfirmed), so once one has been, the
-// registration's refusal says the filter may be on the consumer, whatever a later call answered.
+// gate. Each call the hub answers 503 err_code 10008, or that no JetStream API responder takes, is
+// sent again within ctx (retryLeaderless): the marker read, the stream read and the consumer's
+// read, create or update. A create or update answered 10008 may still have been made
+// (bus.ErrConsumerWriteUnconfirmed), so once one has been, the registration's refusal says the
+// filter may be on the consumer, whatever a later call answered; one that no responder took was
+// not made.
 //
 // ctx bounds its calls: the route bounds every consumer call of one registration, and its store
 // work, from when it takes the request, by sendRequestBudget (subscribeHandler).
@@ -789,7 +791,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		}
 		return err
 	}); err != nil {
-		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
+		return sessionDeliveryOutcome{}, m.refused(body.SessionID, unansweredWithin(ctx, lostWaitEnded(ctx, err))), noUnlock
 	}
 	var startSeq uint64
 	var toldResume *session.ToldResumePoint
@@ -812,7 +814,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if creating := m.inFlight(body.SessionID); creating != nil {
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
 		if err != nil {
-			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
+			return sessionDeliveryOutcome{}, m.refused(body.SessionID, unansweredWithin(ctx, err)), unlock
 		}
 		return m.consumerAnswer(body.SessionID, streamID, epoch, creating.start, gap, true, toldResume), nil, unlock
 	}
@@ -829,14 +831,14 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	}); err != nil {
-		refusal := m.refused(body.SessionID, lostWaitEnded(ctx, err))
-		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
+		refusal := m.refused(body.SessionID, unansweredWithin(ctx, lostWaitEnded(ctx, err)))
+		refusal.filtered = mayHaveWritten || consumerWriteMayHaveLanded(err)
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
 		if err != nil {
-			refusal := m.refused(body.SessionID, err)
+			refusal := m.refused(body.SessionID, unansweredWithin(ctx, err))
 			refusal.filtered = mayHaveWritten
 			return sessionDeliveryOutcome{}, refusal, unlock
 		}
@@ -851,7 +853,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}
 	gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, answered)
 	if err != nil {
-		refusal := m.refused(body.SessionID, err)
+		refusal := m.refused(body.SessionID, unansweredWithin(ctx, err))
 		refusal.filtered = create == nil || mayHaveWritten
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
@@ -1014,7 +1016,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 	case detached:
 		return m.consumerAnswer(sessionID, streamID, epoch, creating.start, gap, true, toldResume), nil
 	case creating.err != nil:
-		refusal := m.refused(sessionID, lostWaitEnded(ctx, creating.err))
+		refusal := m.refused(sessionID, unansweredWithin(ctx, lostWaitEnded(ctx, creating.err)))
 		refusal.filtered = creating.unconfirmed
 		return sessionDeliveryOutcome{}, refusal
 	}
@@ -1024,15 +1026,15 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 }
 
 // runCreate sends create within ctx, the create's own bound, on the create's goroutine: again
-// after each answer 10008 (retryLeaderless), and again after a send whose connection was lost once
-// that connection is back (bus.Reconnected), each time the same create
-// (bus.SessionConsumerCreate.Send). These are the sends a registration's own create makes, so the
-// create adds no hub call. A create whose answer is unknown - 10008 on its last send, a reply that
-// did not come back, its bound, or a consumer another call created first - is settled by one read
-// of the consumer within the end of the bound kept for it (consumerCreateInfoShare): a consumer
-// the stream holds is a create that landed, which reports the consumer created (Created) unless
-// another call made it: the server answered ErrConsumerExists, or the consumer starts at another
-// start than the create's. It then records how the create ended and closes done; where the
+// after each answer 10008 or call no responder took (retryLeaderless), and again after a send
+// whose connection was lost once that connection is back (bus.Reconnected), each time the same
+// create (bus.SessionConsumerCreate.Send). These are the sends a registration's own create makes,
+// so the create adds no hub call. A create whose answer is unknown - 10008 on its last send, a
+// reply that did not come back, its bound, or a consumer another call created first - is settled
+// by one read of the consumer within the end of the bound kept for it (consumerCreateInfoShare): a
+// consumer the stream holds is a create that landed, which reports the consumer created (Created)
+// unless another call made it: the server answered ErrConsumerExists, or the consumer starts at
+// another start than the create's. It then records how the create ended and closes done; where the
 // registration answered before that (detached), it takes the create out of flight, keeping the
 // start of one that failed for the session's next registration (keptCreate) in the same step, so a
 // registration finds either the create in flight or its kept start, and lands it.
@@ -1048,8 +1050,9 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	})
+	sent := unansweredWithin(sendCtx, err)
 	cancelSend()
-	unconfirmed := err != nil && (mayHaveWritten || errors.Is(err, jetstream.ErrConsumerExists) || !consumerCallAnswered(err))
+	unconfirmed := err != nil && (mayHaveWritten || errors.Is(err, jetstream.ErrConsumerExists) || consumerWriteMayHaveLanded(err))
 	if unconfirmed {
 		if info, infoErr := m.consumers.Info(ctx, sessionID); infoErr == nil {
 			created := !errors.Is(err, jetstream.ErrConsumerExists)
@@ -1063,6 +1066,9 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 			}
 			landed.Created = created
 		}
+	}
+	if err != nil && errors.Is(sent, errConsumerCallUnanswered) {
+		err = sent
 	}
 	m.createsMu.Lock()
 	creating.landed, creating.err, creating.unconfirmed = landed, err, unconfirmed
@@ -1139,6 +1145,20 @@ func (m *sessionDelivery) awaitCreate(ctx context.Context, sessionID string) {
 	}
 }
 
+func consumerWriteMayHaveLanded(err error) bool {
+	return !errors.Is(err, nats.ErrNoResponders) && !consumerCallAnswered(err)
+}
+
+var errConsumerCallUnanswered = errors.New("no answer came before the registration's budget ended")
+
+func unansweredWithin(ctx context.Context, err error) error {
+	if ctx.Err() == nil || !(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, nats.ErrNoResponders) || errors.Is(err, nats.ErrTimeout)) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errConsumerCallUnanswered, err)
+}
+
 const jsClusterNotAvailable = 10008
 
 const (
@@ -1159,10 +1179,19 @@ func (m *sessionDelivery) retryLeaderless(ctx context.Context, sessionID string,
 	pause := leaderlessRetryFirst
 	for {
 		err := call()
-		if !clusterUnavailable(err) || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return err
 		}
-		m.logger.Warn("session consumer call answered that JetStream is temporarily unavailable; the registration sends it again",
+		var line string
+		switch {
+		case errors.Is(err, nats.ErrNoResponders):
+			line = "session consumer call found no JetStream API responder; the registration sends it again"
+		case clusterUnavailable(err):
+			line = "session consumer call answered that JetStream is temporarily unavailable; the registration sends it again"
+		default:
+			return err
+		}
+		m.logger.Warn(line,
 			slog.String("session_id", sessionID), slog.String("error", err.Error()), slog.String("retry_in", pause.String()))
 		if clock.Real().Sleep(ctx, pause) != nil {
 			return err
@@ -1218,6 +1247,11 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 		return consumerLimitRefusal(sessionID)
 	}
 	if unanswered(err) {
+		return &deliveryRefusal{unanswered: fmt.Errorf("give %s its session consumer: %w", sessionID, err)}
+	}
+	if errors.Is(err, errConsumerCallUnanswered) && !errors.Is(err, bus.ErrMarkerUnread) {
+		m.logger.Warn("session consumer call got no answer before the registration's budget ended; the registration is answered as one the bus did not answer",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return &deliveryRefusal{unanswered: fmt.Errorf("give %s its session consumer: %w", sessionID, err)}
 	}
 	level, line := slog.LevelWarn, "session consumer call failed; the registration is refused"

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The session gets the first Envoy inbound unavailable notice and its restore,
+  then at most one notice an hour, which counts the outages since the first; stderr keeps every one.
+  An outage that outlasts the hour or worsens is written then,
+  GitHub topics withheld are counted apart, and the session the handoff file moves to starts afresh.
+time: 2026-12-27T17:50:03Z
+custom:
+    Issue: INFRA-10023

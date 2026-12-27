@@ -475,10 +475,15 @@ describe.skipIf(!envoyStackEnabled)(
           opened.subscribe("notifications.envoy.deliver.ses_e2e");
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
           const warnings: string[] = [];
-          stopKeeping = keepNatsCredential(opened, credential, (text) => {
-            note(`keeper: ${text}`);
-            warnings.push(text);
-          });
+          stopKeeping = keepNatsCredential(
+            opened,
+            credential,
+            (text) => {
+              note(`keeper: ${text}`);
+              warnings.push(text);
+            },
+            () => {}
+          );
 
           note("the broker goes away");
           broker.state.down = true;
@@ -565,10 +570,15 @@ describe.skipIf(!envoyStackEnabled)(
             }
           })();
           const warnings: string[] = [];
-          stopKeeping = keepNatsCredential(opened, credential, (text) => {
-            note(`keeper: ${text}`);
-            warnings.push(text);
-          });
+          stopKeeping = keepNatsCredential(
+            opened,
+            credential,
+            (text) => {
+              note(`keeper: ${text}`);
+              warnings.push(text);
+            },
+            () => {}
+          );
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
 
           note("the broker revokes the token, and the connection redials");

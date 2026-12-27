@@ -304,8 +304,11 @@ test(
           reconnectDelayHandler: brokerRedialDelays(credential, () => 0),
         });
         const warnings: string[] = [];
-        stopKeeping = keepNatsCredential(connection, credential, (warning) =>
-          warnings.push(warning)
+        stopKeeping = keepNatsCredential(
+          connection,
+          credential,
+          (warning) => warnings.push(warning),
+          () => {}
         );
         const statuses = connection.status();
         const connectsAtRefusal: number[] = [];

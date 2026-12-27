@@ -161,7 +161,7 @@ export async function dialChannelNats(
     if (broker === undefined) return { connection, stop: () => {} }
     return {
       connection,
-      stop: keepNatsCredential(connection, broker, warn),
+      stop: keepNatsCredential(connection, broker, warn, warn),
       followSession: () => followNatsCredential(connection, broker),
     }
   } finally {

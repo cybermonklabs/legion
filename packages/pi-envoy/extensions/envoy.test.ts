@@ -25281,6 +25281,57 @@ describe("envoy OMP extension", () => {
     expect(warnings).toHaveLength(1);
   });
 
+  test("each failed heartbeat of a registry outage is logged, and only the first is shown in the pane", async () => {
+    let registryDown = false;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (registryDown) throw new Error("network unreachable");
+      return responseWithRegistration(input, init, {
+        session_id: "ses_heartbeat_logged",
+        machine_id: "test",
+        dir: "/tmp",
+        topics: [],
+      });
+    });
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?heartbeat-failures-logged"
+    );
+    const fixture = createPi();
+    const intervals: (() => void)[] = [];
+    const notifications: string[] = [];
+    const logged: string[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (
+        entry.level === "warn" &&
+        entry.message.startsWith("envoy: registry heartbeat failed (")
+      ) {
+        logged.push(entry.message);
+      }
+    });
+    const context: SessionContext = {
+      ...sessionContext("ses_heartbeat_logged"),
+      setInterval: (callback) => intervals.push(callback),
+      ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+    };
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      registryDown = true;
+      for (let tick = 1; tick <= 3; tick += 1) {
+        intervals[0]?.();
+        await until(`heartbeat ${tick}'s failure in the log`, () => logged.length >= tick);
+        await settle();
+      }
+
+      expect(logged.length).toBeGreaterThanOrEqual(3);
+      expect(logged[0]).toContain("/v1/interests/subscribe got no answer");
+      expect(
+        notifications.filter((message) => message.includes("registry heartbeat failed"))
+      ).toEqual([logged[0]]);
+    } finally {
+      stopSink();
+    }
+  });
+
   test("a registration that times out is retried once inside forty seconds, and a success returns the cadence to the heartbeat", async () => {
     let registryDown = false;
     let registrations = 0;

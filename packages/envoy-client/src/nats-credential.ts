@@ -11,7 +11,7 @@ import {
   SIGNIN_COMMAND,
   SignInClientError,
 } from "@legion/cipher-client/signins";
-import { renewalAt, sleep } from "@legion/cipher-client/token-client";
+import { renewalAt, sleep, TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client";
 import {
   BrokerRefusedError,
   BrokerTradeFailedError,
@@ -91,6 +91,10 @@ export class NoSessionNamedError extends LoggableError {
 }
 
 export const TRADE_DEADLINE_MS = 20_000;
+
+export const RENEWAL_HANDBACK_MS = 2_000;
+
+export const RENEWAL_DEADLINE_MS = TRADE_ATTEMPT_MS + RENEWAL_HANDBACK_MS;
 
 function tradeUnanswered(source: string, deadlineMs: number, error: unknown): string {
   const stood = error instanceof TradeUnansweredError ? `: ${scrub(error.message)}` : "";
@@ -432,7 +436,7 @@ function warnedEvery(
   warn: (text: string) => void,
   options: { readonly newTextAtOnce?: boolean } = {}
 ): {
-  readonly warn: (text: string) => void;
+  readonly warn: (text: string) => boolean;
   readonly reset: () => void;
 } {
   let warnedAt: number | undefined;
@@ -441,10 +445,11 @@ function warnedEvery(
     warn: (text) => {
       const now = Date.now();
       const held = options.newTextAtOnce !== true || text === warnedText;
-      if (held && warnedAt !== undefined && now - warnedAt < WARN_AGAIN_MS) return;
+      if (held && warnedAt !== undefined && now - warnedAt < WARN_AGAIN_MS) return false;
       warnedAt = now;
       warnedText = text;
       warn(text);
+      return true;
     },
     reset: () => {
       warnedAt = undefined;
@@ -460,7 +465,8 @@ function renewDelay(expiry: number, landed: number, now: number): number {
 export function keepNatsCredential(
   connection: Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status">,
   credential: SessionNatsCredential,
-  warn: (text: string) => void
+  warn: (text: string) => void,
+  log: (text: string) => void
 ): () => void {
   if (credential.file) return watchFileCredential(connection, credential, warn);
   let stopped = false;
@@ -468,11 +474,7 @@ export function keepNatsCredential(
   let retries = 0;
   let renewing = false;
   let renewAgain = false;
-  const renewal = warnedEvery((why) =>
-    warn(
-      `the NATS connection's broker token ${why}; it is tried again, and the connection reconnects once a token is live`
-    )
-  );
+  const renewal = warnedEvery(warn);
   const ended = warnedEvery(
     (why) =>
       warn(
@@ -512,10 +514,19 @@ export function keepNatsCredential(
   const sameToken = (): boolean =>
     credential.expiresAt().getTime() === scheduledFor.expiry &&
     credential.tokenGeneration() === scheduledFor.generation;
+  let failures = 0;
+  let failingSince = 0;
+  const failed = (why: string): void => {
+    if (failures === 0) failingSince = Date.now();
+    failures += 1;
+    const text = `the NATS connection's broker token ${why}; it is tried again, and the connection reconnects once a token is live (${failures} renewal${failures === 1 ? "" : "s"} failed since ${new Date(failingSince).toISOString()})`;
+    if (credential.expiresAt().getTime() <= Date.now() && renewal.warn(text)) return;
+    log(text);
+  };
   const renew = async () => {
     let landed = Date.now();
     try {
-      await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
+      await credential.renew(AbortSignal.timeout(RENEWAL_DEADLINE_MS));
       landed = Date.now();
       if (stopped) return;
       if (credential.needsReconnect()) await connection.reconnect();
@@ -525,14 +536,14 @@ export function keepNatsCredential(
         schedule(0);
         return;
       }
-      (isFinalRefusal(error) ? ended : renewal).warn(
-        `could not be renewed (${tradeFailureReason(error)})`
-      );
+      const why = `could not be renewed (${tradeFailureReason(error)})`;
+      if (isFinalRefusal(error)) ended.warn(why);
+      else failed(why);
       retry();
       return;
     }
     if (sameToken()) {
-      renewal.warn(
+      failed(
         `renewal landed no new token, so the one in hand lapses at ${credential.expiresAt().toISOString()}`
       );
       retry();
@@ -543,7 +554,7 @@ export function keepNatsCredential(
       generation: credential.tokenGeneration(),
     };
     retries = 0;
-    renewal.reset();
+    failures = 0;
     ended.reset();
     schedule(untilRenewal(landed));
   };

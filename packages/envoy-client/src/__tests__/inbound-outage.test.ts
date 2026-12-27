@@ -529,6 +529,154 @@ describe("one registration", () => {
     expect(report.kinds).toEqual(["github_withheld"]);
   });
 
+  function cardsOnClock() {
+    let clock = 0;
+    const told: string[] = [];
+    const cards: string[] = [];
+    const outage = inboundUnavailable(
+      (unavailable, telling) => {
+        told.push(`unavailable at ${clock}`);
+        if (telling.writes)
+          cards.push(inboundUnavailableNoticeText(unavailable, undefined, telling));
+      },
+      {
+        now: () => clock,
+        restored: ({ kind }, telling) => {
+          told.push(`restored at ${clock}`);
+          if (telling.writes) cards.push(inboundRestoredNoticeText(kind));
+        },
+      }
+    );
+    const at = (minute: number) => {
+      clock = minute * 60_000;
+    };
+    const flap = (minute: number, error: Error = new Error("no_grant")) => {
+      at(minute);
+      outage.refused(error);
+      clock += 30_000;
+      outage.accepted();
+    };
+    return { outage, told, cards, at, flap };
+  }
+
+  test("of a flapping listener's outages the first unavailable and restored pair is written for the model, the rest of the hour's are told but not written, and the next card after the hour counts every outage since the first", () => {
+    const report = cardsOnClock();
+
+    for (const minute of [0, 10, 30, 59, 60]) report.flap(minute);
+
+    expect(report.told).toHaveLength(10);
+    expect(report.cards.map(noticeName)).toEqual([
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+    ]);
+    expect(report.cards[0]).not.toContain("times since");
+    expect(report.cards[2]).toContain("Inbound was unavailable 5 times since 1970-01-01T00:00Z");
+  });
+
+  test("an outage that begins inside the hour and outlasts it is written for the model once the hour is out, and its restore with it", () => {
+    const report = cardsOnClock();
+    report.flap(0);
+
+    for (let minute = 30; minute <= 210; minute += 1.5) {
+      report.at(minute);
+      report.outage.refused(new Error("no_grant"));
+    }
+    report.outage.accepted();
+
+    expect(report.cards.map(noticeName)).toEqual([
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+    ]);
+    expect(report.cards[2]).toContain("Inbound was unavailable 2 times since 1970-01-01T00:00Z");
+    expect(report.told).toEqual([
+      "unavailable at 0",
+      "restored at 30000",
+      "unavailable at 1800000",
+      "unavailable at 3600000",
+      "restored at 12600000",
+    ]);
+  });
+
+  test("an outage whose card was written and that worsens has its worse state written at once, counted as the same outage, and the restore names the worse state", () => {
+    const report = cardsOnClock();
+    report.at(0);
+    report.outage.refused(unrecorded());
+    report.at(3);
+    report.outage.refused(unrecorded());
+    report.at(5);
+    report.outage.refused(noGrant());
+    report.at(6);
+    report.outage.accepted();
+
+    expect(report.cards.map(noticeName)).toEqual([
+      "Envoy inbound unavailable",
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+    ]);
+    expect(report.cards[0]).toContain("not recorded for certain");
+    expect(report.cards[1]).toContain("so it receives none");
+    expect(report.cards[1]).not.toContain("times since");
+    expect(report.cards[2]).toContain(
+      "What the stream stored while it received nothing arrives now"
+    );
+  });
+
+  test("GitHub topics withheld inside the hour of an inbound card get a card of their own, and a count of their own", () => {
+    const report = cardsOnClock();
+    report.flap(0);
+    report.flap(15, repositoriesUnknown());
+    report.flap(20, repositoriesUnknown());
+    report.flap(80, repositoriesUnknown());
+
+    expect(report.cards.map(noticeName)).toEqual([
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+      "Envoy GitHub topics withheld",
+      "Envoy GitHub topics followed again",
+      "Envoy GitHub topics withheld",
+      "Envoy GitHub topics followed again",
+    ]);
+    expect(report.cards[2]).not.toContain("times since");
+    expect(report.cards[4]).toContain(
+      "The listener withheld this session's GitHub topics 3 times since 1970-01-01T00:15Z"
+    );
+  });
+
+  test("a new session is written its first outage whatever the session before was written, and an outage that goes on into it is written at its next refusal", () => {
+    const report = cardsOnClock();
+    report.flap(0);
+    report.flap(5);
+    report.at(6);
+    report.outage.newSession();
+    report.flap(10);
+    expect(report.cards.map(noticeName)).toEqual([
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+    ]);
+    expect(report.cards[2]).not.toContain("times since");
+
+    report.at(20);
+    report.outage.refused(new Error("no_grant"));
+    report.at(21);
+    report.outage.newSession();
+    expect(report.cards).toHaveLength(4);
+    report.at(22);
+    report.outage.refused(new Error("no_grant"));
+    report.at(23);
+    report.outage.accepted();
+    expect(report.cards.map(noticeName).slice(4)).toEqual([
+      "Envoy inbound unavailable",
+      "Envoy inbound restored",
+    ]);
+    expect(report.cards[4]).not.toContain("times since");
+  });
+
   // If this test fails because it is brittle, delete it.
   test("the accepted registration after a told 503 repositories_unknown says that the listener follows the session's GitHub topics again, and never that the session receives again", async () => {
     const report = reportWording();

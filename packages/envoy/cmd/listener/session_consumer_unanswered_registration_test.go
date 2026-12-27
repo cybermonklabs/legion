@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestARegistrationEveryPlanOfWhichIsOutrunLeavesTheConsumerFilteredOnTheStoredRow(t *testing.T) {
@@ -159,6 +161,80 @@ func TestARegistrationWhoseSessionLockIsHeldPastItsCallBudgetIsRefusedNamingTheL
 			t.Fatalf("the registration logged %q though the lock was free: %v", consumerLockLine, lines)
 		}
 	})
+}
+
+const consumerCallUnansweredLine = "session consumer call got no answer before the registration's budget ended; the registration is answered as one the bus did not answer"
+
+func TestARegistrationWhoseConsumerReadGetsNoAnswerWithinItsBudgetIsAnsweredAsTheBusNotAnswering(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		fault    func(name string) error
+		answered bool
+	}{
+		{name: "the read is not answered", fault: func(name string) error {
+			return fmt.Errorf("bus: session consumer %s: %w", name, context.DeadlineExceeded)
+		}},
+		{name: "control: the server answers 10008 until the budget ends", answered: true, fault: leaderlessRead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			sessionID := "ses_unanswered_read"
+			if tc.answered {
+				sessionID = "ses_answered_read"
+			}
+			consumer, ok := bus.SessionConsumerName(sessionID)
+			if !ok {
+				t.Fatal("the test session names no consumer")
+			}
+			fake := clocktest.New(time.Now())
+			rig.deps.clock, rig.deps.consumers.clock = fake, fake
+			consumers := rig.deps.consumers.consumers
+			consumers.SetInfoFault(func(name string) error {
+				if name != consumer {
+					return nil
+				}
+				fake.Advance(sendRequestBudget)
+				return tc.fault(name)
+			})
+			t.Cleanup(func() { consumers.SetInfoFault(nil) })
+
+			recorder := httptest.NewRecorder()
+			rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe",
+				strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
+			body := recorder.Body.String()
+			if recorder.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, body = %s; want 503", recorder.Code, body)
+			}
+			if tc.answered {
+				if !strings.Contains(body, string(refusedConsumerError)) || strings.Contains(body, busUnansweredPrefix) {
+					t.Fatalf("body = %s; want the %s refusal of a call the server answered", body, refusedConsumerError)
+				}
+				if lines := rig.logLines(t, consumerCallUnansweredLine, sessionID); len(lines) != 0 {
+					t.Fatalf("the registration logged %q for a call the server answered: %v", consumerCallUnansweredLine, lines)
+				}
+				return
+			}
+			if !strings.HasPrefix(answerError(t, body), busUnansweredPrefix) || strings.Contains(body, string(refusedConsumerError)) ||
+				recorder.Header().Get("Retry-After") != "1" {
+				t.Fatalf("body = %s, Retry-After %q; want the 503 %q with Retry-After: 1 and no %s", body, recorder.Header().Get("Retry-After"), busUnansweredPrefix, refusedConsumerError)
+			}
+			rig.requireOneLogLine(t, "WARN", consumerCallUnansweredLine, sessionID, nil)
+			if lines := rig.logLines(t, consumerCallFailedLine, sessionID); len(lines) != 0 {
+				t.Fatalf("the registration logged %q for a call the bus never answered: %v", consumerCallFailedLine, lines)
+			}
+		})
+	}
+}
+
+func answerError(t *testing.T, body string) string {
+	t.Helper()
+	var answer listenerwire.APIError
+	if err := json.Unmarshal([]byte(body), &answer); err != nil {
+		t.Fatalf("decode the answer %s: %v", body, err)
+	}
+	return answer.Error
 }
 
 func TestARegistrationThisListenerDidNotAnswerSettlesOnTheRowStoredUnderItsWrite(t *testing.T) {

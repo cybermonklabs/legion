@@ -264,7 +264,14 @@ finds no relay subject
 writes a warning at once, `envoy: a registration found that this session holds no relay subject`,
 with why the relay subject could not be opened, and a later one of the same outage writes no
 second one. A session whose stop has begun registers nothing, and is told neither that
-Envoy inbound is unavailable nor that it is restored.
+Envoy inbound is unavailable nor that it is restored. The pane and the log tell every outage
+and every restore, but the session's transcript, which the model carries for the rest of the
+session, gets the first outage's notice and its restore, and then a notice only where none was
+written in the hour before; that notice counts every outage since the first, and its restore is
+written with it. GitHub topics withheld are counted apart from inbound outages, an outage that
+outlasts the hour or worsens is written then, and a session switched to starts afresh. A
+heartbeat that fails is logged each time (`envoy: registry heartbeat failed`), and shown in the
+pane once until a heartbeat settles.
 
 ## A person's message from Dispatch
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -103,6 +104,83 @@ func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) 
 			t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none", sessionID, info, err)
 		}
 	})
+}
+
+func TestARegistrationRetriesAConsumerCallWithNoResponders(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		boundEnds bool
+		create    bool
+	}{
+		{name: "the next read is answered"},
+		{name: "control: no read is taken before the budget ends", boundEnds: true},
+		{name: "control: no create is taken before the budget ends", boundEnds: true, create: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			const sessionID = "ses_no_responders"
+			consumer, ok := bus.SessionConsumerName(sessionID)
+			if !ok {
+				t.Fatal("the test session names no consumer")
+			}
+			delivery := rig.deps.consumers
+			fake := clocktest.New(time.Now())
+			delivery.clock = fake
+			budget := delivery.registrationCallBudgetOr()
+			setFault := delivery.consumers.SetInfoFault
+			if tc.create {
+				budget = delivery.createBound() - consumerCreateInfoShare
+				setFault = delivery.consumers.SetCreateFault
+			}
+			var calls atomic.Int32
+			setFault(func(name string) error {
+				if name != consumer {
+					return nil
+				}
+				if calls.Add(1) > 1 {
+					if !tc.boundEnds {
+						return nil
+					}
+					fake.Advance(budget)
+				}
+				return fmt.Errorf("bus: session consumer %s: %w", name, nats.ErrNoResponders)
+			})
+			t.Cleanup(func() { setFault(nil) })
+
+			body := consumerRegistration(sessionID, "epoch-1")
+			if !tc.boundEnds {
+				answer := rig.subscribe(t, body)
+				if answer.Delivery == nil || answer.Delivery.Mode != deliveryModeConsumer {
+					t.Fatalf("the registration whose first read had no responders = %s; want consumer delivery", answer.raw)
+				}
+				if got := calls.Load(); got < 2 {
+					t.Fatalf("the registration read its consumer %d time(s); want a read after no responder took the first one", got)
+				}
+				if _, err := rig.consumers.Info(testwait.Context(t), sessionID); err != nil {
+					t.Fatalf("the consumer of %s after the registration: %v", sessionID, err)
+				}
+				return
+			}
+
+			var registration listenerwire.SubscribeRequest
+			if err := json.Unmarshal([]byte(body), &registration); err != nil {
+				t.Fatalf("decode the registration: %v", err)
+			}
+			outcome, refusal, unlock := delivery.consumerFor(t.Context(), nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
+			unlock()
+			if refusal == nil || outcome.answer != nil || refusal.filtered || !errors.Is(refusal.unanswered, nats.ErrNoResponders) {
+				t.Errorf("the registration with no responders = %+v, refusal %+v; want the bus's no answer, with no filter settle", outcome, refusal)
+			}
+			if got := calls.Load(); got != 2 {
+				t.Errorf("the registration made %d consumer calls; want one retry and no call after the budget ended", got)
+			}
+			if info, err := rig.consumers.Info(testwait.Context(t), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+				t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none", sessionID, info, err)
+			}
+		})
+	}
 }
 
 var leaderlessCreateAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_create_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
@@ -205,8 +283,8 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 			if refusal == nil {
 				t.Fatal("the registration whose create was answered 10008 and never answered after was given a consumer; want a refusal")
 			}
-			if !refusal.filtered || refusal.unanswered != nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
-				t.Fatalf("the refusal after a create answered 10008 = %+v; want 503 %s with filtered set, since that create may have been made", refusal, refusedConsumerError)
+			if !refusal.filtered || !errors.Is(refusal.unanswered, errConsumerCallUnanswered) {
+				t.Fatalf("the refusal after a create answered 10008 and then not answered = %+v; want the bus's no answer with filtered set, since that create may have been made", refusal)
 			}
 			if info, err := rig.consumers.Info(testwait.Context(t), tc.sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
 				t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none, since the server saw no create", tc.sessionID, info, err)

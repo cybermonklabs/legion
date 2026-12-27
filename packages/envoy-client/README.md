@@ -401,11 +401,18 @@ after a switch, failing fast unless asked to wait for ready, as a switch's follo
 sends no nonce runs no auth service, so nothing there checks a broker token:
 the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
 `natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
-`keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
-reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
-that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
-half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
-token. The auth service answers a session's user with ten minutes at most,
+`keepNatsCredential(connection, credential, warn, log)` renews ahead of each token's expiry and
+reconnects the connection with each new token, so no CONNECT presents a lapsed token. A renewal
+waits out the token client's own attempt (`TRADE_ATTEMPT_MS`) and 2 s more
+(`RENEWAL_DEADLINE_MS`), since the client hands back the live token in hand when its caller stops
+waiting first, and its attempt may begin a moment after the renewal asks; so a trade that lands
+late inside its attempt is no failure. A renewal that fails
+is retried at 2 s doubling to a minute, while the token in hand is live no more than half of what
+is left of it apart. A failure goes to `log`, with how many renewals failed
+since the first of the episode, except that once the token in hand has lapsed a failure is warned
+about instead, with the same count, once in 30 minutes, a renewal that landed in between included;
+the log takes each one that hold keeps back. Neither names the token.
+The auth service answers a session's user with ten minutes at most,
 whatever the token's life, so the server also closes the connection then
 (`AUTHENTICATION_EXPIRED`), and nats.js reconnects, decided again; that close is no refusal of
 the token. The keeper reads the connection's status too: a server that refuses the live token in
@@ -809,6 +816,18 @@ built. It throws `EnvoyUnreachedError` only when no attempt of any round reached
 listener into the kind `unreached`, told as a refused one is, that the session receives nothing.
 Its notice and each host's line use the lane's retry wording: the session registers again within
 15 s until a registration is accepted (`UNREACHED_RETRY_TEXT`), or the extra tick when one is owed.
+Each telling and each restore hands the host an `InboundOutageTelling` too: how many outages of
+its family (inbound, or GitHub topics withheld) the session has been told, since when, and whether
+this one is written where the model reads it (`writes`). The first outage of each family is
+written and so is its restore; a later one is written only where none of its family was written in
+the hour before (`INBOUND_CARD_AGAIN_MS`), and its restore with it, so a listener that flaps costs
+the model's context one pair an hour rather than one a flap. An outage that was not written is
+written at its first refusal past that hour, so a long outage does not leave the restore before it
+as the model's last word. An outage that worsens after its card was written has its worse state
+written at once, as the same outage. `newSession()` starts the counts afresh for the session a
+host moves to, and an outage that goes on into it is written at its next refusal.
+`inboundUnavailableNoticeText(outage, retrying, telling)` adds the count and its start to a
+notice past the first. A host still logs and shows each telling.
 
 `registrationLane` (`@legion/envoy-client/registration-lane`) is the one path by which a session
 process registers. It sends one registration at a time, in the order they were asked for. A

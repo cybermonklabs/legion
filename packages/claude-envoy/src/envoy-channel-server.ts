@@ -1680,20 +1680,24 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   const inboundOutage = inboundUnavailable(
-    (outage) => {
+    (outage, telling) => {
       const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
-      showNotice(inboundUnavailableNoticeText(outage, retrying)).catch((noticeError: unknown) => {
-        sessionStderr(
-          `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
-        )
-      })
+      if (!telling.writes) return
+      showNotice(inboundUnavailableNoticeText(outage, retrying, telling)).catch(
+        (noticeError: unknown) => {
+          sessionStderr(
+            `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
+          )
+        },
+      )
     },
     {
-      restored: ({ kind }) => {
+      restored: ({ kind }, telling) => {
         const { line, told } = INBOUND_RESTORED_LINES[kind]
         sessionStderr(line)
+        if (!telling.writes) return
         showNotice(inboundRestoredNoticeText(kind)).catch((noticeError: unknown) => {
           sessionStderr(
             `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
@@ -1979,6 +1983,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     identity.set(next)
     shortRegistryKeys = undefined
     options.adopted?.(previous, next)
+    inboundOutage.newSession()
     directSubject = nextSubject
     closeRelay()
     if (!closingRelays.has(previous)) forgetBrokerSession(previous)

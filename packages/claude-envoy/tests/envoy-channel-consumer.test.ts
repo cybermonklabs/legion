@@ -488,7 +488,7 @@ for (const refusal of [
   { status: 413, reason: "too_large" },
 ] as const) {
   // If this test fails because it is brittle, delete it.
-  test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async () => {
+  test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, the accepted registration is told once, and a second outage within the hour is told on stderr alone`, async () => {
     const directory = scratchState()
     const nats = new FakeNats()
     const notifier = heldNotifier()
@@ -557,22 +557,144 @@ for (const refusal of [
         notices().filter((written) => written.content.includes("Envoy inbound unavailable"))
       expect(told()).toHaveLength(1)
 
-      refusing = true
-      await waitFor(async () => {
-        for (const write of notifier.pending) write.resolve()
-        return told().length === 2
-      }, "the second outage's notice")
-      refusing = false
-      await waitFor(async () => {
-        for (const write of notifier.pending) write.resolve()
-        return restored().length === 2
-      }, "the second restored notice")
+      const written: string[] = []
+      const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        written.push(String(chunk))
+        return true
+      })
+      const onStderr = (line: string) => written.filter((chunk) => chunk.startsWith(line)).length
+      try {
+        refusing = true
+        await waitFor(
+          async () => onStderr("envoy-channel: this session receives nothing (") === 1,
+          "the second outage on stderr",
+        )
+        refusing = false
+        await waitFor(
+          async () => onStderr("envoy-channel: this session receives again") === 1,
+          "the second restore on stderr",
+        )
+      } finally {
+        stderr.mockRestore()
+      }
+      for (const write of notifier.pending) write.resolve()
+      expect(told()).toHaveLength(1)
+      expect(restored()).toHaveLength(1)
     } finally {
       for (const write of notifier.pending) write.resolve()
       await session.shutdown()
     }
   })
 }
+
+async function refusingSession(handoffPid?: number) {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const handoff = handoffPid === undefined ? undefined : sessionHandoffFile(directory, handoffPid)
+  if (handoff !== undefined) await writeSessionHandoff(handoff, SESSION)
+  let refusing = false
+  const { client, registrations } = listener((input) => {
+    if (!refusing) return { ...noInterest(input.sessionID), delivery: CONSUMER }
+    throw new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({
+        error: "the listener could not give this session a consumer",
+        reason: "consumer_error",
+      }),
+    })
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+      heartbeatMs: 10,
+      ...(handoffPid === undefined ? {} : { handoffPid }),
+    }),
+  )
+  const notices = () => {
+    for (const write of notifier.pending) write.resolve()
+    return notifier.written.filter((written) => written.eventId === undefined)
+  }
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const onStderr = (line: string) => written.filter((chunk) => chunk.startsWith(line)).length
+  const flap = async () => {
+    const told = onStderr("envoy-channel: this session receives nothing (")
+    refusing = true
+    await waitFor(
+      async () => onStderr("envoy-channel: this session receives nothing (") > told,
+      "the outage on stderr",
+    )
+    const restored = onStderr("envoy-channel: this session receives again")
+    refusing = false
+    await waitFor(
+      async () => onStderr("envoy-channel: this session receives again") > restored,
+      "the restore on stderr",
+    )
+    notices()
+  }
+  const writtenNotices = async (count: number) => {
+    await waitFor(async () => notices().length === count, `${count} notices written`)
+    return notices()
+  }
+  const stop = async () => {
+    stderr.mockRestore()
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+  }
+  return { identity, handoff, registrations, notices: writtenNotices, flap, stop }
+}
+
+test("the first outage an hour after the last written notice is written with how many outages came since the first", async () => {
+  const run = await refusingSession()
+  const start = Date.now()
+  try {
+    await run.flap()
+    await run.notices(2)
+    await run.flap()
+    expect(await run.notices(2)).toHaveLength(2)
+
+    setSystemTime(new Date(start + 61 * 60_000))
+    await run.flap()
+    const notices = await run.notices(4)
+    expect(notices[2]?.content).toContain("Inbound was unavailable 3 times since ")
+    expect(notices[3]?.content).toContain("Envoy inbound restored")
+  } finally {
+    setSystemTime()
+    await run.stop()
+  }
+})
+
+test("a session the handoff file moves to inside the hour of the session before's notice has its own first outage written", async () => {
+  const run = await refusingSession(783)
+  const next = "ses_claude_after_clear"
+  try {
+    await run.flap()
+    await run.notices(2)
+
+    if (run.handoff === undefined) throw new Error("the row needs a handoff file")
+    await writeSessionHandoff(run.handoff, next)
+    await waitFor(
+      async () =>
+        run.identity.id === next && run.registrations.some((input) => input.sessionID === next),
+      "the registration under the new id",
+    )
+    await run.flap()
+    const notices = await run.notices(4)
+    expect(notices[2]?.content).toContain("Envoy inbound unavailable")
+    expect(notices[2]?.content).not.toContain("times since")
+  } finally {
+    await run.stop()
+  }
+})
 
 // If this test fails because it is brittle, delete it.
 test("(e) past the bound a bus-outage 503 is written to stderr as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async () => {

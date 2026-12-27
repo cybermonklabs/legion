@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The NATS credential keeper waits out the token client's whole attempt before it calls a renewal failed,
+  so a slow trade that lands is no failure.
+  While the token in hand is live, a failed renewal goes to the log with how many renewals failed in the episode;
+  the warning comes only once the token has lapsed, and a renewal that lands no longer re-arms its 30-minute hold.
+  Inbound outage tellings carry a count and say which ones a host writes where the model reads them:
+  the first outage and its restore, then at most one an hour,
+  counted apart for GitHub topics withheld and started afresh for each session (`newSession`).
+  An outage that outlasts the hour, or worsens after its card, is written then.
+  `keepNatsCredential` takes its log sink as a required argument,
+  and the lapse warning carries the episode's count too.
+time: 2026-12-27T17:50:03Z
+custom:
+    Issue: INFRA-10023

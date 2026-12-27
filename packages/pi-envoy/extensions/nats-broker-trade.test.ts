@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
-import { TRADE_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
+import { RENEWAL_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { ErrorCode, NatsError } from "nats";
@@ -1120,7 +1120,7 @@ describe("envoy OMP extension", () => {
       await envoyExtension(fixture.pi);
       const stop = rowSessionShutdown(fixture, sessionContext("ses_kept"));
       await onPassClock(async (clock) => {
-        const renewals = () => clock.armed.filter((ms) => ms === TRADE_DEADLINE_MS).length;
+        const renewals = () => clock.armed.filter((ms) => ms === RENEWAL_DEADLINE_MS).length;
         let started = false;
         const starting = Promise.resolve(
           fixture.handlers.get("session_start")?.({}, sessionContext("ses_kept"))
@@ -1150,6 +1150,81 @@ describe("envoy OMP extension", () => {
         await clock.steps(10_000, 100);
         expect(natsState.timeline.filter((entry) => entry === "reconnect").length).toBe(reconnects);
         expect(minted).toHaveLength(traded);
+      });
+    })
+  );
+
+  test(
+    "a broker token renewal that fails while the token in hand is live is logged with its count and shown in no pane, and the pane is told once that token has lapsed",
+    inRow(async () => {
+      let grants = 0;
+      const tokenFile = join(configDirectory, "projected-token");
+      writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
+      process.env.NATS_AUTH = "broker";
+      process.env.AGENT_SECRETS_URL = "http://broker.test";
+      process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
+      process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = tokenFile;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const request = requestOf(input, init);
+        if (new URL(request.url).host !== "broker.test")
+          return responseWithRegistration(input, init, []);
+        await request.text();
+        if (grants > 0) return new Response("the broker is away", { status: 503 });
+        grants += 1;
+        return Response.json({
+          access_token: fixtureSecret("nats"),
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+          expires_in: 4,
+        });
+      });
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.level === "warn" && entry.message.includes("broker token")) {
+          logged.push(entry.message);
+        }
+      });
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?nats-credential-renewal-routed"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const { context, notifications } = noticeContext("ses_renewal_routed");
+      const stop = rowSessionShutdown(fixture, context);
+      const shown = () => notifications.filter((message) => message.includes("broker token"));
+      await onPassClock(async (clock) => {
+        let started = false;
+        const starting = Promise.resolve(
+          fixture.handlers.get("session_start")?.({}, context)
+        ).finally(() => {
+          started = true;
+        });
+        await clock.wait(
+          "the start's follow",
+          () => natsState.timeline.includes("reconnect") || started
+        );
+        await clock.advance(1);
+        await clock.waitOn("the start", starting);
+        await clock.steppingUntil(
+          "the first failed renewal's log line",
+          () => logged.some((line) => line.includes("(1 renewal failed since ")),
+          3_000,
+          100
+        );
+        expect(shown()).toEqual([]);
+        await clock.steppingUntil(
+          "the pane's warning once the token lapsed",
+          () => shown().length > 0,
+          4_000,
+          100
+        );
+        expect(shown()).toEqual([
+          expect.stringContaining("envoy: the NATS connection's broker token "),
+        ]);
+        expect(shown()[0]).toMatch(
+          /; it is tried again, and the connection reconnects once a token is live \(\d+ renewals? failed since \S+\)$/
+        );
+        await clock.waitOn("the shutdown", stop());
       });
     })
   );

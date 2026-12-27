@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { DEVICE_LOGIN_FILE_NAMED } from "@legion/cipher-client/device-login-file";
+import { TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client";
 import {
   DEVICE_LOGIN_COMMAND,
   DeviceLoginEndedError,
@@ -142,7 +143,12 @@ describe("keepNatsCredential", () => {
     const lapses = credential.expiresAt().getTime();
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
     const warnings: string[] = [];
-    const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      (text) => warnings.push(text),
+      () => {}
+    );
     try {
       jest.advanceTimersByTime(999);
       expect(asked).toEqual([]);
@@ -172,7 +178,12 @@ describe("keepNatsCredential", () => {
     credential.authenticator("nonce-1");
     const lapses = credential.expiresAt().getTime();
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       jest.advanceTimersByTime(499);
       expect(asked).toEqual([]);
@@ -183,20 +194,21 @@ describe("keepNatsCredential", () => {
     }
   });
 
-  test("a renewal that lands no new token is warned about, never naming the token", async () => {
+  test("a renewal that lands no new token is told of, never naming the token", async () => {
     const broker = stubBroker(2);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
     await credential.ready();
     credential.authenticator("nonce-1");
     broker.state.down = true;
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const warnings: string[] = [];
-    const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
+    const said: string[] = [];
+    const say = (text: string) => said.push(text);
+    const stop = keepNatsCredential(fake.connection, credential, say, say);
     try {
       jest.advanceTimersByTime(1_000);
-      await turnsUntil("warned of the renewal", () => warnings.length > 0);
-      expect(warnings.join("\n")).toContain("landed no new token");
-      for (const one of broker.state.minted) expect(warnings.join("\n")).not.toContain(one.value);
+      await turnsUntil("told of the renewal", () => said.length > 0);
+      expect(said.join("\n")).toContain("landed no new token");
+      for (const one of broker.state.minted) expect(said.join("\n")).not.toContain(one.value);
       expect(fake.reconnects).toEqual([]);
     } finally {
       stop();
@@ -211,7 +223,12 @@ describe("keepNatsCredential", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    keepNatsCredential(fake.connection, credential, () => {});
+    keepNatsCredential(
+      fake.connection,
+      credential,
+      () => {},
+      () => {}
+    );
     fake.close();
     await turnsUntil("the keeper's status reader stopped", () => fake.readerStopped());
     jest.advanceTimersByTime(60_000);
@@ -229,7 +246,12 @@ describe("keepNatsCredential", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       fake.closeQuietly();
       jest.advanceTimersByTime(60_000);
@@ -241,6 +263,9 @@ describe("keepNatsCredential", () => {
       stop();
     }
   });
+
+  const RETRIED_FIRST =
+    /; it is tried again, and the connection reconnects once a token is live \(1 renewal failed since \S+\)$/;
 
   function failingRenewal(outcomes?: readonly (Error | number)[]) {
     let lapses = Date.now() + 2_000;
@@ -263,10 +288,14 @@ describe("keepNatsCredential", () => {
       tokenSession: () => "ses_stand_in",
     });
     const warnings: string[] = [];
-    const stop = keepNatsCredential(fakeConnection(() => {}).connection, credential, (text) =>
-      warnings.push(text)
+    const logged: string[] = [];
+    const stop = keepNatsCredential(
+      fakeConnection(() => {}).connection,
+      credential,
+      (text) => warnings.push(text),
+      (text) => logged.push(text)
     );
-    return { failed, renewals: () => renewals, warnings, stop };
+    return { failed, renewals: () => renewals, warnings, logged, stop };
   }
 
   test("a renewal in flight when the keeper is stopped warns nothing when it fails, and arms no retry", async () => {
@@ -294,9 +323,7 @@ describe("keepNatsCredential", () => {
       expect(keeper.warnings).toEqual([
         expect.stringContaining("the NATS connection's broker token could not be renewed ("),
       ]);
-      expect(keeper.warnings[0]).toEndWith(
-        "; it is tried again, and the connection reconnects once a token is live"
-      );
+      expect(keeper.warnings[0]).toMatch(RETRIED_FIRST);
       expect(keeper.renewals()).toBe(2);
     } finally {
       keeper.stop();
@@ -321,7 +348,12 @@ describe("keepNatsCredential", () => {
       tokenGeneration: () => 0,
       tokenSession: () => "ses_stand_in",
     });
-    const stop = keepNatsCredential(fakeConnection(() => {}).connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fakeConnection(() => {}).connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       for (let step = 0; step < 200 && expiresAt === lapses && Date.now() < lapses; step++) {
         jest.advanceTimersToNextTimer();
@@ -353,8 +385,11 @@ describe("keepNatsCredential", () => {
       tokenSession: () => "ses_stand_in",
     });
     const warnings: string[] = [];
-    const stop = keepNatsCredential(fakeConnection(() => {}).connection, credential, (text) =>
-      warnings.push(text)
+    const stop = keepNatsCredential(
+      fakeConnection(() => {}).connection,
+      credential,
+      (text) => warnings.push(text),
+      () => {}
     );
     try {
       jest.advanceTimersByTime(300_000);
@@ -391,7 +426,12 @@ describe("keepNatsCredential", () => {
       tokenGeneration: () => 0,
       tokenSession: () => "ses_stand_in",
     });
-    const stop = keepNatsCredential(fakeConnection(() => {}).connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fakeConnection(() => {}).connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       jest.advanceTimersByTime(250_000 - 1);
       await turn();
@@ -417,6 +457,8 @@ describe("keepNatsCredential", () => {
       expect(keeper.renewals()).toBe(2);
       expect(keeper.warnings).toHaveLength(1);
       expect(keeper.warnings[0]).toContain("trading again in 2 s (1 failed)");
+      expect(keeper.logged).toEqual([expect.stringContaining("trading again in 4 s (2 failed)")]);
+      expect(keeper.logged[0]).toContain("(2 renewals failed since ");
     } finally {
       keeper.stop();
     }
@@ -459,7 +501,7 @@ describe("keepNatsCredential", () => {
       await turn();
       expect(keeper.renewals()).toBe(2);
       expect(keeper.warnings).toHaveLength(2);
-      expect(keeper.warnings[0]).toEndWith("the connection reconnects once a token is live");
+      expect(keeper.warnings[0]).toMatch(RETRIED_FIRST);
       expect(keeper.warnings[1]).toEndWith("each redial of the connection while the refusal lasts");
     } finally {
       keeper.stop();
@@ -511,6 +553,178 @@ describe("keepNatsCredential", () => {
       keeper.stop();
     }
   });
+
+  test("a renewal whose trade begins a second after it asks and lands just inside the token client's own attempt warns nothing, logs nothing, and reconnects with the new token", async () => {
+    const attemptBegins = 1_000;
+    let expiresAt = Date.now() + 900_000;
+    let generation = 0;
+    let stale = false;
+    const credential = standIn({
+      ready: async () => {},
+      renew: (signal) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const landed = setTimeout(
+          () => {
+            expiresAt = Date.now() + 900_000;
+            generation += 1;
+            stale = true;
+            resolve();
+          },
+          attemptBegins + TRADE_ATTEMPT_MS - 1
+        );
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(landed);
+            resolve();
+          },
+          { once: true }
+        );
+        return promise;
+      },
+      authenticator: () => undefined,
+      expiresAt: () => new Date(expiresAt),
+      needsReconnect: () => stale,
+      drop: () => {},
+      tokenGeneration: () => generation,
+      tokenSession: () => "ses_stand_in",
+    });
+    const fake = fakeConnection(() => {
+      stale = false;
+    });
+    const warnings: string[] = [];
+    const logged: string[] = [];
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      (text) => warnings.push(text),
+      (text) => logged.push(text)
+    );
+    try {
+      jest.advanceTimersByTime(450_000);
+      await turn();
+      for (let second = 0; second <= (attemptBegins + TRADE_ATTEMPT_MS) / 1_000; second += 1) {
+        jest.advanceTimersByTime(1_000);
+        await turn();
+      }
+      expect({ warnings, logged }).toEqual({ warnings: [], logged: [] });
+      expect(fake.reconnects).toHaveLength(1);
+      expect(generation).toBe(1);
+    } finally {
+      stop();
+    }
+  });
+
+  function scriptedRenewal(lifeMs: number, outcomes: readonly ("fails" | number)[]) {
+    let lapses = Date.now() + lifeMs;
+    let generation = 0;
+    let renewals = 0;
+    const credential = standIn({
+      ready: async () => {},
+      renew: async () => {
+        renewals += 1;
+        const outcome = outcomes[Math.min(renewals, outcomes.length) - 1];
+        if (outcome === "fails") {
+          throw new TradeRetryingError(
+            "the trade had no answer within 30 s; trading again in 9 s (1 failed)"
+          );
+        }
+        if (outcome !== undefined) {
+          lapses = Date.now() + outcome;
+          generation += 1;
+        }
+      },
+      authenticator: () => undefined,
+      expiresAt: () => new Date(lapses),
+      needsReconnect: () => false,
+      drop: () => {},
+      tokenGeneration: () => generation,
+      tokenSession: () => "ses_stand_in",
+    });
+    const warnings: string[] = [];
+    const logged: string[] = [];
+    const stop = keepNatsCredential(
+      fakeConnection(() => {}).connection,
+      credential,
+      (text) => warnings.push(text),
+      (text) => logged.push(text)
+    );
+    const started = Date.now();
+    return {
+      warnings,
+      logged,
+      renewals: () => renewals,
+      stop,
+      at: (ms: number) => new Date(started + ms).toISOString(),
+      run: async (ms: number) => {
+        for (let step = 0; step < ms / 500; step += 1) {
+          jest.advanceTimersByTime(500);
+          await turn();
+        }
+      },
+    };
+  }
+
+  test("a renewal that fails while the token in hand is live goes to the log with how many failed in the episode, never to the pane", async () => {
+    const keeper = scriptedRenewal(900_000, ["fails", "fails", 900_000, "fails", 900_000]);
+    try {
+      await keeper.run(456_000);
+      expect(keeper.renewals()).toBe(3);
+      expect(keeper.warnings).toEqual([]);
+      expect(keeper.logged).toEqual([
+        expect.stringContaining(`(1 renewal failed since ${keeper.at(450_000)})`),
+        expect.stringContaining(`(2 renewals failed since ${keeper.at(450_000)})`),
+      ]);
+      expect(keeper.logged[0]).toStartWith(
+        "the NATS connection's broker token could not be renewed ("
+      );
+
+      await keeper.run(450_000);
+      expect(keeper.renewals()).toBe(4);
+      expect(keeper.warnings).toEqual([]);
+      expect(keeper.logged[2]).toContain(`(1 renewal failed since ${keeper.at(906_000)})`);
+    } finally {
+      keeper.stop();
+    }
+  });
+
+  test("a renewal that fails once the token in hand has lapsed is warned of in the pane once in the half hour, and the log takes each one after it", async () => {
+    const keeper = scriptedRenewal(2_000, ["fails"]);
+    try {
+      await keeper.run(2_000);
+      expect(keeper.logged).toHaveLength(1);
+      expect(keeper.warnings).toEqual([
+        expect.stringContaining("the NATS connection's broker token could not be renewed ("),
+      ]);
+      expect(keeper.warnings[0]).toContain(
+        `; it is tried again, and the connection reconnects once a token is live (2 renewals failed since ${keeper.at(1_000)})`
+      );
+      await keeper.run(10 * 60_000);
+      expect(keeper.warnings).toHaveLength(1);
+      expect(keeper.logged.length).toBe(keeper.renewals() - 1);
+      expect(keeper.logged.at(-1)).toContain(
+        `(${keeper.renewals()} renewals failed since ${keeper.at(1_000)})`
+      );
+    } finally {
+      keeper.stop();
+    }
+  });
+
+  test("a renewal that lands keeps the renewal warning's half-hour hold: the next lapse inside it is not warned of again, one after it is", async () => {
+    const keeper = scriptedRenewal(2_000, ["fails", "fails", 4_000, "fails"]);
+    try {
+      await keeper.run(6_000);
+      expect(keeper.renewals()).toBe(3);
+      expect(keeper.warnings).toHaveLength(1);
+      await keeper.run(10 * 60_000);
+      expect(keeper.renewals()).toBeGreaterThan(5);
+      expect(keeper.warnings).toHaveLength(1);
+      await keeper.run(21 * 60_000);
+      expect(keeper.warnings).toHaveLength(2);
+    } finally {
+      keeper.stop();
+    }
+  });
 });
 
 describe("keepNatsCredential with a refused live token", () => {
@@ -530,7 +744,12 @@ describe("keepNatsCredential with a refused live token", () => {
     const first = (credential.authenticator("nonce-1") as { auth_token: string }).auth_token;
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
     const warnings: string[] = [];
-    const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      (text) => warnings.push(text),
+      () => {}
+    );
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       await readerAtRest(fake);
@@ -602,7 +821,12 @@ describe("keepNatsCredential with a refused live token", () => {
     });
     const fake = fakeConnection(() => {});
     const warnings: string[] = [];
-    const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      (text) => warnings.push(text),
+      () => {}
+    );
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -650,7 +874,12 @@ describe("keepNatsCredential with a refused live token", () => {
     });
     const fake = fakeConnection(() => {});
     const warnings: string[] = [];
-    const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      (text) => warnings.push(text),
+      () => {}
+    );
     try {
       fake.push("error", "PERMISSIONS_VIOLATION");
       fake.push("error", "PERMISSIONS_VIOLATION");
@@ -713,7 +942,12 @@ describe("keepNatsCredential with a refused live token", () => {
   test("a drop while a renewal is in flight renews again the moment that one lands", async () => {
     const { state, credential, land } = heldRenewals(Date.now() + 600_000);
     const fake = fakeConnection(() => {});
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -740,7 +974,12 @@ describe("keepNatsCredential with a refused live token", () => {
   test("a drop's renewal replaces the renewal that was due, rather than adding one", async () => {
     const { state, credential, land } = heldRenewals(Date.now() + 2_000);
     const fake = fakeConnection(() => {});
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -763,7 +1002,12 @@ describe("keepNatsCredential with a refused live token", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => {});
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       broker.state.down = true;
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -786,7 +1030,12 @@ describe("keepNatsCredential with a refused live token", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       fake.push("error", "AUTHORIZATION_VIOLATION");
@@ -823,7 +1072,12 @@ describe("keepNatsCredential with a refused live token", () => {
   test("one refusal of a token and one of the token after it drop neither", async () => {
     const { state, credential, land } = heldRenewals(Date.now() + 600_000);
     const fake = fakeConnection(() => {});
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       fake.push("error", "AUTHORIZATION_VIOLATION");
       await readerAtRest(fake);
@@ -849,7 +1103,12 @@ describe("keepNatsCredential with a refused live token", () => {
     await credential.ready();
     credential.authenticator("nonce-1");
     const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      () => {},
+      () => {}
+    );
     try {
       for (let refusal = 0; refusal < 20; refusal += 1) {
         fake.push("error", "AUTHORIZATION_VIOLATION");

@@ -183,7 +183,12 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   The notice and the stderr line say both. The accepted registration after it says that the
   listener follows those topics again. A refusal or a lost relay subject after that notice is told
   once more, as Envoy inbound unavailable. A session whose shutdown has begun registers nothing,
-  and is told neither that Envoy inbound is unavailable nor that it is restored.
+  and is told neither that Envoy inbound is unavailable nor that it is restored. Stderr tells
+  every outage and every restore, but the session gets the first outage's notice and its restore,
+  and then a notice only where none was written in the hour before; that notice counts every
+  outage since the first, and its restore is written with it. GitHub topics withheld are counted
+  apart, an outage that outlasts the hour or worsens is written then, and the session the
+  handoff file moves to starts afresh.
 - No receipt is published. A role message reaches this session as a forward the listener stored on
   the session's own subject, which its consumer relays and whose `done` answers for it; the
   listener waits only for the stream's acknowledgement that it stored the forward. A frame's reply

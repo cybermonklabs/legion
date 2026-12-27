@@ -1128,7 +1128,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `invalid_session_id` (`sessionDelivery.consumerFor`): a session id that can name no session consumer, holding a dot, a star, an angle bracket, a slash, a backslash or whitespace, answered 409.
 
-- `consumer_error` (`sessionDelivery.consumerFor`, and `registerUnchanged`'s wait for the session's lock): the listener holds no session-consumer connection, or the consumer call failed for a reason no other cause names, answered 503; fault-only
+- `consumer_error` (`sessionDelivery.consumerFor`, and `registerUnchanged`'s wait for the session's lock): the listener holds no session-consumer connection, or the consumer call failed for a reason no other cause names, answered 503; fault-only. A consumer call that the registration's budget ended with no answer from the bus is not one: it is answered as the bus not answering (below).
 
 - `no_grant` (`sessionDelivery.consumerFor`): the listener's NATS grant may not manage session consumers, answered 503.
 
@@ -1305,8 +1305,14 @@ twice the pause before, up to 1 s, each such answer logged at WARN (`retryLeader
 takes the JetStream API on a plain subscription, so a create or update so answered may still have
 been made by the meta leader (`bus.ErrConsumerWriteUnconfirmed`): a registration refused after one,
 on any attempt, settles the session consumer's filter against the bucket's row as for a call whose
-answer was lost, whatever a later call answered. A registration whose budget ends first is refused
-as before, `503 consumer_error`.
+answer was lost, whatever a later call answered. A call that no JetStream API responder takes
+(`nats.ErrNoResponders`: the server found no subscriber on the API subject) is sent again on the
+same pauses, logged at WARN on a line of its own; nothing took it, so it made no create or update.
+A consumer call that the registration's budget ends with no answer from the bus (its deadline, a
+cancel, or no responder by then: `unansweredWithin`) is answered as store work the bus did not
+answer is, `503` with the bus-unanswered prefix and `Retry-After: 1`, logged at WARN on a line of
+its own, so a session holds it as a registration not recorded for certain rather than one refused.
+An answer the server sent, `10008` among them, is still refused `503 consumer_error`.
 
 In the fixed naming mode a registration does not wait for as long as the hub takes over the create
 of a missing consumer (`sendCreate`). Its start and gap are fixed under the session's lock

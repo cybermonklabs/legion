@@ -14,6 +14,7 @@ import {
   onPassClock,
   rowLogSink,
   rowProbe,
+  sessionContext,
   settle,
   useExtensionHarness,
 } from "../test/extension-harness";
@@ -158,7 +159,12 @@ describe("consumer delivery", () => {
       natsState.failConnects = 99;
       const session = await bootConsumer("consumer-start-race-logged", { withoutRelay: true });
       const start = Date.now();
-      const found = () => logged.filter((line) => line.includes("holds no relay subject"));
+      const found = () =>
+        logged.filter((line) =>
+          line.startsWith(
+            "warn envoy: a registration found that this session holds no relay subject"
+          )
+        );
       const told = () => ({
         cards: session.cards("Envoy inbound unavailable").length,
         notes: session.notifications.filter((message) =>
@@ -216,6 +222,141 @@ describe("consumer delivery", () => {
           message.includes("inbound messages are unavailable (")
         )
       ).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a listener that refuses the session again and again writes its first unavailable and restored pair for the model, then one card an hour carrying the count, while the pane and the log tell every outage",
+    inRow(async () => {
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: this session receives ")) logged.push(entry.message);
+      });
+      const refusal = { status: 503, reason: "consumer_error" } as const;
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-refused-flapping", { refuse: refusal, clock });
+        const start = clock.now();
+        const shown = (text: string) =>
+          session.notifications.filter((message) => message.includes(text)).length;
+        const told = () => ({
+          unavailableCards: session.cards("Envoy inbound unavailable").length,
+          restoredCards: session.cards("Envoy inbound restored").length,
+          unavailableShown: shown("inbound messages are unavailable"),
+          restoredShown: shown("inbound messages are back"),
+          logged: logged.length,
+        });
+        const flapAt = async (minute: number) => {
+          await clock.advance(start + minute * 60_000 - clock.now());
+          const before = told().unavailableShown;
+          session.refuse(refusal);
+          await session.tick(clock);
+          await clock.steppingUntil(
+            "the refusal told",
+            () => told().unavailableShown > before,
+            60_000,
+            100
+          );
+          session.accept();
+          await session.tick(clock);
+          await clock.steppingUntil(
+            "the restore told",
+            () => told().restoredShown > before,
+            60_000,
+            100
+          );
+        };
+        session.accept();
+        await session.tick(clock);
+        await flapAt(10);
+        await flapAt(59);
+        expect(told()).toEqual({
+          unavailableCards: 1,
+          restoredCards: 1,
+          unavailableShown: 3,
+          restoredShown: 3,
+          logged: 6,
+        });
+
+        await flapAt(61);
+        expect(told()).toEqual({
+          unavailableCards: 2,
+          restoredCards: 2,
+          unavailableShown: 4,
+          restoredShown: 4,
+          logged: 8,
+        });
+        expect(session.cards("Envoy inbound unavailable")[1]?.content).toContain(
+          `Inbound was unavailable 4 times since ${new Date(start).toISOString().slice(0, 16)}Z`
+        );
+        await session.stop();
+      });
+    })
+  );
+
+  test(
+    "a session switched to inside the hour of the session before's card has its own first outage written for the model",
+    inRow(async () => {
+      const refusal = { status: 503, reason: "consumer_error" } as const;
+      await onPassClock(async (clock) => {
+        let host = SESSION;
+        const session = await bootConsumer("consumer-refused-new-session", {
+          clock,
+          hostSessionID: () => host,
+        });
+        const start = clock.now();
+        const at = (minute: number) => clock.advance(start + minute * 60_000 - clock.now());
+        const notes: string[] = [];
+        const shown = () =>
+          [...session.notifications, ...notes].filter((message) =>
+            message.includes("inbound messages are")
+          ).length;
+        const told = async (what: string) => {
+          const before = shown();
+          await session.tick(clock);
+          await clock.steppingUntil(what, () => shown() > before, 60_000, 100);
+        };
+        await at(5);
+        session.refuse(refusal);
+        await told("the first session's outage");
+        session.accept();
+        await told("the first session's restore");
+        expect(session.cards("Envoy inbound unavailable")).toHaveLength(1);
+
+        await at(10);
+        host = "ses_second";
+        const base = sessionContext(host);
+        const second = {
+          ...base,
+          sessionManager: { ...base.sessionManager, getBranch: () => [], getEntries: () => [] },
+          setInterval: () => undefined,
+          isIdle: () => true,
+          hasPendingMessages: () => false,
+          ui: { ...base.ui, notify: (message: string) => notes.push(message) },
+        };
+        const registered = session.registrations.length;
+        await clock.stepping(
+          "the switch",
+          Promise.resolve(
+            session.fixture.handlers.get("session_switch")?.({ reason: "new" }, second)
+          ),
+          60_000,
+          100
+        );
+        await clock.steppingUntil(
+          "the new session's registration",
+          () => session.registrations.length > registered,
+          60_000,
+          100
+        );
+        await at(20);
+        session.refuse(refusal);
+        await told("the new session's outage");
+
+        const cards = session.cards("Envoy inbound unavailable");
+        expect(cards).toHaveLength(2);
+        expect(cards[1]?.content).not.toContain("times since");
+        await session.stop();
+      });
     })
   );
 

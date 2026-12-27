@@ -1239,10 +1239,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       keep: () =>
         broker === undefined
           ? () => undefined
-          : keepNatsCredential(nats, broker, (text) => {
-              logger.warn(`envoy: ${text}`);
-              notify(activeSessionContext, `envoy: ${text}`, "warning");
-            }),
+          : keepNatsCredential(
+              nats,
+              broker,
+              (text) => {
+                logger.warn(`envoy: ${text}`);
+                notify(activeSessionContext, `envoy: ${text}`, "warning");
+              },
+              (text) => logger.warn(`envoy: ${text}`)
+            ),
     });
   };
 
@@ -4895,19 +4900,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const inboundOutage = inboundUnavailable(
-    (outage) => {
+    (outage, telling) => {
       const lines = INBOUND_UNAVAILABLE_LINES[outage.kind];
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
       notify(activeSessionContext, lines.pane(outage.why, retrying), "warning");
-      sendNotice(inboundUnavailableNoticeText(outage, retrying));
+      if (telling.writes) sendNotice(inboundUnavailableNoticeText(outage, retrying, telling));
     },
     {
-      restored: ({ kind }) => {
+      restored: ({ kind }, telling) => {
         const lines = INBOUND_RESTORED_LINES[kind];
         logger.info(lines.log);
         notify(activeSessionContext, lines.pane, "info");
-        sendNotice(inboundRestoredNoticeText(kind));
+        if (telling.writes) sendNotice(inboundRestoredNoticeText(kind));
       },
       held: (relayMissing) => {
         logger.warn(
@@ -5184,13 +5189,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         .catch((error) => {
           if (shuttingDown) return;
           if (!fromRetry) registrations.heartbeatFailed(registrationReachedNothing);
+          const line = `envoy: registry heartbeat failed (${messageFor(error)}); ${registrations.retryingText("retrying at the next heartbeat")}`;
+          logger.warn(line);
           if (heartbeatOutageNotified) return;
           heartbeatOutageNotified = true;
-          notify(
-            context,
-            `envoy: registry heartbeat failed (${messageFor(error)}); ${registrations.retryingText("retrying at the next heartbeat")}`,
-            "warning"
-          );
+          notify(context, line, "warning");
         })
         .finally(() => {
           healing = false;
@@ -6299,6 +6302,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     registrationState.clearRefusal(host);
     if (relay !== undefined && relay.sessionID !== host) closeRelay();
     if (sessionID !== host) {
+      inboundOutage.newSession();
       restoreLocalSessionState(context);
     } else {
       activeSessionContext = context;
