@@ -3,9 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"debug/buildinfo"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,8 +75,43 @@ func useBaselineHistory(history, scratch string) error {
 		return err
 	}
 	embeddedHistoryRepo = filepath.Join(scratch, "repo")
-	proxy := url.URL{Scheme: "file", Path: filepath.Join(history, "goproxy")}
-	return os.Setenv("GOPROXY", proxy.String())
+	embeddedHistoryDrivers = filepath.Join(history, "drivers")
+	return embeddedSources.takeBuilt(context.Background(), embeddedHistoryDrivers)
+}
+
+const sourceDriverPrefix, releaseDriverPrefix = "source-", "release-"
+
+func (b *sourceBuilds) takeBuilt(ctx context.Context, dir string) error {
+	drivers, err := filepath.Glob(filepath.Join(dir, sourceDriverPrefix+"*"))
+	if err != nil {
+		return err
+	}
+	b.built = make(map[string]sourceBuild, len(drivers))
+	for _, driver := range drivers {
+		commit := strings.TrimPrefix(filepath.Base(driver), sourceDriverPrefix)
+		if err := requireDriverOf(driver, commit); err != nil {
+			return err
+		}
+		applied, err := driverAppliedTexts(ctx, driver)
+		if err != nil {
+			return err
+		}
+		b.built[commit] = sourceBuild{driver: driver, applied: applied}
+	}
+	return nil
+}
+
+func requireDriverOf(driver, commit string) error {
+	info, err := buildinfo.ReadFile(driver)
+	if err != nil {
+		return fmt.Errorf("read which commit a driver of the fixture baseline_history is of: %w", err)
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "-tags" && setting.Value == "commit_"+commit {
+			return nil
+		}
+	}
+	return fmt.Errorf("the fixture's driver %s is not built from %s: %v", filepath.Base(driver), commit, info.Settings)
 }
 
 func testServer(t *testing.T) string {

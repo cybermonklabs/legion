@@ -98,13 +98,14 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 }
 
 type proof struct {
-	log       io.Writer
-	server    string
-	repo      string
-	head      headSet
-	scratch   string
-	sources   *sourceBuilds
-	toolchain string // empty selects Go's automatic toolchain; the Bazel fixture uses its local SDK
+	log           io.Writer
+	server        string
+	repo          string
+	head          headSet
+	scratch       string
+	sources       *sourceBuilds
+	releaseDriver string
+	toolchain     string // empty selects Go's automatic toolchain
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -241,9 +242,13 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	release := newest.Baseline.Release
 	_, _ = fmt.Fprintf(p.log, "prove: the upgrade from %s, the release of %s\n", release, newest.Name)
 	dir := filepath.Join(p.scratch, "upgrade")
-	driver, err := p.build(ctx, release, filepath.Join(dir, "driver"))
-	if err != nil {
-		return nil, err
+	driver := p.releaseDriver
+	if driver == "" {
+		built, err := p.build(ctx, release, filepath.Join(dir, "driver"))
+		if err != nil {
+			return nil, err
+		}
+		driver = built
 	}
 	_, source, _, err := p.readSourceSet(ctx, newest.Baseline.From, filepath.Join(dir, "source"))
 	if err != nil {

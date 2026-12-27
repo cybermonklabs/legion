@@ -19,6 +19,10 @@ go_library(
         "varying.go",
         "versions.go",
     ],
+    embedsrcs = [
+        "driver_main.go.txt",
+        "source_driver_main.go.txt",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/baseline",
     visibility = ["//visibility:private"],
     deps = [
@@ -107,10 +111,11 @@ baseline_history(
         "ab6a9b4c237ea3282a03560aa33a6123f9b1eaed": "bad682d3688a45c501b6dd7b2dec767d0892d985d8e34a0a803e5b7622e454f9",
         "16c114567a3ccfe59a8850ad2d3a5793959e2a5b": "857e06cf1a032a742b5b3e2e5287dfaf710c0ef2271eeeed99ae45bf627f32e8",
     },
+    release = "16c114567a3ccfe59a8850ad2d3a5793959e2a5b",
     tags = ["manual"],
 )
 
-# The proof builds every historical driver from the declared Git fixture and its Go module proxy.
+# The proof migrates with drivers that baseline_history built, so no build counts in its deadline.
 # keep
 go_test_part(
     name = "baseline_prove_test",
@@ -129,7 +134,6 @@ go_test_part(
     deadline = 240,
     env = {
         "BASELINE_HISTORY": "$(rlocationpath :baseline_history)",
-        "CGO_ENABLED": "0",
     },
     tags = [
         "cpu:40",
@@ -138,7 +142,6 @@ go_test_part(
     ],
     tools = [
         "git",
-        "go",
         "postgresql",
     ],
 )

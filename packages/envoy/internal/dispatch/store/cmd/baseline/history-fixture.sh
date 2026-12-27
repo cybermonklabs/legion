@@ -6,9 +6,12 @@ go=$(readlink -f "$PWD/$2")
 downloader=$PWD/$3
 pinned=$PWD/$4
 out=$PWD/$5
-main=$6
-depth=$7
-shift 7
+source_main=$PWD/$6
+release_main=$PWD/$7
+main=$8
+depth=$9
+release=${10}
+shift 10
 if (($# == 0)); then
   echo 'baseline history: no pin given' >&2
   exit 2
@@ -21,7 +24,7 @@ for pin in "$@"; do
 done
 work=$(mktemp -d "${TMPDIR:-/tmp}/baseline-history.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
-mkdir -p "$work/home" "$out/goproxy"
+mkdir -p "$work/home" "$work/goproxy" "$out/drivers"
 export HOME="$work/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
 
 repo=$work/repo
@@ -93,6 +96,24 @@ for pin in "${pins[@]}"; do
   proxy=$work/proxy/$(cat "$module/go.mod" "$module/go.sum" | sha256sum | cut -c1-64)
   if [[ ! -d $proxy ]]; then
     bash "$downloader" "$go" "$pinned" "$module" "$proxy" baseline_history released
-    tar -C "$proxy" -cf - . | tar -C "$out/goproxy" --skip-old-files -xf -
+    tar -C "$proxy" -cf - . | tar -C "$work/goproxy" --skip-old-files -xf -
   fi
+done
+
+export GOROOT="${go%/bin/go}" GOCACHE="$work/gocache" GOMODCACHE="$work/modcache" GOPATH="$work/path" \
+  GOENV=off GOFLAGS=-modcacherw GOWORK=off GOTOOLCHAIN=local GOPROXY="file://$work/goproxy" GOSUMDB=off CGO_ENABLED=0
+for pin in "${pins[@]}"; do
+  driver=source-$pin
+  driver_main=$source_main
+  if [[ $pin == "$release" ]]; then
+    driver=release-$pin
+    driver_main=$release_main
+  fi
+  tree=$work/driver/$pin
+  mkdir -p "$tree"
+  "$git" -C "$repo" -c tar.umask=0002 archive --format=tar "$pin" -- packages/envoy | tar -C "$tree" -xf -
+  package=$tree/packages/envoy/internal/dispatch/store/cmd/baselinedriver
+  mkdir -p "$package"
+  cp "$driver_main" "$package/main.go"
+  (cd "$package" && "$go" build -trimpath -tags "commit_$pin" -o "$out/drivers/$driver" .)
 done

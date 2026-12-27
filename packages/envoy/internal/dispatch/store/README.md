@@ -196,8 +196,11 @@ It compares only which indexes each table has, since a database a release migrat
 The next cut covers every file through its own cut, the earlier baseline's among them; an empty database runs only the newest baseline at most its target and records the older ones.
 `baseline_prove_test` reads its commits from the Bazel fixture `baseline_history` in `cmd/baseline/BUILD.bazel`, never from the checkout, so a cut adds its baseline's source commit and release to the fixture's `pins`, each with the SHA-256 that `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum` prints, and drops the earlier newest baseline's release, which no proof reads any more.
 It then sets the fixture's `main` to a commit of `main` whose history holds every pin, and `depth` to one more than `git rev-list --count <oldest pin>..<main>`.
+Its `release` names the newest baseline's release among the pins.
 The fixture fetches main's history without file contents, then fetches the pinned archives' missing contents in one batch.
 Later reads cannot fetch missing objects: an out-of-history pin must fail the ancestry check rather than fetch its own history, and a missing blob must fail instead of causing one network request per blob.
+The fixture then builds the driver of each pin from that pin's archive and `go.mod`, with the text that `baseline prove` builds, so the test's deadline covers the migrations and comparisons alone.
+Each driver states its commit, and the test refuses a missing driver and one of another commit.
 A control patch under `scripts/e2e/testdata/` that edits a covered file also edits that file's pin in each baseline that covers it, since `Load` refuses a covered file whose text its pin does not name.
 The next cut's due date is in "A cold migration of the whole set stays under 20 s" above.
 
