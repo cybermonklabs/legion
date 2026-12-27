@@ -207,7 +207,9 @@ func readRegistryRows(t *testing.T, s *Store) registryRows {
 // the migration it records whole, and B's leaves A committed; a statement that fails after C1's or
 // C2's own rolls that migration back whole. document_block_texts keeps its file and each row's
 // xmin and values through A, B and C1, which copy no row: the background copy fills
-// document_block_spans before C1, and the history reads the same after C1 and after C2.
+// document_block_spans before C1, and the history reads the same after C1 and after C2. The view
+// reads with its caller's rights after B, and still after C2, whose create or replace view would
+// drop a setting it left out.
 func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -243,6 +245,21 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 		}
 		if got != want {
 			t.Fatalf("document_block_texts holds %d triggers of its own, want %d", got, want)
+		}
+	}
+	requireTheViewReadsAsItsCaller := func(when string) {
+		t.Helper()
+		var asCaller bool
+		if err := s.Pool.QueryRow(ctx, `
+			select coalesce((
+				select option_value::boolean from pg_options_to_table(reloptions) where option_name = 'security_invoker'
+			), false)
+			from pg_class where oid = 'public.document_block_history'::regclass
+		`).Scan(&asCaller); err != nil {
+			t.Fatalf("read the settings of the view document_block_history: %v", err)
+		}
+		if !asCaller {
+			t.Fatalf("%s left the view document_block_history without security_invoker, so it reads with its owner's rights", when)
 		}
 	}
 	set := migrationsThrough(t, blockSpansCopyMigration)
@@ -311,6 +328,7 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 		}
 	}
 	requireRelations(true, "document_block_spans_copy", "server_process_block_spans")
+	requireTheViewReadsAsItsCaller("committed B")
 	requireOldTexts("committed B")
 	var spans, owed int
 	var sweeping bool
@@ -367,7 +385,10 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 			requireC1LeftNoGuard(t, s)
 			requireOldTexts("committed C1")
 		}},
-		{"block_texts_contract_2_drop.sql", func() { requireContractDropped(t, s) }},
+		{"block_texts_contract_2_drop.sql", func() {
+			requireContractDropped(t, s)
+			requireTheViewReadsAsItsCaller("committed C2")
+		}},
 	} {
 		name := contract.name
 		migration := pgmigrate.Migration{Name: name, SQL: readBlockSpansTestdata(t, name)}

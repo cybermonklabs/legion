@@ -8,7 +8,7 @@ begin
 end;
 $$;
 
-create or replace view document_block_history (artifact_id, block_id, version, present, text) as
+create or replace view document_block_history (artifact_id, block_id, version, present, text) with (security_invoker = on) as
   select
     s.artifact_id,
     s.block_id,

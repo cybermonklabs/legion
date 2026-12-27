@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,7 +26,7 @@ func TestTheTreeReadsEachBlockTextThroughTheHistoryKeys(t *testing.T) {
 	statement := explaintest.Statement{SQL: readTreeSource, Args: append(source.arguments(positions), kept+1)}
 	keys := explaintest.NewIndexKeys(database.Pool)
 	control := explaintest.Statement{SQL: `select count(*) from document_block_history where text like '%écrit%'`}
-	var earlier string
+	var earlier, earlierWords string
 	for _, phase := range []struct{ name, table string }{
 		{"before the contract migrations", refstest.BlockTextsTable},
 		{"after the contract migrations", refstest.BlockSpansTable},
@@ -38,12 +39,22 @@ func TestTheTreeReadsEachBlockTextThroughTheHistoryKeys(t *testing.T) {
 			t.Errorf("the tree answers otherwise %s than before them:\n%s\nwhere it answered\n%s", phase.name, answer, earlier)
 		}
 		earlier = answer
+		wordsRead, words := seededPlanWords(t, database, refKey, documents[1])
+		if earlierWords != "" && words != earlierWords {
+			t.Errorf("the Plan's words read otherwise %s than before them:\n%s\nwhere they read\n%s", phase.name, words, earlierWords)
+		}
+		earlierWords = words
 		for _, mode := range explaintest.PlanCacheModes {
-			subject := fmt.Sprintf("readTreeSource %s, under %s,", phase.name, mode)
-			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
-			refstest.RequireReadThroughItsKey(t, keys, plan, phase.table, subject)
-			subject = fmt.Sprintf("a read of the block history by its text %s, under %s,", phase.name, mode)
-			plan = explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
+			for _, read := range []struct {
+				name      string
+				statement explaintest.Statement
+			}{{"readTreeSource", statement}, {"PlanWords", wordsRead}} {
+				subject := fmt.Sprintf("%s %s, under %s,", read.name, phase.name, mode)
+				plan := explaintest.ExplainBuffered(t, ctx, database.Pool, read.statement, mode, "json")
+				refstest.RequireReadThroughItsKey(t, keys, plan, phase.table, subject)
+			}
+			subject := fmt.Sprintf("a read of the block history by its text %s, under %s,", phase.name, mode)
+			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
 			explaintest.RequireControlFails(t, subject, "the control", "a read through the key from a read of every document's texts", plan,
 				func(tb testing.TB) { refstest.RequireReadThroughItsKey(tb, keys, plan, phase.table, subject) })
 		}
@@ -108,4 +119,44 @@ func seededTreeTexts(t *testing.T, ctx context.Context, source *StoreSource, pos
 		t.Fatalf("the tree lists %d blocks of the seeded document, want the %d its last version keeps:\n%s", len(texts), kept, strings.Join(texts, "\n"))
 	}
 	return strings.Join(texts, "\n")
+}
+
+func seededPlanWords(t *testing.T, database *store.Store, refKey string, other refstest.SeededDocument) (explaintest.Statement, string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin reading the seeded blocks' words: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var deleted string
+	if err := tx.QueryRow(ctx, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, position)
+		values ($1::uuid, $2, $3 || '#' || $2, 'requirement', '', 'the excerpt of a block with no text', 1, now(), 1)
+		returning node_id
+	`, other.ID, refstest.SeededItem(8), other.RefKey).Scan(&deleted); err != nil {
+		t.Fatalf("place a block whose newest row has no text: %v", err)
+	}
+	nodes := []displaymodel.IssueTreeNode{{Kind: "block", ID: deleted}}
+	for n := 1; n <= refstest.SeededItems; n++ {
+		if !refstest.SeededDeleted(n) {
+			nodes = append(nodes, displaymodel.IssueTreeNode{Kind: "block", ID: refKey + "#" + refstest.SeededItem(n)})
+		}
+	}
+	recorded := &explaintest.RecordedTx{Tx: tx}
+	source := NewStoreSource(recorded, "BHP-1", model.Actor{Kind: "user", ID: "alice"}, model.Viewer{Open: true, All: true})
+	if err := source.PlanWords(ctx, nodes); err != nil {
+		t.Fatalf("read the seeded blocks' words: %v", err)
+	}
+	if want := "the excerpt of a block with no text"; nodes[0].Text != want {
+		t.Errorf("a block whose newest row has no text reads %q, want its excerpt %q", nodes[0].Text, want)
+	}
+	words := make([]string, len(nodes))
+	for index, node := range nodes {
+		if index > 0 && !strings.Contains(node.Text, "écrit") {
+			t.Errorf("the kept block %s reads %q, want its latest text", node.ID, node.Text)
+		}
+		words[index] = node.ID + ": " + node.Text
+	}
+	return recorded.Holding(t, "coalesce(t.text,d.excerpt)"), strings.Join(words, "\n")
 }

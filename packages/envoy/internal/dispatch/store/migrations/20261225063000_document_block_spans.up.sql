@@ -124,7 +124,7 @@ create index document_block_spans_held_in
   on document_block_spans (artifact_id, version, held_in)
   where held_in is not null;
 
-create view document_block_history (artifact_id, block_id, version, present, text) as
+create view document_block_history (artifact_id, block_id, version, present, text) with (security_invoker = on) as
   select artifact_id, block_id, version, text is not null, text
   from document_block_texts;
 

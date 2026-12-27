@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -23,7 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const blockHistoryPlanModel = "block-history-plans"
+const (
+	blockHistoryPlanModel = "block-history-plans"
+	seededCommitRepo      = "acme/widgets"
+	seededCommit          = "1111111111111111111111111111111111111111"
+)
 
 var (
 	blockHistoryCovered = []string{refstest.SeededItem(1), refstest.SeededItem(3)}
@@ -44,7 +51,12 @@ type blockHistoryStatement struct {
 //     keyword and meaningEvery), bound to the bm25 read's answer as the search binds them
 //     (presentKeywordArguments, presentMeaningArguments), read the covered block of a hit
 //     (searchPageAndTailReading);
-//   - decisionEntriesRead reads the latest text of a reading under a decision entry.
+//   - decisionEntriesRead reads the latest text of a reading under a decision entry;
+//   - approvedCheckHistorySQL, approvedCheckIndexSQL and indexedCheckBlock's statement read a check
+//     at the version its document's approval holds at;
+//   - fallbackMarkedVersionsSQL reads a check's text at the version of a result a CI run superseded
+//     and at the version asked for;
+//   - goingItemTextQuery reads the latest text of the block a hit names.
 //
 // Each is planned under each plan a prepared statement is held to and the planner's own settings,
 // over refstest's seeded history, before the contract migrations, where its plan reads
@@ -54,7 +66,9 @@ type blockHistoryStatement struct {
 // Each statement but the keyword statement of the present also runs over rows of that history and
 // answers the same in both phases: the blocks of a seeded document at the cut; the covered block of
 // a meaning hit, a window of that document whose second block alone holds the word asked for, so
-// the block picked is the one its text decides; and the latest text of a seeded reading. The
+// the block picked is the one its text decides; the latest text of a seeded reading; the checks and
+// the approved version of a kept item and of a deleted one; both texts of a superseded result; and
+// the passage of a hit. The
 // meaning hit is the present's: its meaning statement ranks a document its keyword arm keeps by
 // that document's own windows (searchOwnWindowLegs), so the test writes the word into the seeded
 // document's latest version, which makes the document a keyword hit and the window its meaning row.
@@ -82,7 +96,7 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 		t.Fatalf("seed a window over two items of %s: %v", document.RefKey, err)
 	}
 	written, err := database.Pool.Exec(ctx, `
-		update artifact_versions set markdown = 'Version 6 of history-001, whose item 3 the seeded window covers.'
+		update artifact_versions set markdown = 'Version 6 of history-001, whose item 3 the seeded window covers. Item 3 of history-001, as version 6 écrit it.'
 		where artifact_id = $1::uuid and number = $2
 	`, document.ID, refstest.SeededVersions)
 	if err != nil {
@@ -107,6 +121,8 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	}
 	search := searchParameters{text: blockHistoryWord, limit: searchDefaultLimit, who: caller.Recorded(), viewer: viewer}
 	seedBlockHistoryReading(t, database, document)
+	seedApprovedVersion(t, database, document)
+	seedSupersededResult(t, database, document)
 	present := searchKinds(0).statements()
 	statements := []blockHistoryStatement{
 		{"blockIndexAtTheCutStatement", explaintest.Statement{SQL: atTheCut, Args: []any{document.ID, 0}}, blocksAtTheSeededCut},
@@ -125,7 +141,13 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 		{"approvedCheckIndexSQL", explaintest.Statement{
 			SQL: approvedCheckIndexSQL, Args: approvedCheckArguments(document),
 		}, approvedChecksOfTheSeededDocument},
-		{"indexedCheckBlock's statement, through approvedCheckCandidateSQL", indexedCheckBlockStatement(t, database, document), nil},
+		{"indexedCheckBlock's statement, through approvedCheckCandidateSQL", indexedCheckBlockStatement(t, database, document), approvedVersionsOfTheSeededChecks(document)},
+		{"fallbackMarkedVersionsSQL", explaintest.Statement{
+			SQL: fallbackMarkedVersionsSQL, Args: []any{[]string{document.ID}, []string{refstest.SeededItem(3)}, []string{seededCommitRepo}, []string{seededCommit}, []int32{3}},
+		}, textsOfTheSupersededResult},
+		{"goingItemTextQuery", explaintest.Statement{
+			SQL: goingItemTextQuery, Args: []any{[]string{"document"}, []string{document.ID}, []string{refstest.SeededItem(3)}, 600},
+		}, passageOfTheSeededItem(document)},
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
 	control := explaintest.Statement{SQL: `select count(*) from document_block_history where text like '%écrit%'`}
@@ -361,4 +383,90 @@ func indexedCheckBlockStatement(t *testing.T, database *store.Store, document re
 		t.Fatalf("read a check of the seeded document: %v", err)
 	}
 	return recorded.Holding(t, "document_block_history")
+}
+
+func seedApprovedVersion(t *testing.T, database *store.Store, document refstest.SeededDocument) {
+	t.Helper()
+	for _, seed := range []struct {
+		statement string
+		args      []any
+	}{
+		{`update projects set gated_steps = '{spec}' where key = 'BHP'`, nil},
+		{`update artifacts set issue_key = 'BHP-1' where id = $1::uuid`, []any{document.ID}},
+		{`insert into artifact_reviews (artifact_id, version, state, kind, actor)
+			values ($1::uuid, $2, 'approved', 'person', '{"kind":"user","id":"alice"}')`, []any{document.ID, refstest.SeededVersions}},
+	} {
+		if _, err := database.Pool.Exec(context.Background(), seed.statement, seed.args...); err != nil {
+			t.Fatalf("seed a person's approval of the seeded document: %v\n%s", err, seed.statement)
+		}
+	}
+}
+
+func approvedVersionsOfTheSeededChecks(document refstest.SeededDocument) func(*testing.T, *store.Store, explaintest.Statement) string {
+	return func(t *testing.T, database *store.Store, _ explaintest.Statement) string {
+		t.Helper()
+		var answers []string
+		for _, item := range []struct {
+			what string
+			n    int
+			want int
+		}{{"kept", 3, refstest.SeededVersions}, {"deleted", 8, 0}} {
+			check, err := indexedCheckBlock(context.Background(), database.Pool, checkBlockRef{ArtifactID: document.ID, BlockID: refstest.SeededItem(item.n)})
+			if err != nil {
+				t.Fatalf("read the check that is the %s item %d: %v", item.what, item.n, err)
+			}
+			if check.approvalCandidate != item.want {
+				t.Errorf("the %s item %d answers the approved version %d, want %d", item.what, item.n, check.approvalCandidate, item.want)
+			}
+			answers = append(answers, fmt.Sprintf("the %s item: %d", item.what, check.approvalCandidate))
+		}
+		return strings.Join(answers, "\n")
+	}
+}
+
+func seedSupersededResult(t *testing.T, database *store.Store, document refstest.SeededDocument) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
+			role, commit_sha, commit_repo, verdict, negative_control, actor, ci_absent, ci_superseded)
+		values ('BHP-1', 'BHP-1', $1::uuid, $2, 1, 'sha', 'tester', $3, $4, 'pass', 'Break it.', '{"kind":"user","id":"alice"}', true, 1)
+	`, document.ID, refstest.SeededItem(3), seededCommit, seededCommitRepo); err != nil {
+		t.Fatalf("seed a result that a CI run superseded: %v", err)
+	}
+}
+
+func textsOfTheSupersededResult(t *testing.T, database *store.Store, statement explaintest.Statement) string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), statement.SQL, statement.Args...)
+	if err != nil {
+		t.Fatalf("read the texts of the superseded result: %v", err)
+	}
+	texts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var read [2]string
+		return read, row.Scan(nil, nil, nil, &read[0], &read[1], nil, nil, nil, nil)
+	})
+	if err != nil {
+		t.Fatalf("read the texts of the superseded result: %v", err)
+	}
+	want := [2]string{"Item 3 of history-001, as version 1 écrit it.", "Item 3 of history-001, as version 3 écrit it."}
+	if len(texts) != 1 || texts[0] != want {
+		t.Fatalf("the superseded result answers the texts %q, want %q", texts, want)
+	}
+	return strings.Join(want[:], "\n")
+}
+
+func passageOfTheSeededItem(document refstest.SeededDocument) func(*testing.T, *store.Store, explaintest.Statement) string {
+	return func(t *testing.T, database *store.Store, _ explaintest.Statement) string {
+		t.Helper()
+		hit := going.Hit{Kind: "document", ID: document.ID, Block: refstest.SeededItem(3)}
+		texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{hit}, 600)
+		if err != nil {
+			t.Fatalf("read the passage of the seeded hit: %v", err)
+		}
+		passage := texts[hit.Key()].Passage
+		if want := "Item 3 of history-001, as version 6 écrit it."; !strings.Contains(passage, want) {
+			t.Fatalf("the seeded hit answers the passage %q, want one that holds %q", passage, want)
+		}
+		return passage
+	}
 }
