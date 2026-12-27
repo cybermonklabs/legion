@@ -50,11 +50,15 @@ type Pause struct {
 	Reason  string
 	EndedAt time.Time
 	EndedBy PauseActor
+	// Controller is the pause's controller scope, fixed when the pause began: an operator's pause
+	// stops the controller, and a pause that began before the controller could be stopped, or the
+	// controller's own pause, does not.
+	Controller bool
 }
 
 func (p Pause) Ended() bool { return !p.EndedAt.IsZero() }
 
-func (p Pause) HoldsController() bool { return p.By.Kind == PauseByOperator }
+func (p Pause) HoldsController() bool { return p.Controller }
 
 type AlreadyPausedError struct {
 	Standing Pause
@@ -138,9 +142,9 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 		} else if runs {
 			return &ProjectReleasingError{Release: running}
 		}
-		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
-			values ($1, $2, $3, $4, $5) returning `+pauseColumns,
-			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
+		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason, holds_controller)
+			values ($1, $2, $3, $4, $5, $6) returning `+pauseColumns,
+			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason, req.By.Kind == PauseByOperator)); err != nil {
 			return fmt.Errorf("write the pause: %w", err)
 		}
 		live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
@@ -331,14 +335,14 @@ func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(P
 }
 
 const pauseColumns = `id, project, began_at, by_kind, by_session, reason, ended_at,
-	coalesce(ended_by_kind, ''), coalesce(ended_by_session, '')`
+	coalesce(ended_by_kind, ''), coalesce(ended_by_session, ''), holds_controller`
 
 func scanPause(row pgx.Row) (Pause, error) {
 	var p Pause
 	var byKind, endedByKind string
 	var ended *time.Time
 	if err := row.Scan(&p.ID, &p.Project, &p.Since, &byKind, &p.By.Session, &p.Reason, &ended,
-		&endedByKind, &p.EndedBy.Session); err != nil {
+		&endedByKind, &p.EndedBy.Session, &p.Controller); err != nil {
 		return Pause{}, err
 	}
 	p.By.Kind, p.EndedBy.Kind = PauseActorKind(byKind), PauseActorKind(endedByKind)

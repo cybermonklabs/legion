@@ -187,16 +187,16 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	pauseOf := func(began, ended time.Time) int64 {
 		t.Helper()
 		var id int64
-		if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-			values ('LEGION', $1, 'operator', 'a pause of the test', $2, 'operator', '') returning id`, began, ended).Scan(&id); err != nil {
+		if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session, holds_controller)
+			values ('LEGION', $1, 'operator', 'a pause of the test', $2, 'operator', '', true) returning id`, began, ended).Scan(&id); err != nil {
 			t.Fatalf("record a pause: %v", err)
 		}
 		return id
 	}
 	first, second := pauseOf(base, base.Add(10*time.Minute)), pauseOf(base.Add(20*time.Minute), base.Add(30*time.Minute))
 	var standing int64
-	if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', $1, 'operator', 'a pause of the test that stands') returning id`, base.Add(40*time.Minute)).Scan(&standing); err != nil {
+	if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+		values ('LEGION', $1, 'operator', 'a pause of the test that stands', true) returning id`, base.Add(40*time.Minute)).Scan(&standing); err != nil {
 		t.Fatalf("record the pause that stands: %v", err)
 	}
 	type role struct {

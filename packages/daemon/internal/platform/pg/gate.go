@@ -43,9 +43,16 @@ var (
 )
 
 const (
-	readEpoch = `select epoch, coalesce(boot, 0) from leader where project = $1`
-	nextEpoch = `insert into leader (project, epoch) values ($1, 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null returning epoch`
+	readEpoch      = `select epoch, coalesce(boot, 0) from leader where project = $1`
+	nextEpoch      = `insert into leader (project, epoch) values ($1, 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null returning epoch`
+	admitEpochTake = `select set_config('legion.leader_admission', $1, true)`
 )
+
+// LeaderAdmissionContract is the value a transaction sets legion.leader_admission to before it
+// writes a leader epoch. The leader_admission trigger of migration 20261227053450 refuses an epoch
+// write whose transaction set any other value or holds no migration lock, so a daemon that does
+// not keep the upgrade repair's records takes no epoch.
+const LeaderAdmissionContract = "legion-upgrade-repair-1"
 
 func refuseOptionsText(options pgx.TxOptions) error {
 	switch {
@@ -98,6 +105,8 @@ func (p *Pool) depose(e *DeposedError) *DeposedError {
 	return e
 }
 
+// TakeEpoch takes this pool's project's next leader epoch in a transaction of its own and, once
+// that transaction commits, publishes it to the pool's writes.
 func (p *Pool) TakeEpoch(ctx context.Context) (Epoch, error) {
 	project := p.gate.Project
 	if project == "" {
@@ -117,16 +126,39 @@ func (p *Pool) TakeEpoch(ctx context.Context) (Epoch, error) {
 	ending, stop := commitContext(ctx)
 	defer stop()
 	defer func() { _ = tx.Rollback(ending) }()
-	if err := TakeLock(ctx, tx, KeyLeader, project); err != nil {
-		return Epoch{}, fmt.Errorf("take the leader gate of %s: %w", project, err)
-	}
-	var epoch int64
-	if err := tx.QueryRow(ctx, nextEpoch, project).Scan(&epoch); err != nil {
-		return Epoch{}, fmt.Errorf("take the leader epoch of %s: %w", project, err)
+	epoch, err := TakeEpochTx(ctx, tx, project)
+	if err != nil {
+		return Epoch{}, err
 	}
 	if err := tx.Commit(ending); err != nil {
 		return Epoch{}, fmt.Errorf("commit the leader epoch of %s: %w", project, err)
 	}
-	p.epoch.Store(epoch)
+	p.PublishEpoch(epoch)
 	return Epoch{Project: project, Epoch: epoch, Previous: epoch - 1}, nil
+}
+
+// TakeEpochTx writes project's next leader epoch on the caller's transaction and returns it. It
+// takes the migration lock, so it waits behind a running migration, sets the admission contract,
+// and takes the project's leader key exclusively, which waits out every open gated write of the
+// project. The caller publishes the epoch with PublishEpoch only after its commit succeeded.
+func TakeEpochTx(ctx context.Context, tx Querier, project string) (int64, error) {
+	if _, err := tx.Exec(ctx, takeMigrate); err != nil {
+		return 0, fmt.Errorf("take the migration lock for the leader epoch of %s: %w", project, err)
+	}
+	if _, err := tx.Exec(ctx, admitEpochTake, LeaderAdmissionContract); err != nil {
+		return 0, fmt.Errorf("set the leader admission of %s: %w", project, err)
+	}
+	if _, err := tx.Exec(ctx, takeLeader, project); err != nil {
+		return 0, fmt.Errorf("take the leader gate of %s: %w", project, err)
+	}
+	var epoch int64
+	if err := tx.QueryRow(ctx, nextEpoch, project).Scan(&epoch); err != nil {
+		return 0, fmt.Errorf("take the leader epoch of %s: %w", project, err)
+	}
+	return epoch, nil
+}
+
+// PublishEpoch makes epoch the one this pool's writes read their project's leader row against.
+func (p *Pool) PublishEpoch(epoch int64) {
+	p.epoch.Store(epoch)
 }

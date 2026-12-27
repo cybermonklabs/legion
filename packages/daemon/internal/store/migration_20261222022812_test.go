@@ -39,7 +39,7 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 		t.Fatalf("update project_pause_stops set pod_uid before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
 	if _, err := store.pool.Exec(ctx, `with pause as (
-			insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', $1, 'operator', 'the model provider is down')
+			insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('LEGION', $1, 'operator', 'the model provider is down', false)
 			returning id)
 		insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
 		select pause.id, 'LEGION', claim, issue, role, $1, ended_at, ended_as from pause, (values

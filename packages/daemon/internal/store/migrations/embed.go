@@ -44,6 +44,17 @@ const RetainedTaskHistory = 20261225051501
 
 const MergeHeadConfirmation = 20261225095322
 
+// UpgradeRepair is the migration of the upgrade repair's records and of the leader_admission fence.
+const UpgradeRepair = 20261227053450
+
+// LossyVersions are the migrations whose statements destroy a fact the upgrade repair keeps: a
+// store with any of them pending converts in one transaction or is refused before any write.
+var LossyVersions = []int{
+	20261223231252, 20261224031636, 20261224031758, 20261225235258, 20261225235259,
+	20261225235300, 20261225235301, 20261225235302, 20261225235303, 20261225235304, 20261225235305,
+	20261225235306, 20261225235355, 20261225235356,
+}
+
 var ErrNoWayBack = errors.New("the migration carries no way back")
 
 const noWayBack = "carries no way back"

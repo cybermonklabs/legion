@@ -89,8 +89,8 @@ func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
 	}
 	now = deadline
 	var pauseID int64
-	if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', $1, 'operator', 'keep the earlier session held') returning id`, now).Scan(&pauseID); err != nil {
+	if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+		values ('LEGION', $1, 'operator', 'keep the earlier session held', true) returning id`, now).Scan(&pauseID); err != nil {
 		t.Fatal(err)
 	}
 	if err := runner.run(ctx, row); !errors.Is(err, wait.ErrWaiting) || len(got) != 0 {

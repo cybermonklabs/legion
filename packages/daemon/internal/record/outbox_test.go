@@ -615,8 +615,8 @@ func TestReportReadsAreClaimableWhileAProjectIsPaused(t *testing.T) {
 		if len(due) != 2 {
 			t.Fatalf("unpaused: got %d of the two queued rows", len(due))
 		}
-		_, err = tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
-			values ('LEGION', $1, 'operator', 'a test pause')`, now)
+		_, err = tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+			values ('LEGION', $1, 'operator', 'a test pause', true)`, now)
 		must(t, err)
 		for _, row := range due {
 			_, claimed, err := records.ClaimRow(ctx, tx, row.ID, now, time.Minute)

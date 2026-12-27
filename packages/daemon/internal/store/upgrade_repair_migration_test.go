@@ -1,0 +1,264 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+)
+
+const oldReleaseNewestVersion = 20261223125516
+
+func upgradeRepairMigration(t *testing.T) migrations.Migration {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == migrations.UpgradeRepair })
+	if at < 0 {
+		t.Fatalf("no embedded migration is version %d", migrations.UpgradeRepair)
+	}
+	return all[at]
+}
+
+func everyMigrationBut(t *testing.T, version int) []migrations.Migration {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	return slices.DeleteFunc(all, func(m migrations.Migration) bool { return m.Version == version })
+}
+
+func cutoverRows(t *testing.T, st *Store) []string {
+	t.Helper()
+	return rowsAsText(t, st, `select state || ' ' || admission_contract || ' ' ||
+		(select string_agg(distinct value, ',') from jsonb_each_text(capture)) || ' ' ||
+		(select count(*) from jsonb_object_keys(capture))::text from upgrade_cutover order by written_at`)
+}
+
+func leaderAdmissionRefused(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "LGA01"
+}
+
+func TestTheUpgradeRepairWritesOneNativeCutoverWhereNoLossyVersionIsPending(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	want := []string{"native " + pg.LeaderAdmissionContract + " unavailable_history 14"}
+	if got := cutoverRows(t, st); !slices.Equal(got, want) {
+		t.Fatalf("cutover rows of a store migrated from empty = %q, want %q", got, want)
+	}
+	if _, err := st.pool.pg.Migrate(t.Context(), []migrations.Migration{upgradeRepairMigration(t)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(t.Context(), upgradeRepairMigration(t).SQL); err != nil {
+		t.Fatalf("run the repair migration again at its place: %v", err)
+	}
+	if got := cutoverRows(t, st); !slices.Equal(got, want) {
+		t.Fatalf("cutover rows after the repair ran again = %q, want the one row %q", got, want)
+	}
+}
+
+func TestTheUpgradeRepairRunsOnTheOldReleasesStoreBeforeItsLossyVersionsAndAgainAfterThem(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, oldReleaseNewestVersion)
+	execAll(t, st, `insert into project_pauses (id, project, began_at, by_kind, reason)
+		values (1, 'TEST', now() - interval '1 hour', 'operator', 'a pause the old release opened')`)
+	repair := upgradeRepairMigration(t)
+	if _, err := st.Pool().Exec(ctx, repair.SQL); err != nil {
+		t.Fatalf("run the repair migration on the old release's store: %v", err)
+	}
+	if got := cutoverRows(t, st); len(got) != 0 {
+		t.Fatalf("cutover rows while lossy versions are pending = %q, want none: the conversion writes its own", got)
+	}
+	if got := rowsAsText(t, st, `select holds_controller::text from project_pauses order by id`); !slices.Equal(got, []string{"false"}) {
+		t.Fatalf("the old release's operator pause holds the controller = %q, want false", got)
+	}
+	if _, err := st.migrate(ctx, everyMigrationBut(t, 0)); err != nil {
+		t.Fatalf("migrate the rest with the repair at its place: %v", err)
+	}
+	if got := rowsAsText(t, st, `select holds_controller::text from project_pauses order by id`); !slices.Equal(got, []string{"false"}) {
+		t.Fatalf("after the lossy versions the old pause holds the controller = %q, want false still", got)
+	}
+	if got := cutoverRows(t, st); len(got) != 1 {
+		t.Fatalf("cutover rows after the whole set = %q, want one", got)
+	}
+}
+
+func TestEachPauseKeepsTheControllerScopeItBeganWith(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	if _, err := st.migrate(t.Context(), everyMigrationBut(t, migrations.UpgradeRepair)); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, st,
+		`update schema_version set applied_at = now() - interval '2 days' where version = 20261225235302`,
+		`insert into project_pauses (id, project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
+		values (1, 'TEST', now() - interval '3 days', 'operator', 'before the controller could be stopped', now() - interval '70 hours', 'operator', ''),
+		       (2, 'TEST', now() - interval '30 hours', 'operator', 'after', now() - interval '29 hours', 'operator', ''),
+		       (3, 'TEST', now() - interval '60 hours', 'operator', 'before, with the controller stopped', now() - interval '27 hours', 'operator', '')`,
+		`insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at)
+		values (3, 'TEST', 'legion-test-controller', '', 'controller', now() - interval '60 hours')`,
+		`insert into project_pauses (id, project, began_at, by_kind, by_session, reason)
+		values (4, 'TEST', now() - interval '1 hour', 'controller', 'ses_controller', 'the controller paused')`)
+	if _, err := st.pool.pg.Migrate(t.Context(), []migrations.Migration{upgradeRepairMigration(t)}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"1 false", "2 true", "3 true", "4 false"}
+	if got := rowsAsText(t, st, `select id || ' ' || holds_controller from project_pauses order by id`); !slices.Equal(got, want) {
+		t.Fatalf("controller scope of each pause = %q, want %q", got, want)
+	}
+	for id, want := range map[int64]bool{1: false, 2: true, 4: false} {
+		pause, err := st.PauseByID(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pause.HoldsController() != want {
+			t.Errorf("pause %d by the %s holds the controller = %t, want %t", id, pause.By.Kind, pause.HoldsController(), want)
+		}
+	}
+}
+
+func TestANewPauseNamesItsControllerScope(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	for _, tc := range []struct {
+		by   PauseActor
+		want bool
+	}{
+		{by: PauseActor{Kind: PauseByOperator}, want: true},
+		{by: PauseActor{Kind: PauseByController, Session: "ses_controller"}, want: false},
+	} {
+		pause, _, err := st.Pause(t.Context(), PauseRequest{Project: testProject, By: tc.by, Reason: "a test pause", At: time.Now().UTC(),
+			StopRow: func(Pause, PauseStopClaim) (PauseRow, error) { return PauseRow{}, errors.New("no stop expected") }})
+		if err != nil {
+			t.Fatalf("pause by %s: %v", tc.by.Kind, err)
+		}
+		stored := rowsAsText(t, st, `select holds_controller::text from project_pauses where id = $1`, pause.ID)
+		if pause.HoldsController() != tc.want || !slices.Equal(stored, []string{boolText(tc.want)}) {
+			t.Fatalf("a pause by %s holds the controller = %t, stored %q; want %t", tc.by.Kind, pause.HoldsController(), stored, tc.want)
+		}
+		if _, err := st.Resume(t.Context(), ResumeRequest{Project: testProject, By: PauseActor{Kind: PauseByOperator}, At: time.Now().UTC()}); err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+	}
+}
+
+func boolText(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+func TestTheLeaderAdmissionTakesOnlyAnEpochWrittenUnderTheMarkerAndTheMigrationLock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	const earlierTake = `insert into leader (project, epoch) values ('TEST', 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null returning epoch`
+	attempt := func(statements ...string) error {
+		return pgx.BeginTxFunc(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+			for _, statement := range statements {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return err
+				}
+			}
+			var epoch int64
+			return tx.QueryRow(ctx, earlierTake).Scan(&epoch)
+		})
+	}
+	marker := `select set_config('legion.leader_admission', '` + pg.LeaderAdmissionContract + `', true)`
+	for _, tc := range []struct {
+		name       string
+		statements []string
+	}{
+		{name: "an earlier release's take"},
+		{name: "the marker without the migration lock", statements: []string{marker}},
+		{name: "the migration lock without the marker", statements: []string{`select pg_advisory_xact_lock(1208001)`}},
+		{name: "another contract", statements: []string{`select pg_advisory_xact_lock(1208001)`, `select set_config('legion.leader_admission', 'legion-upgrade-repair-0', true)`}},
+	} {
+		if err := attempt(tc.statements...); !leaderAdmissionRefused(err) {
+			t.Errorf("%s = %v, want the leader_admission refusal", tc.name, err)
+		}
+	}
+	if err := attempt(`select pg_advisory_xact_lock(1208001)`, marker); err != nil {
+		t.Fatalf("a take under the marker and the migration lock = %v, want it written", err)
+	}
+	if err := pgx.BeginTxFunc(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update leader set boot = 7 where project = 'TEST'`)
+		return err
+	}); err != nil {
+		t.Fatalf("a boot's update of leader.boot alone = %v, want it written", err)
+	}
+	gated, err := OpenGated(ctx, st.Pool().Config().ConnString(), pg.Gate{Project: testProject}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gated.Close)
+	if epoch, err := gated.PG().TakeEpoch(ctx); err != nil || epoch.Epoch != 2 {
+		t.Fatalf("TakeEpoch on the repaired store = %+v, %v; want epoch 2", epoch, err)
+	}
+}
+
+func TestTheLeaderAdmissionRefusesEveryTakeWhileNoCutoverStands(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, oldReleaseNewestVersion)
+	if _, err := st.Pool().Exec(ctx, upgradeRepairMigration(t).SQL); err != nil {
+		t.Fatal(err)
+	}
+	gated, err := OpenGated(ctx, st.Pool().Config().ConnString(), pg.Gate{Project: testProject}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gated.Close)
+	if _, err := gated.PG().TakeEpoch(ctx); !leaderAdmissionRefused(err) {
+		t.Fatalf("TakeEpoch with no standing cutover = %v, want the leader_admission refusal", err)
+	}
+}
+
+func TestTheUpgradeRepairsWayBackLeavesTheReleaseBeforeAbleToServeAndRollsForwardAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	execAll(t, st, wayBackOf(t, migrations.UpgradeRepair, "upgrade repair"))
+	const earlierTake = `insert into leader (project, epoch) values ('TEST', 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null`
+	execAll(t, st, earlierTake,
+		`insert into project_pauses (project, began_at, by_kind, reason) values ('TEST', now(), 'operator', 'the release before pauses')`)
+	if got := rowsAsText(t, st, `select state from upgrade_cutover`); !slices.Equal(got, []string{"reversed"}) {
+		t.Fatalf("cutover after the way back = %q, want the one row reversed", got)
+	}
+	if _, err := st.migrate(ctx, everyMigrationBut(t, 0)); err != nil {
+		t.Fatalf("roll forward again: %v", err)
+	}
+	if got := rowsAsText(t, st, `select state from upgrade_cutover order by written_at`); !slices.Equal(got, []string{"reversed", "native"}) {
+		t.Fatalf("cutover after rolling forward again = %q, want the reversed row and a new native one", got)
+	}
+	if got := rowsAsText(t, st, `select holds_controller::text from project_pauses`); !slices.Equal(got, []string{"true"}) {
+		t.Fatalf("the operator pause the release before opened after the controller could be stopped = %q, want it to hold the controller", got)
+	}
+}
+
+func TestTheUpgradeRepairsWayBackRefusesWhileAnOpenPauseHoldsTheController(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	execAll(t, st, `insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('TEST', now(), 'operator', 'down', true)`)
+	if _, err := st.Pool().Exec(t.Context(), wayBackOf(t, migrations.UpgradeRepair, "upgrade repair")); err == nil {
+		t.Fatal("the way back ran under an open pause that holds the controller")
+	}
+	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = $1`, migrations.UpgradeRepair); !slices.Equal(got, []string{"1"}) {
+		t.Fatalf("the refused way back left version rows %q, want the repair still recorded", got)
+	}
+}

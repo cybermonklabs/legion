@@ -20,8 +20,8 @@ import (
 func pauseTestProject(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ($1, $2, 'operator', 'the model provider is down') returning id`, testProject, at).Scan(&id); err != nil {
+	if err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+		values ($1, $2, 'operator', 'the model provider is down', true) returning id`, testProject, at).Scan(&id); err != nil {
 		t.Fatalf("pause %s: %v", testProject, err)
 	}
 	return id

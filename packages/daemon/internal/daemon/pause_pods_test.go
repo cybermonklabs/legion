@@ -48,8 +48,8 @@ func openLegionPause(t *testing.T, pool *store.Pool, at time.Time) int64 {
 
 func insertLegionPause(pool *store.Pool, at time.Time) (int64, error) {
 	var id int64
-	err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', $1, 'operator', 'the model provider is down') returning id`, at).Scan(&id)
+	err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+		values ('LEGION', $1, 'operator', 'the model provider is down', true) returning id`, at).Scan(&id)
 	return id, err
 }
 
