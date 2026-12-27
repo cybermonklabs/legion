@@ -15,8 +15,7 @@ body: |-
   reply panes. Agent delivery
   checks follow the same attempt from the pending send response to its queued record. The skip
   reader recognizes the restored-corpus search measurement without exempting behavior tests.
-  Test tracing records actual batch completions, and stream timing waits for its real terminal
-  frame before advancing the held clock.
+  Test tracing records actual batch completions.
   Dispatch's Going surfaces load their plain contract values from the Going leaf, and API errors
   read Stop no-answer causes synchronously without loading the response schema barrel.
   The Inbox columns retain the checkbox label's full gutter without moving its input or row content.
