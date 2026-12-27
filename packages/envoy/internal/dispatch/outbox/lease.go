@@ -148,8 +148,9 @@ func (o *Outbox) Publishing() bool {
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
 // (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
-// a period: the one read on a period is the expiry notices'
-// (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and no insert wakes.
+// a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
+// passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
+// of the attempts an older build left (adoptEvery).
 //
 // On ctx's end the holder takes no further batch. In each batch in flight it makes no further
 // send, settles the sends still in flight as lost (sendChains), records what NATS already
