@@ -55,7 +55,8 @@ The file system has a mount target in each subnet, on the component's own networ
 See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
 Dispatch connects to `natsUrl` with no NATS credential and runs as the machine id `<N>`, the
-component's name, which the task gets as `ENVOY_MACHINE_ID`. The component refuses, naming
+component's name, which the task gets as `ENVOY_MACHINE_ID`. An image that reads the setting
+refuses to start without it, so deploy the component that sets it before such an image. The component refuses, naming
 `name`, every name Dispatch refuses as its machine id at startup (`natsgrant.DispatchMachineID`):
 one that holds a wildcard (`*`, `>`), a space, a percent sign, a double quote, a character that does
 not print, such as a control character or U+200B, or a byte that is not UTF-8, and one whose durable

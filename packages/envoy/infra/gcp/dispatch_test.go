@@ -1778,7 +1778,7 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 
 func dispatchNatsSettings(env map[string]any) map[string]any {
 	settings := map[string]any{}
-	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS"} {
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS", "ENVOY_MACHINE_ID"} {
 		if value, ok := env[key]; ok {
 			settings[key] = value
 		}
@@ -1842,8 +1842,8 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 		edit     func(*gcp.DispatchArgs)
 		settings int
 	}{
-		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 4},
-		{"dialling the hub in the cluster", setInClusterNats, 3},
+		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 5},
+		{"dialling the hub in the cluster", setInClusterNats, 4},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
