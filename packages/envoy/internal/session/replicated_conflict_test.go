@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -15,22 +14,34 @@ import (
 func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	conn := bustest.Connect(t, cluster.Servers[0].URL())
-	t.Cleanup(conn.Close)
-	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(3), WithSessionTTL(10*time.Second))
+	client := bustest.Client(t, cluster.Servers[0].URL(), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
+	conn := bustest.Fixture(client.Conn)
+	js, err := jetStreamUntilGiveUp(t, conn)
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	if _, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
+		Bucket:   bus.SessionBucket,
+		Replicas: 3,
+		Storage:  natsgo.FileStorage,
+	}); err != nil {
+		t.Fatalf("EnsureKeyValue: %v", err)
+	}
+	cluster.MoveStreamLeader(t, "KV_"+bus.SessionBucket, 0)
+	reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3))...)
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
 	t.Cleanup(reg.StopWatch)
-	cluster.MoveStreamLeader(t, "KV_"+bus.SessionBucket, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
+	cacheReady(t, reg)
 	return cluster, reg
 }
 
+// A conditional delete of a session's registration that loses to a write of that registration
+// still being replicated, on a bucket of three copies, is read as the lost compare-and-swap it is,
+// as one that loses to a write already stored is: the bucket answers it 10164, which
+// nats.ErrKeyExists does not match. DeleteIf runs its read and its delete once more and deletes the
+// entry, and the gone-session reaper keeps the registration and reports no error.
 func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	t.Parallel()
 	cluster, reg := openReplicatedRegistry(t)
@@ -42,7 +53,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		putForInstanceDelete(t, reg, sessionID, instanceID)
 		replicated(t)
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
-		useKV(t, reg, race)
+		reg.callThrough(t, race)
 
 		outcome, err := reg.DeleteIf(context.Background(), sessionID, DeleteConditions{ClientInstanceID: instanceID})
 		if err != nil {
@@ -69,7 +80,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 			t.Fatalf("read the registration: %v", err)
 		}
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
-		useKV(t, reg, race)
+		reg.callThrough(t, race)
 
 		deleted, err := reg.deleteGone(context.Background(), goneCandidate{sessionID: sessionID, revision: entry.Revision()}, nil)
 		if err != nil || deleted {
