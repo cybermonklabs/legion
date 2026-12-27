@@ -1,0 +1,14 @@
+./internal/dispatch/api	.*	110m	
+./internal/dispatch/refs	.*	40m	
+./internal/dispatch/docs	.*	40m	
+./internal/dispatch/delivery	.*	40m	
+./internal/dispatch/graphstore	.*	40m	
+./internal/dispatch/inbox	.*	40m	
+./internal/dispatch/asks	.*	40m	
+./internal/dispatch/outbox	.*	40m	
+./internal/dispatch/access	.*	40m	
+./internal/dispatch/podview	.*	40m	
+./internal/dispatch/workflowstore	.*	40m	
+./internal/dispatch/legionfacts	.*	40m	
+./internal/dispatch/events	.*	40m	
+./internal/dispatch/asof	.*	40m	

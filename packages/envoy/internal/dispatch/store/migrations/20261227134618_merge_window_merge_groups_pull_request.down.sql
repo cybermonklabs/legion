@@ -1,0 +1,1 @@
+drop index concurrently if exists public.merge_window_merge_groups_pull_request;
