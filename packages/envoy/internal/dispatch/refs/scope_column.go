@@ -177,7 +177,8 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
 			         and not (k.block_artifact_id is null and not ` + askVisible + ` and ` + anchorReadable + `) as blocked
 			offset 0
 		) scope_step
-		left join artifacts own on own.id = scope_step.own_doc and ` + scope.readable("artifact", `own.id`)
+		left join artifacts own on own.id = scope_step.own_doc and ` + scope.readable("artifact", `own.id`) + `
+			and not exists (select 1 from projects scope_private where scope_private.key = own.project_key and scope_private.visibility = 'private')`
 	return commentScopeWalkUsing(start, visible, joins, `scope_step.own_doc`, `scope_step.reply_to`, `scope_step.spec_doc`,
 		`scope_step.blocked`, ` and `+scope.readable("comment", `c.id`))
 }
@@ -187,7 +188,8 @@ func (scope loaderScopeAccess) source(kind string) string {
 	switch kind {
 	case "ask":
 		return `(select s.id::text ` + askScopeFrom(`scope_source.id`, visible) + ` and ` + scope.readable("ask", `k.id`) +
-			` and ` + scope.readable("artifact", `s.id`) + `)`
+			` and ` + scope.readable("artifact", `s.id`) + `
+			and not exists (select 1 from projects scope_private where scope_private.key = s.project_key and scope_private.visibility = 'private'))`
 	case "comment":
 		return `(with recursive ` + scope.commentWalk(`scope_source.id`, visible) + `
 			select doc_id::text from resolved)`
