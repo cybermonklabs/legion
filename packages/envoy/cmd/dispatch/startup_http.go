@@ -237,6 +237,7 @@ func (state *startupState) serve() {
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	if !boot.MigrateStep {
+		_, _ = database.BuildOwedIndexes(ctx, nil, nil)
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 		if boot.TestHooksEnabled {
 			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
