@@ -134,6 +134,9 @@ func TestARoleWhosePodTheDaemonReplacedIsResumedUncharged(t *testing.T) {
 	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, reviewerSecret); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, first.Sandbox.PodUID, stillDue); err != nil {
+		t.Fatalf("the update round over the pod whose reviewer Secret is gone: %v", err)
+	}
 	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == first.Sandbox.PodUID {
 		t.Fatalf("the reviewer's launch kept pod %s, whose reviewer Secret is gone", first.Sandbox.PodUID)
@@ -199,6 +202,9 @@ func TestReplacingALivePodNamesItBesideEveryOtherAnnotation(t *testing.T) {
 		return false, nil, nil
 	})
 
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, testerLoc.Sandbox.PodUID, stillDue); err != nil {
+		t.Fatalf("the update round over the pod whose reviewer Secret is gone: %v", err)
+	}
 	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's launch kept pod %s, whose reviewer Secret is gone", testerLoc.Sandbox.PodUID)

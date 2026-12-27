@@ -768,7 +768,12 @@ func TestIssuePodIsThePodTheIssuesSandboxHoldsNow(t *testing.T) {
 	}
 }
 
-func TestPodDriftReadsASuspendedSandboxAsItsOwnReplacementOrAsAGonePod(t *testing.T) {
+// TestPodDriftReadsASuspendedSandboxAsAGonePodWhateverItNames holds what the test it replaces
+// held, that a suspended Sandbox's pod is read as gone whatever pod its marks name, and adds the
+// one case that answered no drift before: a round's mark over the pod of a suspended Sandbox.
+// Nothing in this change suspends a Sandbox for a round, so that state is what the previous
+// daemon leaves at an upgrade, and the round over it must end once, as over a gone pod.
+func TestPodDriftReadsASuspendedSandboxAsAGonePodWhateverItNames(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	g.suspendDelay.Store(int64(time.Minute))
@@ -825,8 +830,39 @@ func TestPodDriftReadsASuspendedSandboxAsItsOwnReplacementOrAsAGonePod(t *testin
 	suspended("it naming the locator's own pod for its round", func(s *sandbox) bool {
 		return s.Annotations[roundDisplacedAnnotation] == loc.Sandbox.PodUID
 	})
-	if drifted := driftOf(t, g, r2, loc); len(drifted) > 0 {
-		t.Errorf("PodDrift of this round's own replacement in flight = %q, want nothing: the pod is there and the round ends on it", drifted)
+	gone("a suspended sandbox naming the locator's own pod for its round")
+}
+
+func TestARoundMainsDaemonSuspendedEndsOnceAtTheUpgrade(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	g.suspendDelay.Store(int64(time.Minute))
+	loc := g.spawn(workerSpec(t))
+	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(recorded), roundReplacement)); err != nil {
+		t.Fatalf("suspend the Sandbox over the pod, as the previous daemon's round did: %v", err)
+	}
+	g.eventually("the store to see the suspension the previous daemon's round made", func() bool {
+		s, err := g.r.storedSandbox(name)
+		return err == nil && s != nil && s.mode() == modeSuspended && s.Annotations[roundDisplacedAnnotation] == recorded &&
+			s.Annotations[displacedAnnotation] == recorded
+	})
+	if pod := g.pod(name); pod == nil || string(pod.UID) != recorded {
+		t.Fatalf("the pod of %s went before the reading, so this case does not read the state the upgrade finds", name)
+	}
+	r2 := secondRuntime(t, g, func(*Options) {})()
+	g.eventually("the restarted runtime's store to hold the suspended Sandbox", func() bool {
+		s, err := r2.storedSandbox(name)
+		return err == nil && s != nil && s.mode() == modeSuspended
+	})
+	if drifted, err := r2.PodDrift(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); !errors.Is(err, runtime.ErrPodGone) || len(drifted) > 0 {
+		t.Errorf("PodDrift of the pod the previous daemon's round suspended = %q, %v; want it gone, so the sweep ends that round once over a gone pod", drifted, err)
+	}
+	if drifted, err := r2.IssuePodDrift(g.ctx, testTree, recorded, []claim.Role{claim.RoleTester}); !errors.Is(err, runtime.ErrPodGone) || len(drifted) > 0 {
+		t.Errorf("IssuePodDrift of that pod = %q, %v; want it gone, so the round open at the boot ends as that replacement", drifted, err)
+	}
+	if state := actStateOf(t, g, r2, testTree, recorded); state != runtime.ActMade {
+		t.Errorf("ReadAct over that pod = %v, want the act made: the previous daemon's suspension made it", state)
 	}
 }
 
