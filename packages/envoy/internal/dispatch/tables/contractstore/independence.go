@@ -101,7 +101,7 @@ func (graph *sourceGraph) runsTests(name string) bool {
 func (graph *sourceGraph) isolate(operational map[string]bool, names []string) map[string]bool {
 	serves := maps.Clone(graph.tests)
 	for _, name := range names {
-		if !operational[name] && testPlace(name) {
+		if evaluations[name] != "" || !operational[name] && testPlace(name) {
 			serves[name] = true
 		}
 	}
@@ -121,7 +121,7 @@ func (graph *sourceGraph) isolate(operational map[string]bool, names []string) m
 	for changed := true; changed; {
 		changed = false
 		for _, name := range nodes {
-			if !serves[name] || graph.tests[name] {
+			if !serves[name] || graph.tests[name] || evaluations[name] != "" {
 				continue
 			}
 			for _, edge := range graph.in[name] {

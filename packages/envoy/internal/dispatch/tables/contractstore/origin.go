@@ -133,8 +133,25 @@ func (o *origins) operands(script *shellScript, function, parameter string) []so
 	return given
 }
 
+func databasePart(target sourceText) sourceText {
+	start, end := 0, len(target.text)
+	if at := strings.LastIndex(target.text, "dbname="); at >= 0 {
+		start = at + len("dbname=")
+		if next := strings.IndexByte(target.text[start:], ' '); next >= 0 {
+			end = start + next
+		}
+	} else if strings.Contains(target.text, "://") {
+		if options := strings.IndexByte(target.text, '?'); options >= 0 {
+			end = options
+		}
+		start = strings.LastIndexByte(target.text[:end], '/') + 1
+	}
+	before := strings.Count(target.text[:start], string(hole))
+	return sourceText{text: target.text[start:end], holes: target.holes[before : before+strings.Count(target.text[start:end], string(hole))], line: target.line}
+}
+
 func (o *origins) targetGap(script *shellScript, word sourceText) string {
-	for _, computed := range word.holes {
+	for _, computed := range databasePart(word).holes {
 		switch {
 		case positional(computed.name), dispatchSetting.MatchString(computed.name), computed.name == brokerDatabase:
 			continue

@@ -221,12 +221,13 @@ The search leaves out the comments of programs and scripts, the names of files a
 A test's directory does not prove that alone: a script that a workflow, a deployment or a document outside the tests starts counts wherever it stands.
 It also leaves out a few sources by their path, each with its reason in `tables/contractstore/search.go`: the evaluations and measurements that work on a database that they make or copy, and `packages/dispatch/e2e/reset.ts`, which empties its whole database and has to name every table.
 The refusal names the file and the line; remove the use there, release, and then contract.
-A place where a table's name is open, such as `psql -c "vacuum $1"` or `pg_dump -t 'draft_*'`, refuses the contraction of every table that the name can be.
+A place where a table's name is open, such as a `vacuum` of the table that an argument names or a wildcard in a selector of `pg_dump`, refuses the contraction of every table that the name can be.
 Write such a name as a constant or a list of constants, or read it from the catalog.
+The rule reads the commands in a document too, so describe an open command there in words.
 A parameter that a Go statement casts to `regclass` or runs with `ts_stat` is such a name too, so its value must be a constant that the reader can follow or a name read from the catalog.
-A statement from a setting or a command that no source writes, such as `psql -c "$PLAN"`, refuses every contraction.
+A statement from a setting or a command that no source writes, such as a plan that a deployment's variable holds, refuses every contraction.
 So does a restore of an archive to a database that no source names, or with a list of entries that no source writes.
-A whole statement or file that a person passes to a script, such as `psql -f "$1"`, is saved external SQL.
+A whole statement or file that a person passes to a script as an argument is saved external SQL.
 A bare key of a JavaScript object counts as a written table name, because a program can list the keys.
 A column also needs every whole row of its table (`select *`, `to_jsonb(t)`, an insert with no column list) gone.
 A Go program that does not import the store, does not name `DATABASE_URL` and runs no PostgreSQL client works on another product's database, and so does `psql "$BROKER_DATABASE_URL"`.

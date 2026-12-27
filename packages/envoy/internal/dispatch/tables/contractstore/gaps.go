@@ -36,7 +36,7 @@ var (
 	openColumn    = regexp.MustCompile(`\b(?:select(?:\s+distinct)?|set|by|where|returning|and|or)\s+["\\]*(?:[a-z_]+\.)?(\x00)["\\]*\s*(?:=|,|from\b|is\b|in\b|;|$)|\(\s*(\x00)\s*(?:,[^()]*)?\)\s*values|,\s*(\x00)\s+from\b|^\s*(\x00)\s+from\s+[a-z_."\x00]+(?:\s+(?:as\s+)?[a-z_]+)?\s*(?:$|[,;)]|\b(?:where|join|left|right|inner|full|cross|natural|group|order|limit|offset|union|having|for|window|on|using|tablesample)\b)`)
 	openVariable  = regexp.MustCompile(`\b(?:(` + relationPlaces + `)|select|set|by|where)\s+(:"?[a-z_][a-z0-9_]*"?)`)
 	storedQuery   = regexp.MustCompile(`\bexecute\s+(?:immediate\s+)?([a-z_][a-z0-9_.]*)\s*(\(|;|into\b|using\b|$)`)
-	runsRows      = regexp.MustCompile(`([^;\\]*)\\gexec`)
+	runsRows      = regexp.MustCompile(`([^;\\]*)[\\]gexec`)
 	writesQuery   = regexp.MustCompile(`\b(format|concat|pg_get_[a-z]+)\s*\(|'[^']*'\s*\|\|`)
 	statementVerb = regexp.MustCompile(`\b(select|insert|update|delete|copy|truncate|drop|alter|create|vacuum|lock|merge|analyze|reindex|refresh)\b`)
 	valueFrom     = regexp.MustCompile(`(?:\b(?:extract|substring|trim|overlay|position)\s*\([^()]*|\bdistinct\s+)$`)
@@ -303,7 +303,7 @@ func storedGap(lower string) (string, int) {
 			}
 		}
 	}
-	if !strings.Contains(lower, `\gexec`) {
+	if !strings.Contains(lower, "gexec") {
 		return "", 0
 	}
 	for _, match := range runsRows.FindAllStringSubmatchIndex(lower, -1) {
