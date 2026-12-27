@@ -1,10 +1,13 @@
 // packages/envoy/internal/cipher/proxy/github_calls.go
-// broker_airlock_github_calls_total: each call this pod forwards to the GitHub API host and GitHub
-// answers, counted by the installation whose token the call carries, the configured profile it is
-// handled for, and whether it is a repeat. A repeat is a GITHUB_READ REST GET that GitHub answered
-// 304, or one of the exact URL that a GITHUB_READ REST GET of the same grant, one GitHub answered,
-// already sent from this pod in the same UTC hour: only such a GET records the identity a repeat is
-// read against. The proxy is the one producer of this series: no log line is counted into it.
+// broker_airlock_github_calls_total: each call this pod sends to the GitHub API host and GitHub
+// answers, that is each call it forwards and each repository owner lookup it sends to forward one
+// (githubOwnerLookup), counted by the installation whose token the call carries, the configured
+// profile it is handled for (for a lookup, that of the call it was sent for), and whether it is a
+// repeat. A repeat is a GITHUB_READ REST GET that GitHub answered 304, or one of the exact URL that
+// GitHub already answered a GITHUB_READ REST GET of the same grant for on this pod in the same UTC
+// hour, the hour each answer arrived in: only such a GET records the identity a repeat is read
+// against. A lookup for a GITHUB_READ call is such a GET, of /repositories/{id}. The proxy is the
+// one producer of this series: no log line is counted into it.
 package proxy
 
 import (
@@ -26,7 +29,7 @@ const gitHubReadProfile = "GITHUB_READ"
 // takes.
 func NewGitHubCalls(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_airlock_github_calls_total",
-		"Calls that the airlock's proxy on this pod forwarded to the GitHub API host and that GitHub answered, a 304 among them. installation is the GitHub App installation whose token the call carried, as the value generation the proxy selected names it, and empty for a credential of no installation. profile is the configured profile or secret name the call was handled for. repeat is true for a GITHUB_READ REST GET that GitHub answered 304, or of a URL that a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent from this pod in the same UTC hour, and false for every other call.")
+		"Calls that the airlock's proxy on this pod sent to the GitHub API host and that GitHub answered, a 304 among them: each call it forwarded, and each repository owner lookup it sent to forward one. installation is the GitHub App installation whose token the call carried, as the value generation the proxy selected names it, and empty for a credential of no installation. profile is the configured profile or secret name the call was handled for, and for an owner lookup that of the call it was sent for. repeat is true for a GITHUB_READ REST GET, an owner lookup for a GITHUB_READ call among them, that GitHub answered 304 or of a URL that GitHub already answered a GITHUB_READ REST GET of the same grant for on this pod in the same UTC hour, the hour each answer arrived in, and false for every other call.")
 }
 
 // githubCall is what one call counts under. Each field comes from the grant and the value
@@ -34,7 +37,8 @@ func NewGitHubCalls(r *metrics.Registry) *metrics.Counter {
 // grant the call is handled for, which with the URL is the call's repeat identity; profile is the
 // configured name it is handled for (pair.name); and installation is the installation of the slot
 // whose token it carries (requests.AirlockSecret.Installations), zero for a credential of no
-// installation, which no label then asserts.
+// installation, which no label then asserts. An owner lookup counts under the grant and the name
+// of the call it was sent for.
 type githubCall struct {
 	grant, profile string
 	installation   int64
@@ -137,12 +141,14 @@ func (c *githubCalls) close() {
 	c.seen, c.ends = nil, nil
 }
 
-// githubCallTransport counts each call of one request that GitHub answers on
+// githubCallTransport counts each forwarded call of one request that GitHub answers on
 // broker_airlock_github_calls_total (githubCalls.count). serveBound puts it below the conditional
 // cache (githubConditionalTransport), so it counts what went to GitHub: a GITHUB_READ revalidation
 // that GitHub answered 304 counts as a call and as a repeat, though the caller gets the stored 200;
 // a body the cache replays is no call of its own. A call GitHub did not answer, a dial or a read
-// that failed, counts nothing and adds no repeat identity.
+// that failed, counts nothing and adds no repeat identity. The owner lookups sent for the request
+// go through no such transport, and are counted by the same rule where they are sent
+// (askRepositoryOwner).
 type githubCallTransport struct {
 	base  http.RoundTripper
 	calls *githubCalls
