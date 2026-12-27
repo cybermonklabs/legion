@@ -117,6 +117,10 @@ if [ -n "$released_pause" ]; then
     -o "$work/bin/released-seed" ./cmd/two-tree-seed ||
     fail "the released native seed did not build"
   sha256sum "$work/bin/released-seed"
+  CGO_ENABLED=0 go -C "$root/packages/envoy" build -tags testhooks \
+    -ldflags "-X main.buildCommit=$candidate" -o "$work/bin/released-pause-dispatch" ./cmd/dispatch ||
+    fail "the pinned candidate's scratch Dispatch did not build"
+  sha256sum "$work/bin/released-pause-dispatch"
 fi
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
@@ -226,6 +230,7 @@ run_driver() {
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_IMAGE_NEW="$new_image" \
     -e LEGION_E2E_RELEASED_PAUSE="$released_pause" -e LEGION_E2E_RELEASED_SEED="$work/bin/released-seed" \
     -e LEGION_E2E_RELEASED_DAEMON="$work/bin/released-daemon" -e LEGION_E2E_CANDIDATE_DAEMON="$work/bin/candidate-daemon" \
+    -e LEGION_E2E_RELEASED_PAUSE_DISPATCH="$work/bin/released-pause-dispatch" \
     --env-file "$work/driver.env" \
     -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \
