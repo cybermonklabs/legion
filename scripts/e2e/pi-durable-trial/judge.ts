@@ -260,7 +260,6 @@ const report = {
     "Each fault on a tool call falls after its effect has arrived and before its answer. A program whose model does not send again comes out clean at that point. If the fault fell before the arrival, that program could lose the effect.",
     "The daemon of today does not send a task again while it can read that the first turn ended. The second send shows what Oh My Pi itself does with one.",
     "In a move of today's program, the driver starts the new copy, and the daemon's note tells it that the old process ended, which is not so.",
-    "Oh My Pi ran as on its first launch, without the lock that a relaunched session holds. An old copy that holds it was not tested.",
     "The daemon's answer loop is built and tested, but no shipped daemon runs it yet. The answer runs compare with it, and not with something in use.",
     "Pi Durable has none of the answer loop's bounds of 8 model calls and 180 seconds.",
     "Where the model replies and calls another tool in one round, the answer loop ends, and Pi Durable makes one more model call. An effect of that call would count.",
