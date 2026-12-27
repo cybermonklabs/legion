@@ -809,8 +809,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 
 func (s *server) plainListStored(ctx context.Context, priorities []int16, unsetPriority, namesAdvances bool) (stored, drops bool) {
 	namesPriority := len(priorities) > 0 || unsetPriority
-	stored = (namesAdvances || namesPriority) &&
-		(!namesAdvances || s.priorityMembersFilled(ctx)) && (!namesPriority || s.issueResolvedFilled(ctx))
+	stored = namesAdvances || namesPriority
 	return stored, stored && namesPriority && s.prioritySideDrops(ctx, priorities, unsetPriority)
 }
 

@@ -497,26 +497,13 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // access-02, the member access-01 too, and advances=none neither. The restating child under d4
 // states access-01, which advances=access-01&own=true answers to the non-member alone.
 //
-// It runs twice, over two databases: one whose fills of priority_members and issue_resolved read
-// not done and one whose fills read done, where the plain list's priority= and advances= send the
+// The plain list's priority= and advances= send the
 // stored texts (plain_stored_counted_keys, and plain_stored_keys and plain_stored_count under
-// parent=). Each reads the same oracle, so the two answer the same: both readers read priority=
+// parent=): both readers read priority=
 // from the stored tables, the member advances= too, and the non-member, who sees every project but
 // PB, reads advances= from them less each entry a hidden issue cuts.
 func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
-	ancestorFilterAnswersWhatTheReaderMayRead(t, false)
-}
-
-// TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled is
-// TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead with the fills of
-// priority_members and issue_resolved recorded done, when the server sends the stored texts.
-func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled(t *testing.T) {
-	t.Parallel()
-	ancestorFilterAnswersWhatTheReaderMayRead(t, true)
-}
-
-func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	ctx := t.Context()
 	roster := &fakeRoster{}
 	handler, database := routeStatusServer(t, roster)
@@ -525,7 +512,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
-	recordV2ChainFills(t, database, filled)
 
 	const link33 = "PA-99933"
 	if _, err := database.Pool.Exec(ctx, `
@@ -2528,17 +2514,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	}
 	mine := func(at int) bool { return at%v2InventoryRowParts+1 == part }
 	for at, row := range inventory {
-		if !row.stored && mine(at) {
-			checkRow(row)
-		}
-	}
-	recordV2ChainFills(t, database, true)
-	for _, reading := range []*fillRecordRead{&rig.served.priorityMembers, &rig.served.issueResolved} {
-		reading.filled.Store(false)
-		reading.rereadAt.Store(0)
-	}
-	for at, row := range inventory {
-		if row.stored && mine(at) {
+		if mine(at) {
 			checkRow(row)
 		}
 	}
@@ -3906,8 +3882,8 @@ var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tai
 // to reading each walked issue's children through issues_parent_key, the one read whose cost
 // follows the walk rather than the table. It plans every statement of priority=, advances= and
 // advances=&own=true on GET /api/v2/issues over AccessTree, as the member, who sees both projects,
-// and as the outsider, who sees every project but PB, with the fills of priority_members and
-// issue_resolved recorded not done (the walking texts) and done (the stored texts), under
+// and as the outsider, who sees every project but PB, with pinned=true (the walking texts) and
+// without it (the stored texts), under
 // enable_nestloop = off. Postgres then prices every other join first, so a child lookup it can
 // flatten into a join with the walk's work table reads issues whole, as it chose to on its own at
 // ten times production's issues, where it hashed all 164,710 of them on each level of the walk;
@@ -3927,12 +3903,11 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 		t.Fatalf("vacuum and analyze AccessTree: %v", err)
 	}
 	planned := map[string]bool{}
-	for _, done := range []bool{false, true} {
-		recordV2ChainFills(t, database, done)
-		rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
+	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
+	for _, pinned := range []string{"&pinned=true", ""} {
 		for _, reader := range []string{corpus.Member, corpus.Outsider} {
 			for _, query := range []string{"priority=2", "advances=" + corpus.Priorities[0].ID, "advances=" + corpus.Priorities[0].ID + "&own=true"} {
-				target := "/api/v2/issues?limit=50&" + query
+				target := "/api/v2/issues?limit=50&" + query + pinned
 				rig.trace.take()
 				request := newDispatchRequest(t, http.MethodGet, target, nil, reader)
 				answer := httptest.NewRecorder()
@@ -3947,7 +3922,7 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 					}
 					plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_nestloop = off"}, statement.arguments...)
 					for _, walk := range unkeyedChildReads(t, plan, planned) {
-						t.Errorf("%s as %s (fills done %t): %s\n%s", target, reader, done, walk, explaintest.Outline(t, plan))
+						t.Errorf("%s as %s: %s\n%s", target, reader, walk, explaintest.Outline(t, plan))
 					}
 				}
 			}
@@ -4089,22 +4064,10 @@ func TestEveryV2IssueListReadAnswersTheComponentsReasonTree(t *testing.T) {
 // read without continuation=true. advances=none&advances=any&own=true, which keeps of the issues
 // that advance a priority only those whose own row names it, is no such union: it answers fewer
 // issues than the list with no filter, and with continuation=true the same keys and total as
-// without. It runs over a database whose fills of priority_members and issue_resolved read done, so
-// the lists of each value read the stored membership; the test BeforeTheFillsEnd runs it over one
-// whose fills do not, so they walk the parent chain. Its control reads priority= of every level without none, which keeps fewer
-// issues, so the partition and the comparison can fail.
+// without. Its control reads priority= of every level without none, which keeps fewer issues, so
+// the partition and the comparison can fail.
 func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 	t.Parallel()
-	requireUnionsAnswerAsNoFilter(t, true)
-}
-
-func TestAUnionThatKeepsEveryIssueAnswersAsNoFilterBeforeTheFillsEnd(t *testing.T) {
-	t.Parallel()
-	requireUnionsAnswerAsNoFilter(t, false)
-}
-
-func requireUnionsAnswerAsNoFilter(t *testing.T, filled bool) {
-	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
@@ -4115,7 +4078,6 @@ func requireUnionsAnswerAsNoFilter(t *testing.T, filled bool) {
 		where key = (select key from issues where parent_key is null and project_key = $1 order by key limit 1)`, corpus.PublicProject); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("clear the priority of a parentless issue of %s: %v (%d rows)", corpus.PublicProject, err, tag.RowsAffected())
 	}
-	recordV2ChainFills(t, database, filled)
 	rig := newContinuationRig(t, database, newFakeListenerServer(t, &fakeRoster{}))
 	read := func(t *testing.T, reader, target string) ([]string, int) {
 		t.Helper()
@@ -4199,20 +4161,18 @@ func requireUnionsAnswerAsNoFilter(t *testing.T, filled bool) {
 	}
 }
 
-// TestOnlyAReadOfThePlainListAsksWhichMembershipItReads holds the reads that decide whether a read
-// of the plain list takes priority= and advances= from the stored membership (plainListStored):
-// whether each fill reads done (priorityMembersFilled, issueResolvedFilled) and the planner's
-// statistics of issue_resolved's priorities (prioritySideDrops). On a held clock each reads once on
-// a server and then answers what it read, so each read below runs on a server of its own.
-// A read with changed_after=, ancestor= or key=, and a first page of such a set with
-// continuation=true, reads its own filter terms whatever the fills say, so none of them sends those
-// statements, over AccessTree with both fills done and priority= and advances= named; the same
-// filters over the plain list send them. The statements the checks send are those each check sends
-// when it runs alone on a server of its own over the same database.
+// TestOnlyAReadOfThePlainListReadsThePrioritySide holds that a read of the plain list with
+// priority= alone reads the planner's statistics of issue_resolved's priorities
+// (prioritySideDrops). On a held clock a server reads them once and then answers what it read, so
+// each read below runs on a server of its own. A read with changed_after=, ancestor= or key=, and a
+// first page of such a set with continuation=true, reads its own filter terms, so none of them
+// sends those statements, over AccessTree with priority= and advances= named; the same filters over
+// the plain list send them. The statements are those prioritySideDrops sends when it runs alone on
+// a server of its own over the same database.
 //
-// Control: answerIssueListV2 that asks plainListStored before it tells the reads apart sends the
-// checks' statements on each of those reads, and the test fails naming each.
-func TestOnlyAReadOfThePlainListAsksWhichMembershipItReads(t *testing.T) {
+// Control: answerIssueListV2 that asks prioritySideDrops before it tells the reads apart sends
+// those statements on each of those reads, and the test fails naming each.
+func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	listenerURL := newFakeListenerServer(t, &fakeRoster{})
@@ -4221,30 +4181,18 @@ func TestOnlyAReadOfThePlainListAsksWhichMembershipItReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
-	recordV2ChainFills(t, database, true)
 
 	checked := newContinuationRig(t, database, listenerURL)
 	counted := context.WithValue(ctx, countedRead{}, true)
 	checks := map[string]bool{}
-	for _, check := range []struct {
-		name string
-		run  func() bool
-	}{
-		{"priorityMembersFilled", func() bool { return checked.served.priorityMembersFilled(counted) }},
-		{"issueResolvedFilled", func() bool { return checked.served.issueResolvedFilled(counted) }},
-		{"prioritySideDrops", func() bool { checked.served.prioritySideDrops(counted, []int16{2}, false); return true }},
-	} {
-		checked.trace.take()
-		if !check.run() {
-			t.Fatalf("%s answers false over fills recorded done", check.name)
-		}
-		statements, _ := checked.trace.take()
-		if len(statements) == 0 {
-			t.Fatalf("%s sent no statement on a server that had not run it", check.name)
-		}
-		for _, statement := range statements {
-			checks[statement.sent] = true
-		}
+	checked.trace.take()
+	checked.served.prioritySideDrops(counted, []int16{2}, false)
+	statements, _ := checked.trace.take()
+	if len(statements) == 0 {
+		t.Fatal("prioritySideDrops sent no statement on a server that had not run it")
+	}
+	for _, statement := range statements {
+		checks[statement.sent] = true
 	}
 
 	sentChecks := func(target string) []string {
@@ -4269,10 +4217,10 @@ func TestOnlyAReadOfThePlainListAsksWhichMembershipItReads(t *testing.T) {
 		filters + "&ancestor=" + corpus.Root + "&continuation=true",
 	} {
 		if sent := sentChecks(target); len(sent) > 0 {
-			t.Errorf("GET %s sent the stored membership's checks, want none of them:\n  %s", target, strings.Join(sent, "\n  "))
+			t.Errorf("GET %s read the planner's statistics of the priorities, want no such read:\n  %s", target, strings.Join(sent, "\n  "))
 		}
 	}
 	if sent := sentChecks(filters); len(sent) == 0 {
-		t.Errorf("GET %s sent none of the stored membership's checks, so the reads above could not have shown them", filters)
+		t.Errorf("GET %s read no statistics of the priorities, so the reads above could not have shown them", filters)
 	}
 }

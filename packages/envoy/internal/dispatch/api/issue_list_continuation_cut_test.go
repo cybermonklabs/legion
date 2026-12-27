@@ -32,7 +32,6 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 		select r.login, i.key, true from issues i cross join unnest($1::text[]) r (login) where i.number % 5 <> 0`,
 		[]string{cutChainWholeReader, cutChainSeenReader, cutChainHiddenReader})
 	seedExec(t, database, "route all but every fourth issue to a live role", `update issues set route = 'role:' || $1::text where number % 4 <> 0`, continuationLiveRole)
-	recordV2ChainFills(t, database, true)
 
 	roster := &fakeRoster{}
 	roster.set("ses_continuation_live", continuationLiveRole)

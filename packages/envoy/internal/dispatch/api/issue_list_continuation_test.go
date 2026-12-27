@@ -842,7 +842,6 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 	storedPart, turn, parts := false, part, firstPageWalkedParts
 	if part >= firstPageWalkedParts {
 		storedPart, turn, parts = true, part-firstPageWalkedParts, firstPageStoredParts
-		recordV2ChainFills(t, database, true)
 	}
 	roster.set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, listenerURL)
