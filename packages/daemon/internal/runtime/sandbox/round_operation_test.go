@@ -462,3 +462,101 @@ func TestARoundWhoseMarkLandedWithItsAnswerLostIsFoundByItsRetry(t *testing.T) {
 		})
 	}
 }
+
+// TestARoundCallPastTheStoresBoundStillFindsTheMark holds that a round decides from the Sandbox as the
+// API server holds it, not from the store alone: when the store has not shown a mark within the
+// first round's bound, a second call still finds it.
+func TestARoundCallPastTheStoresBoundStillFindsTheMark(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		op       runtime.RoundOperation
+		want     runtime.RoundMark
+		replayed bool
+	}{
+		"another operation is refused as foreign": {op: secondOperation, want: runtime.AlreadyMarked},
+		"the same operation replays":              {op: firstOperation, want: runtime.Marked, replayed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, sandboxName, recorded, _ := lagRig(t, withTestBootTimeout())
+			mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, writeTheMark)
+			var awaiting *runtime.AwaitingPodRound
+			if mark != runtime.Marked || !errors.As(err, &awaiting) {
+				t.Fatalf("the round whose mark the store does not show within its bound = %s, %v; want %s with the wait, or this case proves nothing", mark, err, runtime.Marked)
+			}
+			applied, replayed := false, false
+			mark, err = g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, tc.op, func(_ context.Context, write func() error, replay bool) error {
+				applied, replayed = true, replay
+				return write()
+			})
+			if err != nil || mark != tc.want || applied != tc.replayed || replayed != tc.replayed {
+				t.Fatalf("the call with operation %s while the store still lacks the mark = %s, %v, applied %t, replay %t; want %s, applied and replayed %t",
+					tc.op, mark, err, applied, replayed, tc.want, tc.replayed)
+			}
+			if writes := markWrites(g, sandboxName); writes != 1 {
+				t.Fatalf("the two calls wrote the round's mark %d times, want once", writes)
+			}
+		})
+	}
+}
+
+func TestARoundWhoseSandboxCannotBeReadWaitsAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	sandboxName, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	g.connectEveryRole(sandboxName)
+	var refusing atomic.Bool
+	g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if a.(k8stesting.GetAction).GetName() != sandboxName || !refusing.Load() {
+			return false, nil, nil
+		}
+		return true, nil, errors.New("etcdserver: request timed out")
+	})
+	g.clearActions()
+	refusing.Store(true)
+	applied := false
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(_ context.Context, write func() error, _ bool) error {
+		applied = true
+		return write()
+	})
+	refusing.Store(false)
+	var awaiting *runtime.AwaitingPodRound
+	if mark != 0 || !errors.As(err, &awaiting) || applied {
+		t.Fatalf("the round whose Sandbox the API server could not answer = %s, %v, applied %t; want no mark and the wait for its pod's round, before any apply", mark, err, applied)
+	}
+	if wrote := sandboxWrites(g, sandboxName); len(wrote) > 0 {
+		t.Fatalf("the round whose Sandbox could not be read wrote %v, want nothing", wrote)
+	}
+}
+
+// TestARoundAnswersOnlyOnceTheSweepReadsItsPodAsDecided holds that a round answers only once the
+// store holds its mark: the sweep reads that store, and before then it would read the pod as one no
+// round has decided and open a second round over it.
+func TestARoundAnswersOnlyOnceTheSweepReadsItsPodAsDecided(t *testing.T) {
+	t.Parallel()
+	g, _, recorded, letGo := lagRig(t)
+	done := make(chan error, 1)
+	go func() {
+		mark, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue)
+		if err == nil && mark != runtime.Marked {
+			err = fmt.Errorf("answered %s, want %s", mark, runtime.Marked)
+		}
+		done <- err
+	}()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(300 * time.Millisecond):
+		letGo()
+		err = testwait.Receive(t, "the round", done)
+	}
+	if err != nil {
+		t.Fatalf("the round over pod %s: %v", recorded, err)
+	}
+	loc := sandboxLocator(workerToken, recorded)
+	if _, err := g.r.PodDrift(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}); !errors.Is(err, runtime.ErrPodDecided) {
+		t.Fatalf("PodDrift once the round answered = %v, want %v: the sweep would open a second round over a pod already decided", err, runtime.ErrPodDecided)
+	}
+	letGo()
+}
