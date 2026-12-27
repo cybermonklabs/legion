@@ -282,8 +282,6 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	return reasons, nil
 }
 
-// podDrift reads the drift of one pod of a Sandbox the caller holds. The record it judges against is
-// the Sandbox's own template, which is the one the pod was built from.
 func (r *Runtime) podDrift(ctx context.Context, s *sandbox, pod *corev1.Pod, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	var drifted runtime.DriftReasons
 	shape := r.storedShapeKey(s.Labels[labelIssue], pod)
@@ -533,10 +531,6 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string,
 	return mark, nil
 }
 
-// stopPodRoles stops every role that runs in the pod and answers an error where a role the pod is
-// bound to holds no connected launcher, so that nothing reads the pod as one whose roles are
-// stopped while a role of it may run on: the round stays open, and no launch evicts the pod on its
-// mark alone.
 func (r *Runtime) stopPodRoles(ctx context.Context, s *sandbox, pod *corev1.Pod) error {
 	podUID := string(pod.UID)
 	var stopped []error

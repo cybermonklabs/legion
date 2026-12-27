@@ -830,12 +830,16 @@ func TestPodDriftReadsASuspendedSandboxAsItsOwnReplacementOrAsAGonePod(t *testin
 	}
 }
 
-func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
+// TestPodDriftReadsAPodEveryDecisionNamesAsDecided holds what the test it replaces held, that a
+// pod the daemon has decided to replace opens no new round, whether an update round or a launch
+// decided it. The two no longer read differently: a launch's mark no longer comes with a
+// suspension, so the pod stands under either mark, and a reader that answered gone would end the
+// round over a pod whose roles still run.
+func TestPodDriftReadsAPodEveryDecisionNamesAsDecided(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		moved   func(*Options)
 		replace func(*rig, *Runtime, runtime.Locator, runtime.SpawnSpec) error
-		gone    bool
 	}{
 		"the round's own replacement in flight": {
 			moved: withOperatorVolume,
@@ -851,7 +855,6 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 				_, err := r.Resume(g.ctx, &loc, spec)
 				return err
 			},
-			gone: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -892,11 +895,8 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 			if !read {
 				reading()
 			}
-			switch {
-			case tc.gone && !errors.Is(err, runtime.ErrPodGone):
-				t.Errorf("PodDrift of a pod a launch is replacing = %q, %v; want runtime.ErrPodGone: the launch takes its disk with whatever its workers have not pushed", drifted, err)
-			case !tc.gone && (err != nil || len(drifted) > 0):
-				t.Errorf("PodDrift of the pod of this round's own decision = %q, %v; want nothing and no error: the pod is there and the round ends on it", drifted, err)
+			if !errors.Is(err, runtime.ErrPodDecided) {
+				t.Errorf("PodDrift of the pod this decision names = %q, %v; want it read as decided: the pod stands, no round opens over it, and the round that decided it ends on its eviction", drifted, err)
 			}
 		})
 	}

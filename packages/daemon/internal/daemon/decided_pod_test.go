@@ -41,6 +41,7 @@ func TestTheSweepsBetweenTheDecisionAndTheEvictionKeepAMembersHold(t *testing.T)
 	t.Parallel()
 	worker := claim.RoleImplementer
 	rig := newPodUpdateRig(t, readyWorker(worker))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)

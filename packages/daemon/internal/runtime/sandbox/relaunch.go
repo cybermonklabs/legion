@@ -410,9 +410,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				resumed, ending = true, ""
 			}
 		} else {
-			// A pod no update round covers (the controller's) is replaced as it always was: its Sandbox is
-			// suspended and the pod waited out before the template is written. The project's grant to evict
-			// covers its workers alone, so no eviction is ever asked for such a pod.
 			switch {
 			case live:
 				suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
@@ -2029,8 +2026,6 @@ func (r *Runtime) recordEnding(ctx context.Context, s *sandbox, pod *corev1.Pod,
 	return r.annotateChanged(ctx, s, annotations)
 }
 
-// suspendDisplacing and the suspension names below are main's, and they stay for a pod no update
-// round covers: the project's grant to evict names its workers alone.
 func (r *Runtime) suspendDisplacing(ctx context.Context, s *sandbox, pod *corev1.Pod, kind replacementKind) (*sandbox, error) {
 	return r.suspendOver(ctx, s, pod, displacement{uid: pod.UID, kind: kind})
 }
@@ -2114,14 +2109,6 @@ func (r *Runtime) annotateChanged(ctx context.Context, s *sandbox, annotations m
 	return r.annotate(ctx, s, annotations)
 }
 
-// recordedPodStands fails the launch before it writes its template where the pod it recorded is
-// gone, another pod, or began to end since the launch read it, so the template a pod in its place
-// is built from stays the one the Sandbox records, and the sweep judges that pod against it.
-// A pod already ending when the launch read it is the one the launch replaces, and it does not fail
-// the launch: the controller names the pod after its Sandbox, so it cannot build a successor while
-// the recorded pod's object exists, ending or not, and such a pod adds no window beyond the one the
-// identity reading after a 409 or 404 covers. Failing closed on it would stall a pod stuck
-// Terminating (a finalizer, a lost node) for as long as it stays so.
 func (r *Runtime) recordedPodStands(ctx context.Context, read *corev1.Pod) error {
 	now, err := resend(ctx, r, "get pods "+read.Name, func() (*corev1.Pod, error) {
 		return r.kube.CoreV1().Pods(r.namespace).Get(ctx, read.Name, metav1.GetOptions{})
@@ -2143,9 +2130,6 @@ func (r *Runtime) recordedPodStands(ctx context.Context, read *corev1.Pod) error
 	return fmt.Errorf("the pod it recorded, %s, %s, so this launch writes nothing; the next try decides about the pod in its place", read.UID, stands)
 }
 
-// restoreTemplate puts back the template the launch read, where the pod that stands was built from
-// it and not from the template the launch wrote. The patch is fenced on the Sandbox's uid and on its
-// gateway-class mark, which it carries as it stands: it moves no mark and names no pod.
 func (r *Runtime) restoreTemplate(ctx context.Context, s *sandbox, was podTemplate) error {
 	for fenced := 0; ; fenced++ {
 		read, err := r.launchRead(ctx, s)
@@ -2180,10 +2164,6 @@ func carryKey(into, from map[string]string, key string) map[string]string {
 	return carried
 }
 
-// adoptSuccessor answers for a pod that stands in place of one the daemon ended, whose launchers no
-// launch has bound. It is adopted where the drift the sweep reads over it replaces nothing: the
-// template the Sandbox records is the one it was built from, so the existing reasons judge it, and
-// ordinary compatible drift keeps it as it keeps any pod the daemon did not end.
 func (r *Runtime) adoptSuccessor(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (bool, runtime.DriftReasons, error) {
 	ended := s.Annotations[displacedAnnotation]
 	if ended == "" || ended == string(pod.UID) {

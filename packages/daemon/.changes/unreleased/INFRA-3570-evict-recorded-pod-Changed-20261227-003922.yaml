@@ -10,8 +10,14 @@ body: |-
   built from: compatible drift is adopted with no eviction, and drift that replaces it waits
   for its own round. The controller's pod is still replaced by a suspension. The old pod now
   ends at the next launch rather than at the round, and after a round over a pod with no
-  process in it, the idle pod keeps its node until that launch. The daemon needs create on
-  pods/eviction for its project's workers.
+  process in it, the idle pod keeps its node until that launch. Between the decision and the
+  eviction the pod is read as decided and still running: no second round opens over it, each
+  member's pod replacement hold stands, and a role's end there reads as a displacement. A
+  round stops every role the pod's Secrets bind, so a role whose launcher is not connected
+  fails the round, which stays open, and no mark alone evicts a pod in which a role may run
+  on. A launch into a pod whose role launchers are not bound to it now writes nothing and
+  waits for that pod's round, which the sweep opens on a drift reason of its own. The daemon
+  needs create on pods/eviction for its project's workers.
 time: 2026-12-27T00:39:22Z
 custom:
   Issue: INFRA-3570
