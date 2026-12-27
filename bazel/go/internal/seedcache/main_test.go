@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -20,7 +22,7 @@ import (
 // TestMain runs this test binary as the GOCACHEPROG when a test's go command starts it.
 func TestMain(m *testing.M) {
 	if os.Getenv("SEEDCACHE_TEST_AS_HELPER") == "1" {
-		if err := run(os.Args[1:]); err != nil {
+		if err := command(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -82,7 +84,7 @@ func TestGetPrefersOwnEntriesThenSeed(t *testing.T) {
 	seed, own := store(t.TempDir()), store(t.TempDir())
 	seedEntry(t, seed, id(1), id(2), []byte("seeded"), "")
 	seedEntry(t, seed, id(3), id(4), []byte("exe"), "split")
-	s := server{own: own, seed: seed, now: time.Now}
+	s := server{own: own, seed: seed, now: time.Now, uses: &uses{}}
 
 	res := s.get(request{ID: 1, Command: "get", ActionID: id(1)})
 	if res.Miss || res.DiskPath != seed.file(id(2), "-d") || res.Size != 6 || !bytes.Equal(res.OutputID, id(2)) {
@@ -122,7 +124,7 @@ func TestGetMissesAnIndexEntryForAnotherAction(t *testing.T) {
 	if err := os.WriteFile(seed.file(id(8), "-a"), data, 0o444); err != nil {
 		t.Fatal(err)
 	}
-	s := server{own: store(t.TempDir()), seed: seed, now: time.Now}
+	s := server{own: store(t.TempDir()), seed: seed, now: time.Now, uses: &uses{}}
 	if res := s.get(request{ID: 1, Command: "get", ActionID: id(8)}); !res.Miss {
 		t.Fatalf("an index entry naming action %x, filed as action %x: got %+v, want a miss", id(1), id(8), res)
 	}
@@ -138,7 +140,7 @@ func TestGetMissesAnExecutableThatIsADanglingLink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(string(seed), "gone"), executable); err != nil {
 		t.Fatal(err)
 	}
-	s := server{own: store(t.TempDir()), seed: seed, now: time.Now}
+	s := server{own: store(t.TempDir()), seed: seed, now: time.Now, uses: &uses{}}
 	if res := s.get(request{ID: 1, Command: "get", ActionID: id(1)}); !res.Miss {
 		t.Fatalf("an executable directory whose one entry is a dangling link: got %+v, want a miss", res)
 	}
@@ -149,7 +151,7 @@ func TestGetMissesDamagedOrUnreadableEntries(t *testing.T) {
 	seedEntry(t, seed, id(1), id(2), []byte("seeded"), "")
 	seedEntry(t, seed, id(3), id(4), []byte("exe"), "split")
 	seedEntry(t, seed, id(5), id(6), []byte("locked"), "")
-	s := server{own: store(t.TempDir()), seed: seed, now: time.Now}
+	s := server{own: store(t.TempDir()), seed: seed, now: time.Now, uses: &uses{}}
 	if err := os.Chmod(seed.file(id(2), "-d"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +334,7 @@ func TestServeSpeaksTheProtocolAndLeavesTheSeedAlone(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	if err := (server{own: own, seed: seed, now: time.Now}).serve(&in, &out); err != nil {
+	if err := (server{own: own, seed: seed, now: time.Now, uses: &uses{}}).serve(&in, &out); err != nil {
 		t.Fatal(err)
 	}
 	var got []response
@@ -505,5 +507,117 @@ func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestExecCountsWhatTheSeedGaveAndRefusesASeedThatGaveNothing runs the declared go under "seedcache
+// exec", as a build action does: with the seed's own flags its package comes from the seed, and with
+// other compiler flags no entry matches, so the command fails though go itself passed.
+func TestExecCountsWhatTheSeedGaveAndRefusesASeedThatGaveNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flags   []string
+		passes  bool
+		message *regexp.Regexp
+	}{
+		{"the seed's flags", nil, true, regexp.MustCompile(`seedcache: [1-9][0-9]* cache entries came from the seed `)},
+		{"other flags", []string{"-gcflags=all=-N"}, false, regexp.MustCompile(`seedcache: 0 cache entries came from the seed (?s:.*) held no entry this build asked for`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, seed, outDir, _ := goFixture(t, func(dir string) string { return filepath.Join(dir, "cache") })
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(outDir, "bits.a")
+			args := append([]string{"exec", seed, "go", "build", "-trimpath", "-o", out}, tc.flags...)
+			cmd := exec.Command(self, append(args, "math/bits")...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "SEEDCACHE_TEST_AS_HELPER=1", "GOCACHE="+filepath.Join(dir, "cache"), "GOCACHEPROG=", "GOENV=off",
+				"GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0", "GO111MODULE=off", "HOME="+dir)
+			log, err := cmd.CombinedOutput()
+			if (err == nil) != tc.passes || !tc.message.Match(log) {
+				t.Fatalf("seedcache exec ended with %v, want it to pass: %t, and to say %s\n%s", err, tc.passes, tc.message, log)
+			}
+			if _, err := os.Stat(out); err != nil {
+				t.Fatalf("the command under seedcache exec left no archive: %v\n%s", err, log)
+			}
+		})
+	}
+}
+
+// TestKeepLeavesWhatTheCommandTook makes a seed of six packages and keeps what a build of one of them
+// takes: the entries left are those alone, without their times, and still serve that build.
+func TestKeepLeavesWhatTheCommandTook(t *testing.T) {
+	dir, seed, _, _ := goFixture(t, func(dir string) string { return filepath.Join(dir, "cache") })
+	filepath.WalkDir(seed, func(path string, _ fs.DirEntry, _ error) error { return os.Chmod(path, 0o755) })
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "SEEDCACHE_TEST_AS_HELPER=1", "GOCACHEPROG=", "GOENV=off", "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=",
+		"CGO_ENABLED=0", "GO111MODULE=off", "HOME="+dir)
+	run := func(cache string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir, cmd.Env = dir, append(env, "GOCACHE="+cache)
+		log, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", args, err, log)
+		}
+		return string(log)
+	}
+	run(seed, "go", "build", "-trimpath", "container/list", "container/ring", "unicode", "unicode/utf8", "unicode/utf16")
+	before := len(snapshot(t, seed))
+	kept := run(filepath.Join(dir, "kept"), self, "keep", seed, "a directory no entry names", "go", "build", "-trimpath", "math/bits")
+	after := snapshot(t, seed)
+	if len(after) == 0 || len(after) >= before/2 {
+		t.Fatalf("a seed of %d files holds %d once it keeps what math/bits takes\n%s", before, len(after), kept)
+	}
+	index, err := os.ReadFile(filepath.Join(seed, indexFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(index)) {
+		if fields := strings.Fields(line); len(fields) != 5 || fields[4] != "0" {
+			t.Errorf("a line of the index keeps a time: %q", line)
+		}
+	}
+	for path := range after {
+		if strings.HasSuffix(path, "-a") {
+			t.Errorf("the kept seed still holds the index entry %s", path)
+		}
+	}
+	served := func(log string) string {
+		line, _, _ := strings.Cut(log, " cache entries")
+		return line
+	}
+	if again := run(filepath.Join(dir, "again"), self, "exec", seed, "go", "build", "-trimpath", "math/bits"); served(again) != served(kept) {
+		t.Fatalf("the kept seed serves another count:\n%s\nbefore it kept only that:\n%s", again, kept)
+	}
+}
+
+// TestKeepLeavesOutAnEntryThatNamesTheBuild keeps two taken entries, one of which holds a path of the
+// build that made it: that one would give each build of the seed other bytes.
+func TestKeepLeavesOutAnEntryThatNamesTheBuild(t *testing.T) {
+	seed := store(t.TempDir())
+	seedEntry(t, seed, id(1), id(2), []byte("an archive"), "")
+	seedEntry(t, seed, id(3), id(4), []byte("//line /sandbox/9/module-seed.kzCeBo/modcache/a.go:1:1"), "")
+	filepath.WalkDir(string(seed), func(path string, _ fs.DirEntry, _ error) error { return os.Chmod(path, 0o755) })
+	if err := seed.keep(map[string]bool{fmt.Sprintf("%x", id(1)): true, fmt.Sprintf("%x", id(3)): true}, "module-seed.kzCeBo"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := openSeed(string(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := held.get(id(1)); !ok {
+		t.Error("the seed lost the entry that names no path of its build")
+	}
+	if e, ok := held.get(id(3)); ok {
+		t.Errorf("the seed kept the entry that names its build's directory: %+v", e)
+	}
+	if _, err := os.Stat(seed.file(id(4), "-d")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the file of the entry left out: %v, want none", err)
 	}
 }
