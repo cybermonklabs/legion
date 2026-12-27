@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"strconv"
 	"strings"
@@ -73,6 +74,84 @@ func drainRecord(t *testing.T, kind string, fields map[string]any) {
 	fmt.Printf("DRAIN_MEASUREMENT %s\n", line)
 }
 
+// longRowWords is, in 61 even steps from the most common word to the rarest, how many of the seed's 500 longest
+// rows hold a word, over their 21,503 different words. longRowBytes is their text's bytes in 21 even steps.
+var (
+	longRowWords = []float64{500, 500, 500, 500, 498, 496, 490, 484, 476, 466, 456, 446, 436, 426, 416, 406, 394, 386, 376, 368, 360, 350, 342, 334, 328, 320, 312, 306, 298, 292, 286, 280, 276, 270, 266, 260, 256, 250, 246, 242, 238, 232, 230, 226, 222, 218, 214, 212, 208, 204, 200, 196, 192, 188, 182, 174, 5, 2, 2, 2, 1}
+	longRowBytes = []float64{675958, 661086, 644445, 628833, 607740, 590810, 572749, 555970, 537430, 515283, 489155, 469180, 453022, 435443, 410979, 385124, 370850, 353284, 335475, 322605, 303967}
+)
+
+const longRowVocabulary = 21503
+
+func drainStep(steps []float64, at, of int) float64 {
+	x := float64(at) * float64(len(steps)-1) / float64(max(of-1, 1))
+	i := min(int(x), len(steps)-2)
+	return steps[i] + (steps[i+1]-steps[i])*(x-float64(i))
+}
+
+func drainWord(n, syllables int) string {
+	const consonants, vowels = "bdfgklmnprtvz", "aou"
+	word := make([]byte, 0, 2*syllables+1)
+	for range syllables {
+		word = append(word, consonants[n%13], vowels[n/13%3])
+		n /= 39
+	}
+	return string(append(word, 'b'))
+}
+
+// seedLongRows writes rows documents with the sizes of the seed's 500 longest rows into one project, and into
+// another 400 documents of 1,500 words from 300,000, and has the worker write their items.
+func seedLongRows(t *testing.T, s *Store, rows int) {
+	t.Helper()
+	random := rand.New(rand.NewPCG(7302, 500))
+	seedSearchItemsExec(t, s, "the walk's record", `insert into search_items_fill default values on conflict do nothing`)
+	seedSearchItemsExec(t, s, "the two projects", `insert into projects (key, name, default_assignee) values ('LONGA', 'Long', 'alice@d.example'), ('LONGB', 'Other', 'alice@d.example')`)
+	document := func(project string, n int, text string) {
+		id := seedSearchItemsRow(t, s, "a document", `insert into artifacts (project_key, slug, name, kind, created_by) values ($1, $2, $2, 'doc', $3) returning id::text`,
+			project, fmt.Sprintf("measure-%d", n), searchItemsAlice)
+		seedSearchItemsVersion(t, s, id, 1, text)
+	}
+	for row := range rows {
+		var words []string
+		for n := range longRowVocabulary {
+			if random.Float64()*500 < drainStep(longRowWords, n, longRowVocabulary) {
+				words = append(words, drainWord(n, 3))
+			}
+		}
+		text := strings.Join(words, " ")
+		var more strings.Builder
+		for size := int(drainStep(longRowBytes, row, rows)); len(text)+more.Len() < size; {
+			more.WriteString(" ")
+			more.WriteString(words[random.IntN(len(words))])
+		}
+		document("LONGA", row, text+more.String())
+	}
+	for row := range 400 {
+		words := make([]string, 1500)
+		for i := range words {
+			words[i] = drainWord(random.IntN(300000), 4)
+		}
+		document("LONGB", row, strings.Join(words, " "))
+	}
+	for {
+		tx, err := s.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		taken, err := DrainSearchItemsQueueIn(context.Background(), tx, versions.HeadForm)
+		if err == nil {
+			err = tx.Commit(context.Background())
+		}
+		if err != nil {
+			t.Fatalf("write the long rows' items: %v", err)
+		}
+		if taken == 0 {
+			break
+		}
+	}
+	seedSearchItemsExec(t, s, "fresh statistics", `analyze`)
+}
+
 func TestMeasureAFullWorkerBatchWithTheWordCountTriggers(t *testing.T) {
 	ctx := context.Background()
 	url, rows := os.Getenv("DRAIN_MEASURE_DATABASE_URL"), SearchItemsQueueBatch
@@ -90,6 +169,7 @@ func TestMeasureAFullWorkerBatchWithTheWordCountTriggers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the seed: %v", err)
 		}
+		withTestDeadline(t, first)
 		started := time.Now()
 		if err := first.Migrate(ctx); err != nil {
 			t.Fatalf("migrate the seed to this head: %v", err)
@@ -98,12 +178,23 @@ func TestMeasureAFullWorkerBatchWithTheWordCountTriggers(t *testing.T) {
 		started = time.Now()
 		built, err := first.BuildSearchIndexes(ctx)
 		drainRecord(t, "migrated", map[string]any{"migrate_s": migrated.Seconds(), "indexes_s": time.Since(started).Seconds(), "built": fmt.Sprint(built), "index_error": fmt.Sprint(err)})
+		if err != nil {
+			t.Fatalf("build the search indexes: %v", err)
+		}
 		first.Pool.Close()
 		if opened, err = Open(ctx, url); err != nil {
 			t.Fatalf("open the seed again: %v", err)
 		}
-	case os.Getenv("DRAIN_MEASURE_REHEARSE") != "":
-		opened = openTestStore(t)
+	default:
+		t.Skip("DRAIN_MEASURE_DATABASE_URL names no seed")
+	}
+	if given := os.Getenv("DRAIN_MEASURE_LONG_ROWS"); given != "" {
+		long, err := strconv.Atoi(given)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedLongRows(t, opened, long)
+	} else if os.Getenv("DRAIN_MEASURE_REHEARSE") != "" {
 		seedSearchItemsToWalk(t, opened)
 		seedWordCountProjects(t, opened, "WORDM")
 		if _, err := opened.FillSearchItems(ctx); err != nil {
@@ -113,8 +204,16 @@ func TestMeasureAFullWorkerBatchWithTheWordCountTriggers(t *testing.T) {
 			update search_word_projects set listed = true, items = 0, cursor_kind = '', cursor_id = ''; truncate search_word_counts`); err != nil {
 			t.Fatal(err)
 		}
-	default:
-		t.Skip("DRAIN_MEASURE_DATABASE_URL names no seed")
+	}
+	var indexes string
+	var invalid int
+	if err := opened.Pool.QueryRow(ctx, `select string_agg(c.relname, ' ' order by c.relname), count(*) filter (where not i.indisvalid or not i.indisready)
+		from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = 'public.search_items'::regclass`).Scan(&indexes, &invalid); err != nil {
+		t.Fatal(err)
+	}
+	drainRecord(t, "indexes", map[string]any{"search_items": indexes, "count": len(strings.Fields(indexes)), "invalid": invalid})
+	if invalid != 0 {
+		t.Fatalf("%d indexes of search_items are not valid", invalid)
 	}
 	clock := &drainClock{}
 	config := opened.Pool.Config()
