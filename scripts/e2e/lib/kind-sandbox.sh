@@ -30,11 +30,32 @@ kind_sandbox_install_kind() {
 
 kind_sandbox_create() {
   kind_cluster=$1 kind_context=kind-$1 kind_kubeconfig=$2/kubeconfig kind_node=$1-control-plane
-  local host_kmsg mounts=
+  local host_kmsg patches='' mounts=
   if [ -n "${3:-}" ]; then
     mounts+="
       - hostPath: $3
         containerPath: /var/local-path-provisioner"
+  fi
+  if [ -n "${4:-}" ]; then
+    [ -f "$4/policy.yaml" ] || fail "the audit directory $4 holds no policy.yaml"
+    mounts+="
+      - hostPath: $4
+        containerPath: /etc/kubernetes/legion-audit"
+    patches="
+kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+      extraArgs:
+        audit-policy-file: /etc/kubernetes/legion-audit/policy.yaml
+        audit-log-path: /etc/kubernetes/legion-audit/audit.log
+        audit-log-maxsize: \"4096\"
+        audit-log-maxbackup: \"1\"
+      extraVolumes:
+        - name: legion-audit
+          hostPath: /etc/kubernetes/legion-audit
+          mountPath: /etc/kubernetes/legion-audit
+          pathType: Directory"
   fi
   host_kmsg=$(docker run --rm --cpus 0.1 --memory 64m --userns=host -v /dev:/hostdev:ro "$kind_busybox" \
     sh -c 'if [ -e /hostdev/kmsg ]; then echo present; else echo absent; fi') ||
@@ -52,7 +73,7 @@ kind_sandbox_create() {
   if [ -n "$mounts" ]; then
     cat >"$2/kind-config.yaml" <<EOF
 kind: Cluster
-apiVersion: kind.x-k8s.io/v1alpha4
+apiVersion: kind.x-k8s.io/v1alpha4$patches
 nodes:
   - role: control-plane
     extraMounts:$mounts
@@ -61,7 +82,7 @@ EOF
   "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${mounts:+--config "$2/kind-config.yaml"}
   kind_k create namespace legion
   kind_k get storageclass standard -o name
-  note "kind $("$kind_bin" version), node $(kind_k get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.allocatable.cpu} cpu {.status.allocatable.memory} memory')${3:+, local-path volumes in $3}"
+  note "kind $("$kind_bin" version), node $(kind_k get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.allocatable.cpu} cpu {.status.allocatable.memory} memory')${3:+, local-path volumes in $3}${4:+, the API server audits to $4/audit.log}"
 }
 
 kind_sandbox_host_ip() {
