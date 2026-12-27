@@ -123,7 +123,7 @@ func newServingRig(t *testing.T, natsURL string, dispatch testnats.CatchupUser, 
 	}
 	target := servingNoListener
 	if listener != nil {
-		listener.WaitForOutput(t, `"msg":"envoy-listener listening"`)
+		listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)
 		target = listener.URL
 	}
 	return &servingRig{
@@ -286,8 +286,10 @@ func (r *servingRig) callListener(t *testing.T, method, path string, body any) (
 func (r *servingRig) heartbeat(t *testing.T, session string, topics ...string) {
 	t.Helper()
 	testwait.Until(t, "the listener to register "+session, func() (string, bool) {
-		status, answer := r.callListener(t, http.MethodPost, "/v1/interests/subscribe",
-			listenerwire.SubscribeRequest{SessionID: session, Topics: append([]string{}, topics...), Capabilities: []string{}})
+		status, answer := r.callListener(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+			SessionID: session, Topics: append([]string{}, topics...), Capabilities: []string{}, SelfSubscribed: true,
+			Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-" + session},
+		})
 		require.True(t, status == http.StatusOK || status == http.StatusServiceUnavailable, "the registration of %s answered %d %s", session, status, answer)
 		return string(answer), status == http.StatusOK
 	})
@@ -308,7 +310,7 @@ func (r *servingRig) legacyTopics(t *testing.T, session string) []string {
 	require.Equal(t, http.StatusOK, status, "%s", answer)
 	var interest listenerwire.Interest
 	require.NoError(t, json.Unmarshal(answer, &interest))
-	return interest.Topics
+	return slices.DeleteFunc(interest.Topics, func(topic string) bool { return topic == contracts.LegacyAgentSubject(session) })
 }
 
 type followRoute struct {

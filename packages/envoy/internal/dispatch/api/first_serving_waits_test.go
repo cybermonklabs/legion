@@ -155,8 +155,8 @@ func (r servingRun) case23(t *testing.T) {
 
 		f.sweep(t)
 		testwait.Receive(t, "catch-up to resume after the sweep's pause", resumed)
-		require.False(t, f.rig.holds(t, at, f.topics()[0]))
 		f.requireRemoved(t, at.SessionID, 1)
+		require.False(t, f.rig.holds(t, at, f.topics()[0]))
 		f.rig.recorder.requireOneChange(t, at.SessionID)
 	})
 }
