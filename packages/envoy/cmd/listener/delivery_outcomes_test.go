@@ -264,9 +264,6 @@ func (r *outcomeRig) awaitStarted(t *testing.T, sessionID string) relayView {
 	return r.awaitRelay(t, sessionID, "start its consumer", func(view relayView) bool { return view.started })
 }
 
-// restartedView registers a new delivery epoch of the session and returns the relay's record once
-// the new run has framed a message stored after the run began, so its start has applied the floor
-// it read of the consumer.
 func (r *outcomeRig) restartedView(t *testing.T, standIn *sessionStandIn, sessionID, registration string) relayView {
 	t.Helper()
 	before, _ := r.relayOf(sessionID)
@@ -278,7 +275,6 @@ func (r *outcomeRig) restartedView(t *testing.T, standIn *sessionStandIn, sessio
 	return view
 }
 
-// streamRemoved hands the relays the presence observer's finding that the stream removed seq.
 func (r *outcomeRig) streamRemoved(t *testing.T, seq uint64) {
 	t.Helper()
 	streamID, err := r.relays.cfg.client.StreamID(testwait.Context(t))
@@ -288,8 +284,6 @@ func (r *outcomeRig) streamRemoved(t *testing.T, seq uint64) {
 	r.relays.presenceRemoved(streamID, seq)
 }
 
-// relayPassedTo stores a message on the session's own subject and answers its frame done, so the
-// relay's pass has handled each message the consumer delivered before that one.
 func relayPassedTo(t *testing.T, rig *relayRig, standIn *sessionStandIn, sessionID string) {
 	t.Helper()
 	item, seq := storeAs(t, rig, sessionID, "passed-")
@@ -701,8 +695,6 @@ func testARecreationRaisesTheBoundary(t *testing.T, refused bool) {
 
 var leaderlessStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
 
-// refuseStreamReadAfterCreate keeps the stream read that follows the next consumer create from the
-// server, and returns the wait that answers it answer in the server's place.
 func refuseStreamReadAfterCreate(t *testing.T, stall *subjectStallRelay, consumers *bus.SessionConsumers, admin *natsgo.Conn, answer []byte) func() {
 	t.Helper()
 	const read = "$JS.API.STREAM.INFO." + bus.Stream

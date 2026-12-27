@@ -41,9 +41,6 @@ type landedRestart struct {
 	outcome relayOutcome
 }
 
-// newLandedCreateRig is a relay of a session whose consumer has had its first two messages acked
-// and has delivered the third, so that a restart creates the consumer again at the third. The
-// relay has had no start, and gained the session from a binding that names no other holder.
 func newLandedCreateRig(t *testing.T, mode consumernames.Mode) (*landedCreateRig, *jetstream.ConsumerInfo) {
 	t.Helper()
 	url := testnats.URL(t)
@@ -145,8 +142,6 @@ func (r *landedCreateRig) requireRecreations(t *testing.T, what string, redelive
 	return wrote
 }
 
-// requireReadings requires each recreation's record to name the run that created the consumer, the
-// stream's last sequence it was made at, and the boundary the relay then had.
 func (r *landedCreateRig) requireReadings(t *testing.T, wrote []map[string]any, boundary uint64, readings ...uint64) {
 	t.Helper()
 	for i, reading := range readings {
@@ -156,8 +151,6 @@ func (r *landedCreateRig) requireReadings(t *testing.T, wrote []map[string]any, 
 	}
 }
 
-// loseCreatesAnswer has the next create make its consumer under a filter of none of the session's
-// topics and fail, so that the restart adopts the consumer and must correct its filter.
 func (r *landedCreateRig) loseCreatesAnswer(t *testing.T, config jetstream.ConsumerConfig) {
 	t.Helper()
 	js, err := jetstream.New(r.admin, testnats.RequestTimeout(t))
@@ -178,8 +171,6 @@ func (r *landedCreateRig) loseCreatesAnswer(t *testing.T, config jetstream.Consu
 	})
 }
 
-// leaveStartBelowFirst restarts the relay with no create sent, and purges the stream past the start
-// that restart leaves pending, up to one message stored since.
 func (r *landedCreateRig) leaveStartBelowFirst(t *testing.T) contracts.Envelope {
 	t.Helper()
 	consumers := r.deps.consumers.consumers

@@ -459,8 +459,6 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	return s.confirmCreated(ctx, start, prior)
 }
 
-// confirmCreated answers a restart whose create landed: the start with what the consumer it
-// replaced, prior, had delivered, once a read sent after the create finds the stream it names.
 func (s *SessionConsumers) confirmCreated(ctx context.Context, start SessionConsumerStart, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
 	if err := s.createdOnItsStream(ctx, start); err != nil {
 		return SessionConsumerStart{}, unconfirmedCreate(start, prior, err)

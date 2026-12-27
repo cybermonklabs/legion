@@ -568,8 +568,6 @@ func acknowledgementsOf(t *testing.T, acks *natsgo.Subscription, seq, last uint6
 	}
 }
 
-// awaitFrameOrRetry waits for a restart to send the session a frame, or to wait for its retry, and
-// then moves the clock to that retry. A registration's wake can end the wait before the clock does.
 func awaitFrameOrRetry(t *testing.T, standIn *sessionStandIn, fake *clocktest.Fake) {
 	t.Helper()
 	retry := fake.Now().Add(relayRetryFirst)

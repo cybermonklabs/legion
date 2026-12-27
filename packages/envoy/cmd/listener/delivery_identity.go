@@ -80,9 +80,6 @@ type relayToken struct {
 
 func (t *relayToken) is(state relayTokenState) bool { return t.state&state != 0 }
 
-// relayConsumer is the consumer a relay pulls from: when it was created, and the stream its start
-// named. Only a start sets the two, together (relayStarted), so what a later read says of the
-// consumer is filed under that stream, whatever stream the caller had read.
 type relayConsumer struct {
 	created  time.Time
 	streamID string
@@ -261,15 +258,11 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	return start
 }
 
-// landedCreate is the start of a consumer that a run's restart created.
 type landedCreate struct {
 	start bus.SessionConsumerStart
 	runID string
 }
 
-// createLanded keeps what a restart's create says of its consumer where the restart gives the relay
-// no start to pull on, for the relay's next start (withLandedCreates) or its end. It counts the
-// restart, since the start that then keeps the consumer counts none.
 func (m *sessionRelays) createLanded(run *relayRun, created bus.SessionConsumerStart) {
 	m.consumerCounts().started(run.sessionID, created)
 	m.framesMu.Lock()
@@ -279,13 +272,6 @@ func (m *sessionRelays) createLanded(run *relayRun, created bus.SessionConsumerS
 	}
 }
 
-// withLandedCreates returns start, of the run runID, with what the record's landed creates say that
-// start does not, and the recreations that start ends: those creates, and start's own. A fact of a
-// consumer follows its creation time: where start keeps the consumer a create made, it took over
-// from the one that create replaced. A fact of a position follows its stream: on the stream the
-// create named, what the replaced consumer had delivered was delivered, and what was missing is.
-// A consumer kept on another stream was recreated there, at start's own reading of it. A start
-// that names no stream ends none of them.
 func (r *relayRecord) withLandedCreates(start bus.SessionConsumerStart, runID string) (bus.SessionConsumerStart, []landedCreate) {
 	var created []landedCreate
 	named := start.StreamID != ""
@@ -315,9 +301,6 @@ func (r *relayRecord) withLandedCreates(start bus.SessionConsumerStart, runID st
 	return start, created
 }
 
-// holdGap keeps a start's gap with the record until a frame of its stream is published with it
-// (framePublished). The server moves a consumer created below the stream's first message up to it,
-// so no later start of that consumer finds the gap again.
 func (r *relayRecord) holdGap(start *bus.SessionConsumerStart) {
 	if start.StreamID == "" {
 		return
@@ -351,8 +334,6 @@ func (m *sessionRelays) startRecordHold(r relayStartRecord) {
 	}
 }
 
-// matches reports whether floor is one of this consumer, on the stream its start named. A consumer
-// whose start named no stream matches none.
 func (c relayConsumer) matches(floor relayConsumerFloor) bool {
 	return c.streamID != "" && c.streamID == floor.streamID && c.created.Equal(floor.created)
 }
