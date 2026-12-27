@@ -88,6 +88,14 @@ class SpeedAnswersTests(unittest.TestCase):
         given(head)["hits"][0][2] = 0.5 + 1e-16
         self.assertEqual(self.run_main(records(MAIN), head)[0], 0)
 
+    def test_two_whole_answers_with_no_hit_are_the_same(self):
+        main, head = records(MAIN), records(OFF)
+        for made in (main, head):
+            given(made, "related", "cross-project").update(hits=[], total=0, reachable=0)
+        code, verdict, out = self.run_main(main, head)
+        self.assertEqual((code, self.row(verdict, "related", "cross-project")["same"]), (0, 1), out)
+        self.assertIn("related, cross-project: 1 of 1 answers", out)
+
     def test_two_answers_that_both_failed_are_not_the_same(self):
         main, head = records(MAIN), records(OFF)
         for made in (main, head):

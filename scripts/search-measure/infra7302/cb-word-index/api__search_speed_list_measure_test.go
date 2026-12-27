@@ -296,7 +296,7 @@ func (s speedServer) related(t *testing.T, conn *pgx.Conn, tracer *presentIndexT
 	tracer.awaitQuiet(presentIndexQuiet)
 	sent := tracer.end()
 	given := func(rows [][]any, err error) speedGiven {
-		answer := speedGiven{Text: project + ": " + text, Total: len(rows), Reachable: len(rows), Hits: slices.Concat([][]any{}, rows)}
+		answer := speedGiven{Text: project + ": " + text, Total: len(rows), Reachable: len(rows), Hits: append([][]any{}, rows...)}
 		switch {
 		case response.Code != http.StatusOK:
 			answer.Mark = fmt.Sprintf("failed %d", response.Code)
