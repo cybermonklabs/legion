@@ -248,6 +248,8 @@ const ifacePackage = `package iface
 type Runner[T any] interface{ Run(name string, f func(T)) bool }
 
 type Alias[T any] = interface{ Run(name string, f func(T)) bool }
+
+type Runs[N, B, R any] interface{ Run(N, B) R }
 `
 
 // takers holds the ways in which a test can reach the code of another module. The body of each is
@@ -370,6 +372,11 @@ var takers = map[string]string{
 	"FarInterface":  `far.Asks(t)`,
 	"FarAlias":      `far.AsksAlias(t)`,
 	"FarOfOurs":     `apart.Gives(t, none)`,
+	"OursGeneric":   `plain.All(runsOf[string, func(*testing.T), bool](t), "taken", none)`,
+	"OursInferred":  `plain.All(runsOf(t), "taken", none)`,
+	"OursOfExpr":    `plain.Call3(expressionOf[string, func(*testing.T), bool, *testing.T](), t, "taken", none)`,
+	"OursFar":       `plain.All(farRunsOf[string, func(*testing.T), bool](t), "taken", none)`,
+	"OursInAType":   `var f runField[string, func(*testing.T), bool, *testing.T]; f.set(t); plain.All(f.fs, "taken", none)`,
 }
 
 // keepers are uses beside another module's code that cannot register a subtest, whatever it gets.
@@ -391,6 +398,7 @@ var keepers = map[string]string{
 	"ItsFuncs":    `for f := range slices.Values([]func(*testing.T){none}) { f(t) }`,
 	"ItsValue":    `ctx := context.WithValue(context.Background(), third.Key{}, t); quiet(ctx.Value(third.Key{}).(*testing.T))`,
 	"CalledRun":   `run := (t.Run); run("inner", none)`,
+	"CallsOurs":   `callsOurs[string, func(*testing.T), bool](t, "inner", none)`,
 	"OtherRun":    `plain.Start(service{})`,
 	"Contains":    `slices.Contains([]*testing.T{t}, t)`,
 	"InnerOnly":   `t.Run("inner", func(t *testing.T) { third.Suite(t) })`,
@@ -412,6 +420,7 @@ import (
 	"testing/synctest"
 
 	"example.com/third"
+	"example.com/third/iface"
 )
 
 type holder struct{ t *testing.T }
@@ -553,6 +562,21 @@ func (service) Run(ctx context.Context) error { return ctx.Err() }
 type runner interface{ Run(name string, f func(*testing.T)) bool }
 
 type embeds struct{ *testing.T }
+
+func runsOf[N, B, R any, T interface{ Run(N, B) R }](x T) []func(N, B) R { return []func(N, B) R{x.Run} }
+
+func expressionOf[N, B, R any, T interface{ Run(N, B) R }]() func(T, N, B) R { return T.Run }
+
+func farRunsOf[N, B, R any, T iface.Runs[N, B, R]](x T) []func(N, B) R {
+	run := x.Run
+	return []func(N, B) R{run}
+}
+
+type runField[N, B, R any, T interface{ Run(N, B) R }] struct{ fs []func(N, B) R }
+
+func (f *runField[N, B, R, T]) set(x T) { f.fs = append(f.fs, x.Run) }
+
+func callsOurs[N, B, R any, T interface{ Run(N, B) R }](x T, n N, b B) R { return x.Run(n, b) }
 `
 
 // apartPackage is a second package of the repository's own.

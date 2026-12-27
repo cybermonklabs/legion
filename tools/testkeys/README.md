@@ -49,7 +49,7 @@ What gives that code a test does not matter: it runs only where code of ours tha
 
 Two more things cost names their key:
 
-- Code of ours takes `t.Run` or `(*testing.T).Run` as a value, as in `maps.DeleteFunc(m, t.Run)`. Any code that gets the value can call it, so nothing says where that is. A local variable that the code only calls, as in `run := t.Run; run("x", f)`, is no such value. Nor is a function of ours that calls `t.Run` itself: another module may decide when it runs, but the call is our code, which the keys hold.
+- Code of ours takes the method `Run` of a test as a value: it names the method without calling it there, as in `maps.DeleteFunc(m, t.Run)`, in `(*testing.T).Run` or in `x.Run` in generic code. Any code that gets the value can call it, so nothing says where that is. A local variable that the code only calls, as in `run := t.Run; run("x", f)`, is no such value. Nor is a function of ours that calls `t.Run` itself: another module may decide when it runs, but the call is our code, which the keys hold.
 - The initialization of a linked module uses such a declaration. It can give it to any code before a test runs, so no name of the binary has a key then.
 
 `require.NoError(t, err)` leaves the names their keys, and so does `testing/synctest.Test`: `Run` panics on the test that it gives its function.

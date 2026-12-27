@@ -209,10 +209,9 @@ func (a *analysis) registrarAt(n ast.Node) string {
 }
 
 // runValues are the expressions by which the code of p has the method Run of a test, or another
-// function of its type, as a value. Code can have the method only where a selector names it, as in
-// t.Run or in (*testing.T).Run, whose type has the test as a further parameter. A call of such a
-// function is no value, nor is what gives one of the type of Run to a local variable that the code
-// does nothing with but call it.
+// function of its type, as a value. Code can have the method only where a selector names it, so each
+// such selector is one, unless the code calls it there or gives it to a local variable of the type of
+// Run that it does nothing with but call.
 func runValues(p *Package) map[ast.Node]bool {
 	each := func(visit func(n ast.Node)) {
 		for _, f := range p.Files {
@@ -231,7 +230,7 @@ func runValues(p *Package) map[ast.Node]bool {
 	values := map[ast.Node]bool{}
 	each(func(n ast.Node) {
 		if e, ok := n.(ast.Expr); ok && !called[e] {
-			if tv := p.Info.Types[e]; tv.IsValue() && (isRun(tv.Type) || isRunExpression(p.Info, e)) {
+			if tv := p.Info.Types[e]; tv.IsValue() && (isRun(tv.Type) || namesRun(p.Info, e)) {
 				values[e] = true
 			}
 		}
@@ -268,11 +267,15 @@ func unwrap(e ast.Expr, visit func(e ast.Expr)) {
 	}
 }
 
-// isRunExpression reports whether an expression is the method expression of the method Run of a test
-// or of an interface that a test has.
-func isRunExpression(info *types.Info, e ast.Expr) bool {
+// namesRun reports whether an expression is a selector of the method Run of a test, or of an
+// interface that a test can have. The type of the expression is not always that of Run: in generic
+// code it has type parameters, and that of (*testing.T).Run has the test as a further parameter.
+func namesRun(info *types.Info, e ast.Expr) bool {
 	sel, ok := e.(*ast.SelectorExpr)
-	return ok && info.Selections[sel] != nil && info.Selections[sel].Kind() == types.MethodExpr && isRun(info.Selections[sel].Obj().Type())
+	if !ok || info.Uses[sel.Sel] == nil {
+		return false
+	}
+	return isRun(info.Uses[sel.Sel].Type()) || runOfInterface(info.Uses[sel.Sel])
 }
 
 // isRun reports whether a type is that of the method Run of a *testing.T.
