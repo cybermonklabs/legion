@@ -1599,6 +1599,200 @@ func TestTheDowngradePutsBackEachStandingHoldAtItsScopeAndNoConsumedOne(t *testi
 	}
 }
 
+const heldClaimsOfLegion701 = `select token || ' ' || state || ' ' || suspended_by || ' ' ||
+	coalesce(to_char(stopped_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI'), '-') from claims where token in ($1, $2) order by token`
+
+// A claim an operator suspended and a claim the controller suspended, of an issue that left the
+// workflow for icebox on the 6ca8f1c4 store or after the conversion, come back suspended by their
+// class with their stopped_at, as 6ca8f1c4 stored them, though the way back of 20261225235304
+// retires each claim it finds over. Each row's control is the converted store, which marks both
+// claims over only where the issue left the workflow, and the issue still in the workflow, which
+// the way back leaves queued.
+func TestTheDowngradePutsBackTheClaimHoldsOfAnIssueThatLeftTheWorkflow(t *testing.T) {
+	t.Parallel()
+	const icebox = `update issues set status = 'icebox' where key = 'LEGION-701'`
+	for _, row := range []struct {
+		name, project string
+		before, after []string
+		over          string
+	}{
+		{name: "the issue in icebox on the 6ca8f1c4 store", project: "INVOVEROLD", before: []string{icebox}, over: "true true"},
+		{name: "the issue moved to icebox after the conversion", project: "INVOVERNEW", after: []string{icebox}, over: "true true"},
+		{name: "control: the issue stays in the workflow", project: "INVOVERNONE", over: "false false"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			old, dsn := sOldStore(t)
+			execAll(t, old, holdScopeSeed...)
+			execAll(t, old, row.before...)
+			held := rowsAsText(t, old, heldClaimsOfLegion701, heldByOperator, heldByController)
+			if want := []string{heldByController + " suspended controller 2026-12-20T11:00",
+				heldByOperator + " suspended operator 2026-12-20T10:00"}; !slices.Equal(held, want) {
+				t.Fatalf("the 6ca8f1c4 store reads the claims of LEGION-701 as %v, want %v", held, want)
+			}
+			if err := convertAtBoot(testwait.Context(t), t, dsn, row.project); err != nil {
+				t.Fatalf("convert the 6ca8f1c4 store: %v", err)
+			}
+			execAll(t, old, row.after...)
+			if got := oneRow(t, old, `select string_agg(over::text, ' ' order by token) || ' ' ||
+				(select count(*) from claim_holds where consumed_at is null and token in ($1, $2))::text
+				from claims where token in ($1, $2)`, heldByOperator, heldByController); got != row.over+" 2" {
+				t.Fatalf("the converted store reads the claims of LEGION-701 over and their standing holds as %q, want %q", got, row.over+" 2")
+			}
+
+			result := downgradeOf(t, old, row.project)
+
+			if result.Status != Downgraded {
+				t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+			}
+			if got := rowsAsText(t, old, heldClaimsOfLegion701, heldByOperator, heldByController); !slices.Equal(got, held) {
+				t.Errorf("after the downgrade the claims of LEGION-701 read %v, want %v as the 6ca8f1c4 store held them", got, held)
+			}
+		})
+	}
+}
+
+const (
+	suspendedOnExit      = "legion-legion-legion-711-architect"
+	suspendedByTheDaemon = "legion-legion-legion-711-tester"
+	unheldSuspensions    = `select token || ' ' || state || ' ' || suspended_by || ' ' ||
+		coalesce(to_char(stopped_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI'), '-') || ' ' || step_suspended::text
+		from claims where token in ($1, $2) order by token`
+)
+
+var unheldSuspensionSeed = []string{
+	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-711', 'LEGION-711', 'legion', 'two suspensions no hold stands for', 'implementing', 1, 'in_progress', 'A', 1)`,
+	`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state, launch_failures,
+		prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, suspended_by, stopped_at, step_suspended,
+		last_start_row) values
+		('` + suspendedOnExit + `', 'legion', 'LEGION-711', 'LEGION-711', 'architect', 1, 7, 'ses-x', '', 'suspended',
+			0, 0, 0, 0, 1, 3, 'exit', '2026-12-20T14:00:00Z', false, 40),
+		('` + suspendedByTheDaemon + `', 'legion', 'LEGION-711', 'LEGION-711', 'tester', 1, 7, 'ses-y', '', 'suspended',
+			0, 0, 0, 0, 1, 3, 'daemon', '2026-12-20T15:00:00Z', true, 41)`,
+}
+
+// A claim suspended on its exit and a claim the daemon suspended, which no hold stands for, come
+// back suspended by their source with their stopped_at and step mark, as 6ca8f1c4 stored them,
+// while neither has started since the conversion: 6ca8f1c4 would otherwise start each at its boot.
+// The control is the same two claims after each started and its session ended since the
+// conversion, which the downgrade leaves queued with no source and no stop.
+func TestTheDowngradePutsBackASuspensionNoHoldStandsForWhileItsClaimHasNotStarted(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		ran           []string
+	}{
+		{name: "neither claim started since the conversion", project: "INVUNHELD"},
+		{name: "control: both claims started and their sessions ended", project: "INVUNHELDRAN", ran: []string{
+			`update claims set last_start_row = last_start_row + 100 where issue = 'LEGION-711'`}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			old, dsn := sOldStore(t)
+			execAll(t, old, unheldSuspensionSeed...)
+			suspended := rowsAsText(t, old, unheldSuspensions, suspendedOnExit, suspendedByTheDaemon)
+			if want := []string{suspendedOnExit + " suspended exit 2026-12-20T14:00 false",
+				suspendedByTheDaemon + " suspended daemon 2026-12-20T15:00 true"}; !slices.Equal(suspended, want) {
+				t.Fatalf("the 6ca8f1c4 store reads the two claims as %v, want %v", suspended, want)
+			}
+			if err := convertAtBoot(testwait.Context(t), t, dsn, row.project); err != nil {
+				t.Fatalf("convert the 6ca8f1c4 store: %v", err)
+			}
+			if got := oneRow(t, old, `select (select count(*) from claim_holds where token in ($1, $2))::text || ' ' ||
+				(select string_agg(state, ' ' order by token) from claims where token in ($1, $2))`,
+				suspendedOnExit, suspendedByTheDaemon); got != "0 queued queued" {
+				t.Fatalf("the converted store reads the holds and the states of the two claims as %q, want no hold and both queued", got)
+			}
+			execAll(t, old, row.ran...)
+
+			result := downgradeOf(t, old, row.project)
+
+			if result.Status != Downgraded {
+				t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+			}
+			want := suspended
+			if row.ran != nil {
+				want = []string{suspendedOnExit + " queued  - false", suspendedByTheDaemon + " queued  - false"}
+			}
+			if got := rowsAsText(t, old, unheldSuspensions, suspendedOnExit, suspendedByTheDaemon); !slices.Equal(got, want) {
+				t.Errorf("after the downgrade the two claims read %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A standing hold the downgrade chose to put back, whose claim or task a way back left where the
+// restores do not put the hold back, refuses the downgrade inside its transaction after the ways
+// back, naming the hold's issue, and writes nothing: the dumps, the epochs and the version rows read
+// the same. A project release marks the claim an operator suspended stopped after the conversion,
+// so the way back of 20261225235301 suspends it by project_release, which the 6ca8f1c4 boot starts
+// again; a trigger makes the held task of LEGION-704 refuse to be held again, as a way back that
+// moved the task would. The control is the same store with neither, which downgrades with the
+// claim suspended by the operator and the task held.
+func TestAHoldTheRestoresDidNotPutBackRefusesTheDowngradeAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project, issue string
+		edit                 []string
+	}{
+		{name: "the held claim marked stopped by a project release", project: "INVHOLDMOVED", issue: "LEGION-701", edit: []string{
+			`update claims set release_stopped = true where token = '` + heldByOperator + `'`}},
+		{name: "the held task a trigger keeps from being held again", project: "INVHOLDTASK", issue: "LEGION-704", edit: []string{
+			`create function inverse_test_keeps_the_task() returns trigger language plpgsql as $$ begin return null; end $$`,
+			`create trigger inverse_test_keeps_the_task before update on plan_tasks for each row
+				when (new.issue = 'LEGION-704' and new.task = 'a' and new.state = 'held') execute function inverse_test_keeps_the_task()`}},
+		{name: "control: the held claim and task as the conversion left them", project: "INVHOLDKEPT"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := convertedOldStore(t, row.project, holdScopeSeed...)
+			execAll(t, st, row.edit...)
+			var mu sync.Mutex
+			var reached []string
+			onConversionStage(t, row.project, func(_ context.Context, _ *upgradeConversion, stage string) {
+				mu.Lock()
+				reached = append(reached, stage)
+				mu.Unlock()
+			})
+			before := storeAsItStands(t, st, dsn)
+
+			result := downgradeOf(t, st, row.project)
+
+			mu.Lock()
+			stages := slices.Clone(reached)
+			mu.Unlock()
+			if row.edit == nil {
+				if result.Status != Downgraded {
+					t.Fatalf("the downgrade with the held claim and task as the conversion left them = %+v, want %s", result, Downgraded)
+				}
+				if got := oneRow(t, st, `select (select state || ' ' || suspended_by from claims where token = $1) || ' ' ||
+					(select state from plan_tasks where issue = 'LEGION-704' and task = 'a')`, heldByOperator); got != "suspended operator held" {
+					t.Errorf("after the downgrade the held claim and task read %q, want the claim suspended by the operator and the task held", got)
+				}
+				if !slices.Contains(stages, "inverse:fenced") {
+					t.Errorf("the downgrade reached %v, want its epoch fence among them, so the check below that a refusal fences nothing could fail", stages)
+				}
+				if storeAsItStands(t, st, dsn) == before {
+					t.Error("the store reads the same after the downgrade that ran, so the comparison below could not fail")
+				}
+				return
+			}
+			if result.Status != UpgradeRefused || result.Error != nil || len(result.Findings) != 1 ||
+				result.Findings[0].Rows != 1 || !slices.Equal(result.Findings[0].Issues, []string{row.issue}) {
+				t.Fatalf("the downgrade = %+v, want refused with one finding of the one hold of %s", result, row.issue)
+			}
+			waysBackRan := slices.Contains(stages, "inverse:reversed:"+strconv.FormatInt(versionClaimSuspensionRemoved, 10))
+			if !waysBackRan || slices.Contains(stages, "inverse:fenced") {
+				t.Errorf("the refused downgrade reached %v, want the way back of %d run and no epoch fenced", stages, versionClaimSuspensionRemoved)
+			}
+			if after := storeAsItStands(t, st, dsn); after != before {
+				t.Error("the dumps, the epochs or the version rows changed across the refused downgrade, want each the same")
+			}
+		})
+	}
+}
+
 // A consumption run again after the downgrade and an upgrade again consumes no hold of the second
 // conversion: the operator's resume and the person's decision of the first conversion, replayed
 // with the same consumption, leave standing the second conversion's holds of the claim and of the

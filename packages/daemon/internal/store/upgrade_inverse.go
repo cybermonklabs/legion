@@ -228,14 +228,16 @@ func inTransaction(block string) string {
 }
 
 const (
-	inverseNoConversionCondition  = "no converted cutover row stands, so no capture of a 6ca8f1c4 store is left to restore"
-	inverseUncapturedCondition    = "a lossy version was applied with no capture this inverse can restore from"
-	inverseClaimHoldCondition     = "a standing claim hold the downgrade cannot put back: its claim is no longer queued with the identity the hold captured, so 6ca8f1c4 would run the start the hold holds"
-	inversePersonHoldCondition    = "a standing person hold the downgrade cannot put back: its task is no longer the one the hold captured, in its plan version and state, or its issue's phase was not captured, so 6ca8f1c4 would run the work the hold holds"
-	inverseUnreadWriterCondition  = "the census cannot tell that the writer of each project named is gone: the store records the project and no retirement at its current epoch, so retire its writer with legion store retire-writer once its daemon has stopped"
-	inverseUnnamedWriterCondition = "a session holds this database's writer gate under a key no project the store records owns, so the census cannot tell which daemon writes: stop that daemon, or the session holding the gate, before the downgrade"
-	inverseUnnamedHoldCondition   = "a session that names no daemon holds the hold key of each project named, so the census cannot tell whether that project's daemon runs: stop that session before the downgrade"
-	inverseOldContract            = 411
+	inverseNoConversionCondition         = "no converted cutover row stands, so no capture of a 6ca8f1c4 store is left to restore"
+	inverseUncapturedCondition           = "a lossy version was applied with no capture this inverse can restore from"
+	inverseClaimHoldCondition            = "a standing claim hold the downgrade cannot put back: its claim is no longer queued with the identity the hold captured, so 6ca8f1c4 would run the start the hold holds"
+	inverseClaimHoldUnrestoredCondition  = "a standing claim hold the downgrade chose to put back is not back on its claim: a way back left the claim neither queued nor retired, so 6ca8f1c4 could run the start the hold holds"
+	inversePersonHoldUnrestoredCondition = "a standing person hold the downgrade chose to put back is not back on its task or its issue: a way back moved the task or the issue the hold captured, so 6ca8f1c4 could run the work the hold holds"
+	inversePersonHoldCondition           = "a standing person hold the downgrade cannot put back: its task is no longer the one the hold captured, in its plan version and state, or its issue's phase was not captured, so 6ca8f1c4 would run the work the hold holds"
+	inverseUnreadWriterCondition         = "the census cannot tell that the writer of each project named is gone: the store records the project and no retirement at its current epoch, so retire its writer with legion store retire-writer once its daemon has stopped"
+	inverseUnnamedWriterCondition        = "a session holds this database's writer gate under a key no project the store records owns, so the census cannot tell which daemon writes: stop that daemon, or the session holding the gate, before the downgrade"
+	inverseUnnamedHoldCondition          = "a session that names no daemon holds the hold key of each project named, so the census cannot tell whether that project's daemon runs: stop that session before the downgrade"
+	inverseOldContract                   = 411
 )
 
 type inverseCondition struct {
@@ -533,12 +535,17 @@ func (e *inverseRefusedError) Error() string {
 // standing hold could not be put back, or where the store holds a fact 6ca8f1c4 cannot keep; it
 // answers unknown, writing nothing, where a version has no way back or this build does not embed
 // it, and where the writer census cannot tell that another project's writer is gone, naming that
-// project or the lock it cannot name. One transaction then takes the
-// conversion's locks, checks again, runs each recorded version's way back newest first, restores
-// each captured fact still owed, fences every epoch under the admission contract, retires the
-// repair and commits; it commits all of that or none of it. A way back whose guard raises refuses
-// the downgrade, naming the version and the guard's message, and leaves the store as it was. The
-// retired repair keeps each consumed claim and person hold, with the consumption that took it.
+// project or the lock it cannot name. One transaction then takes the conversion's locks, checks
+// again, chooses the standing holds and the captured suspensions it puts back, runs each recorded
+// version's way back newest first, restores each captured fact still owed, fences every epoch
+// under the admission contract, retires the repair and commits; it commits all of that or none of
+// it. Each chosen claim comes back suspended by its hold's class, or by its captured source where
+// no hold stands for it and it has not started since the conversion, with its captured stop,
+// whether the ways back left it queued or retired it because its issue left the workflow. A way
+// back whose guard raises refuses the downgrade, naming the version and the guard's message, and
+// leaves the store as it was; so does a chosen hold the restores did not put back, naming the
+// hold's issue. The retired repair keeps each consumed claim and person hold, with the consumption
+// that took it.
 func DowngradeTo6ca8f1c4(ctx context.Context, pool *pg.Pool, project string) StoreDowngrade {
 	ctx = pg.InClass(ctx, pg.ClassBoot)
 	for {
@@ -641,6 +648,7 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 	}{
 		{"reconcile the claims the way back of 20261225235304 retires", reconcileRetiredClaims},
 		{"filter spent work from the preparation archives", filterSpentArchives},
+		{"choose the holds and the suspensions the downgrade puts back", chooseRestores},
 	} {
 		if err := step.run(ctx, tx, run.id); err != nil {
 			return check, fmt.Errorf("%s: %w", step.name, err)
@@ -664,6 +672,21 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 		if err := step.run(ctx, tx, run.id); err != nil {
 			return check, fmt.Errorf("restore the %s: %w", step.name, err)
 		}
+	}
+	for _, unrestored := range []inverseCondition{
+		{migration: migrations.UpgradeRepair, condition: inverseClaimHoldUnrestoredCondition, sql: claimHoldsNotPutBack},
+		{migration: versionObsoleteHolds, condition: inversePersonHoldUnrestoredCondition, sql: personHoldsNotPutBack},
+	} {
+		found, err := conditionFinding(ctx, tx, unrestored)
+		if err != nil {
+			return check, err
+		}
+		if found != nil {
+			check.refused = append(check.refused, *found)
+		}
+	}
+	if !check.settled() {
+		return check, &inverseRefusedError{check: check}
 	}
 	run.reach(ctx, "inverse:restored")
 	if err := pg.AdmitLeaderWrites(ctx, tx); err != nil {
@@ -799,15 +822,78 @@ func restoreHeldTasksAndIssues(ctx context.Context, tx *pg.MigrationTx, conversi
 	return nil
 }
 
-func restoreSuspendedClaims(ctx context.Context, tx *pg.MigrationTx, conversion string) error {
-	if _, err := tx.Exec(ctx, `with cap as (`+firstCapturedClaim+`)
-		update claims c set state = 'suspended', suspended_by = h.class,
-			stopped_at = (cap.row_image->>'stopped_at')::timestamptz,
-			step_suspended = coalesce((cap.row_image->>'step_suspended')::boolean, false),
-			locator = case when cap.row_image->'locator' = 'null'::jsonb then null else cap.row_image->'locator' end
-		from claim_holds h, cap
+const claimHoldsNotPutBack = `select count(*), coalesce(array_agg(distinct k.issue order by k.issue) filter (where k.issue <> ''), '{}')
+	from inverse_chosen_suspensions k
+	where k.held and not exists (select 1 from claims c where c.token = k.token and c.state = 'suspended' and c.suspended_by = k.class
+		and c.stopped_at is not distinct from (k.image->>'stopped_at')::timestamptz)`
+
+const personHoldsNotPutBack = `select count(*), coalesce(array_agg(distinct k.issue order by k.issue), '{}')
+	from inverse_chosen_person_holds k
+	where (k.task <> '' and not exists (select 1 from plan_tasks t
+			where t.issue = k.issue and t.generation = k.generation and t.task = k.task
+				and t.state::text = k.task_image->>'state' and t.hold_reason::text is not distinct from k.task_image->>'hold_reason'))
+		or (k.issue_image is not null and not exists (select 1 from issues i where i.key = k.issue and i.generation = k.generation
+			and i.phase::text is not distinct from k.issue_image->>'phase'
+			and i.held_from::text is not distinct from k.issue_image->>'held_from'
+			and i.hold_reason::text is not distinct from k.issue_image->>'hold_reason'))`
+
+var unheldSuspensionSources = []string{"daemon", "exit", "", "unknown"}
+
+func chooseRestores(ctx context.Context, tx *pg.MigrationTx, conversion string) error {
+	for _, statement := range []string{
+		`create temporary table inverse_chosen_suspensions (token text primary key, issue text not null,
+			class text not null, image jsonb not null, held boolean not null) on commit drop`,
+		`create temporary table inverse_chosen_person_holds (issue text not null, generation bigint not null,
+			task text not null, task_image jsonb, issue_image jsonb) on commit drop`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `insert into inverse_chosen_suspensions (token, issue, class, image, held)
+		with cap as (`+firstCapturedClaim+`)
+		select h.token, h.issue, h.class, cap.row_image, true from claims c, claim_holds h, cap
 		where `+heldClaimRestores, conversion); err != nil {
-		return fmt.Errorf("suspend again each claim an operator or a controller holds: %w", err)
+		return fmt.Errorf("choose each claim hold the downgrade puts back: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into inverse_chosen_suspensions (token, issue, class, image, held)
+		with cap as (`+firstCapturedClaim+`)
+		select c.token, c.issue, cap.row_image->>'suspended_by', cap.row_image, false from claims c join cap on cap.token = c.token
+		where cap.row_image->>'state' = 'suspended' and cap.row_image->>'suspended_by' = any($2::text[])
+			and c.state = 'queued' and `+claimUnstartedSinceCapture+`
+			and not exists (select 1 from claim_holds h where h.token = c.token and h.conversion_id = $1::uuid)`,
+		conversion, unheldSuspensionSources); err != nil {
+		return fmt.Errorf("choose each suspension no hold stands for that the downgrade puts back: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into inverse_chosen_person_holds (issue, generation, task, task_image, issue_image)
+		with tasks as (
+			select distinct on (row_key) row_key, row_image from upgrade_captured_rows
+			where conversion_id = $1::uuid and version = $2 and relation = 'plan_tasks'
+			order by row_key, statement),
+		held_issues as (
+			select distinct on (row_key) row_key, row_image from upgrade_captured_rows
+			where conversion_id = $1::uuid and version = $2 and relation = 'issues'
+			order by row_key, statement)
+		select h.issue, h.generation, h.task, tc.row_image,
+			(select ic.row_image from held_issues ic where ic.row_key = h.issue and (ic.row_image->>'generation')::bigint = h.generation)
+		from person_holds h join issues i on i.key = h.issue and i.generation = h.generation
+		left join tasks tc on h.task <> '' and tc.row_key = jsonb_build_array(h.issue, h.generation, h.task)::text
+		where h.conversion_id = $1::uuid and h.consumed_at is null
+			and (h.task = '' or exists (select 1 from plan_tasks t where tc.row_key is not null and `+heldTaskRestores+`))`,
+		conversion, versionObsoleteHolds); err != nil {
+		return fmt.Errorf("choose each person hold the downgrade puts back: %w", err)
+	}
+	return nil
+}
+
+func restoreSuspendedClaims(ctx context.Context, tx *pg.MigrationTx, conversion string) error {
+	if _, err := tx.Exec(ctx, `update claims c set state = 'suspended', suspended_by = k.class,
+			stopped_at = (k.image->>'stopped_at')::timestamptz,
+			step_suspended = coalesce((k.image->>'step_suspended')::boolean, false),
+			locator = case when k.image->'locator' = 'null'::jsonb then null else k.image->'locator' end
+		from inverse_chosen_suspensions k
+		where c.token = k.token and c.state in ('queued', 'retired')`); err != nil {
+		return fmt.Errorf("suspend again each claim a hold or a suspension the downgrade chose holds: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with cap as (`+firstCapturedClaim+`)
 		update claims c set state = 'suspended', suspended_by = 'released',
