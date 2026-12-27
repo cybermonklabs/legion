@@ -323,6 +323,19 @@ export function changeOf(record: CatchupRequestRecord | undefined): string | und
   return request !== undefined && "change" in request ? request.change : undefined;
 }
 
+/** Answers `record`'s request, which the stand-in deferred, through its store account's `connection`
+ *  with a refusal whose code the contracts' list does not hold. */
+export function answerUnlisted(connection: NatsConnection, record: CatchupRequestRecord): void {
+  if (record.reply === undefined || record.request === undefined) {
+    throw new Error(`the ${record.verb} request takes no answer`);
+  }
+  const { request_id } = record.request;
+  connection.publish(
+    record.reply,
+    JSON.stringify({ request_id, refusal: { code: "lane_closed" } })
+  );
+}
+
 /** A dead letter the stand-in kept: its record's sequence, the record, and the context's position
  *  just before it kept the record, undefined for a context with none. */
 export interface StoredCatchupDeadLetter {

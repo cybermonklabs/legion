@@ -21,7 +21,11 @@ import {
   catchupRigMissing,
   catchupService,
 } from "../../test/native/catchup-service";
-import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
+import {
+  answerUnlisted,
+  type CatchupStandIn,
+  catchupStandIn,
+} from "../../test/native/catchup-stand-in";
 import {
   msgHeaders,
   type NativeCluster,
@@ -129,8 +133,17 @@ const PRED_GAP_RESTARTED = sessionUser("sess-inherit-pred-gap-restarted");
 const DEAD_GONE = sessionUser("sess-inherit-dead-gone");
 const PRED_DEAD_GONE = sessionUser("sess-inherit-pred-dead-gone");
 const DEAD_HELD = sessionUser("sess-inherit-dead-held");
-const DEAD_CODE = sessionUser("sess-inherit-dead-code");
-const PRED_DEAD_CODE = sessionUser("sess-inherit-pred-dead-code");
+/** The refusals of a dead letter that end nothing and name no retry, each with its row's session and
+ *  the predecessor. */
+const DEAD_CODE = (
+  ["not_native", "restricted_lane", "subject_not_visible", "other_project"] as const
+).map((code) => ({
+  code,
+  user: sessionUser(`sess-inherit-dead-${code}`),
+  predecessor: sessionUser(`sess-inherit-pred-dead-${code}`),
+}));
+const DEAD_UNLISTED = sessionUser("sess-inherit-dead-unlisted");
+const PRED_DEAD_UNLISTED = sessionUser("sess-inherit-pred-dead-unlisted");
 const PRED_DEAD_HELD = sessionUser("sess-inherit-pred-dead-held");
 const TERMINAL_PREFIX = [
   {
@@ -662,7 +675,8 @@ describe.skipIf(!takesStandInRows)(
         GAP_RESTARTED,
         DEAD_GONE,
         DEAD_HELD,
-        DEAD_CODE,
+        ...DEAD_CODE.map(({ user }) => user),
+        DEAD_UNLISTED,
         ...TERMINAL_PREFIX.map(({ user }) => user),
         ...LOST_PREFIX.map(({ user }) => user),
         RETRIED_PREFIX,
@@ -976,56 +990,87 @@ describe.skipIf(!takesStandInRows)(
       }
     });
 
-    test("(e) a dead letter of a predecessor's copy answered restricted_lane, which ends nothing and names no retry, holds the copy: no progress passes it and P's further copy waits, through the next heartbeat's tail check and until the session stops; a restart meets the copy again, and once an answer stores the dead letter the progress passes both", async () => {
-      const { sid, ctx } = DEAD_CODE;
-      const errors = spyOn(console, "error").mockImplementation(() => {});
-      const asked = () => catchup.requestsOf("deadletter", DEAD_CODE).length;
-      const progress = () => catchup.predecessorProgress(sid, ctx, PRED_DEAD_CODE.sid)?.progress;
-      try {
-        const directory = hostDirectory();
-        const first = await beginOn(cluster, sessions, DEAD_CODE, directory);
-        const { refused, further } = await predecessorCopies(first, DEAD_CODE, PRED_DEAD_CODE);
-        catchup.refuse("deadletter", { code: "restricted_lane" }, 2);
-        heartbeat(first.clock);
-        await until("the first answer", () => {
-          first.running();
-          return asked() === 1;
-        });
-        await until("the pause armed", () =>
-          first.clock.pending().some((timer) => timer.ms === periods.unavailableRetryMs)
-        );
-        const tails = catchup.requestsOf("tail", DEAD_CODE).length;
-        // The next heartbeat is past the pause, so the second request goes before it.
-        heartbeat(first.clock);
-        await until("the second answer and the heartbeat's tail check", () => {
-          first.running();
-          return asked() === 2 && catchup.requestsOf("tail", DEAD_CODE).length > tails;
-        });
-        expect(progress() ?? 0).toBeLessThan(refused.seq);
-        expect(shown(first.host, sid)).toEqual([]);
-        expect(first.session.counters().deadLetterHolds.restricted_lane).toBe(2);
-        const lines = errors.mock.calls
-          .map((call) => String(call[0]))
-          .filter((line) => line.includes(` mailbox_seq ${refused.seq} `));
-        expect(lines).toHaveLength(1);
-        for (const session of sessions.splice(0)) await session.close();
+    for (const { code, user, predecessor } of DEAD_CODE) {
+      test(`(e, ${code}) a dead letter of a predecessor's copy answered ${code}, which ends nothing and names no retry, holds the copy: no progress passes it and P's further copy waits, through the next heartbeat's tail check and until the session stops; a restart meets the copy again, and once an answer stores the dead letter the progress passes both`, async () => {
+        const { sid, ctx } = user;
+        const errors = spyOn(console, "error").mockImplementation(() => {});
+        const asked = () => catchup.requestsOf("deadletter", user).length;
+        const progress = () => catchup.predecessorProgress(sid, ctx, predecessor.sid)?.progress;
+        try {
+          const directory = hostDirectory();
+          const first = await beginOn(cluster, sessions, user, directory);
+          const { refused, further } = await predecessorCopies(first, user, predecessor);
+          catchup.refuse("deadletter", { code }, 2);
+          heartbeat(first.clock);
+          await until("the first answer", () => {
+            first.running();
+            return asked() === 1;
+          });
+          await until("the pause armed", () =>
+            first.clock.pending().some((timer) => timer.ms === periods.unavailableRetryMs)
+          );
+          const tails = catchup.requestsOf("tail", user).length;
+          // The next heartbeat is past the pause, so the second request goes before it.
+          heartbeat(first.clock);
+          await until("the second answer and the heartbeat's tail check", () => {
+            first.running();
+            return (
+              first.session.counters().deadLetterHolds[code] === 2 &&
+              catchup.requestsOf("tail", user).length > tails
+            );
+          });
+          expect(progress() ?? 0).toBeLessThan(refused.seq);
+          expect(shown(first.host, sid)).toEqual([]);
+          const lines = errors.mock.calls
+            .map((call) => String(call[0]))
+            .filter((line) => line.includes(` mailbox_seq ${refused.seq} `));
+          expect(lines).toHaveLength(1);
+          for (const session of sessions.splice(0)) await session.close();
 
-        const second = await beginOn(cluster, sessions, DEAD_CODE, directory);
-        await until("the further copy", () => {
-          second.running();
-          return shown(second.host, sid).includes(further.digest);
-        });
-        expect(asked()).toBe(3);
-        expect(catchup.deadLettersOf(DEAD_CODE)).toHaveLength(1);
-        await requestsAnswered(second.clock, periods);
-        heartbeat(second.clock);
-        await until("the progress past both", () => {
-          second.running();
-          return progress() === further.seq;
-        });
-      } finally {
-        errors.mockRestore();
-      }
+          const second = await beginOn(cluster, sessions, user, directory);
+          await until("the further copy", () => {
+            second.running();
+            return shown(second.host, sid).includes(further.digest);
+          });
+          expect(asked()).toBe(3);
+          expect(catchup.deadLettersOf(user)).toHaveLength(1);
+          await requestsAnswered(second.clock, periods);
+          heartbeat(second.clock);
+          await until("the progress past both", () => {
+            second.running();
+            return progress() === further.seq;
+          });
+        } finally {
+          errors.mockRestore();
+        }
+      });
+    }
+
+    test("(e, unlisted) a dead letter of a predecessor's copy answered a code outside the contracts' list is not answered: the answer is dropped and counted as malformed, no progress passes the copy, and the same request goes again after the answer wait and stores the dead letter", async () => {
+      const user = DEAD_UNLISTED;
+      const progress = () =>
+        catchup.predecessorProgress(user.sid, user.ctx, PRED_DEAD_UNLISTED.sid)?.progress;
+      const begun = await beginOn(cluster, sessions, user, hostDirectory());
+      const { refused, further } = await predecessorCopies(begun, user, PRED_DEAD_UNLISTED);
+      catchup.defer("deadletter");
+      heartbeat(begun.clock);
+      const asked = await until("the dead letter", () => {
+        begun.running();
+        return catchup.requestsOf("deadletter", user)[0];
+      });
+      answerUnlisted(harness, asked);
+      const { session, host, clock } = begun;
+      await until("the dropped answer", () => session.counters().inbox.undecodable_answer === 1);
+      expect(progress() ?? 0).toBeLessThan(refused.seq);
+      expect(shown(host, user.sid)).toEqual([]);
+      clock.advance(periods.catchupAnswerWaitMs);
+      await until("the further copy", () => {
+        begun.running();
+        return shown(host, user.sid).includes(further.digest);
+      });
+      const requests = catchup.requestsOf("deadletter", user).map((record) => record.request);
+      expect(requests).toEqual([asked.request, asked.request]);
+      expect(catchup.deadLettersOf(user)).toHaveLength(1);
     });
 
     for (const { code, user, predecessor } of TERMINAL_PREFIX) {

@@ -1831,6 +1831,8 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
           mailbox_seq: retained.mailbox_seq,
           read_seq: 0,
         });
+        expect(retained.activated).toBe(true);
+        expect(registered.activated).toBeUndefined();
         expect(registered.accounted_seq).toBe(again.accounted_seq);
         expect(registered.accounted_at).toBe(again.accounted_at);
         // Activation at the earlier pair's marker would move mailbox_seq with the marker after it.

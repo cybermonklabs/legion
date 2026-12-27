@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { agentSubject, type Envelope } from "@legion/contracts";
+import { agentSubject, type Envelope, SUBJECT_MAX_BYTES } from "@legion/contracts";
+import { ENVOY_ROLE_SERVICE_PREFIX } from "@legion/contracts/envoy-native";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -24,10 +25,10 @@ import { randomId128 } from "../native/ids";
 import type { PreparedSendResult } from "../native/publish";
 import type { NativeSession } from "../native/session";
 
-// A native send that cannot be delivered: a send whose body no recipient can read fails to its
-// sender, no empty message reaches a recipient, a send above the source admission limit
-// (ENVOY_NOTIFICATIONS' `max_msg_size`) gets the too-large refusal, and one past the server's max
-// payload gets it before its charge. One session sends through the three-server cluster, whose
+// A native send that cannot be delivered: a send on no notification subject, or whose body no
+// recipient can read, fails to its sender, no empty message reaches a recipient, a send above the
+// source admission limit (ENVOY_NOTIFICATIONS' `max_msg_size`) gets the too-large refusal, and one
+// past the server's max payload gets it before its charge. One session sends through the three-server cluster, whose
 // ENVOY_NOTIFICATIONS takes at most SOURCE_LIMIT bytes, with the catch-up service, which counts
 // each agent's send at SENDER_RATE; a recipient's direct mail subject is read back from the
 // stream. Run it alone:
@@ -122,6 +123,31 @@ function recipientSubject(): string {
       const stored = await notificationsOn(harness, subject);
       expect(stored).toHaveLength(1);
       expect(stored.filter((message) => message.data.length === 0)).toEqual([]);
+    });
+
+    test("a send on a subject no notification has fails to its sender before anything is charged or published: one nats.js refuses, one that is no literal subject, one of another service such as a role send's, and one past the subject bound", async () => {
+      const current = await sender();
+      const before = charges();
+      const subjects = {
+        "no subject": "",
+        "white space": `notifications.agent.${PROJECT}.a b`,
+        "an empty token": `notifications.agent..${SENDER.sid}`,
+        "a wildcard token": `notifications.agent.*.${SENDER.sid}`,
+        "every subject below": "notifications.agent.>",
+        "the family alone": "notifications",
+        "a role send's": `${ENVOY_ROLE_SERVICE_PREFIX}send.session.${SENDER.sid}.${SENDER.ctx}`,
+        "past the bound": `notifications.agent.${PROJECT}.${"a".repeat(SUBJECT_MAX_BYTES)}`,
+      };
+      const refused = Object.fromEntries(
+        Object.entries(subjects).map(([name, subject]) => {
+          const result = current.prepareSend(subject, envelopeBody(subject, SENDER.sid));
+          return [name, result.type === "refused" ? result.refusal.reason : result.type];
+        })
+      );
+      expect(refused).toEqual(
+        Object.fromEntries(Object.keys(subjects).map((name) => [name, "subject"]))
+      );
+      expect(charges()).toBe(before);
     });
 
     test("a body no recipient can read fails to its sender before anything is charged or published: bytes that are no UTF-8, a leading byte-order mark, no JSON, and JSON that is no envelope", async () => {

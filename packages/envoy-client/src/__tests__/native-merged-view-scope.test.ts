@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { agentSubject, legacyAgentSubject } from "@legion/contracts";
 import {
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
@@ -23,7 +23,12 @@ import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
-import { type CatchupStandIn, catchupStandIn, changeOf } from "../../test/native/catchup-stand-in";
+import {
+  answerUnlisted,
+  type CatchupStandIn,
+  catchupStandIn,
+  changeOf,
+} from "../../test/native/catchup-stand-in";
 import { failHistoryRead } from "../../test/native/catchup-states";
 import {
   mailboxesState,
@@ -35,6 +40,7 @@ import {
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
+import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { republished } from "../../test/native/frame-builders";
 import { answered, called, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
@@ -50,6 +56,7 @@ import {
   positionWhen,
   readPosition,
   requestsAnswered,
+  requestsWaiting,
   SOURCE_STREAM,
   START_MS,
   type StoredCopy,
@@ -151,6 +158,17 @@ const EXCLUDED_GAP = "sess-merged-excluded-gap";
 const X14 = scoped(EXCLUDED_GAP, BRAVO);
 const N14 = scoped(EXCLUDED_GAP, ALPHA, BRAVO);
 
+const HELD_LETTER = {
+  "with a code that ends nothing": {
+    o: scoped("sess-merged-letter-code", ALPHA),
+    n: scoped("sess-merged-letter-code", ALPHA, BRAVO),
+  },
+  "with a code outside the contracts' list": {
+    o: scoped("sess-merged-letter-unlisted", ALPHA),
+    n: scoped("sess-merged-letter-unlisted", ALPHA, BRAVO),
+  },
+} as const;
+
 const HOUR_MS = 60 * 60 * 1000;
 const periods = nativePeriods();
 
@@ -237,8 +255,13 @@ function scopeRows(
     return session;
   }
 
-  /** Moves `from` to `to`'s context. */
-  async function move(from: NativeSession, to: Scoped, on: Run) {
+  /** Moves `from` to `to`'s context, on a connection `connect` opens where one is given. */
+  async function move(
+    from: NativeSession,
+    to: Scoped,
+    on: Run,
+    connect?: ConnectionGate["connect"]
+  ) {
     const change = await changeNativeScope(
       from,
       sessionOptions({
@@ -249,6 +272,7 @@ function scopeRows(
         host: on.host,
         periods,
         controls: on.controls,
+        ...(connect === undefined ? {} : { connect }),
       })
     );
     sessions.push(change.context);
@@ -375,13 +399,17 @@ onService("a change of scope's merged view, on the catch-up service", () => {
     // The row times the retries of the `unavailable` answers it makes the service give.
     rowDrivesRetries(o.clock);
     rowDrivesRetries(n.clock);
-    const changing = move(old, N3, n);
+    const gate = connectionGate();
+    gate.hold("tail");
+    const changing = move(old, N3, n, gate.connect);
     await until("N's registration marker stored", () => service.markersOf(N3.user)[0]);
+    await until("N's first tail check held", () => gate.held("tail").length > 0);
     // While ENVOY_NOTIFICATIONS' history is unreadable the service answers O's retirement, which
     // the hand-over sends, unavailable, and N's first tail check too.
     const restore = await failHistoryRead(harness);
     let retires: readonly { readonly answer: string | undefined }[];
     try {
+      gate.release("tail");
       o.host.answerHeld(a40?.digest ?? "", "wait");
       await until(
         "O's retirement and N's tail check answered",
@@ -466,6 +494,7 @@ describe.skipIf(!takesStandInRows)("a change of scope's merged view", () => {
       N14,
       O15,
       N15,
+      ...Object.values(HELD_LETTER).flatMap(({ o, n }) => [o, n]),
     ].map((each) => each.user),
   });
   let harness: NatsConnection;
@@ -1567,4 +1596,55 @@ describe.skipIf(!takesStandInRows)("a change of scope's merged view", () => {
     await move(old, N15, run({ host: o.host }));
     expect(counts()).toMatchObject([{ key: ctx, count: 1 }]);
   });
+
+  for (const [how, { o, n }] of Object.entries(HELD_LETTER)) {
+    test(`a change of scope while catch-up answers the old context's dead letter ${how} ends two heartbeats after its start: the position never passes the copy, and the new context meets it again and stores its dead letter`, async () => {
+      const { sid } = o.user;
+      const on = run();
+      const errors = spyOn(console, "error").mockImplementation(() => {});
+      const watch = await watchPosition(harness, o.user);
+      const asked = (each: Scoped) => catchup.requestsOf("deadletter", each.user);
+      const unlisted = how.includes("outside");
+      try {
+        if (unlisted) catchup.defer("deadletter");
+        else catchup.refuse("deadletter", { code: "other_project" }, 2);
+        const refused = await storeCopy(cluster, harness, o.user, {
+          ...direct(sid, ALPHA, "refused", 1n),
+          envelope: new TextEncoder().encode("a message that is no JSON"),
+        });
+        const old = await begin(o, on);
+        const refusals = (times: number) =>
+          until(`answer ${times}`, () => {
+            const { inbox, deadLetterHolds } = old.counters();
+            return (unlisted ? inbox.undecodable_answer : deadLetterHolds.other_project) === times;
+          });
+        const request = await until("the dead letter", () => asked(o)[0]);
+        if (unlisted) answerUnlisted(harness, request);
+        await refusals(1);
+        const owed = requestsWaiting(on.clock, periods);
+        let ended = false;
+        const change = move(old, n, on).finally(() => {
+          ended = true;
+        });
+        await until("N registered", () => catchup.requestsOf("tail", n.user).length > 0);
+        await requestsAnswered(on.clock, periods, owed);
+        on.clock.advance(2 * periods.heartbeatMs - 1);
+        // An answer of no listed code leaves its request waiting, longer than the two heartbeats.
+        if (!unlisted) await refusals(2);
+        await harness.flush();
+        expect(ended).toBe(false);
+        expect(asked(n)).toEqual([]);
+        on.clock.advance(1);
+        await settled("the change", change);
+        await until("N's dead letter", () => catchup.deadLettersOf(n.user).length === 1);
+        expect(asked(o)).toHaveLength(unlisted ? 1 : 2);
+        expect(catchup.deadLettersOf(o.user)).toEqual([]);
+        expect(called(on.host, sid)).toEqual([]);
+        expect(watch.writes.filter((write) => write.read_seq >= refused.seq)).toEqual([]);
+      } finally {
+        watch.stop();
+        errors.mockRestore();
+      }
+    });
+  }
 });

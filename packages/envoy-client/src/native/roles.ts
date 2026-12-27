@@ -74,17 +74,17 @@ import { wireText } from "./wire-text";
  * is below the last frame the adapter, or frame acceptance's full live buffer (`discarded`),
  * discarded. An owed read, the hold's from its handled position and one after each reconnect and
  * each new mailbox identity, ends at a whole page with `frames` 0 whose `last_seq` is not above
- * the head it was asked from. A read from where the last one started waits the retry interval first
- * (`delayed`), unless the mailbox had nothing to read in between. While a page is in flight the
- * live frames are held within the reserve: a live frame that finds it full is discarded and
- * counted, never a frame of the page, and the read goes on, since the copy stays stored and a later
- * page reads it. Outside a page in flight the waiting frames are held within the live buffer's
- * bound; a full buffer discards them, each counted, and reads each mailbox that held one again.
- * While the context holds no stream identity no read is asked, and each read under way ends. A
- * replaced stream discards the old identity's frames and starts each mailbox again from the new
- * identity's first copy: the committed position, head and floor are sequences of the old identity,
- * which a restore reuses for other messages, and the receiver's durable record answers for each
- * copy it handled already.
+ * the head it was asked from, once that head has reached the last frame discarded. A read from
+ * where the last one started waits the retry interval first (`delayed`), unless the mailbox had
+ * nothing to read in between. While a page is in flight the live frames are held within the
+ * reserve: a live frame that finds it full is discarded and counted, never a frame of the page, and
+ * the read goes on, since the copy stays stored and a later page reads it. Outside a page in flight
+ * the waiting frames are held within the live buffer's bound; a full buffer discards them, each
+ * counted, and reads each mailbox that held one again. While the context holds no stream identity
+ * no read is asked, and each read under way ends. A replaced stream discards the old identity's
+ * frames and starts each mailbox again from the new identity's first copy: the committed position,
+ * head and floor are sequences of the old identity, which a restore reuses for other messages, and
+ * the receiver's durable record answers for each copy it handled already.
  */
 
 /** A held role: the role its claim request named, since the answer names none, and the granted
@@ -571,14 +571,18 @@ export class RoleMailboxes {
    * Ends the page in flight. A page is whole when frames of as many sequences as its answer's
    * `frames` arrived in its chain: its frames go to the chain with the answer's gaps among them,
    * in stored order, and its end, at its `last_seq`, after them; and a page with `frames` 0 whose
-   * `last_seq` is not above its requested position ends the owed read. Otherwise nothing of the
+   * `last_seq` is not above its requested position ends the owed read, unless a frame above that
+   * position was discarded, which a later page brings. Otherwise nothing of the
    * page is released, and its frames are forgotten for the next page to bring again.
    */
   private endRead(mailbox: Mailbox, answer: RoleCatchupAnswer | undefined): void {
     const read = mailbox.read as NonNullable<Mailbox["read"]>;
     const arrived = new Set(read.frames.map((item) => item.accepted.frame.sequence)).size;
     if (answer !== undefined && answer.outcome !== "unavailable" && arrived === answer.frames) {
-      if (answer.frames === 0 && answer.last_seq <= read.request.position) mailbox.owed = false;
+      const { position } = read.request;
+      if (answer.frames === 0 && answer.last_seq <= position && position >= mailbox.through) {
+        mailbox.owed = false;
+      }
       mailbox.chain.push(...read.frames);
       for (const gap of answer.gaps) {
         // A scalar gap goes before the first frame at or above the message it covers, a retention

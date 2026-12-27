@@ -11,6 +11,7 @@ import {
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { jetstreamManager } from "@nats-io/jetstream";
 import { headers, type NatsConnection } from "@nats-io/nats-core";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import {
@@ -102,6 +103,8 @@ const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : 
 const A_SEND = sessionUser("sess-ids-a-send");
 const A_CATCHUP = sessionUser("sess-ids-a-catchup");
 const A_DRAWS = sessionUser("sess-ids-a-draws");
+/** A session that sends while the service has no sender rate. */
+const UNRATED = sessionUser("sess-ids-unrated");
 /** The test session. */
 const TAKER = sessionUser("sess-ids-taker");
 
@@ -142,7 +145,7 @@ function readAhead(): { readonly random: RandomBytes; upcoming(count: number): s
 (takesServiceRows ? catchupGate.describe : describe.skip)("ids no session can take", () => {
   const service = catchupService(clusterDirectory);
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [A_SEND, A_CATCHUP, A_DRAWS, TAKER],
+    sessions: [A_SEND, A_CATCHUP, A_DRAWS, UNRATED, TAKER],
     catchup: service,
   });
   const sessions: NativeSession[] = [];
@@ -216,6 +219,31 @@ function readAhead(): { readonly random: RandomBytes; upcoming(count: number): s
       taken,
       send.publicationId,
     ]);
+  });
+
+  test("with no sender rate set, a send still asks catch-up for its charge, the service takes no token, writes nothing and answers uncounted, and the send is stored on that answer", async () => {
+    const clock = drivenClock(START_MS);
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    const session = await startSession({ cluster, user: UNRATED, clock, host });
+    sessions.push(session);
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    const budgets = async () => (await jsm.streams.info("KV_envoy_sender_budget")).state.last_seq;
+    const before = await budgets();
+    const subject = agentSubject(PROJECT, "sess-ids-unrated-recipient");
+    const result = session.prepareSend(subject, envelopeBody(subject, UNRATED.sid));
+    if (result.type !== "prepared") throw new Error("the body was refused");
+    expect(await settled("the send", result.send.publish())).toMatchObject({
+      type: "stored",
+      counted: false,
+    });
+    const charges = service.requestsOf("charge", UNRATED);
+    expect(charges).toHaveLength(1);
+    const answer = await until("the charge's answer", () => charges[0]?.answer);
+    expect(decodeCatchup("CatchupChargeAnswer", answer)).toMatchObject({
+      result: { counted: false },
+    });
+    expect(await budgets()).toBe(before);
+    expect(await notificationsOn(harness, subject)).toHaveLength(1);
   });
 
   test("A's catch-up request and the test session's request with the same request id, sent first through the test session's own endpoint, are both served, each stored under its own authenticated session and context", async () => {

@@ -55,6 +55,7 @@ import {
   startSession,
   storeCopy,
   TOKEN,
+  watchPosition,
 } from "../../test/native/session-harness";
 import { type NativePeriods, nativePeriods } from "../native/clock";
 import type { HandleOutcome, NativeCopy, NativeHost } from "../native/host";
@@ -371,23 +372,34 @@ const REPLACED = (["gone from", "kept in"] as const).map((copy) => ({
       ]);
     });
 
-    test("(5) a message that has left the stream when the host ends it gets no dead letter, is asked for once, and the later mail comes", async () => {
-      const { clock, host, session } = await begin(GONE, hostDirectory());
+    test("(5) a message that has left the stream when the host ends it gets no dead letter and is asked for once: the position passes it at once as accounted, with no later mail, and after a restart it does not come again and the later mail does", async () => {
+      const directory = hostDirectory();
+      const { clock, host, session } = await begin(GONE, directory);
       const copy = await unresolved(host, GONE);
       const jsm = await jetstreamManager(harness, { checkAPI: false });
       await jsm.streams.purge(ENVOY_MAILBOXES_STREAM, { seq: copy.seq + 1 });
       host.endUnopened(GONE.sid, copy.digest);
-      const later = await store(GONE, "later");
-      await askAgain(clock);
-      await positionWhen(
-        harness,
-        GONE,
-        "the later mail passed",
-        (p) => p.mailbox_seq === later.seq
-      );
-      expect(shown(host, GONE.sid)).toEqual([later.digest]);
+      const watch = await watchPosition(harness, GONE);
+      try {
+        await askAgain(clock);
+        const passed = await until("the position past the message", () =>
+          watch.writes.find((write) => write.mailbox_seq === copy.seq)
+        );
+        expect(passed.outcome).toBe("accounted");
+      } finally {
+        watch.stop();
+      }
       expect(await letters(GONE)).toEqual([]);
       expect(session.counters().deadLetterRefusals).toEqual({ copy_not_found: 1, bad_request: 0 });
+      for (const each of sessions.splice(0)) await each.close();
+
+      const calls = host.events().length;
+      const again = await begin(GONE, directory);
+      const later = await store(GONE, "later");
+      await positionWhen(harness, GONE, "the later mail passed", (p) => {
+        return p.mailbox_seq === later.seq;
+      });
+      expect(called(again.host, GONE.sid, calls)).toEqual([later.digest]);
       expect(service.requestsOf("deadletter", GONE)).toHaveLength(1);
     });
 

@@ -16,6 +16,7 @@ import {
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
   ENVOY_CONTEXT_SYNC_SUBJECT,
+  ENVOY_MAILBOXES_STREAM,
   type EnvoyContextBinding,
   type EnvoyContextRefusal,
   encodeCatchup,
@@ -23,6 +24,7 @@ import {
   envoyContextCkey,
   gapChallengeRecordKey,
   gapLossRecordKey,
+  NATS_MSG_ID_HEADER,
   NATS_TTL_HEADER,
   registrationStream,
   sessionMailboxSubject,
@@ -78,6 +80,7 @@ import {
   writeGenerationKey,
 } from "../../test/native/generation-key";
 import {
+  answered,
   contextRecordKey,
   type HostCrashPoint,
   type HostStandIn,
@@ -1010,7 +1013,7 @@ interface BeginOptions {
           gapLoss: loss,
         });
       const unserved = tokenAnswerContextId({ ...TOKEN, projects: ["NONE"] }, sid);
-      await marker(LOSS_A, LOSS_C.ctx, lossOf("1"));
+      const read = await marker(LOSS_A, LOSS_C.ctx, lossOf("1"));
       await marker(LOSS_A, unserved, lossOf("2"));
       await storeRegistrationMarker(
         harness,
@@ -1021,7 +1024,16 @@ interface BeginOptions {
       await loseHead(harness, LOSS_C, "kept");
       const reregistered = registrations(LOSS_C).length;
       const log = await requestLog(cluster, harness, LOSS_C);
-      await marker(LOSS_C, LOSS_C.ctx, lossOf("1"));
+      const own = await marker(LOSS_C, LOSS_C.ctx, lossOf("1"));
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const [readId, ownId] = await Promise.all(
+        [read, own].map(async (seq) => {
+          const stored = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { seq });
+          return stored?.header.get(NATS_MSG_ID_HEADER);
+        })
+      );
+      expect(readId).toMatch(/./);
+      expect(ownId).not.toBe(readId);
       await until("C's report of the marker", () =>
         c.host.reports().some((report) => report.kind === "context_unknown")
       );
@@ -1058,6 +1070,8 @@ interface BeginOptions {
       expect(
         c.host.events().filter((event) => event.key === lossKey && event.step === "effect")
       ).toHaveLength(1);
+      // The host that recorded the loss from the first mailbox's marker answers the second so.
+      expect(answered(c.host, sid, lossKey)).toEqual(["applied", "already-applied"]);
       const events = c.host.events();
       const challengeRecorded = events.findIndex(
         (event) =>

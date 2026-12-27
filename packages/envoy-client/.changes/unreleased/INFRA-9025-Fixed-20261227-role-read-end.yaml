@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A held role's owed read goes on past an empty page while a live frame the session discarded is
+  not read yet, and a repeated registration never puts the position's watermark back to an earlier
+  time.
+time: 2026-12-27T08:20:00Z
+custom:
+  Issue: INFRA-9025

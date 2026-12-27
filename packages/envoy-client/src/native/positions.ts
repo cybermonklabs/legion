@@ -8,6 +8,7 @@ import {
   encodeEnvoyNativePosition,
   nativePositionDirectGetSubject,
   nativePositionKeySubject,
+  parseNatsTimeStamp,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
 import type { NativeClock, NativePeriods } from "./clock";
@@ -329,6 +330,11 @@ export function applyPositionEvent(position: PositionDraft, event: PositionEvent
   return step(position, event).next;
 }
 
+/** The nanoseconds of a watermark's time, whose texts do not sort by it; -1 for none. */
+function storedTime(at: string | undefined): bigint {
+  return (at === undefined ? undefined : parseNatsTimeStamp(at)) ?? -1n;
+}
+
 /** The fields other than the outcome that `event` moves. */
 function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
   switch (event.type) {
@@ -339,8 +345,12 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
       const current = under(position, mailbox_stream_id);
       const retry = event.reset !== true && holdsRegistration(current, commit);
       // The watermark the position holds for this same pair may have moved past the first one
-      // since, and a watermark never moves back.
-      const keepsWatermark = retry && current.accounted_seq > accounted_seq;
+      // since, its time alone too, and a watermark never moves back.
+      const keepsWatermark =
+        retry &&
+        (current.accounted_seq > accounted_seq ||
+          (current.accounted_seq === accounted_seq &&
+            storedTime(current.accounted_at) > storedTime(accounted_at)));
       const moved: PositionDraft = {
         ...current,
         registration_seq: commit.registration_seq,

@@ -419,6 +419,21 @@ describe("a registration taken from its commit answer", () => {
     });
   });
 
+  test("a retry whose answer names the watermark sequence the record holds keeps the later of the two times, whichever fraction digits each writes", () => {
+    const held = applyPositionEvent(after(identity, registration, own), watermark(30, START_MS));
+    const retry = (accountedAt: string) =>
+      applyPositionEvent(held, registrationOf(COMMIT, 30, accountedAt)).accounted_at;
+    expect(retry(at(START_MS - 1_000))).toBe(at(START_MS));
+    // As text, the time with a fraction sorts before the one of the whole second.
+    const later = formatNatsTimeStamp(BigInt(START_MS) * 1_000_000n + 1n);
+    expect(later < at(START_MS)).toBe(true);
+    expect(retry(later)).toBe(later);
+    expect(
+      applyPositionEvent({ ...held, accounted_at: later }, registrationOf(COMMIT, 30, at(START_MS)))
+        .accounted_at
+    ).toBe(later);
+  });
+
   test("a position that names no registration_stream writes no record: a copy or a gap before the first registration owes no write, and the registration's write carries them", async () => {
     const unregistered = after(identity, own);
     expect(unregistered).toMatchObject({ mailbox_stream_id: MAILBOX, outcome: "handled" });

@@ -1,7 +1,8 @@
-import type { Envelope } from "@legion/contracts";
+import { type Envelope, SUBJECT_MAX_BYTES } from "@legion/contracts";
 import {
   type CatchupRefusalCode,
   type CatchupRefusalReason,
+  isSubjectToken,
   NATS_MSG_ID_HEADER,
 } from "@legion/contracts/envoy-native";
 import { MsgHdrsImpl } from "@nats-io/nats-core/internal";
@@ -18,7 +19,8 @@ import { type PubAck, pubAckAnswer } from "./kv-record";
  * through the session account's import, on the context's own connection, as a request on the
  * context inbox whose answer is the stream's acknowledgement. Nothing relays it.
  *
- * - A send is prepared once (`NativeSends.prepare`), and its body is read there: an empty body
+ * - A send is prepared once (`NativeSends.prepare`), and its subject and body are read there: a
+ *   subject that no notification has (`subject`), an empty body
  *   (`empty`), and one no recipient can read (`envelope`: bytes that are no UTF-8, no JSON, or no
  *   envelope the contracts' `EnvelopeSchema` takes, which refuses a `payload_summary` that is only
  *   white space), fail to the sender before anything is charged or published, so no empty
@@ -51,8 +53,11 @@ import { type PubAck, pubAckAnswer } from "./kv-record";
  *   error's name.
  */
 
-/** Why a body cannot be sent, found before anything is charged or published. */
-export type NativeBodyRefusal =
+/** Why a send cannot be made, found before anything is charged or published. */
+export type NativePrepareRefusal =
+  /** A subject that no notification has: what it is not. The library offers no role send, whose
+   *  subject is the role service's. */
+  | { readonly reason: "subject"; readonly detail: string }
   /** A body of no bytes. */
   | { readonly reason: "empty" }
   /** A body that holds no envelope a recipient can read, a blank `payload_summary` among them:
@@ -148,7 +153,7 @@ export interface PreparedSend {
 /** What `NativeSends.prepare` made of a body. */
 export type PreparedSendResult =
   | { readonly type: "prepared"; readonly send: PreparedSend }
-  | { readonly type: "refused"; readonly refusal: NativeBodyRefusal };
+  | { readonly type: "refused"; readonly refusal: NativePrepareRefusal };
 
 export interface NativeSendsOptions {
   /** The context inbox of the connection that publishes. */
@@ -188,11 +193,30 @@ const PAST_MAX_PAYLOAD: NativeSendRefusal = {
   detail: "past the server's max payload",
 };
 
+/** Why `subject` is no notification's: a literal subject under `notifications.` that fits the
+ *  contracts' bound. nats.js refuses some others only as it publishes, after the charge, and the
+ *  server ends the connection of a client that sends one past its control line. */
+function readSubject(subject: string): NativePrepareRefusal | undefined {
+  const refused = (detail: string) => ({ reason: "subject", detail }) as const;
+  if (Buffer.byteLength(subject) > SUBJECT_MAX_BYTES) {
+    return refused(`the subject is longer than ${SUBJECT_MAX_BYTES} bytes`);
+  }
+  if (!subject.startsWith("notifications.")) {
+    return refused("the subject is not under notifications.");
+  }
+  if (!subject.split(".").every(isSubjectToken)) {
+    return refused(
+      "the subject has an empty token, a wildcard, white space or a control character"
+    );
+  }
+  return undefined;
+}
+
 /** The envelope `body` holds, or why no recipient could read it. A body of a format newer than
  *  this library reads is refused too: the library cannot check what it would publish. */
 function readBody(
   body: Uint8Array
-): { readonly envelope: Envelope } | { readonly refusal: NativeBodyRefusal } {
+): { readonly envelope: Envelope } | { readonly refusal: NativePrepareRefusal } {
   if (body.length === 0) return { refusal: { reason: "empty" } };
   const read = readEnvelope(body);
   if ("envelope" in read) return read;
@@ -232,8 +256,11 @@ export class NativeSends {
     this.options = options;
   }
 
-  /** Reads `body`, and draws the send's publication id when it is one a recipient can read. */
+  /** Reads `subject` and `body`, and draws the send's publication id when the one is a
+   *  notification's and the other one a recipient can read. */
   prepare(subject: string, body: Uint8Array): PreparedSendResult {
+    const subjectRefusal = readSubject(subject);
+    if (subjectRefusal !== undefined) return { type: "refused", refusal: subjectRefusal };
     const read = readBody(body);
     if ("refusal" in read) return { type: "refused", refusal: read.refusal };
     const { options } = this;

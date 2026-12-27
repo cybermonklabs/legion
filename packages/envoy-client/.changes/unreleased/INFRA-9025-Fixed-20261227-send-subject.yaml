@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A native session refuses a send on a subject that no notification has before it takes the
+  sender's charge (NativePrepareRefusal, reason subject). A subject nats.js refuses used to take
+  one.
+time: 2026-12-27T08:20:00Z
+custom:
+  Issue: INFRA-9025
