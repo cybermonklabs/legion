@@ -151,7 +151,7 @@ dirs=()
 for ((j = 1; j <= jobs; j++)); do
   dirs+=("$out/job-$j")
   bash "$here/timing-job-launch.sh" launch --ref "$ref" --side candidate "${timing[@]}" \
-    --record builds.json --out "$out/job-$j" -- --browser --cpus 6 --mem 12Gi "${sizes[@]}" \
+    --record builds.json --out "$out/job-$j" -- --cpus 6 --mem 12Gi "${sizes[@]}" \
     --deadline "$deadline" --store-key "$id" --artifacts /work/out \
     --title "thread parity $id job $j of $jobs" \
     --sh "DISPATCH_E2E_THREAD_BASE=$DISPATCH_E2E_THREAD_BASE packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job $j --jobs $jobs --rounds $rounds${pairs:+ --pairs $pairs}" ||

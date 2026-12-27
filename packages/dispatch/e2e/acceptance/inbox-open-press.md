@@ -636,6 +636,7 @@ For old-client compatibility and the frozen selected-conversation proof, build t
 Run from the repository root in the same build Job, with the base's ancestor chain and the release-floor tag in the checkout.
 A checkout without that tag fetches it from the GitHub remote before the build: `git fetch --filter=blob:none <github-remote> tag legion-envoy-v30.11.0`.
 In a build Job each web bundle's build needs more than node's default heap, so the commands set it.
+The browser and PostgreSQL come from `e2e/acceptance/browser-stack.sh`, as for the press: the build service's image has neither, and a ref without `.github/ci-images.yaml` takes no `--browser`.
 
 ```bash
 export NODE_OPTIONS=--max-old-space-size=6144
@@ -643,7 +644,9 @@ export DISPATCH_E2E_THREAD_BASE=<build B's commit, the base the run's refs name>
 packages/envoy/scripts/build-dispatch-build.sh \
   --commit "$DISPATCH_E2E_THREAD_BASE" --out "${TMPDIR:-/work/tmp}/base-dispatch"
 cd packages/dispatch
-DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
+bash e2e/acceptance/browser-stack.sh "${TMPDIR:-/work/tmp}/browser-stack.env" &&
+  . "${TMPDIR:-/work/tmp}/browser-stack.env"
+DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B="${TMPDIR:-/work/tmp}/base-dispatch/envoy-dispatch" \
   DISPATCH_E2E_WEB_DIST_B="${TMPDIR:-/work/tmp}/base-dispatch/web" \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
@@ -651,14 +654,13 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
 ```
 
 To run only the native-paint rows, add `--grep 'frozen oracle, scoped reads and equal-delivery updates'` to the command above.
-Start with the one-pair probe below.
+Start with the one-pair probe below, in place of the final command above.
 It opens two independent frozen-B conversations and measures one real refresh with the same frame comparator.
 A missing/incomplete paint or rejected identical-build pair fails this probe, with its stage evidence saved.
 This does not reduce the five-fixture calibration.
 
 ```bash
-DISPATCH_E2E_THREAD_PAINT_PROBE=1 \
-  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
+DISPATCH_E2E_THREAD_PAINT_PROBE=1 DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B="${TMPDIR:-/work/tmp}/base-dispatch/envoy-dispatch" \
   DISPATCH_E2E_WEB_DIST_B="${TMPDIR:-/work/tmp}/base-dispatch/web" \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
@@ -670,8 +672,7 @@ For the predeclared identical-build calibration, use the same frozen B inputs an
 the final command with:
 
 ```bash
-DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 \
-  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
+DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B="${TMPDIR:-/work/tmp}/base-dispatch/envoy-dispatch" \
   DISPATCH_E2E_WEB_DIST_B="${TMPDIR:-/work/tmp}/base-dispatch/web" \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
@@ -733,6 +734,7 @@ The retention proof's own checks run where the selected page is the candidate's;
 
 A launch is a set of build Jobs, each running `e2e/acceptance/inbox-thread-parity-job.sh` at the commit under test.
 Each Job builds the frozen base, the commit `DISPATCH_E2E_THREAD_BASE` names, and the commit's web app three times, each stamped with the commit: the candidate, the full-frame delay control and the positive control.
+Before those builds it names its browser and PostgreSQL with `e2e/acceptance/browser-stack.sh`, as the press does; the launch gives the runner no `--browser`, which the runner refuses at a ref without `.github/ci-images.yaml`.
 It writes `builds.json`, with each bundle's digest, each hook's commit, sources and settings, and the hook's marker strings each bundle holds, and stores it in the launch's store.
 It stops before any block if the candidate's bundle holds a marker.
 It then runs its blocks: in each round, every pairing and both controls, each with each page first, in an order that turns by one each round and each Job.
