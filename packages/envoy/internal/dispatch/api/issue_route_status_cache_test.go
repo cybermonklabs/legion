@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -180,6 +181,16 @@ func TestAnIssueReadAfterTheTTLAsksTheListenerAgain(t *testing.T) {
 	if sent, expires := storedRosterTimes(t, served); expires.Sub(sent) != served.rosters.ttl {
 		t.Fatalf("the answer is stored for %s from its send, want the answered TTL %s, not the silence TTL %s",
 			expires.Sub(sent), served.rosters.ttl, served.rosters.silenceTTL)
+	}
+	var began time.Time
+	var batch pgx.Batch
+	batch.Queue(`select now() from pg_sleep(0.001)`).QueryRow(func(row pgx.Row) error { return row.Scan(&began) })
+	read := served.queueRouteRoster(&batch)
+	if err := served.deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+		t.Fatalf("read the stored answer behind another statement of its batch: %v", err)
+	}
+	if !read.now.After(began) {
+		t.Fatalf("the stored answer is judged at %s, when its batch began, not when its own statement ran", read.now)
 	}
 	roster.end("ses-sre")
 	expireStoredRoster(t, served)

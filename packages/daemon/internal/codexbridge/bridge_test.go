@@ -1,6 +1,7 @@
 package codexbridge
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,10 @@ type bridgeRig struct {
 	marker, transcript   string
 }
 
+// pipeDecoder reads each message off a net.Pipe whole. A pipe's Write returns only once every byte
+// is read, and a bare json.Decoder can stop before a message's newline and hold its writer.
+func pipeDecoder(pipe io.Reader) *json.Decoder { return json.NewDecoder(bufio.NewReader(pipe)) }
+
 func bridgeFixture(t *testing.T, change func(*Config)) *bridgeRig {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -52,7 +57,7 @@ func bridgeFixture(t *testing.T, change func(*Config)) *bridgeRig {
 			t.Fatal(err)
 		}
 	}
-	r.shimRead, r.nativeRead = json.NewDecoder(r.shim), json.NewDecoder(r.native)
+	r.shimRead, r.nativeRead = pipeDecoder(r.shim), pipeDecoder(r.native)
 	go func() {
 		defer shimBridge.Close()
 		defer nativeBridge.Close()
@@ -788,7 +793,7 @@ func bridgeWithTrustedEnvoyHook(t *testing.T) (*bridgeRig, *json.Decoder) {
 	r.threadResult(r.read(r.nativeRead, "method", "thread/start"), rootThread)
 	r.persist()
 	r.negotiate()
-	return r, json.NewDecoder(role)
+	return r, pipeDecoder(role)
 }
 
 func TestBridgeChecksOnlyThePackagedPluginHooks(t *testing.T) {
@@ -884,7 +889,7 @@ func TestBridgeFeedsOnlyRootTurnInputAndOutputToRoleLifecycle(t *testing.T) {
 	r := bridgeFixture(t, func(cfg *Config) {
 		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) { return bridge, nil }
 	})
-	events := json.NewDecoder(role)
+	events := pipeDecoder(role)
 	r.start()
 	r.negotiate()
 	r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-turn"}}}`)
@@ -925,7 +930,7 @@ func TestBridgeSequencesQueuedProviderOutcomesWithPromptResults(t *testing.T) {
 	r := bridgeFixture(t, func(cfg *Config) {
 		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) { return bridge, nil }
 	})
-	events := json.NewDecoder(role)
+	events := pipeDecoder(role)
 	r.start()
 	r.negotiate()
 	r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-failure"}}}`)
@@ -1163,7 +1168,7 @@ func TestBridgeStopsWhenIdleRoleLifecycleMissesItsProbe(t *testing.T) {
 	if err := peer.SetReadDeadline(time.Now().Add(7 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	r.read(json.NewDecoder(peer), "event", "probe")
+	r.read(pipeDecoder(peer), "event", "probe")
 	if err := r.wait(); err == nil || !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(err.Error(), "role lifecycle") {
 		t.Fatalf("bridge returned %v after the idle lifecycle stopped accepting probes, want a deadline", err)
 	}
@@ -1243,7 +1248,7 @@ func testBridgeReportsOnlyActiveParentToolActivity(t *testing.T, advanceActivity
 	r := bridgeFixture(t, func(cfg *Config) {
 		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) { return input, nil }
 	})
-	events := json.NewDecoder(role)
+	events := pipeDecoder(role)
 	r.start()
 	req := r.prompt()
 	const shellStart = `{"type":"commandExecution","id":"shell-call","command":"make check","cwd":"/workspace","processId":"1000","source":"unifiedExecStartup","status":"inProgress","commandActions":[],"aggregatedOutput":null,"exitCode":null,"durationMs":null}`
@@ -1372,7 +1377,7 @@ func TestBridgeRecordsRelayConsumptionBeforeForwardingTheInput(t *testing.T) {
 	r.start()
 	r.negotiate()
 	r.accepted(r.prompt())
-	events := json.NewDecoder(role)
+	events := pipeDecoder(role)
 	r.read(events, "event", "turn-started")
 	complete := func(thread, turn, clientID string) {
 		r.send(r.native, fmt.Sprintf(`{"method":"item/completed","params":{"threadId":%q,"turnId":%q,"item":{"type":"userMessage","id":"native-user-input","clientId":%q,"content":[{"type":"text","text":"fixture relay"}]}}}`, thread, turn, clientID))
@@ -1518,7 +1523,7 @@ func TestBridgeSealsOnlyCurrentParentObservationInZeroFenceReceipt(t *testing.T)
 			if !reflect.DeepEqual(observed, expected) {
 				t.Fatalf("bridge consumption = %v, want %v", observed, expected)
 			}
-			events := json.NewDecoder(role)
+			events := pipeDecoder(role)
 			r.read(events, "event", "turn-started")
 			if event := r.read(events, "event", "turn-input"); event["clientId"] != clientID {
 				t.Fatalf("forwarded input = %v, want %q", event, clientID)

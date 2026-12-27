@@ -4,9 +4,10 @@
 #
 # Format, one route per line:
 #   <weight> <caller> <identity: person|agent> <GET|GET-IF> <path template>
-# A GET-IF route sends its reader's last ETag for the rendered URL as If-None-Match, with
-# User-Agent dispatch-loadgen-conditional. Its name is "<caller> GET-IF <path template>", apart
-# from the plain GET route of the same template.
+# For measured reads, GET-IF user agents are "loadgen/1 <step> <sequence> <tag>".
+# The tag is dispatch-loadgen-conditional with If-None-Match, or
+# dispatch-loadgen-conditional-unvalidated without a retained ETag.
+# Unmeasured priming uses the tag alone.
 
 # dashboard tab (39)
 22 browser person GET /api/v1/issues/{key}

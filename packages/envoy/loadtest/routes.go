@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,11 +24,13 @@ type route struct {
 	Weight      float64
 	Caller      string
 	Person      bool
+	Trees       bool
 	Conditional bool
 	Template    string
 	holes       []string
 	lits        []string
 	need        loopNeed
+	seedIDs     *routeSeedIDs
 }
 
 type routeMix struct {
@@ -77,6 +81,9 @@ var routePlaceholders = func() []string {
 	for _, p := range pollsPlaceholders {
 		names = append(names, p.name)
 	}
+	for _, field := range routeSeedPlaceholders {
+		names = append(names, field.name)
+	}
 	return names
 }()
 
@@ -116,8 +123,12 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) != 5 {
-			return fail("has %d fields, want 5: <weight> <caller> <person|agent> <GET|GET-IF> <path template>", len(f))
+		if len(f) < 5 || len(f) > 6 {
+			return fail("has %d fields, want <weight> <caller> <person|agent> <GET|GET-IF> <path template> [trees]", len(f))
+		}
+		trees := len(f) == 6
+		if trees && f[5] != "trees" {
+			return fail("unknown option %q, want trees", f[5])
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
 		if err != nil || !finite(w) || w <= 0 {
@@ -142,7 +153,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Person: person,
+		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Person: person, Trees: trees,
 			Conditional: f[3] == conditionalMethod, Template: f[4], holes: holes, lits: lits, need: need}
 		if first, dup := seen[r.Name]; dup {
 			return fail("repeats route %q of line %d", r.Name, first)
@@ -241,6 +252,45 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	return nil
 }
 
+const (
+	issueSubscribersRoute    = "/issues/{key}/subscribers"
+	documentSubscribersRoute = "/artifacts/{doc_id}/subscribers"
+)
+
+func (r route) reads(path string) bool {
+	return strings.HasSuffix(routeTemplatePath(r.Template), path)
+}
+
+func bindRouteSeedIDs(m routeMix, seedPath string) error {
+	var ids *routeSeedIDs
+	for i := range m.Routes {
+		rt := &m.Routes[i]
+		for _, hole := range rt.holes {
+			if !isRouteSeedID(hole) {
+				continue
+			}
+			if seedPath == "" {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which needs IDs beside seed.json, not a loop seed", m.Source, rt.Name, hole)
+			}
+			if ids == nil {
+				path := filepath.Join(filepath.Dir(seedPath), routeSeedIDsFile)
+				var err error
+				if ids, err = readRouteSeedIDs(path); err != nil {
+					return fmt.Errorf("route mix %s: %s uses {%s}: %w", m.Source, rt.Name, hole, err)
+				}
+			}
+			if !ids.has(hole) {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which %s does not fill", m.Source, rt.Name, hole, routeSeedIDsFile)
+			}
+			if rt.reads(documentSubscribersRoute) && !ids.hasDocTopics() {
+				return fmt.Errorf("route mix %s: %s reads document subscribers, and %s does not hold a follow topic for each document: seed again with stack.sh seed --force --asks-census FILE", m.Source, rt.Name, routeSeedIDsFile)
+			}
+			rt.seedIDs = ids
+		}
+	}
+	return nil
+}
+
 func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	for _, rt := range m.Routes {
 		for _, name := range rt.holes {
@@ -258,13 +308,37 @@ func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	return nil
 }
 
-func (r route) render(is seedIssue, project string) string {
-	return strings.NewReplacer(
-		"{key}", is.Key,
-		"{project}", project,
-		"{artifact_id}", is.ArtifactID,
-		"{key_ref}", url.QueryEscape("dispatch://"+is.Key),
-	).Replace(r.Template)
+func (r route) render(is seedIssue, project string, rng *rand.Rand) string {
+	if len(r.holes) == 0 {
+		return r.Template
+	}
+	var drawn [drawnRouteSeedIDs]string
+	var b strings.Builder
+	b.Grow(len(r.Template))
+	for i, hole := range r.holes {
+		b.WriteString(r.lits[i])
+		switch hole {
+		case "key":
+			b.WriteString(is.Key)
+		case "project":
+			b.WriteString(project)
+		case "artifact_id":
+			b.WriteString(is.ArtifactID)
+		case "key_ref":
+			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		default:
+			if index, ok := routeSeedPlaceholderIndex[hole]; ok {
+				b.WriteString(r.seedIDs.render(index, rng, &drawn))
+			}
+		}
+	}
+	b.WriteString(r.lits[len(r.holes)])
+	return b.String()
+}
+
+func (r route) call(ctx context.Context, a *api, path string, id who, userAgent string) callResult {
+	res, _ := a.sendRoute(ctx, &r, path, id, userAgent)
+	return res
 }
 
 func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand) string {

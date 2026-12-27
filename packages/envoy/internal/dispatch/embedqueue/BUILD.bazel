@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses",
@@ -10,9 +9,6 @@ ALONE = [
     "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds",
 ]
 
-# The coverage scale measurement creates and drops databases, so it needs a dedicated
-# PostgreSQL server. packages/envoy/scripts/coverage-scale.sh starts that server and
-# passes its URL in DISPATCH_COVERAGE_SCALE_URL.
 # keep
 MEASUREMENTS = [
     "TestCoverageStatementScale",
@@ -33,9 +29,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
@@ -92,11 +88,11 @@ go_test(
         "testdata/main_route_coverage_statement.sql",
     ],
     package_test_files = False,  # keep
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",
@@ -131,14 +127,12 @@ go_test_part(
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 600,
     package_test_files = False,
-    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server embedqueue_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
 # keep
 go_test_part(
     name = "embedqueue_measurements_test",
@@ -159,7 +153,6 @@ go_test_part(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
