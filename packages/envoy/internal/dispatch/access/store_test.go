@@ -80,7 +80,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessOwnerChanged, olga, model.ProjectPublic, func(a model.ProjectAccess) bool { return a.Owner == carol })},
 		{"PUB is made private", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
+			_, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor, noWaitRestriction)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessVisibilityChanged, "", model.ProjectPrivate, func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
 		{"alice is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
@@ -335,7 +335,7 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			return err
 		}, ErrPrincipalInput, "lowercase"},
 		{"a visibility that is neither", func(tx pgx.Tx) error {
-			_, _, err := SetVisibility(ctx, tx, broker, "PUB", "secret", by)
+			_, _, err := SetVisibility(ctx, tx, broker, "PUB", "secret", by, nil)
 			return err
 		}, ErrVisibilityInput, "secret"},
 		{"a group no row holds, deleted", func(tx pgx.Tx) error {

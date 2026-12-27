@@ -883,6 +883,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	after.ResolvedPriority, after.PriorityFrom = recordAfter.ResolvedPriority, recordAfter.PriorityFrom
 	eventType := "issue.updated"
 	if statusChanged && after.Status == "done" {
 		eventType = "issue.closed"

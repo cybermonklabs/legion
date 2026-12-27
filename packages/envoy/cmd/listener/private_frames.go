@@ -51,7 +51,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
-	private, readable := m.private.current()
+	private, readable := m.private.placed()
 	if unread != "" {
 		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(scope.projects, project) })
 		switch {

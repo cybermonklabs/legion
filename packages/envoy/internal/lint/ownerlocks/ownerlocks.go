@@ -1,11 +1,16 @@
 package ownerlocks
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
+	"maps"
+	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
@@ -16,13 +21,47 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+	"github.com/sjawhar/envoy/internal/lint/lockwaits"
 )
 
-var Analyzer = &analysis.Analyzer{
-	Name:     "ownerlocks",
-	Doc:      "reports a statement of a non-test file that locks a row of issues, artifacts, projects or asks at the update level, or takes any row lock on issues, artifacts or projects outside OwnerRowLockSites",
-	Requires: []*analysis.Analyzer{sqltext.Analyzer},
-	Run:      run,
+var Analyzer = newAnalyzer(TriggerLocks)
+
+func newAnalyzer(triggerLocks map[string]map[string][]string) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "ownerlocks",
+		Doc: "reports a statement of a non-test file that locks a row of issues, artifacts, projects or asks at the update level, or takes any row lock on issues, artifacts or projects outside OwnerRowLockSites, " +
+			"but a lock of a trigger function that a migration installs that TriggerLocks names, and an entry of TriggerLocks that names no lock",
+		Requires: []*analysis.Analyzer{sqltext.Analyzer, lockwaits.TriggerTexts},
+		Run:      func(pass *analysis.Pass) (any, error) { run(pass, triggerLocks); return nil, nil },
+	}
+}
+
+// TriggerLocks names each lock of an owner's row in the text of a trigger function that Go writes
+// for a migration to install, keyed by module-relative file and then by the function or
+// package-level value that spells it. An entry names one lock, by a fragment of the SQL function's
+// definition, or of the statement where the text is spliced into a function. A text whose table is
+// a %s that its generator fills in counts as one of an owner's row.
+//
+// The rule refuses an entry whose text Go can send. It allows for key share, which a foreign key's
+// check of the same parent takes too, and in a generated text only where the row is inserted, a
+// column that names its source changed, it is replaced or it holds no keys yet. It allows for update
+// only as the generated trigger's lock on the row that fired it (lockwaits.TriggerLock.UpgradeFault),
+// after a test that a column of KeyColumns, or one that a join reads, changed.
+var TriggerLocks = map[string]map[string][]string{
+	"internal/dispatch/store/row_security_document_revisions.go": {
+		"RowSecurityDocumentRevisionsSQL": {"function public.artifacts_question_revisions("},
+		"documentRevisionBumpSQL": {
+			"perform 1 from public.artifacts source where source.id = $1 for key share",
+			"perform 1 from public.issues source where source.key = $1 for key share",
+			"perform 1 from public.artifacts source where source.id = $2 for key share"},
+		"documentRevisionMaintenanceSQL":       {"perform 1 from public.issues source where source.key = old.issue_key for key share"},
+		"retainedArtifactQuestionRevisionsSQL": {"function public.artifacts_question_revisions("}},
+	"internal/dispatch/store/row_security_issue_sessions.go": {
+		"RowSecurityIssueSessionsSQL":     {"function public.recompute_issue_session(", "function public.events_issue_sessions_inserted("},
+		"issueSessionsParentFunctionsSQL": {"function public.recompute_issue_session(", "function public.events_issue_sessions_inserted("}},
+	"internal/dispatch/store/row_security_stamp.go": {
+		"RowSecurityList.propagateSQL": {"function public.%s_row_security_propagate("},
+		"RowSecurityList.stampLocks":   {"perform 1 from public.%s p where %s for key share"}},
 }
 
 var OwnerRowLockSites = map[string][]string{
@@ -56,52 +95,176 @@ func excluded(path string) bool {
 	return false
 }
 
-func run(pass *analysis.Pass) (any, error) {
+type rule struct {
+	pass     *analysis.Pass
+	listed   map[string]map[string][]string
+	folded   *sqltext.Result
+	triggers *lockwaits.Triggers
+	files    map[string]*ast.File
+	named    map[entry]map[string]bool
+	assigned map[types.Object]values
+	declared map[*types.Func]*ast.FuncDecl
+}
+
+type entry struct {
+	file, location, fragment string
+}
+
+func run(pass *analysis.Pass, listed map[string]map[string][]string) {
 	if excluded(strings.TrimSuffix(pass.Pkg.Path(), "_test")) {
-		return nil, nil
+		return
 	}
-	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
-	for _, file := range folded.Files {
+	r := &rule{
+		pass: pass, listed: listed, folded: pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
+		triggers: pass.ResultOf[lockwaits.TriggerTexts].(*lockwaits.Triggers),
+		files:    map[string]*ast.File{}, named: map[entry]map[string]bool{},
+	}
+	statements := map[string][]sqltext.Statement{}
+	for _, file := range r.folded.Files {
 		if file.Test {
 			continue
 		}
-		site, ok := report.SiteOf(pass, file.Syntax.Package)
-		if !ok {
-			continue
+		if site, ok := report.SiteOf(pass, file.Syntax.Package); ok {
+			r.files[site.Path], statements[site.Path] = file.Syntax, file.Statements()
 		}
+	}
+	for _, file := range slices.Sorted(maps.Keys(r.files)) {
 		seen := map[string]bool{}
-		for _, statement := range file.Statements() {
+		for _, statement := range statements[file] {
 			if !strings.Contains(statement.Text, "for ") {
 				continue
 			}
-			offence := where(statement) + ": " + statement.Text
-			if seen[offence] {
-				continue
+			text, _ := r.folded.Text(statement.Expr)
+			locks := lockwaits.TriggerLocks(text)
+			if len(locks) == 0 {
+				locks = []lockwaits.TriggerLock{{Statement: statement.Text}}
 			}
-			update := updateClause.MatchString(statement.Text) && ownerLockTable.MatchString(statement.Text)
-			row := rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text)
-			if !update && !row {
-				continue
-			}
-			if parsedUpdate, parsedRow, known := statementOwnerLocks(pass, statement); known {
-				update, row = parsedUpdate, parsedRow
-			}
-			if update {
-				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s locks a row of %s at the update level, which the room lock's rule refuses: %q. "+
-					"Take a weaker level, unless the transaction deletes the row or changes a key column, which the weaker levels do not cover: then revisit the rule at lockDocumentRoom",
-					place(statement), strings.Join(ownerLockTables, ", "), statement.Text)
-				continue
-			}
-			if row && !ownerRowLockSite(site.Path, statement) {
-				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
-					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
-					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
+			for _, lock := range locks {
+				offence := where(statement) + ": " + lock.Statement + "\n" + statement.Text
+				if refusal := r.refusal(file, statement, lock); refusal != "" && !seen[offence] {
+					seen[offence] = true
+					report.Reportf(pass, statement.Expr.Pos(), "%s", refusal)
+				}
 			}
 		}
 	}
-	return nil, nil
+	for _, sent := range r.triggers.Sent {
+		if at, ok := report.SiteOf(pass, sent.At); ok {
+			report.Reportf(pass, sent.At, "%s holds the trigger function's text of %s, which only a migration may install, and Go can send it: %s", at.Path, sent.Site, sent.How)
+		}
+	}
+	r.reportStale()
+}
+
+func (r *rule) refusal(file string, statement sqltext.Statement, lock lockwaits.TriggerLock) string {
+	update, row := r.locksAnOwnerRow(statement, lock)
+	var refused string
+	switch {
+	case update:
+		refused = fmt.Sprintf("%s locks a row of %s at the update level, which the room lock's rule refuses: %q. "+
+			"Take a weaker level, unless the transaction deletes the row or changes a key column, which the weaker levels do not cover: then revisit the rule at lockDocumentRoom",
+			place(statement), strings.Join(ownerLockTables, ", "), lock.Statement)
+	case row && !ownerRowLockSite(file, statement):
+		refused = fmt.Sprintf("%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
+			"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
+			place(statement), strings.Join(ownerRowTables, ", "), lock.Statement)
+	default:
+		return ""
+	}
+	var names []string
+	for _, fragment := range r.listed[file][where(statement)] {
+		if !strings.Contains(lock.Statement, fragment) {
+			continue
+		}
+		names = append(names, strconv.Quote(fragment))
+		at := entry{file: file, location: where(statement), fragment: fragment}
+		if r.named[at] == nil {
+			r.named[at] = map[string]bool{}
+		}
+		r.named[at][lock.Statement] = true
+	}
+	switch {
+	case len(names) > 1:
+		return fmt.Sprintf("%s, and %d entries of ownerlocks.TriggerLocks name it (%s): make each name one lock", refused, len(names), strings.Join(names, ", "))
+	case len(names) == 1:
+		if fault := r.fault(statement, lock, update); fault != "" {
+			return refused + ", and its entry of ownerlocks.TriggerLocks does not hold: " + fault
+		}
+		return ""
+	case lock.InATriggerFunction():
+		return refused + ", and no entry of ownerlocks.TriggerLocks names it"
+	}
+	return refused
+}
+
+func (r *rule) locksAnOwnerRow(statement sqltext.Statement, lock lockwaits.TriggerLock) (update, row bool) {
+	if generated := generatedRowLock.FindStringSubmatch(lock.Statement); generated != nil && lock.InATriggerFunction() {
+		return generated[1] == "update", true
+	}
+	text := lock.Statement
+	if fragment := lock.InATriggerFunction() && !strings.HasPrefix(text, "create "); fragment {
+		if at := strings.Index(text, "perform "); at >= 0 && !strings.Contains(statement.Text, "execute ") {
+			if update, row, known := performOwnerLocks(text[at:] + ";"); known {
+				return update, row
+			}
+		}
+		// A fragment that the parser cannot read may lock a table that only another statement of it names.
+		text = statement.Text
+	}
+	update = updateClause.MatchString(text) && ownerLockTable.MatchString(text)
+	row = rowLockClause.MatchString(text) && ownerRowTable.MatchString(text)
+	if !update && !row {
+		return false, false
+	}
+	if parsedUpdate, parsedRow, known := statementOwnerLocks(r.pass, statement); known {
+		return parsedUpdate, parsedRow
+	}
+	return update, row
+}
+
+func (r *rule) fault(statement sqltext.Statement, lock lockwaits.TriggerLock, update bool) string {
+	fault := lock.KeyShareFault()
+	if update {
+		fault = lock.UpgradeFault()
+	}
+	if fault == "" && (update || generatedRowLock.MatchString(lock.Statement)) {
+		fault = r.guardFault(statement, update)
+	}
+	if fault != "" {
+		return fault
+	}
+	if use := r.triggers.SentBy(statement.Expr); use != "" {
+		return "Go can send it: " + use
+	}
+	return ""
+}
+
+func (r *rule) reportStale() {
+	for _, file := range slices.Sorted(maps.Keys(r.listed)) {
+		if report.ModulePath+"/"+path.Dir(file) != r.pass.Pkg.Path() {
+			continue
+		}
+		for _, location := range slices.Sorted(maps.Keys(r.listed[file])) {
+			at := r.declarationOf(file, location)
+			for _, fragment := range r.listed[file][location] {
+				switch locks := len(r.named[entry{file: file, location: location, fragment: fragment}]); locks {
+				case 0:
+					report.Absence(r.pass, at, "%s %s is in ownerlocks.TriggerLocks, but the rule finds no lock of an owner's row there that its entry %q names: drop the entry, or name the text the lock moved to",
+						file, location, fragment)
+				case 1:
+				default:
+					report.Absence(r.pass, at, "%s %s's entry %q in ownerlocks.TriggerLocks names %d locks: make it name one", file, location, fragment, locks)
+				}
+			}
+		}
+	}
+}
+
+func (r *rule) declarationOf(file, location string) token.Pos {
+	if object := r.pass.Pkg.Scope().Lookup(location); object != nil {
+		return object.Pos()
+	}
+	return astread.DeclarationOf(r.files[file], location[strings.LastIndex(location, ".")+1:])
 }
 
 func constantStatement(pass *analysis.Pass, statement sqltext.Statement) (string, bool) {

@@ -59,11 +59,17 @@ func issueComponentsEqual(left, right model.IssueComponents) bool {
 		stringPointersEqual(left.InheritedFrom, right.InheritedFrom)
 }
 
-func issueAncestors(ctx context.Context, q queryer, issue model.Issue) ([]string, error) {
+func issueAncestors(ctx context.Context, q store.Queryer, issue model.Issue) ([]string, error) {
 	if issue.Parent == nil {
 		return []string{}, nil
 	}
-	return refs.IssueAncestors(ctx, q, issue.Key)
+	var ancestors []string
+	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(owner store.Queryer) error {
+		var err error
+		ancestors, err = refs.IssueAncestors(ctx, owner, issue.Key)
+		return err
+	})
+	return ancestors, err
 }
 
 func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, changes model.ReferenceChanges, changed []string) (model.IssueEventPayload, error) {
@@ -84,6 +90,7 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 	}
 	return newIssueEventPayload(ctx, tx, after, edges, changed)
 }
+
 func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue model.Issue) (model.Issue, error) {
 	if !viewerHidesRows(ctx) {
 		return issue, nil
@@ -91,7 +98,7 @@ func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue mode
 	var recorded model.Issue
 	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
 		var err error
-		recorded, err = s.loadIssue(ctx, q, issue.Key)
+		recorded, _, err = loadIssueRowWithLinks(ctx, q, issueWriteRowStatement, issue.Key)
 		return err
 	})
 	recorded.LastSeq = issue.LastSeq
@@ -107,6 +114,7 @@ func (s *server) queueChildStatusEvent(ctx context.Context, ledger *docs.Ledger,
 		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
 	}))
 }
+
 func (s *server) queueDerivedIssueEvent(ctx context.Context, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
 	if projectSeen(ctx)(legionProjectOf(*event.IssueKey)) {
 		return s.queueEvent(ledger, event)
@@ -120,7 +128,7 @@ func (s *server) queueDerivedIssueEvent(ctx context.Context, ledger *docs.Ledger
 	})
 }
 
-func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
+func issueEdgeChanges(ctx context.Context, q store.Queryer, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
 	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+1)
 	name := func(key string) {
 		targets = append(targets, refs.Target{Kind: "issue", ID: key})
@@ -144,9 +152,9 @@ func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 		}
 	}
 	var changes model.ReferenceChanges
-	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(owner store.Queryer) error {
 		var err error
-		changes, err = refs.CountedChanges(ctx, q, targets)
+		changes, err = refs.CountedChanges(ctx, owner, targets)
 		return err
 	})
 	return changes, err

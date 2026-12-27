@@ -142,6 +142,7 @@ func TestCitedIssuesCreditsEveryCitationItsWordEnds(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCitedIssuesCostsNoMoreForACitationFarFromASpace(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"

@@ -338,16 +338,22 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	if parentProject == "" || (caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
-	above, err := refs.IssueAncestors(ctx, tx, parent)
+	var above []string
+	err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+		var err error
+		above, err = refs.IssueAncestors(ctx, owner, parent)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	chain := append([]string{parent}, above...)
 	for index, ancestor := range chain {
 		if ancestor == key {
-			pathKeys := slices.DeleteFunc(slices.Clone(chain[:index+1]), func(key string) bool {
-				return !projectSeen(ctx)(legionProjectOf(key))
-			})
+			pathKeys, err := seenIssueKeys(ctx, tx, chain[:index+1])
+			if err != nil {
+				return err
+			}
 			path := key + " → " + strings.Join(pathKeys, " → ")
 			return errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
@@ -357,8 +363,8 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
-	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+		return owner.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all

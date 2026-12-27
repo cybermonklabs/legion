@@ -110,25 +110,58 @@ func (h *deliveryHub) resendSnapshot(socket *liveSocket, id string) {
 }
 
 func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) bool {
-	if !epochEnded(frame.epoch) && !socket.deliveryDiscard[frame.sub] {
+	_, freshness := frame.wire.(DeliveryLiveFreshness)
+	if (!freshness || frame.viewer == "") && !epochEnded(frame.epoch) && !socket.deliveryDiscard[frame.sub] {
 		return socket.writeFrame(ctx, frame.wire)
 	}
-	reader, epoch, err := frame.hub.server.liveSocketReader(poolguard.ForConcurrentWorker(ctx), socket)
-	if err != nil {
-		socket.close(gws.CloseTryAgainLater, "")
-		return false
-	}
-	if epochEnded(epoch) || reader.Viewer == nil || socketViewerKey(*reader.Viewer) != frame.viewer {
-		if socket.deliveryDiscard == nil {
-			socket.deliveryDiscard = map[string]bool{}
+	server := frame.hub.server
+	check, cancel := server.socketReadContext(poolguard.ForConcurrentWorker(ctx))
+	defer cancel()
+	for {
+		reader, epoch, err := server.liveSocketReader(check, socket)
+		if err != nil || reader.Viewer == nil {
+			socket.close(gws.CloseTryAgainLater, "")
+			return false
 		}
-		socket.deliveryDiscard[frame.sub] = true
-		frame.hub.resendSnapshot(socket, frame.sub)
-		return true
+		if !freshness && (epochEnded(epoch) || socketViewerKey(*reader.Viewer) != frame.viewer) {
+			if socket.deliveryDiscard == nil {
+				socket.deliveryDiscard = map[string]bool{}
+			}
+			socket.deliveryDiscard[frame.sub] = true
+			frame.hub.resendSnapshot(socket, frame.sub)
+			return true
+		}
+		if !freshness && socket.deliveryDiscard[frame.sub] && !frame.snapshot {
+			return true
+		}
+		projected, err := server.projectDeliveryFrame(server.requestContext(socketReaderContext(check, reader)), frame)
+		if err != nil {
+			socket.close(gws.CloseTryAgainLater, "")
+			return false
+		}
+		if epochEnded(epoch) {
+			if check.Err() != nil {
+				socket.close(gws.CloseTryAgainLater, "")
+				return false
+			}
+			continue
+		}
+		if !freshness {
+			delete(socket.deliveryDiscard, frame.sub)
+		}
+		return socket.writeFrame(ctx, projected)
 	}
-	if socket.deliveryDiscard[frame.sub] && !frame.snapshot {
-		return true
+}
+
+func (s *server) projectDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) (any, error) {
+	fresh, ok := frame.wire.(DeliveryLiveFreshness)
+	if !ok || !viewerHidesRows(ctx) || fresh.Freshness.LastError == nil {
+		return frame.wire, nil
 	}
-	delete(socket.deliveryDiscard, frame.sub)
-	return socket.writeFrame(ctx, frame.wire)
+	lastError := *fresh.Freshness.LastError
+	if err := projectRelationshipText(ctx, s.deps.Store.Pool, &lastError); err != nil {
+		return nil, err
+	}
+	fresh.Freshness.LastError = &lastError
+	return fresh, nil
 }

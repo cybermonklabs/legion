@@ -7,8 +7,6 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -57,7 +55,7 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	if _, err := goingrun.Read(ctx, pool, id, model.CanonicalLogin(person.ID)); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if goingRowMissing(err) {
 			writeGoingRunNotFound(w, r)
 		} else {
 			s.writeHandlerError(w, r, err)
@@ -95,6 +93,15 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 	}
 	if plan.Run != id || plan.Number < 1 || len(plan.Rows) == 0 {
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
+	}
+	if err := reader.checkStoredSources(r.Context(), &plan); err != nil {
+		var hidden goingplan.Refusal
+		if errors.As(err, &hidden) {
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		} else {
+			s.writeHandlerError(w, r, err)
+		}
 		return false
 	}
 	for i := range plan.Rows {
@@ -135,7 +142,7 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	plan, err := s.keepGoingReview(r.Context(), id, person, signIn, input)
 	var refused goingplan.Refusal
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case goingRowMissing(err):
 		writeGoingRunNotFound(w, r)
 	case errors.As(err, &refused):
 		writeError(w, r, apicode.GoingPlanReviewInput, refused.Error())
@@ -168,7 +175,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
-	caller, err := s.goingGrantCallerAsOwnerOn(ctx, tx, id, until, true)
+	caller, err := s.goingGrantCallerOn(ctx, tx, id, until, true)
 	if err != nil || !caller.actor.SameAs(person) {
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
 	}
@@ -225,7 +232,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.goingGrantCallerAsOwnerOn(ctx, tx, id, until, true); err != nil {
+	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original sign-in ended during review")
 	}
 	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {

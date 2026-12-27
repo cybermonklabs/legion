@@ -4,8 +4,11 @@ go_library(
     name = "lockwaits",
     srcs = [
         "lockwaits.go",
+        "sessionlock.go",
         "sql.go",
         "statements.go",
+        "triggerlock.go",
+        "triggertexts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/lockwaits",
     visibility = [
@@ -18,6 +21,8 @@ go_library(
         "//packages/envoy/internal/lint/internal/sqltext",
         "//packages/envoy/internal/pgmigrate",
         "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/ast/edge",
+        "@org_golang_x_tools//go/ast/inspector",
     ],
 )
 

@@ -328,6 +328,7 @@ var checkKinds = map[string]checkClass{
 	"issues.issues_claim_complete":                                                    rowInvariant,
 	"issues.issues_task_progress_complete":                                            rowInvariant,
 	"item_person_mentions.item_person_mentions_check":                                 rowInvariant,
+	"key_fill_control.key_fill_control_singleton_check":                               singleton,
 	"legion_event_cursors.legion_event_cursors_check":                                 rowInvariant,
 	"legion_reads.legion_reads_bytes_check":                                           numericInvariant,
 	"legion_reads.legion_reads_check":                                                 rowInvariant,

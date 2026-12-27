@@ -102,11 +102,18 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var maintenanceOwner string
+	if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&maintenanceOwner); err != nil {
+		t.Fatal(err)
+	}
 	role := "previous_owner_" + randomDatabaseSuffix(t)
 	for _, statement := range []string{`create role ` + role + ` nologin nosuperuser nobypassrls`, `grant usage, create on schema public to ` + role, `grant select, insert, update, delete on all tables in schema public to ` + role, `grant usage, select, update on all sequences in schema public to ` + role, `grant execute on function public.priority_members_recompute(text[],text,boolean), public.issue_resolved_recompute(text[],boolean) to ` + role, `grant ` + role + ` to current_user with set true, inherit false`, `alter table issues owner to ` + role, `set local role ` + role} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := tx.Exec(ctx, `grant select, insert, update, delete on issues to `+pgx.Identifier{maintenanceOwner}.Sanitize()); err != nil {
+		t.Fatal(err)
 	}
 	var superuser, bypass, owner bool
 	if err := tx.QueryRow(ctx, `select r.rolsuper, r.rolbypassrls, r.oid = c.relowner from pg_roles r cross join pg_class c where r.rolname = current_user and c.oid = 'issues'::regclass`).Scan(&superuser, &bypass, &owner); err != nil || superuser || bypass || !owner {

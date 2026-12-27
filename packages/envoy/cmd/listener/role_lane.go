@@ -60,7 +60,7 @@ func envelopeHolderEpoch(epoch uint64) *int64 {
 
 func (f roleForward) msgID(subject string) string {
 	if bus.KeyNamesTheMessage(f.item) {
-		return bus.ForwardMsgID(bus.MsgIDKey(f.forwarded()).String(), subject)
+		return bus.KeyedMsgID(f.forwarded(), subject)
 	}
 	return bus.ForwardMsgID(f.item.EventID, subject)
 }
@@ -105,8 +105,13 @@ func (f *roleForwarder) publish(sessionID string) {
 		if authErr != nil || !allowed {
 			f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
 			role, _ := roleOfLaneTopic(forward.item.Topic)
-			if !keepRoleLaneMessage(f.cfg, role, forward.item, roleRecipientWithheld, forward.sessionID) {
-				f.finish(forward, fmt.Errorf("the current receiving registration could not take the role message, and its kept copy did not store: %v", authErr))
+			reason := roleRecipientWithheld
+			if authErr != nil {
+				reason = roleRecipientUnread
+				logRecipientUnread(f.cfg, role, forward.sessionID, forward.item, authErr)
+			}
+			if !keepRoleLaneMessage(f.cfg, role, forward.item, reason, forward.sessionID) {
+				f.finish(forward, fmt.Errorf("the role message was not forwarded (%s), and its kept copy did not store", reason))
 			} else {
 				f.release()
 			}

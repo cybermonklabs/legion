@@ -55,18 +55,20 @@ func TestRetainedDocumentRevisionsFollowLiveScopeAndActualRemoval(t *testing.T) 
 	seedContentProjects(t, database)
 	ctx := t.Context()
 	const document = "a1000000-0000-4000-8000-000000000001"
-	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'KEYCASE-1', 'SEEDA', 'empty-revision-document', 'Empty revision document', 'doc', '{"kind":"user","id":"carol"}')`, document)
-	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
+	contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, 'conversation', 'empty-revision-document', 'Empty revision document', 'doc', '{"kind":"user","id":"carol","project":"SEEDA"}')`, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 1, '', '[{"kind":"user","id":"carol","project":"SEEDA"}]')`, document)
 	contentExec(t, database, `select question_owner_bump(null, $1::uuid)`, document)
 	retainedRevisionKeys(t, database, document, "SEEDA", "")
 	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, true)
 	retainedRevisionRead(t, database, document, Viewer{Person: "dave", Sees: []string{"SEEDB"}}, false)
 	before := retainedRevisionSums(t, database, document)
-	contentExec(t, database, `update artifacts set issue_key = 'KEYCASE-2', project_key = 'SEEDB' where id = $1`, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 2, '', '[{"kind":"user","id":"dave","project":"SEEDB"}]')`, document)
 	moved := retainedRevisionSums(t, database, document)
-	if moved != [3]int64{before[0] + 1, before[1], before[2]} {
-		t.Fatalf("scope move changed revision sums from %v to %v", before, moved)
+	if moved != [3]int64{before[0] + 1, before[1] + 1, before[2]} {
+		t.Fatalf("a second version changed revision sums from %v to %v", before, moved)
 	}
 	retainedRevisionKeys(t, database, document, "SEEDB", "")
 	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, false)
@@ -105,7 +107,7 @@ func TestRetainedDocumentRevisionsFollowLiveScopeAndActualRemoval(t *testing.T) 
 		t.Fatal(err)
 	}
 	removed := retainedRevisionSums(t, database, document)
-	if removed != [3]int64{folded[0] + 1, folded[1] + 1, folded[2]} {
+	if removed != [3]int64{folded[0] + 1, folded[1] + 2, folded[2]} {
 		t.Fatalf("versions-then-artifact removal changed %v to %v", folded, removed)
 	}
 	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")

@@ -482,7 +482,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		return agentwire.EndAnswer{}, refusal
 	}
 	if req.State == agentwire.StateWaiting {
-		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken)
+		err := goingrun.ParkPlan(a.workerWriteContext(a.storeContext(ctx), req.Run, req.LeaseToken), a.s.deps.Store.Pool, req.Run, req.LeaseToken)
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {

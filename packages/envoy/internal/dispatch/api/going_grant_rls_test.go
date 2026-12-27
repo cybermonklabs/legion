@@ -66,7 +66,7 @@ func TestGoingReviewGrantRestoresItsRequestTransactionAndLocks(t *testing.T) {
 	ctx := store.WithViewer(t.Context(), store.Viewer{
 		Person: commandWitnessAlice, Sees: []string{commandWitnessProject}, Session: "review-boundary", Open: true,
 	})
-	ctx = store.WithOwnerRules(ctx, "PUT /api/v2/going-runs/{id}/plan-review", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerRevalidatesGoingRunGrant})
+	ctx = store.WithOwnerRules(ctx, "PUT /api/v2/going-runs/{id}/plan-review", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerReadsGoingRunGrant})
 	tx, err := w.server.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatal(err)
@@ -87,14 +87,11 @@ func TestGoingReviewGrantRestoresItsRequestTransactionAndLocks(t *testing.T) {
 	}
 	for _, rules := range [][]store.OwnerRule{nil, {store.OwnerRecordsGoingRunGrant}} {
 		undeclared := store.WithOwnerRules(ctx, "review without its revalidation rule", rules)
-		if _, err := w.server.goingGrantCallerAsOwnerOn(undeclared, tx, plan.Run, until, true); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		if _, err := w.server.goingGrantCallerOn(undeclared, tx, plan.Run, until, true); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 			t.Fatalf("missing exact revalidation permission: %v", err)
 		}
 	}
-	if _, err := w.server.goingGrantCallerOn(ctx, tx, plan.Run, until, true); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("without the review owner boundary: %v, want the withheld grant", err)
-	}
-	caller, err := w.server.goingGrantCallerAsOwnerOn(ctx, tx, plan.Run, until, true)
+	caller, err := w.server.goingGrantCallerOn(ctx, tx, plan.Run, until, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +110,7 @@ func TestGoingReviewGrantRestoresItsRequestTransactionAndLocks(t *testing.T) {
 		t.Fatalf("revalidation changed its connection, snapshot or hidden content boundary: pid=%d/%d snapshot=%q/%q hidden=%d (%v)",
 			afterPID, beforePID, afterSnapshot, beforeSnapshot, count, err)
 	}
-	_, err = w.server.goingGrantCallerAsOwnerOn(ctx, tx, "00000000-0000-0000-0000-000000000000", until, true)
+	_, err = w.server.goingGrantCallerOn(ctx, tx, "00000000-0000-0000-0000-000000000000", until, true)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("missing original credential: %v", err)
 	}
@@ -313,7 +310,7 @@ func TestGoingWorkerGrantRevalidationKeepsTheContentRouteViewer(t *testing.T) {
 		Scan(&hiddenCount, &grants, &tokens); err != nil || hiddenCount != 0 || grants != 0 || tokens != 0 {
 		t.Fatalf("worker backing reads escaped to content: hidden=%d grants=%d tokens=%d (%v)", hiddenCount, grants, tokens, err)
 	}
-	if err := store.RequireOwnerRule(ctx, store.OwnerRevalidatesGoingRunGrant); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	if err := store.RequireOwnerRule(ctx, store.OwnerReadsGoingRunGrant); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("worker callback changed the content route's declared rules: %v", err)
 	}
 	stale := request

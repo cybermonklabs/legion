@@ -275,12 +275,14 @@ func issueInheritanceChainTerm(chain, seed string) string {
 	const previous = "partition by c.start order by c.depth rows between unbounded preceding and 1 preceding"
 	const through = "partition by c.start order by c.depth rows between unbounded preceding and current row"
 	return chain + ` as (
-		select c.*, bool_and(c.project_key = origin.project_key) over (` + through + `) as in_project,
+		select c.*, bool_and(c.project_key = c.start_project) over (` + through + `) as in_project,
 		       coalesce(bool_and(c.repo is null) over (` + previous + `), true)
-		         and bool_and(c.project_key = origin.project_key) over (` + through + `) as repo_open,
+		         and bool_and(c.project_key = c.start_project) over (` + through + `) as repo_open,
 		       coalesce(bool_and(c.priority is null) over (` + previous + `), true) as priority_open
-		from dispatch_issue_inheritance(array(select i.key from ` + seed + `), ` + issueInheritanceCut + `) c
-		join issues origin on origin.key=c.start
+		from (
+			select walked.*, first_value(walked.project_key) over (partition by walked.start order by walked.depth) as start_project
+			from dispatch_issue_inheritance(array(select i.key from ` + seed + `), ` + issueInheritanceCut + `) walked
+		) c
 	)`
 }
 
@@ -2025,8 +2027,8 @@ var (
 )
 
 var (
-	issueRowVisible                  = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, true)
-	issueRowWithProgressVisible      = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, true)
+	issueRowVisible                  = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTermsViewer, issueComponentsTerms, ``, false, true)
+	issueRowWithProgressVisible      = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTermsViewer, issueComponentsTerms, issueProgressLateral, false, true)
 	issueRowVisibleAtCut             = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, true)
 	issueRowWithProgressVisibleAtCut = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, true)
 )

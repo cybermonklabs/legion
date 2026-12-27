@@ -18,7 +18,7 @@ func SeedGraphArms(t testing.TB, database *store.Store) []GraphArmFixture {
 		t.Fatalf("begin graph arm endpoints: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := store.RecordSessionUse(ctx, tx, store.SessionUse{Session: "session-backlink", Person: "alice"}); err != nil {
+	if _, err := store.RecordSessionUse(ctx, tx, store.SessionUse{Session: "session-backlink", Person: "alice", Project: "CORE", Broker: true}); err != nil {
 		t.Fatalf("record graph follower session use: %v", err)
 	}
 	comment := func(body string) string {
@@ -53,7 +53,7 @@ func SeedGraphArms(t testing.TB, database *store.Store) []GraphArmFixture {
 		{Table: "comments", FromKind: "comment", FromID: nestedReply, Kind: "answers", ToKind: "comment", ToID: citingComment, SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "comments", FromKind: "comment", FromID: askReply, Kind: "replies_to", ToKind: "ask", ToID: anchoredAsk, SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "messages", FromKind: "message", FromID: messageReply, Kind: "replies_to", ToKind: "message", ToID: rootMessage, SourceProject: "CORE", TargetProject: "CORE"},
-		{Table: "ask_followers", FromKind: "ask", FromID: anchoredAsk, Kind: "followed_by", ToKind: "session", ToID: "session-backlink", SourceProject: "CORE", TargetProject: ""},
+		{Table: "ask_followers", FromKind: "ask", FromID: anchoredAsk, Kind: "followed_by", ToKind: "session", ToID: "session-backlink", SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "components", FromKind: "component", FromID: "CORE/api", Kind: "part_of", ToKind: "component", ToID: "CORE/core", SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "component_depends", FromKind: "component", FromID: "CORE/api", Kind: "depends_on", ToKind: "component", ToID: "CORE/core", SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "issue_component_members", FromKind: "issue", FromID: "CORE-1", Kind: "affects", ToKind: "component", ToID: "CORE/core", SourceProject: "CORE", TargetProject: "CORE"},

@@ -101,7 +101,7 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", by.ID, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 
@@ -159,7 +159,7 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", by.ID, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 	caller := model.BrowserActor(bob)
@@ -232,7 +232,7 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", by.ID, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 	caller := model.BrowserActor(bob)

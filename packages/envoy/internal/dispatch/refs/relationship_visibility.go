@@ -21,13 +21,13 @@ func sourceVisibility(kind, address string) string {
 	return `(current_user <> 'dispatch_app' or case ` + kind + `
 		when 'issue' then ` + read("issues", `source_row.key = `+address) + `
 		when 'artifact' then ` + read("artifacts", `source_row.ref_key = `+address) + `
-		when 'ask' then ` + read("asks", `source_row.id = `+store.CastableUUID(address)) + `
-		when 'comment' then ` + read("comments", `source_row.id = `+store.CastableUUID(address)) + `
-		when 'message' then ` + read("messages", `source_row.id = `+store.CastableUUID(address)) + `
+		when 'ask' then ` + read("asks", `source_row.id = `+store.CanonicalUUID(address)) + `
+		when 'comment' then ` + read("comments", `source_row.id = `+store.CanonicalUUID(address)) + `
+		when 'message' then ` + read("messages", `source_row.id = `+store.CanonicalUUID(address)) + `
 		when 'component' then ` + read("components", `source_row.project_key || '/' || source_row.id = `+address) + `
-		when 'result' then ` + read("check_results", `source_row.id = `+store.CastableUUID(address)) + `
+		when 'result' then ` + read("check_results", `source_row.id = `+store.CanonicalUUID(address)) + `
 		when 'project' then ` + read("projects", `source_row.key = `+address) + `
-		when 'handoff' then ` + read("handoffs", `source_row.id = `+store.CastableUUID(address)) + `
+		when 'handoff' then ` + read("handoffs", `source_row.id = `+store.CanonicalUUID(address)) + `
 		when 'block' then case when ` + address + ` like 'lens/%' then true else ` +
 		`exists (select 1 from artifacts source_parent
 				where source_parent.ref_key = split_part(` + address + `, '#', 1)

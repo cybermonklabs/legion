@@ -1,24 +1,18 @@
 package store
 
-// OwnerCreatesProject writes a new project, its delivery-rank setting and its event.
-// The request's viewer was resolved before the project existed and cannot pass its policies.
+// OwnerCreatesProject writes a new project, its delivery-rank setting and its event before the viewer can see it.
 const OwnerCreatesProject OwnerRule = "create a project before its viewer sees it"
 
-// OwnerManagesProjectAccess reads the owner for the route's authorization check and reads or
-// changes authorized access records. An administrator may manage a private project without seeing its content.
+// OwnerManagesProjectAccess permits authorized management without granting an administrator private content access.
 const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its owner or administrator"
 
-// OwnerReadsSearchRecords applies the search records' reader rule to every project.
-// A hidden project must still refuse a record whose filters or omitted projects require it.
+// OwnerReadsSearchRecords judges search-record scope against hidden projects without disclosing their content.
 const OwnerReadsSearchRecords OwnerRule = "judge search records against every project"
 
-// OwnerAnswersProjectMembership reads the membership answer for a verified access account.
-// The broker must learn whether a person sees a private project that the account itself cannot see.
+// OwnerAnswersProjectMembership answers membership for a verified broker account that cannot itself see the project.
 const OwnerAnswersProjectMembership OwnerRule = "answer a private project's membership for the broker"
 
-// OwnerReadsProjectRepositories reads a project's existence and repositories for a verified
-// repository reader. The broker needs every repository of a private project that the reader's own
-// credential cannot see.
+// OwnerReadsProjectRepositories answers repositories to a verified repository reader, independently of its credential's project visibility.
 const OwnerReadsProjectRepositories OwnerRule = "read a private project's repositories for the broker"
 
 // OwnerManagesProjectPrivacyState reads a project's privacy state and latest preparation, and
@@ -32,3 +26,16 @@ const OwnerReadsProjectExclusionRoster OwnerRule = "read a private project's exc
 // OwnerRecordsGoingRunGrant writes the credential reference of an admitted command-bar run.
 // Grant references are server-only and cannot be written through the caller's row policies.
 const OwnerRecordsGoingRunGrant OwnerRule = "record an admitted command-bar run's credential reference"
+
+// OwnerReadsGoingRunGrant reads the credential reference of an admitted command-bar run and the
+// agent token it names.
+// The reference validates its original authority without granting access to stored run content.
+const OwnerReadsGoingRunGrant OwnerRule = "validate an admitted command-bar run's credential reference"
+
+// OwnerReadsGoingLaterWrites reads the latest matching event identity for an authorized reversal.
+// Hidden events must preserve later changes without disclosing their bodies or actors.
+const OwnerReadsGoingLaterWrites OwnerRule = "detect later writes before reversing an authorized command-bar change"
+
+// OwnerReadsGoingReplayEvidence enumerates the retained inputs of an otherwise admitted run.
+// Caller-role item checks need denied identities too, but no identity or payload leaves that decision.
+const OwnerReadsGoingReplayEvidence OwnerRule = "enumerate an admitted Going run's retained replay evidence"

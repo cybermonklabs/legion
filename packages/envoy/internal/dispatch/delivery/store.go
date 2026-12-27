@@ -18,6 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// OwnerReadsDeliverySettings reads the deployment's operational configuration for authenticated
+// delivery readers without exposing its server-only table to ordinary request SQL.
+const OwnerReadsDeliverySettings store.OwnerRule = "read the deployment's delivery configuration"
+
+// OwnerWritesDeliverySettings saves an authorized settings write and resets its reconcile progress.
+// Both tables are server-owned operational state, not repository or pull-request content.
+const OwnerWritesDeliverySettings store.OwnerRule = "save the deployment's delivery configuration"
+
 const SettingsColumns = `deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name, pr_checks_workflow_path, population_authors, excluded_repos, staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, last_event_at, last_reconcile_at, last_error, updated_by, updated_at`
 
 func ScanSettings(row pgx.Row) (DeliverySettings, error) {
@@ -41,7 +49,7 @@ var ErrNoSettings = errors.New("delivery settings are not configured")
 
 func GetSettings(ctx context.Context, q store.Queryer) (DeliverySettings, error) {
 	var settings DeliverySettings
-	err := store.AsOwnerIn(ctx, q, store.OwnerReadsDeliverySettings, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, OwnerReadsDeliverySettings, func(q store.Queryer) error {
 		var err error
 		settings, err = ScanSettings(q.QueryRow(ctx, `select `+SettingsColumns+` from delivery_settings where singleton`))
 		return err
@@ -67,41 +75,52 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	if excludedRepos == nil {
 		excludedRepos = []string{}
 	}
-	var written DeliverySettings
-	err = store.AsOwnerIn(ctx, pool, store.OwnerReplacesDeliverySettings, func(q store.Queryer) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return DeliverySettings{}, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var saved DeliverySettings
+	err = store.AsOwner(ctx, tx, OwnerWritesDeliverySettings, func(tx pgx.Tx) error {
 		var err error
-		written, err = ScanSettings(q.QueryRow(ctx, `
-			with cleared as (delete from delivery_reconcile_progress)
-			insert into delivery_settings (
-				singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
-				pr_checks_workflow_path, population_authors, excluded_repos,
-				staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, updated_by
-			)
-			values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-			on conflict (singleton) do update set
-				deploy_repo = excluded.deploy_repo,
-				deploy_workflow_path = excluded.deploy_workflow_path,
-				production_job_names = excluded.production_job_names,
-				production_apply_step_name = excluded.production_apply_step_name,
-				pr_checks_workflow_path = excluded.pr_checks_workflow_path,
-				population_authors = excluded.population_authors,
-				excluded_repos = excluded.excluded_repos,
-				staging_e2e_job_name = excluded.staging_e2e_job_name,
-				staging_apply_job_name = excluded.staging_apply_job_name,
-				pr_checks_rollup_job_name = excluded.pr_checks_rollup_job_name,
-				last_event_at = null,
-				last_reconcile_at = null,
-				last_error = null,
-				updated_by = excluded.updated_by,
-				updated_at = now()
-			returning `+SettingsColumns,
+		saved, err = ScanSettings(tx.QueryRow(ctx, `
+		with cleared as (delete from delivery_reconcile_progress)
+		insert into delivery_settings (
+			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
+			pr_checks_workflow_path, population_authors, excluded_repos,
+			staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, updated_by
+		)
+		values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		on conflict (singleton) do update set
+			deploy_repo = excluded.deploy_repo,
+			deploy_workflow_path = excluded.deploy_workflow_path,
+			production_job_names = excluded.production_job_names,
+			production_apply_step_name = excluded.production_apply_step_name,
+			pr_checks_workflow_path = excluded.pr_checks_workflow_path,
+			population_authors = excluded.population_authors,
+			excluded_repos = excluded.excluded_repos,
+			staging_e2e_job_name = excluded.staging_e2e_job_name,
+			staging_apply_job_name = excluded.staging_apply_job_name,
+			pr_checks_rollup_job_name = excluded.pr_checks_rollup_job_name,
+			last_event_at = null,
+			last_reconcile_at = null,
+			last_error = null,
+			updated_by = excluded.updated_by,
+			updated_at = now()
+		returning `+SettingsColumns,
 			settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
 			settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
 			settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
 		))
 		return err
 	})
-	return written, err
+	if err != nil {
+		return DeliverySettings{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return DeliverySettings{}, err
+	}
+	return saved, nil
 }
 
 func RecordEventAt(ctx context.Context, pool *store.Pool) error {

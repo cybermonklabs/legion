@@ -157,7 +157,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 		}
 		if callerProject != "" {
-			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
+			var private, found bool
+			var err error
+			if outage != nil && admittedIssueWriteProject(r.Context()) == input.Project {
+				tx, beginErr := s.begin(r.Context())
+				if beginErr != nil {
+					s.writeHandlerError(w, r, beginErr)
+					return
+				}
+				private, found, err = projectVisibility(r.Context(), tx, input.Project)
+				_ = tx.Rollback(r.Context())
+			} else {
+				private, found, err = projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -650,6 +662,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	issue.ResolvedPriority, issue.PriorityFrom = recorded.ResolvedPriority, recorded.PriorityFrom
 	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, recorded, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

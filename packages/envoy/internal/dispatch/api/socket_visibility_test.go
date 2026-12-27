@@ -188,7 +188,7 @@ func TestASessionsNewUserOrProjectIsAnnouncedBeforeItsFrames(t *testing.T) {
 	}{
 		{name: "another person", person: "alice"},
 		{name: "no person"},
-		{name: "another held project", person: "bob", projects: []string{"VAULT"}},
+		{name: "another held project", person: "bob@example.com", projects: []string{"VAULT"}},
 	} {
 		t.Run(use.name, func(t *testing.T) {
 			sessionTransportWithholdsAfterUse(t, use.person, use.projects)
@@ -208,13 +208,13 @@ func TestSessionTransportStreamWithholdsAfterPersonlessCredentialUsesSession(t *
 
 func TestSessionTransportContinuedPublicSessionStreamsNothingOutsideProject(t *testing.T) {
 	t.Parallel()
-	sessionTransportWithholdsAfterUse(t, "bob", []string{"VAULT"})
+	sessionTransportWithholdsAfterUse(t, "bob@example.com", []string{"VAULT"})
 }
 
 func sessionTransportWithholdsAfterUse(t *testing.T, person string, projects []string) {
 	t.Helper()
 	database := storetest.Open(t)
-	seedPeople(t, database, "alice", "bob")
+	seedPeople(t, database, "alice", "bob@example.com")
 	source := agentstream.NewMemory()
 	const replay = `{"v":1,"kind":"replay","text":"permitted"}`
 	const denied = `{"v":1,"kind":"turn","text":"new credential's private frame"}`
@@ -223,16 +223,16 @@ func sessionTransportWithholdsAfterUse(t *testing.T, person string, projects []s
 	}, nil)
 	createPlainIssue(t, rig.handler, "OPEN")
 	createPlainIssue(t, rig.handler, "VAULT")
-	seedMember(t, database, rig.served.deps, "bob", "restricted", "OPEN")
+	seedMember(t, database, rig.served.deps, "bob@example.com", "restricted", "OPEN")
 	for _, session := range []string{plannerSessionID, reviewerSessionID} {
 		if _, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
-			Session: session, Person: "bob", Project: "OPEN", Projects: []string{"OPEN"}, Broker: true,
+			Session: session, Person: "bob@example.com", Project: "OPEN", Projects: []string{"OPEN"}, Broker: true,
 		}); err != nil {
 			t.Fatal(err)
 		}
 		source.SetReplay(session, agentstream.Frame(replay))
 	}
-	client := rig.dialBuild(t, "dev", asUser("bob"))
+	client := rig.dialBuild(t, "dev", asUser("bob@example.com"))
 	for _, view := range []struct{ sub, session string }{{"agent", plannerSessionID}, {"public", reviewerSessionID}} {
 		client.subscribeAgent(t, view.sub, view.session)
 		client.agentFrame(t, view.sub, "responder")

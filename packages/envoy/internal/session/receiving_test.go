@@ -86,3 +86,37 @@ func TestAStaleClaimCompletionCannotReplaceANewerReceivingCredential(t *testing.
 		t.Fatalf("stale completion replaced the receiving credential: %+v known=%t", got, known)
 	}
 }
+
+func TestReceivingReportSettlementDoesNotCancelCredentialNarrowing(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	registry := openBindingRegistry(t, client)
+	other := openBindingRegistry(t, client)
+	ctx := testwait.Context(t)
+	credential := listenerwire.SessionCredential{Person: "alice@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
+	entry := SessionEntry{MachineID: "listener-a", AdmissionToken: "same-registration", Projects: credential.Projects, BrokerToken: true,
+		Receiving: &ReceivingCredential{Credential: credential}}
+	if _, _, err := registry.PutWithin(ctx, "settlement-narrowing", entry, nil); err != nil {
+		t.Fatal(err)
+	}
+	useKV(t, registry, &raceOnFirstWrite{KeyValue: registry.watcher.KV().Legacy(), before: func() {
+		stored, found, err := other.StoredByWriter(ctx, "settlement-narrowing")
+		if err != nil || !found {
+			t.Fatalf("read the registration to settle: found=%t err=%v", found, err)
+		}
+		registration := claimRegistrationOf(stored)
+		if err := other.ClaimCredentialWithin(ctx, "settlement-narrowing", registration, credential.Projects, true,
+			ReceivingCredential{Credential: credential, Settled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	_, narrowed, err := registry.NarrowCredentialWithin(ctx, "settlement-narrowing", []string{"INFRA"})
+	if err != nil || !narrowed {
+		t.Fatalf("narrow after settlement: narrowed=%t err=%v", narrowed, err)
+	}
+	stored, found, err := other.StoredByWriter(ctx, "settlement-narrowing")
+	if err != nil || !found || len(stored.Projects) != 1 || stored.Projects[0] != "INFRA" ||
+		stored.Receiving == nil || len(stored.Receiving.Credential.Projects) != 1 || stored.Receiving.Credential.Projects[0] != "INFRA" {
+		t.Fatalf("settlement left the refused credential unnarrowed: %+v found=%t err=%v", stored, found, err)
+	}
+}

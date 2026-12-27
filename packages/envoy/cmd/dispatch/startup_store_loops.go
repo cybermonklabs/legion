@@ -46,7 +46,7 @@ func (startup *startupState) startStoreLoops() {
 	}).Run(poolguard.WithTransactionTracking(ctx))
 	go func() {
 		api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
-		api.RunKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+		api.RunKeyFill(ctx, database, embeddingProjectKeyFillLeases, boot.KeyFillPacing)
 	}()
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
 	if !boot.MigrateStep {

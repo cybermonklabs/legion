@@ -53,7 +53,7 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 		}
 		return fmt.Sprintf("the body's trailer %q", trailerLineNaming(texts.bodyTrailerLines(), key))
 	case rankCommitTrailer:
-		if texts == nil {
+		if texts == nil || texts.commits != nil {
 			return "a Dispatch: trailer of a commit names " + key
 		}
 		for i, message := range texts.CommitMessages {
@@ -71,7 +71,7 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 		}
 		return key + " mentioned in the body"
 	case rankCommitMention:
-		if texts == nil {
+		if texts == nil || texts.commits != nil {
 			return key + " mentioned in a commit message"
 		}
 		for i, message := range texts.CommitMessages {

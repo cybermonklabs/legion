@@ -160,7 +160,8 @@ type priorityMove struct {
 	// down the write moves, in the order issueChangedFields names them, and none where it moves
 	// neither. A move of priority_from alone counts, as when an own 0 is set or cleared under a P0
 	// issue.
-	changed []string
+	changed    []string
+	hideSource bool
 }
 
 // makesP0 reports whether the write makes the priority the issue resolves to go from 1 to 3, or
@@ -225,6 +226,13 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 		}
 		move.after = passedDownPriority(*parent, above.own, above.resolved, above.from)
 	}
+	if viewerHidesRows(ctx) && move.after.from != nil {
+		seen, err := seenIssueKeys(ctx, q, []string{*move.after.from})
+		if err != nil {
+			return priorityMove{}, err
+		}
+		move.hideSource = len(seen) == 0
+	}
 	if !intPointersEqual(move.before.priority, move.after.priority) {
 		move.changed = append(move.changed, "resolved_priority")
 	}
@@ -268,8 +276,8 @@ var issuePriorityStandingQuery = `
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
-	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-		return q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+		return owner.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
 			&standing.own, &standing.parent, &standing.resolved, &standing.from,
 			&standing.project, &standing.private,
 		)
@@ -342,7 +350,6 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 	return controllerRoleName, nil
 }
 
-// patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
 func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
 	if decision == patchP0OwnNeedsController {
 		return missingScopeError(model.ScopeP0, p0ScopeRefusal)
@@ -351,7 +358,7 @@ func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorit
 		return missingScopeError(model.ScopeP0, p0MoveRefusal(key, *write.parent))
 	}
 	from := *move.after.from
-	if !projectSeen(ctx)(legionProjectOf(from)) {
+	if move.hideSource {
 		from = "an ancestor"
 	}
 	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, from))

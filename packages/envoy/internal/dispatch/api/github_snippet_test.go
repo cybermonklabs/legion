@@ -241,7 +241,7 @@ func (rig *snippetRig) privateProjectNaming(t *testing.T, key, repository string
 	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, key, "alice", by); err != nil {
 		t.Fatalf("give %s to alice: %v", key, err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, key, model.ProjectPrivate, by); err != nil {
+	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, key, model.ProjectPrivate, by, noWaitRestriction); err != nil {
 		t.Fatalf("make %s private: %v", key, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

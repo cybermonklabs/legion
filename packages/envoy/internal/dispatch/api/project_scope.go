@@ -334,7 +334,18 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted || (delegatedRequest(r) && !route.DelegationRead)}
-			belongsTo, private, err := resolveProjectScope(r.Context(), s.deps.Store.Pool, r, resolve)
+			var belongsTo string
+			var private bool
+			if removed, replay := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay); replay {
+				belongsTo = removed.project
+				var found bool
+				private, found, err = projectVisibility(r.Context(), s.deps.Store.Pool, belongsTo)
+				if !found {
+					belongsTo = ""
+				}
+			} else {
+				belongsTo, private, err = resolveProjectScope(r.Context(), s.deps.Store.Pool, r, resolve)
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -414,9 +425,13 @@ func addressesOneSession(route apiRoute) bool {
 	return route.Scope == scopeSession && route.SessionPath != ""
 }
 
-// check on writes other than a caller-introspection POST (refuseLimitedToken). On such a
-func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	deploysScope := route.DeploysScope
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !deploysScope && deploysOnlyRequest(r) {
+			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
+			return
+		}
 		service, required := s.signInRequired(r)
 		if !required {
 			handler(w, r)
@@ -437,7 +452,7 @@ func (s *server) signInRequired(r *http.Request) (string, bool) {
 	return *actor.Service, true
 }
 
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic}
+var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
 
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)

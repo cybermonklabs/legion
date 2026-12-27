@@ -42,10 +42,10 @@ const (
 	documentSearchReleasePass = iota
 	sessionTitlesReleasePass
 	versionCountsReleasePass
+	taskRunStartsReleasePass
 	issueSessionsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
-	deliveryRelationshipsReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
 )
@@ -84,6 +84,19 @@ var releasePasses = [...]releasePass{
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
 		},
 	},
+	taskRunStartsReleasePass: {
+		Name: readiness.PassTaskRunStartsFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := store.FillReadableTaskRunStarts(poolguard.WithTransactionTracking(ctx), env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled task run starts for stored document versions", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassTaskRunStartsFill, env.Build)
+		},
+	},
 	issueSessionsReleasePass: {
 		Name: readiness.PassIssueSessionsFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
@@ -116,15 +129,6 @@ var releasePasses = [...]releasePass{
 				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)
-		},
-	},
-	deliveryRelationshipsReleasePass: {
-		Name: readiness.PassDeliveryRelationships,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			if _, err := env.Database.FillDeliveryRelationships(ctx); err != nil {
-				return err
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDeliveryRelationships, env.Build)
 		},
 	},
 	projectOwnersReleasePass: {

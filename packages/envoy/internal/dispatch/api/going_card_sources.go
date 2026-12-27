@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const shortCardSources = `select kind, item_id from going_request_sources where request_id = $1::uuid
@@ -20,22 +19,24 @@ const shortCardSources = `select kind, item_id from going_request_sources where 
     where request_id = $1::uuid and message_id is not null`
 
 func (s *server) canReplayShortCard(ctx context.Context, id string, reader model.Actor) (bool, error) {
-	viewer, err := s.viewerOf(ctx, reader)
+	ctx = withRequestViewer(ctx, reader)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return false, err
 	}
-	ctx = store.WithViewer(ctx, store.Viewer{
-		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session,
-		HeldTo: viewer.HeldTo, Open: viewer.Open,
-	})
-	var held bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select true from going_requests where id = $1::uuid`, id).Scan(&held); err != nil {
-		if unaddressed(err) {
+	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	var present bool
+	if err := tx.QueryRow(ctx, `select true from going_requests where id = $1::uuid`, id).Scan(&present); err != nil {
+		if goingRowMissing(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, shortCardSources, id, contracts.GoingEventItem)
+	rows, err := tx.Query(ctx, shortCardSources, id, contracts.GoingEventItem)
 	if err != nil {
 		return false, err
 	}
@@ -51,6 +52,10 @@ func (s *server) canReplayShortCard(ctx context.Context, id string, reader model
 	argument := access.VisibilityArgument(viewer)
 	batch := &pgx.Batch{}
 	visible := true
+	batch.Queue(`select exists (select from going_requests r where r.id = $1::uuid and `+
+		goingStoredSourceSeen("going_requests", "r", "$2")+`)`, id, argument).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&visible)
+	})
 	for _, item := range sources {
 		if item.kind == nil || item.id == nil {
 			return false, nil
@@ -79,7 +84,7 @@ func (s *server) canReplayShortCard(ctx context.Context, id string, reader model
 			return nil
 		})
 	}
-	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return false, err
 	}
 	return visible, nil

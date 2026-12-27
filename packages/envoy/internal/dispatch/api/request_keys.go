@@ -60,12 +60,10 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay  keyedReplay
-	resumes bool
-	refuse  func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread  keyedReread
-	// authorizeStoredSuccess may refuse release of a kept 2xx before any replay
-	// headers are sent. It checks the saved body without running the write.
+	replay                 keyedReplay
+	resumes                bool
+	refuse                 func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread                 keyedReread
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 }
 
@@ -187,9 +185,12 @@ var answerHoldsSecret = map[string]bool{
 }
 
 type requestKeyClaim struct {
-	login   string
-	key     string
-	attempt int
+	login            string
+	key              string
+	attempt          int
+	digest           string
+	agentMarkID      string
+	agentMarkRefusal **agentMarkRecovery
 }
 
 type requestKeyClaimKey struct{}
@@ -247,6 +248,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		key, present, err := requestKeyHeader(r)
 		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
+			return
+		}
+		if removed, replay := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay); replay {
+			s.answerRemovedArtifactReplay(w, r, removed)
 			return
 		}
 		route := base
@@ -811,9 +816,14 @@ func (s *server) claimRequestKey(
 	pool := s.deps.Store.Pool
 	var recovery json.RawMessage
 	for range keyedClaimTries {
-		claim = requestKeyClaim{login: login, key: key}
+		claim = requestKeyClaim{login: login, key: key, digest: digest}
 		recovery = nil
 		relation, source := keyedPathSource(r)
+		if ownAgentMarkRoute(r) {
+			relation, source = agentMarkRecoverySource, r.PathValue("id")
+			claim.agentMarkID = r.PathValue("id")
+			claim.agentMarkRefusal = new(*agentMarkRecovery)
+		}
 		err := store.AsOwnerIn(ctx, pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
 			return q.QueryRow(ctx, `
 				insert into request_keys (login, idempotency_key, request_digest, method, path, source_relation, source_id)
@@ -861,10 +871,12 @@ func (s *server) claimRequestKey(
 			`, login, key, held.attempt)
 		} else {
 			tag, err = s.execRequestKey(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
+				update request_keys set attempt = attempt + 1, leased_at = now(),
+					source_relation = case when $4::text = '`+agentMarkRecoverySource+`' then $4 else source_relation end,
+					source_id = case when $4::text = '`+agentMarkRecoverySource+`' then $5 else source_id end
 				where login = $1 and idempotency_key = $2 and attempt = $3
 				  and status is null and recovery is null and committed_at is null
-			`, login, key, held.attempt)
+			`, login, key, held.attempt, relation, source)
 		}
 		if err != nil {
 			s.refuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
@@ -930,6 +942,9 @@ func filterKeyedHeaders(headers http.Header) {
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
+	if s.answerAgentMarkControl(w, r, key, held, state, route) {
+		return true
+	}
 	if state == keyReused {
 		readable, err := s.keyedAnswerReadable(r, held)
 		if err != nil {
@@ -1076,6 +1091,9 @@ func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request
 		s.refuseKeyed(w, r, route, err, nil)
 		return
 	}
+	if s.answerUndigestedAgentMark(w, r, key, held, found, route) {
+		return
+	}
 	var recovery json.RawMessage
 	if found {
 		if !s.authorizeKeyedAnswer(w, r, held) {
@@ -1133,6 +1151,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			!route.authorizeStoredSuccess(w, r, held.response) {
 			return
 		}
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1336,6 +1355,12 @@ func (s *server) settleRequestKey(
 		}
 	}
 	relation, source := keyedResponseSource(r, status, answer.body.Bytes())
+	if claim.agentMarkRefusal != nil && *claim.agentMarkRefusal != nil {
+		if err := s.settleAgentMarkInputRefusal(bookkeeping, claim, status, headers, response); err != nil {
+			slog.Error("dispatch: store an agent mark's input refusal", "error", err)
+		}
+		return
+	}
 	if _, err := s.execRequestKey(bookkeeping, `
 		update request_keys
 		set status = $4, headers = $5, response = $6, leased_at = null,
@@ -1404,7 +1429,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | agentMarkRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((

@@ -309,12 +309,19 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // SetVisibility makes project key public or private. It appends project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go).
-// A private write requires the canonical catalog proof (store.CheckRowSecurityKeys); a public write does not.
-func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+// A private write requires restrict before any mutation lock so no listener retains an open answer at commit,
+// and the canonical catalog proof (store.CheckRowSecurityKeys); a public write requires neither.
+func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor, restrict func(context.Context, pgx.Tx) error) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
 	if visibility == model.ProjectPrivate {
+		if restrict == nil {
+			return model.ProjectAccess{}, model.Event{}, errors.New("making a project private requires a privacy answer guard")
+		}
+		if err := restrict(ctx, tx); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 		if err := lockProject(ctx, tx, key); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
@@ -448,13 +455,17 @@ func (refusal slackChannelShared) Error() string {
 func (slackChannelShared) Unwrap() error { return ErrSlackChannelShared }
 
 // SharedSlackChannel answers the first of channels, by id, that a private project other than key
-// lists, and that project, the first by key when several do; "" for both when none does.
+// lists, and that project, the first by key when several do; "" for both when none does. It reads
+// every private project whatever q's viewer sees (store.OwnerReadsAccess), so a caller names the
+// project it answers only to a viewer who sees it.
 func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channels []string) (channel, other string, err error) {
-	err = q.QueryRow(ctx, `
-		select key, c from projects, unnest(slack_channels) c
-		where visibility = 'private' and key <> $1 and c = any($2)
-		order by c, key limit 1
-	`, key, channels).Scan(&other, &channel)
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select key, c from projects, unnest(slack_channels) c
+			where visibility = 'private' and key <> $1 and c = any($2)
+			order by c, key limit 1
+		`, key, channels).Scan(&other, &channel)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}

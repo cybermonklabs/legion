@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List an artifact's versions: no markdown; token is a file's or a picture's version token, which an upload replacing that version names as its precondition, and a document's version carries none. sort=number (the default, oldest first) or -number. limit 1 to 200 (default 50) and offset. GET /api/v2/artifacts/{id}/versions/{number} reads one. 404 ARTIFACT_NOT_FOUND.",
+    "description": "List an artifact's versions: no markdown; token is a file's or a picture's version token, which an upload replacing that version names as its precondition, and a document's version carries none. sort=number (the default, oldest first) or -number. limit 1 to 200 (default 50) and offset. GET /api/v2/artifacts/{id}/versions/{number} reads one. A conversation file lists only the versions the caller may read, even when its newest version belongs to another writer. 404 ARTIFACT_NOT_FOUND.",
     "operationId": "getApiV2ArtifactsByIdVersions",
     "parameters": [
       {
@@ -91,6 +91,23 @@
             }
           }
         }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "x-auth": "any",
@@ -110,6 +127,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
@@ -198,6 +216,23 @@
             }
           }
         }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "x-auth": "any",
@@ -215,6 +250,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,

@@ -18,15 +18,16 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	t.Parallel()
 	handler, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 	run := startCommandBarRun(t, handler, "alice")
+	ctx := store.WithSystemWork(t.Context())
 	var kind, login string
 	var token *string
-	if err := db.Pool.QueryRow(t.Context(), `select kind, login, token_id::text from going_run_grants where run_id = $1`, run).Scan(&kind, &login, &token); err != nil {
+	if err := db.Pool.QueryRow(ctx, `select kind, login, token_id::text from going_run_grants where run_id = $1`, run).Scan(&kind, &login, &token); err != nil {
 		t.Fatal(err)
 	}
 	if kind != "header" || login != "alice" || token != nil {
 		t.Fatalf("grant = %q, %q, %v; want Alice's header identity and no token", kind, login, token)
 	}
-	caller, err := served.goingGrantCaller(store.WithSystemWork(t.Context()), run, time.Now().Add(time.Hour))
+	caller, err := served.goingGrantCaller(ctx, run, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

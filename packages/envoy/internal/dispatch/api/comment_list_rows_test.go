@@ -331,39 +331,31 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 		}
 		return kept
 	}
-	requireBuiltFrom := func(before, after *commentList, what string) {
+	requireBuiltFrom := func(before, after *commentList, rebuildPrivate bool, what string) {
 		t.Helper()
 		if keptRowOf(after, onIssue) != keptRowOf(before, onIssue) {
 			t.Fatalf("%s was not built from the list kept before it: the row of the comment on the issue was made again", what)
 		}
-		if keptRowOf(after, onPrivate) == keptRowOf(before, onPrivate) {
+		if rebuildPrivate && keptRowOf(after, onPrivate) == keptRowOf(before, onPrivate) {
 			t.Fatalf("%s answered the row of the comment on the reserved document that the read before it kept", what)
+		}
+		if !rebuildPrivate && keptRowOf(after, onPrivate) != keptRowOf(before, onPrivate) {
+			t.Fatalf("%s rebuilt the unchanged reserved document row for the same reader", what)
 		}
 	}
 	first := read("alice", private.Artifact.ID, "first")
 	second := read("bob", "null", "after alice's")
-	if first == second || sharesRows(first, second) {
-		t.Fatal("bob's list shares an entry or rows with alice's list")
+	if sharesRows(first, second) {
+		t.Fatal("bob's read reused rows kept for alice's distinct sight")
 	}
 	third := read("alice", private.Artifact.ID, "after bob's")
-	for _, id := range []string{onIssue, onPrivate} {
-		if keptRowOf(first, id) != keptRowOf(third, id) {
-			t.Fatalf("alice's second read rebuilt her own kept row of comment %s", id)
-		}
-	}
+	requireBuiltFrom(first, third, false, "alice's read after bob's")
 	fourth := read("bob", "null", "after alice's second")
-	for _, id := range []string{onIssue, onPrivate} {
-		if keptRowOf(second, id) != keptRowOf(fourth, id) {
-			t.Fatalf("bob's second read rebuilt his own kept row of comment %s", id)
-		}
-	}
-	if third == fourth || sharesRows(third, fourth) {
-		t.Fatal("bob's second list shares an entry or rows with alice's second list")
-	}
+	requireBuiltFrom(second, fourth, false, "bob's read after alice's second")
 
 	setScopedDocumentVisibility(t, served.deps.System, private.Artifact.RefKey, graphstore.VisibilityProject)
 	opened := read("bob", private.Artifact.ID, "once the document opened to him")
-	requireBuiltFrom(fourth, opened, "bob's read once the document opened to him")
+	requireBuiltFrom(fourth, opened, true, "bob's read once the document opened to him")
 }
 
 func freezeCommentListRows(t *testing.T, served *server) {
@@ -805,6 +797,8 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 	t.Parallel()
 	for _, state := range []struct{ name, statement string }{
 		{"a trigger missing", `drop trigger comment_list_marks_guard on comment_list_marks`},
+		{"a retained source trigger missing", `drop trigger comment_list_mark_source_before on comments`},
+		{"a retained source trigger missing", `drop trigger comment_list_mark_source_before on comments`},
 		{"a trigger firing in ordinary sessions only", `alter table comments enable trigger comments_watermark`},
 	} {
 		t.Run(state.name, func(t *testing.T) {

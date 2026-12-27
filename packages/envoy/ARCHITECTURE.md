@@ -67,19 +67,34 @@ The three share one module, which pins their dependency versions, and one image;
 - Request SQL runs through a separate pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction carrying its viewer settings (`internal/dispatch/store/viewer.go`), while background work, migrations and ordinary grant resolution use the owner-authorized system pool through `Deps.System`.
   Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and non-request database logins keep their existing access through `not (select dispatch_request_role())`.
   Every repeatable-read request transaction resolves authoritative grants inside that same transaction through `store.WithTransactionViewerSource`, restores `dispatch_app` and installs all five fresh raw viewer settings before returning, aborting on any grant or setting failure; `store.SetViewer` replaces all five settings on an open transaction without changing its role.
+  Inbox response projection uses authorization facts returned by the page's own database statement, including historical reads, rather than the request's earlier grants.
+  A post-commit write receipt resolves its captured event IDs in a fresh current-reader snapshot, so newly granted projects are visible and revoked events stay withheld.
   Ordinary reads and repeatable-read snapshots install raw viewer projects; an existing project-listed write admitted by the project check retains its temporary listed-project hold only inside its read-committed write transaction.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
+  Deferred write-batch statements retain the execution role of the declared operation that queued them, and restore the request role before later request statements.
   On PostgreSQL before 18, a deferred trigger uses the role active when it fires, after the access-owner phase has restored `dispatch_app`; project-privacy maintenance therefore uses a closed owner-run trigger function.
   PostgreSQL 18 retains the role that queued the event, preserving that maintenance when the access-owner phase queued it.
-  Ordinary views in schema `public` set `security_invoker = on`; approved table-owner masking views instead apply the complete canonical reader predicates directly.
+  Every view in schema `public` sets `security_invoker = on`.
   A graph-view presence wrapper runs as its caller and invokes the private presence helper only as the request role; other database readers receive no existence fact.
   Every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The fill of stored rows' keys (`store.FillKeys`) and the copy of a moved key to the rows below it (`store.CopyKeys`) are made from that list, so a table states where its project comes from once.
+  A fill commits its progress with each batch while the server holds the fill's process-wide lease.
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
   Migration registration selects installed contracts for fills and child propagation; it does not establish catalog completeness or permit a project to become private.
+  A key-fill transaction has half PostgreSQL's deadlock timeout for its locks, writes and commit.
+  Crowded blocks are split into committed row-offset parts, with durable counts and a block cursor that advances only after the block finishes; a restart repeats its unfinished block.
+  A row that cannot fit alone returns an error rather than dropping the transaction bound or skipping propagation.
+  Before its first block, the fill of a table commits a mark, `key_fills.started_at`, and then waits until every transaction that could have missed the mark has ended.
+  So a trigger that reads no mark may leave the rows of that table to its fill, and every later start of the fill waits again.
+  A row takes its keys only when every row that can reserve it for one person has keys of its own, or a full member could read it first.
+  The server's background fill runs under a pause and a pace that a direct `store.FillKeys` does not have.
+  An operator owns the pause, one row of `key_fill_control`, which starts set on a database that already held rows; a paused fill never reads as done.
   Each committed migration preserves installed child propagation and copied-source restrictions, because a subsequent migration cannot repair a missed update.
+  Activating message reader restrictions replaces the kept-count invalidation watchers in the same migration, so a warm scalar cannot outlive its source restriction.
+  Copied-source refreshes and retained-source fills take canonical item owners before item rows and reread owner provenance after acquisition.
+  A caller that already holds item rows supplies its earlier owner set instead of acquiring another advisory owner, so source repair cannot reverse the writer lock order.
 
 - Content without an issue or project-document placement belongs to its last writing credential, not to every credential that names the same session.
   Projectless rows admit full members and their recorded person parties.
@@ -87,28 +102,60 @@ The three share one module, which pins their dependency versions, and one image;
   Stored quotes, events, deliveries and keyed answers retain the source protection copied with their words.
   Copied-protection refresh takes destination and source item owners before item row locks and rechecks owner coverage before writing.
   A caller that already holds item rows supplies the owners acquired before them; that refresh acquires no further advisory owner, so an uncovered owner requires rollback rather than a lock-order inversion.
+  A readable document or event redacts hidden writer identities in its response without changing stored attribution, version membership or event identity.
+  A carried check result retains the selected source result's protection with its copied evidence.
+  Check-obligation triggers read all affected evidence as their owner, so a request needs no grant on server work.
+  Message graph parties retain the thread's author and target addresses; content access reads the people stored on the message instead.
+  A keyed write of a person's own agent mark keeps the messages its unread count read, and its replay answers only while each of them stays readable under the protection captured with it.
 
 - A filing retains its filing session's project and requires each referenced issue's project; a dependency requires both endpoint projects.
   Task-progress stamps with no issue remain inert and unresolved rather than receiving fabricated ownership.
   Protection-only maintenance preserves role-holder claims and daemon proof.
   Retained comment invalidations and queued old search vectors keep source facts captured before deletion, independently of their output protection columns.
+  A queued search row with unfilled protection is hidden from request roles, and an update without a captured source preserves its existing protection.
   Document revisions become deployment-owned only after an actual artifact deletion records that identity; an unknown source remains incomplete and counted.
   Revision maintenance observes actual deletion events before invalidating dependent rows, regardless of deletion order within a statement.
+  Document work markers stay server-only inside an admitted document write; declared owner operations read and keep them in the writer's transaction.
   Deferred session-pair and coverage maintenance creates no placeholder for an absent issue, while preserving its concurrent-writer serialization.
+
+- Going keeps the complete recorded source identities for its current-reader replay check; row filtering cannot silently remove a denied source from that decision.
+  Stored plan landings retain the protection of the plan text and targets they copied.
+  Reversal checks detect hidden later writes without exposing their actors or text.
 
 - Search applies stored project, party, item and copied-target protection before limiting indexed keyword or vector candidates.
   Global search-record filter completeness is checked against authoritative projects, not the request's filtered project rows.
+  A retained search row without captured provenance keeps its earlier stored protection on an update, stays incomplete and cannot use null keys to admit a request reader.
   Reader-specific counts and validators include person-level restrictions.
   Shared display-tree cache reads accept exact version/hash/mode keys derived from already-authorized text; request SQL cannot read the cache table directly.
+  The search coverage report reads the kept totals over every project only while no project is private, the caller is not a limited member and no comment or ask is reserved for its author, and it decides that in the totals' own snapshot.
+  In every other case row security filters each counted row, for a caller who sees every project too, and an item reserved by its `graph_nodes` row is left out before a key fill reaches its windows.
 
 - An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
   A limited member's personal token can place an unplaced session only while that person alone has used it.
-  Dispatch records each use before the request that it comes with writes anything, and a use it cannot record refuses the request, so no write of a session comes before the record of who made it.
-
+  Dispatch attempts to record a proven or writer-named credential's use before the request writes content.
+  That record never changes the session-owner ties that address deliveries.
+  A failed record refuses the request unless the database confirms that no project is private or preparing to become private and no member is restricted; that case logs the failure and retries on a later request.
+  A session-owner tie first waits at most 200 milliseconds for a lock; only that limit permits an uncached public request to continue without the tie, while other tie failures keep their existing refusal.
+  A restricted or unread deployment retries under the API's five-second transaction bound and returns a retryable refusal at that bound.
+  Each session-use transaction also has a PostgreSQL transaction limit of at most five seconds, preserving a stricter active limit, so a hung caller cannot retain its first-use lock indefinitely.
+  Listener registration and role claims store the receiving credential and report its use independently, without delaying or refusing the operation for the report.
+  A failed report leaves the use unsettled, so a later registration or claim reports it again.
+  Changes to the recorded person or held-project facts announce `events.SessionAccessChannel` in that transaction.
+  Stream readers must see every recorded held project, and a limited reader must also be the session's sole recorded person.
+  Registration reports neither fence direct-NATS producers nor reconstruct unreported uses.
+  A session's recorded person becomes a stored reader only when a server-owned history-completion row exists, the session began at or after its cutoff, and no earlier-use mark is set.
+  The completion table is empty until the deployment's session-history transition enables it; existing thread and explicit-person readers remain independent of that gate.
+  Before transcript visibility switches to `agent_sessions`, migrations copy the earlier recorded project restrictions into its cumulative targets and mark older sessions, and that mark survives retirement of the old session tables.
+  Two database triggers record in `session_reached_projects` each project a person loses when their grant is removed or the project changes owner, for every session tied to them, because an earlier build that still serves hides those sessions by that record and this build's code neither writes nor reads it.
+  They are dropped no later than that table, since a trigger left behind would make those changes fail.
 
 - Graph and reference answers require access to both endpoints and to the protection recorded with copied words.
   A visible current source does not override an older copy's protection, and only an absent graph projection may fall back to its canonical source.
   Author- and credential-specific graph visibility remains an additional check in the reference reader.
+  Reference counts apply the same authorization as edge lists, a block whose containing item stays visible included.
+  A query under the request role proves that a source is visible; it cannot find the denied ones by subtracting rows from a table that already hides them.
+  A node answers its parent's identity only where the reader may see that parent.
+  Pointer admission checks a visible constraint's canonical placement separately from its projected issue field, under a dedicated declared owner operation that returns only applicability.
 
 - Stored issue inheritance and strategic-priority membership are maintained from complete source trees, independently of the writer's grants.
   Readers keep inherited numeric values and membership through an inaccessible ancestor but disclose no inaccessible source identity.
@@ -117,21 +164,53 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Delivery attribution, merge-bot markers and queue snapshots have one current storage contract and bidirectional database compatibility writes while an earlier build can serve.
   Compatibility retains queue entry order and staging member-prefix meaning; obsolete tables remain until the contraction release proves equality and that no deployed build needs them.
-  Repository-visible aggregate snapshots omit inaccessible pull request members and nested identities, retaining only their approved group-size and queue counts.
+  Only migrations, the triggers that keep both copies equal and the owner-run comparison before the removal read or write those tables.
+  A migration refuses a database whose deploy attributions the release before never copied.
+  Aggregate readers retain their existing caller restrictions and omit inaccessible pull request identities.
+  Repository count residuals require a separately approved reader population.
+  A shared session group is read and changed only when its complete membership is visible; owner-authorized membership reads prevent row security from admitting a visible subset as the whole group.
+  Operational settings, compatibility markers and pending changes deny direct request SQL; declared owner operations read settings, while owner-run triggers maintain pending changes and staging prefixes without granting callers a privileged writer.
+  Session-group member protection follows the canonical session row, independently of the owner operation that must inspect complete membership.
+  A verified no-op rechecks complete membership and named-source visibility after waits without acquiring the change-log lock.
+  Settings and delivery answers project hidden references on caller-local values; raw job identities remain unchanged until matching and grouping finish.
+  Title selection uses the projected display fields so a query cannot match a hidden reference.
+
+- Background rewrites and recovered definitions build model context through the request pool, even though their leases and completion writes are server work.
+  While access is restricted, the context admits only its recorded project with no person or session exception; a subject with no project fails before the model call.
+  Reader vocabulary is limited to that subject's recorded project before aggregation; unplaced vocabulary is omitted.
+  A definition's first attempt retains the caller's own access, and all-public background context retains the system reader.
+  Each such run rechecks the requesting person's current access first.
+
+- A signed-in caller of a bearer-only route passes the path's visibility check before its request is decoded, and a failed sign-in keeps that route's own refusal.
+  Plan and step events with no owner stay readable, with their issue references and daemon identities projected for each reader and the stored event unchanged.
+  Readable issue and project-document events, review and approval responses, reference attribution and search results replace hidden session actors with the metadata-free system actor and remove hidden version authors without changing stored rows.
+  Every event projects its `references_changed` entries through the shared contract independently of attribution and without changing visible text; unresolved entries batch current-item reads once per page in HTTP and API sockets, while the listener preserves all-public frames and withholds unresolved entries and unknown-source reply text while any project is private.
+  `ShortCardSourcesReadable` is the single five-kind short-answer replay predicate shared by direct Going stream replay and interaction graph frame selection, evaluating retained sources in one current-reader snapshot.
+  Pod metrics are server-only cache rows whose route filters sessions before its declared owner operation reads figures and records demand, while background refreshes use system work.
+  Inline credential resolution reads deployment-wide privacy from a Boolean owner-run function in the protected statement's snapshot rather than from request-filtered project rows.
+  An agent control reply checks the named session before the requested turn, and reads the caller's access again after the agent answers; an admitted stop records its withdrawals before that second check.
 
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
 
-- Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
+- A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
+  Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
+  The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
+  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
+  Expiry of the listener record does not restore a superseded result.
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
-- Dispatch's CI intake writes a Postgres CI record from copies on the GitHub lane, using the `dispatch-ci` durable on the notification stream.
-  The intake binds an existing durable without deleting or changing it, because an interest-retention stream can remove unread copies when a consumer is deleted.
+- Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
+  The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
+  `check.state_changed` carries that failure as evidence without making it the check's verdict.
+  A plan, step or role-holder change can change whether an absent-job result counts.
+  Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
@@ -139,9 +218,19 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
   A delivery is judged by the receiving registration's authenticated credential, not by a session's authors or its earlier project use.
   The outbox and listener read the stored item's canonical protection again at their final send boundaries; an unread verdict keeps the durable delivery pending.
+  The application hands the outbox its access checks as callbacks, so the platform imports no project policy.
   A role's kept copy stays private until a current eligible holder can take it.
-  Listeners share a five-second, database-dated public-status read across deliveries; only fresh positive evidence skips item authorization.
-  Access and connection notices invalidate that evidence without extending its lifetime, and status, use reports and item checks have separate bounded service capacity.
+  Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
+  A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.
+  A transient hub failure keeps the last valid answer until 30 seconds after its read started, on either the monotonic or wall clock; a reconnection neither ends nor extends it.
+  A refused read, an invalid or server-written record, and a missing answer after a stored one was seen make the answer unknown at once.
+  Only Dispatch writes the answer, in its own provisioned bucket, which an older private-projects writer cannot erase.
+  Every restricting write takes one transaction lock before other locks, stores `restricted` anew and waits 35 seconds before changing the database.
+  Later code that starts closing a project uses that same guard.
+  An enabled restricting route must outlive the caller's request, the 30-second shutdown grace and the API's five-second transaction bound; none may end its write before the guard finishes.
+  A reconciler opens the answer only under that lock, after reading its revision and the database on the lock's own connection in a new snapshot, and only over the unchanged revision.
+  The reconciler never waits for the lock at startup or during a periodic check.
+  Use reports and item checks retain separate bounded service capacity.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
@@ -156,17 +245,20 @@ The three share one module, which pins their dependency versions, and one image;
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
   The final send refreshes the recipient's whole waiting projection before building its badge and waiting IDs, so revoking one ask cannot disclose it through another ask's notification.
   Waiting records inherit their ask's protection; devices and delivery queues remain server-only transport records.
+  Owning a device gives no access to an ask, and the final send checks the device's current owner and browser-session generation.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
+  Subscription enrollment and removal use a declared owner operation for the signed-in person's devices; ordinary request SQL cannot read device endpoints, keys or delivery bookkeeping.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
 
-- Dispatch's direct database read login is held by restrictive public-only policies on `dispatch_row_limited` that ignore request viewer settings and admit `dispatch_dump_reader` so exports stay whole across both rollout orders; `dispatch_row_limited` owns no object and holds no privilege or role membership.
-  Approved masking views such as `events_reader` are table-owner `security_barrier` views (`security_invoker=false`) that apply the canonical public, target and actor predicates directly, keeping raw actor and provenance columns withheld from the read login without a separate view-owner role or data-returning owner function.
+- Switching a project private or a person restricted (`internal/dispatch/access`) requires `store.CheckRowSecurityKeys` to match the full public catalog—relations, runtime partitions, columns, validated checks, composite foreign keys, policies, masking views and completed fills—against the source-versioned PostgreSQL 18 catalog expectation, refusing any absent or partial state.
   Runtime partition creation (`internal/dispatch/store`'s `EnsureTextTreePartition`) installs canonical application policies on each new `text_trees` leaf whenever the root has them, rejecting policy drift before attachment.
-  Once the root's final reader policies are active, each new leaf also receives the validated read-login and dump privilege boundary.
-  Switching a project private or a person restricted (`internal/dispatch/access`) requires `store.CheckRowSecurityKeys` to match the full public catalog—relations, runtime partitions, columns, validated checks, composite foreign keys, policies, masking views and completed fills—against the source-versioned PostgreSQL 18 catalog expectation, refusing any absent or partial state.
+
+- Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
+  Retries attach only verified source identities and retain protection already copied.
+  An unresolved summary remains an unfilled row; bounded late-marker repair acts per message and does not prevent unrelated ordinary messages or events from being read.
 
 - A live socket holds the credential that admitted it, and access notices retire its viewer before the next relayed batch.
   One process-wide five-second epoch also retires viewers when a notice is lost; bounded rechecks end a socket rather than keep an unreadable viewer.
@@ -174,6 +266,7 @@ The three share one module, which pins their dependency versions, and one image;
   A document socket checks the protected document row before incoming appends and outgoing bytes, using the admission credential rather than the append's author.
   A scoped document reader checks changed content as well as access changes, since its newest writer can change the row's protection without an access-list notice.
   Sockets that can read every row share the public path without another per-batch database read.
+  Encoded live answers are cached for each viewer.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
@@ -250,13 +343,21 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
+- The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
+  For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.
+  `ENVOY_LEGION_KEY_POLICY` stages who may publish under that family: one decision allows only the daemon's own broker token, `observe` (the default) records it on the request record line and changes no outcome, and `enforce` refuses every other caller with a retryable `403`.
+  That refusal is a plain `APIError` naming `dedupe_key`, neither a capability refusal nor a publish-denied text, because the daemon's outbox finishes a row on those two and retries it under the same key on any other refusal.
+  Enforcement follows evidence from real traffic that every deployed daemon's credential is allowed, because a refused notice waits in the daemon's outbox until the listener accepts it.
+  A takeover copy and its withdrawal mark instead share an id containing the original frame's stream sequence, which remains readable across listener releases.
+  Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
+
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers and the role service's chain request and answer) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.

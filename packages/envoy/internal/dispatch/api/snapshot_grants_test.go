@@ -86,7 +86,7 @@ func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *event
 	if _, _, err := access.SetOwner(ctx, tx, broker, project, brokerTestPerson, by); err != nil {
 		t.Fatalf("give %s to %s: %v", project, brokerTestPerson, err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
+	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by, noWaitRestriction); err != nil {
 		t.Fatalf("make %s private: %v", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -102,12 +102,8 @@ func seedSnapshotReader(t *testing.T, database *store.Store) {
 	`, snapshotReader)
 }
 
-// A delivery rank holds the issues it reads to the grants of its own snapshot: the reader loses
-// PRIV between the sight gate's read of what it sees and the rank's snapshot, and an issue of PRIV
-// written after that, which lends its rank to the reader's issue, is not in the answer. The owner,
-// who still reads PRIV, is lent that rank by the same request: the control that the lender is one
-// the answer would name.
 func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
 	t.Parallel()
 	const lenderTitle = "Lender written after the revoke"
 	for _, version := range []string{"v1", "v2"} {
@@ -123,26 +119,41 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 		} {
 			t.Run(version+"/"+route.name, func(t *testing.T) {
 				t.Parallel()
-				hook := &afterTheViewerRead{}
+				hook := &relationshipSnapshotTrace{t: t}
 				rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 				seedSnapshotReader(t, rig.database)
 				blocked := rig.issue(t, brokerTestProject, "Blocked by a later lender", nil)
 				setBoardRank(t, rig.database, blocked, "t")
+				relations := relationshipSnapshotFixtures(t, rig)
+				hook.beforeRead = func(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+					assertRelationshipSnapshot(t, ctx, conn, snapshotReader, "", "", true, false, relations)
+				}
 				var lender string
-				hook.act = func() {
+				hook.afterViewer = func(t *testing.T) {
 					takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 					lender = rig.issue(t, privateTestProject, lenderTitle, map[string]any{"blocked_by": []string{blocked}})
 					setBoardRank(t, rig.database, lender, "a")
+					relations = append(relations,
+						relationshipSnapshotRelation{"issues", blocked, lender},
+						relationshipSnapshotRelation{"issue_links", relations[2].allowed, lender})
+					hook.active.Store(true)
 				}
 				path, body := "/api/"+version+route.path, route.body(blocked)
 				hook.armed.Store(true)
 				response := rig.serve(withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), snapshotReader))
+				hook.active.Store(false)
+				if hook.probes.Load() == 0 {
+					t.Fatal("delivery rank sent no protected statement under its snapshot's checked RLS settings")
+				}
 				if !hook.ran.Load() {
 					t.Fatalf("%s as %s read nothing of what its caller sees, so nothing was taken from it: %d %s",
 						path, snapshotReader, response.Code, response.Body.String())
 				}
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s as %s: %d %s, want 200", path, snapshotReader, response.Code, response.Body.String())
+				}
+				if !strings.Contains(response.Body.String(), blocked) {
+					t.Errorf("%s lost allowed issue %s: %s", path, blocked, response.Body.String())
 				}
 				for _, secret := range []string{lender, lenderTitle, privateTestProject} {
 					if strings.Contains(response.Body.String(), secret) {
@@ -155,7 +166,7 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 					t.Fatalf("control: %s as %s, who reads %s: %d %s, want the lender %s in the answer",
 						path, brokerTestPerson, privateTestProject, owner.Code, owner.Body.String(), lender)
 				}
-				requireTwoViewerReads(t, rig.served, hook, path+" as "+brokerTestPerson, func() int {
+				requireTwoViewerReads(t, rig.served, &hook.afterTheViewerRead, path+" as "+brokerTestPerson, func() int {
 					return rig.asPerson(t, http.MethodPost, path, body).Code
 				})
 			})
@@ -173,12 +184,12 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			hook := &afterTheViewerRead{}
+			hook := &relationshipSnapshotTrace{t: t}
 			rig := newControllerAPIRig(t, testServerOptions{tracer: hook})
 			seedSnapshotReader(t, rig.database)
 			rig.publishRevision(t, brokerTestProject, nil, 0)
 			rig.publishRevision(t, brokerTestProject, new(before), 1)
-			hook.act = func() {
+			hook.afterViewer = func(t *testing.T) {
 				takeProjectFromTheReader(t, rig.database, rig.deps.Events, brokerTestProject)
 				seedExec(t, rig.database, "a binding written after the revoke",
 					`update project_controllers set session = $2, status_session = $2 where project_key = $1`, brokerTestProject, after)
@@ -201,7 +212,7 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 			if owner := rig.readController(t, brokerTestProject); owner.Session == nil || *owner.Session != after {
 				t.Fatalf("control: %s's read of the controller answers %+v, want the binding %s", brokerTestPerson, owner, after)
 			}
-			requireTwoViewerReads(t, rig.served, hook, path+" as "+brokerTestPerson, func() int {
+			requireTwoViewerReads(t, rig.served, &hook.afterTheViewerRead, path+" as "+brokerTestPerson, func() int {
 				return rig.asPerson(t, http.MethodGet, path, nil).Code
 			})
 		})

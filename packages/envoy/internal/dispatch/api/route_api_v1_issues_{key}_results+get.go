@@ -26,6 +26,9 @@ var _ = declareRoute(routeDecl{
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
 		"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own repository, the nearest one above it, or its project's default), which a basis of that repository does not name, so a client reads it here in place of a read of the issue. " +
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
+		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +
+		"check=<block id> returns just that check with its complete history, or no checks when the ID is not in the document. Give at most one of results or check. " +
+		"With results=standing, comparisons=none omits the list of comparison bases and per-subject evidence, without changing the overall result. " +
 		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
 		"Results come newest first by created_at (when the recording transaction began), then by id descending. A client reading one result per check reads the first. " +

@@ -36,9 +36,23 @@ const asOfReachMargin = 50 * time.Millisecond
 
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
+	fillTextVersionsPastWith(t, database, cut, func() { fillTextVersions(t, database) })
+}
+
+func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	fillTextVersionsPastWith(t, database, cut, func() {
+		if err := textversions.FillToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+			t.Fatalf("fill the keyword table: %v", err)
+		}
+	})
+}
+
+func fillTextVersionsPastWith(t *testing.T, database *store.Store, cut asof.Cut, fill func()) {
+	t.Helper()
 	awaitDatabasePast(t, database, cut.Time().Add(cmp.Or(database.TextVersionsReachMargin, time.Second)))
 	testwait.Until(t, "the keyword table's fill to store a reach at or past the cut "+cut.String()+" (the reach it stored)", func() (string, bool) {
-		fillTextVersions(t, database)
+		fill()
 		var stored *time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
 			select (select reach from public.search_text_versions_fill where id = 1 and rules >= $1)

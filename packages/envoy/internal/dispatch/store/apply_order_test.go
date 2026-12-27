@@ -747,8 +747,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"message_deliveries.delivery": {meets: "message_deliveries_delivery_check", literal: "'btw'"},
 	"message_deliveries.state":    {meets: "message_deliveries_state_check", literal: "'sent'"},
 	"messages": {
-		meets: "messages_issue_or_target, an issue's message and a target's",
-		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
+		meets: "messages_issue_or_target, an issue's message and a target's; the live stamp takes an undelivered role only with its noted events, so neither row names one",
+		rows: []map[string]string{
+			{"undelivered_role": "null", "undelivered_event_ids": "null"},
+			{"target": "'seed-target'", "undelivered_role": "null", "undelivered_event_ids": "null"},
+		},
 	},
 	"messages.undelivered_role": {
 		meets:   "ordinary messages carry no undelivered-summary source role",
@@ -974,7 +977,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"priority_nodes.state":          {meets: "priority node state", literal: "'live'"},
 	"priority_nodes.made_by":        {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
 	"priority_tuples.from_kind":     {meets: "an existing priority", literal: "'priority'"},
-	"priority_tuples.from_id":       {meets: "an existing priority", literal: "(select id from priority_nodes order by id limit 1)"},
+	"priority_tuples.from_id":       {meets: "an existing priority where the stamp requires one; an earlier schema orders this table first", literal: "coalesce((select id from priority_nodes order by id limit 1), 'seed-priority')"},
 	"priority_tuples.to_kind":       {meets: "a priority attribute", literal: "'value'"},
 	"priority_tuples.to_id":         {meets: "a priority title", literal: "'Seed priority title'"},
 	"priority_tuples.kind":          {meets: "a priority title attribute", literal: "'title'"},

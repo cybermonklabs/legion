@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The merge bot reads a pull request's own `ci` at its head for admission, for the merge window's
+  holders (`WouldTake`) and for the recheck before each merge (INFRA-7964's R16). The run is the
+  newest run of `ci.yaml` that a `pull_request` event started at the head, whatever its head
+  branch. Its newest attempt's job `ci` passing counts, whichever pull request started the run.
+  While `main` does not require `ci`, a `ci` that stopped at the 20-minute limit of `Build and
+  test` also counts, where the run has one attempt, its annotations name that timeout, and its
+  artifact `bazel-bep` holds `event.json` naming this pull request and its base branch, Bazel
+  streams with no failed or aborted target and no failed test, and a comparison base equal to the
+  merge base of the head with the event's base commit. Any other state keeps the pull request
+  out, and a record that cannot be read or tied to it reads as an unread fact. `ci.yaml` writes
+  `event.json` on each `pull_request` run.
+time: 2026-12-25T12:11:44Z
+custom:
+  Issue: INFRA-7964

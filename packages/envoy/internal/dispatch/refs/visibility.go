@@ -40,13 +40,6 @@ type nodeKind struct {
 	load nodeLoader
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
-	// authorOnly says every read of the kind binds its predicate, so the kind may hold a node
-	// reserved for its author: init hands every kind flagged so to the store, which refuses such
-	// a node of any other kind (graphstore.AdmitAuthorOnly). It is set by authoredKind and
-	// credentialAuthoredKind alone, the constructors of the kinds cybermonklabs/legion#4193 adds that
-	// take `author` - interaction, lens, lens_block, risk and constraint - each called in the
-	// commit that registers its kind; a lens_kind is always project-visible and takes neither.
-	// A kind that can hold no such node still reads the store's row for its stored project.
 	authorOnly bool
 	// stated is true of an entry one of the constructors made, which is every entry whose
 	// predicate someone stated: the zero value of nodeVisibility is a predicate in its own

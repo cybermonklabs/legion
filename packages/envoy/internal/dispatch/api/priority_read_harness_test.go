@@ -59,6 +59,7 @@ type prioritiesReadServer struct {
 	handler http.Handler
 	store   *store.Store
 	trace   *speedTrace
+	viewer  store.Viewer
 }
 
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
@@ -80,7 +81,16 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
 	requirePriorityMembersRead(t, server, true, true, "the corpus under "+plan.called)
-	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
+	return prioritiesReadServer{plan: plan, handler: handler, store: server.deps.Store, trace: trace, viewer: viewerOfEveryProject(t, database)}
+}
+
+func viewerOfEveryProject(t *testing.T, database *store.Store) store.Viewer {
+	t.Helper()
+	viewer := store.Viewer{Open: true}
+	if err := database.Pool.QueryRow(context.Background(), `select array_agg(key order by key) from projects`).Scan(&viewer.Sees); err != nil {
+		t.Fatalf("list the corpus's projects: %v", err)
+	}
+	return viewer
 }
 
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []speedStatement, int) {
@@ -173,7 +183,7 @@ func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 
 func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []prioritiesReadStatement, runs int) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), s.viewer)
 	for _, statement := range statements {
 		var generic, custom int64
 		var parameters int
@@ -242,12 +252,12 @@ func percentOf(part, whole float64) float64 {
 
 func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStatement) prioritiesStatementPlan {
 	t.Helper()
-	ctx := context.Background()
-	connection, err := s.store.Pool.Acquire(ctx)
+	ctx := store.WithViewer(context.Background(), s.viewer)
+	connection, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("take the connection of %s: %v", s.plan.called, err)
 	}
-	defer connection.Release()
+	defer connection.Rollback(ctx)
 	if _, err := connection.Exec(ctx, "prepare priorities_read_statement as "+statement.sql); err != nil {
 		t.Fatalf("prepare %s: %v", statement.name, err)
 	}

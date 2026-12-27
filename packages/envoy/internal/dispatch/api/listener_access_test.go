@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -40,7 +41,7 @@ func TestListenerSessionUseCommitsBeforeAcknowledgementAndAuthorizationIsNotUse(
 	wantSessionUse(t, database, request.Session, "FIRST", "broker", "", "FIRST", "SECOND")
 }
 
-func TestListenerStatusIncludesClosingPrivateAndRestrictedMembership(t *testing.T) {
+func TestPrivacyAnswerIncludesClosingPrivateAndRestrictedMembership(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})
 	seedSessionProjects(t, database, "STATUS")
@@ -64,9 +65,9 @@ func TestListenerStatusIncludesClosingPrivateAndRestrictedMembership(t *testing.
 					t.Fatal(err)
 				}
 			}
-			status, err := listenerSessionAccessStatus(t.Context(), database)
-			if err != nil || status.Public() != step.public {
-				t.Fatalf("status = %+v, %v; public=%t, want %t", status, err, status.Public(), step.public)
+			required, err := privacyanswer.Required(t.Context(), database.Pool)
+			if err != nil || !required != step.public {
+				t.Fatalf("restriction required=%t, %v; public=%t, want %t", required, err, !required, step.public)
 			}
 		})
 	}

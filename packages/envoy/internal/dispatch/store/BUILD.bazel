@@ -34,6 +34,26 @@ ISSUE_POLICY = [
 # keep
 MESSAGE_ID_READER_TEST = "TestTheMessageIDReaderGrantsSurviveBothMigrationOrders"
 
+# keep
+ROW_KEYS = [
+    "TestACopiedKeyReachesARowThatAnotherTransactionWasKeying",
+    "TestABlockWalkKeepsItsPlaceWhenCommitFails",
+    "TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText",
+    "TestAKeyFillGoesOnFromTheBatchThatCommittedLast",
+    "TestAKeyFillIsDoneOnlyAfterAWalkThatFindsNothing",
+    "TestAKeyFillLeavesARowThatNothingPlaces",
+    "TestAKeyFillTriesABatchThatRanOutOfTimeAgainAtHalfItsSize",
+    "TestAPullRequestsNewIssueReachesItsRows",
+    "TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey",
+    "TestARepositorysNewOwnerReachesItsRows",
+    "TestASessionUseRecordsItsProjectAndItsOnlyUser",
+    "TestAWorkflowNodesNewPlaceReachesItsTuples",
+    "TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow",
+    "TestEveryTableIsClassedForRowSecurity",
+    "TestTheKeyOfEveryTableCanBeReadFromItsParents",
+    "TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow",
+]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -71,18 +91,28 @@ go_library(
     ],
 )
 
+filegroup(
+    name = "reader_grant_postgres_locale",
+    srcs = select({
+        "@platforms//cpu:aarch64": ["@postgresql_aarch64//:locale"],
+        "@platforms//cpu:x86_64": ["@postgresql_x86_64//:locale"],
+    }),
+)
+
 go_test(
     name = "store_test",
     timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + ISSUE_POLICY + [MESSAGE_ID_READER_TEST]),
+        anchored(ISOLATED.values() + ISSUE_POLICY + ROW_KEYS + [MESSAGE_ID_READER_TEST]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
-    data = glob(["testdata/**"]) + [
-        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
-        "//bazel/postgres:locale",  # keep
+    data = glob([
+        "testdata/**",
+        "migrations/**",
+    ]) + [
+        ":reader_grant_postgres_locale",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
@@ -95,7 +125,6 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
-    # stored_order_export_delta_test.go's bash runs jq.
     tools = [
         "jq",
         "postgresql_server",
@@ -226,6 +255,22 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "store_row_keys_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(ROW_KEYS),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:3"],
+    tools = ["postgresql"],
+)
+
+# keep
 filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/**"]),
@@ -282,9 +327,4 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
-)
-
-exports_files(
-    ["ownerlock.go"],
-    visibility = ["//scripts:__pkg__"],
 )

@@ -257,6 +257,28 @@ func commentsShadow(cut string) string {
 	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
 }
 
+// messagesShadow is decision 2's messages: each message whose creating event (message.created, or
+// message.answered for a reply) began at or before the cut. A message's created_at is the
+// creating transaction's now(), read before its insert (api/messages.go, message_delivery.go) or
+// its column's default (api/broadcasts.go), the very value that transaction's event takes, so
+// the row's created_at is that event's.
+//   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
+//     edited or deleted (lockedMessageForCorrection). Its events are read by the message's id in
+//     their payload, through events_message_state, as a comment's are through events_comment_state
+//     (postEvents).
+//   - edited_at: the newest payload at the cut; a payload written before the field existed
+//     carries none, as no message was edited then.
+//   - deleted_at and deleted_by: the present values (decision 14).
+//   - search: what the messages_search trigger computes, from the body at the cut.
+//   - Stored protection, writer provenance and undelivered source identities: the present row's,
+//     including NULLs. Repairs attach verified identities without a dated content event; a cut
+//     must neither erase those identities nor turn an unresolved source into known-empty.
+//   - Other content columns: the row's, which no write changes after the insert. replies_to_quote and
+//     replies_to_occurrence (20261125133328) are among them: the reply's insert writes them beside
+//     replies_to_block, and no edit changes them. A direct Send's request key is not in messages: a
+//     read at a cut reads it from message_send_request_keys (CutReadTables). The shadow does not
+//     answer the old column of the key that a database which ran the first text of 20261204090404
+//     keeps, which nothing reads (20261206082611).
 func messagesShadow(cut string) string {
 	return `select m.id as id,
 		m.issue_key as issue_key,

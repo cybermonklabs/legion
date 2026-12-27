@@ -20,7 +20,7 @@ import (
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
 	t.Helper()
 	if pool.IsRequest() {
-		t.Fatal("storetest: open a second system pool and a request pool beside it")
+		t.Fatal("storetest: open a second pool from the system pool, and a request pool beside it (Request)")
 	}
 	config := pool.Config()
 	configure(config)

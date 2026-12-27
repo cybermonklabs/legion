@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testtmp"
@@ -28,13 +27,25 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 		"20261225163050_key_fills.up.sql",
 		"20261225163100_agent_sessions.up.sql",
 		"20261225192310_search_records_row_security.up.sql",
+		"20261225193553_session_history_complete.up.sql",
 		"20261225193554_content_writer_keys.up.sql",
 		"20261225193612_content_row_security.up.sql",
 		"20261225211412_session_title_writer_provenance.up.sql",
 		"20261226000501_retained_comment_marks.up.sql",
 		"20261226000502_retained_document_revisions.up.sql",
 		"20261226000503_retained_search_maintenance.up.sql",
+		"20261227022148_key_fill_control.up.sql",
 	}
+	split, err := RowSecurityContentMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range split {
+		if migration.Name != "20261225193612_content_row_security" {
+			producers = append(producers, migration.Name+".up.sql")
+		}
+	}
+	slices.Sort(producers)
 	for _, present := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reader present %t", present), func(t *testing.T) {
 			tx, err := database.Pool.Begin(t.Context())
@@ -71,7 +82,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 			}
 			slices.Sort(added)
 			for _, column := range []string{
-				"key_fills.table_name", "agent_sessions.id", "search_records.maker_key",
+				"key_fill_control.paused", "key_fills.table_name", "agent_sessions.id", "agent_sessions.seen_before", "search_records.maker_key",
 				"search_opened_hits.filter_projects_truncated", "session_titles.writer_actor",
 				"message_deliveries.error_author", "comment_deliveries.error_author",
 				"artifact_version_forms.owner", "answer_agreements.copied_reader_people",
@@ -220,6 +231,14 @@ func openContentReaderGrantStore(t *testing.T) *Store {
 		bin = strings.TrimSpace(string(output))
 	} else {
 		env = append(env, "LOCPATH="+filepath.Join(bin, "..", "share", "locale"))
+		if os.Getenv("TEST_SRCDIR") != "" {
+			path := t.TempDir()
+			locale := "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = \"-a\" ] || exit 2\nprintf '%s\\n' C C.utf8 en_US.utf8 POSIX\n"
+			if err := os.WriteFile(filepath.Join(path, "locale"), []byte(locale), 0o555); err != nil {
+				t.Fatal(err)
+			}
+			env = append(env, "PATH="+path+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}
 	}
 	data := filepath.Join(t.TempDir(), "data")
 	sockets := testtmp.Dir(t, ".s.PGSQL.5432")
@@ -267,7 +286,7 @@ func openContentReaderGrantStore(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the private producer-grant pool to close", database.Pool.Close) })
-	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
+	withTestDeadline(t, database)
 	prerequisites := migrationSubset(t, migrationFiles, func(version int) bool {
 		return version < 20261225163050 && version != 20261224052013
 	})

@@ -306,6 +306,9 @@ func (b *countingBody) Read(p []byte) (int, error) {
 func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 	const pattern = "/api/v1/issues/{key}/artifacts"
 	rig := newKeyedRigAt(t, pattern, answerRun)
+	seedExec(t, rig.database, "the issue the upload names", `insert into projects (key, name, default_assignee) values ('UP', 'Upload', 'alice')`)
+	seedExec(t, rig.database, "the issue the upload names", `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('UP-1', 'UP', 1, 'Upload', '{"kind":"user","id":"alice"}', 'M')`)
 	body := `{"name":"big.bin","content":"` + strings.Repeat("a", 2<<20) + `"}`
 	first := httptest.NewRequest(http.MethodPost, "/api/v1/issues/UP-1/artifacts", strings.NewReader(body))
 	first.Header.Set("Content-Type", "application/json")

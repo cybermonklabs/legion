@@ -229,7 +229,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	if _, _, err := access.SetOwner(ctx, tx, deps.Events, privateProject, owner.ID, owner); err != nil {
 		t.Fatalf("give the project to alice: %v", err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, privateProject, model.ProjectPrivate, owner); err != nil {
+	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, privateProject, model.ProjectPrivate, owner, noWaitRestriction); err != nil {
 		t.Fatalf("make the project private: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

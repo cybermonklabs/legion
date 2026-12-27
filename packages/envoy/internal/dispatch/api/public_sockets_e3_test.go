@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,8 +60,18 @@ func countSocketStatements(statements []string, contains string) int {
 }
 
 func publicEventsUseSharedRead(t *testing.T) {
-	database, recorder := publicSocketStore(t)
-	rig := newLiveSocketRig(t, testServerOptions{store: database}, nil)
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice@example.com", "bob@example.com")
+	recorder := &publicSocketBatchRecorder{}
+	database = tracePublicSocketStore(t, database, recorder)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, clock: clocktest.New(time.Now()),
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	relay := rig.served.eventRelay
+	timers := &publicSocketBatchClock{Fake: clocktest.New(time.Now())}
+	relay.clock = timers
+	reads := reportRelayReads(relay)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	alice := rig.dialBuild(t, "dev", asUser("alice@example.com"))
 	bob := rig.dialBuild(t, "dev", asUser("bob@example.com"))
@@ -65,33 +79,224 @@ func publicEventsUseSharedRead(t *testing.T) {
 	if got := subscribeEvents(t, bob, "events", nil); got != start {
 		t.Fatalf("second start = %d, want %d", got, start)
 	}
-	before := len(recorder.Statements())
-	head := seedEvents(t, database, issue, 6, 0)
-	var frames []LiveEventFrame
-	for id := head - 5; id <= head; id++ {
-		a, event := nextEvent(t, alice, "events")
-		b := eventFeedEvent(t, bob, "events")
-		if event.ID != id || event.Type != "seeded" || event.IssueKey == nil || *event.IssueKey != issue {
-			t.Fatalf("live event = %+v, want seeded event %d of %s", event, id, issue)
+	waitUntil(t, "the relay to finish LISTEN and wait for notifications", func() bool {
+		return timers.listenWaits.Load() == 1
+	})
+	publicSocketBatchRead(t, relay, timers, reads, start)
+
+	takeBatch := func(head int64) []LiveEventFrame {
+		t.Helper()
+		var frames []LiveEventFrame
+		for id := head - 5; id <= head; id++ {
+			a, event := nextEvent(t, alice, "events")
+			b := eventFeedEvent(t, bob, "events")
+			if event.ID != id || event.Type != "seeded" || event.IssueKey == nil || *event.IssueKey != issue {
+				t.Fatalf("live event = %+v, want seeded event %d of %s", event, id, issue)
+			}
+			if !reflect.DeepEqual(a, b) {
+				t.Fatalf("two public subscribers saw different frames: alice = %+v, bob = %+v", a, b)
+			}
+			frames = append(frames, a)
 		}
-		if !reflect.DeepEqual(a, b) {
-			t.Fatalf("two public subscribers saw different frames: alice = %+v, bob = %+v", a, b)
-		}
-		frames = append(frames, a)
+		return frames
 	}
-	if n := countSocketStatements(recorder.Statements()[before:], "select e.id, e.issue_key,"); n != 1 {
-		t.Errorf("two subscribers to one batch read the log %d times, want one shared read", n)
+	sendBatch := func() int64 {
+		t.Helper()
+		before := timers.listenWaits.Load()
+		head := seedPublicSocketBatch(t, database, issue)
+		waitUntil(t, "the relay listener to handle the committed batch notification", func() bool {
+			return timers.listenWaits.Load() == before+1
+		})
+		publicSocketBatchRead(t, relay, timers, reads, head)
+		return head
+	}
+	warmHead := sendBatch()
+	warmFrames := takeBatch(warmHead)
+
+	before := len(recorder.statements())
+	head := sendBatch()
+	frames := takeBatch(head)
+	statements := recorder.statements()[before:]
+	counts := map[string]int{}
+	seeded, persisted := 0, 0
+	persistence := strings.Join(strings.Fields(publicSocketBatchPersistenceSQL), " ")
+	for index, statement := range statements {
+		shape := strings.Join(strings.Fields(statement.sql), " ")
+		switch {
+		case statement.seed:
+			seeded++
+			t.Logf("test-owned statement %d: %s", index+1, statement.sql)
+		case shape == persistence:
+			persisted++
+			t.Logf("horizon persistence statement %d: %s", index+1, statement.sql)
+		default:
+			counts[shape]++
+			t.Logf("production statement %d: %s", index+1, statement.sql)
+		}
+	}
+	checked := len(statements) - seeded - persisted
+	t.Logf("batch statements: raw=%d, test-owned=%d, production=%d, compared=%d, horizon-persistence=%d",
+		len(statements), seeded, len(statements)-seeded, checked, persisted)
+	t.Logf("horizon persistence shape (%d statements): %s", persisted, publicSocketBatchPersistenceSQL)
+	var shapes []string
+	for shape := range counts {
+		shapes = append(shapes, shape)
+	}
+	slices.Sort(shapes)
+	t.Log("observed complete statement multiset:")
+	for _, shape := range shapes {
+		t.Logf("%q: %d,", shape, counts[shape])
+	}
+	result, err := json.Marshal(map[string]any{
+		"raw": len(statements), "test_owned": seeded, "production": len(statements) - seeded,
+		"compared": checked, "counts": counts, "horizon_persistence_count": persisted,
+		"horizon_persistence_sql": publicSocketBatchPersistenceSQL,
+	})
+	if err != nil {
+		t.Fatalf("encode the public batch statement counts: %v", err)
+	}
+	t.Logf("PUBLIC_BATCH_COUNTS %s", result)
+	want := map[string]int{
+		"begin":  1,
+		"commit": 1,
+		"select coalesce((select max(id) from events), 0), (select created_at from events where id = $1)":                                                                                                       1,
+		"select coalesce(newest.id, 0), newest.created_at, pg_current_xact_id()::text from (select 1) one left join lateral (select id, created_at from public.events order by id desc limit 1) newest on true": 1,
+		"select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload from events e left join issues i on i.key = e.issue_key left join artifacts ar on ar.id = e.artifact_id where e.id > $1 and e.id <= $2 and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4)) order by e.id asc limit $3": 1,
+		"set local synchronous_commit = off": 1,
+		"with snapshot_bounds as materialized ( select pg_snapshot_xmax(pg_current_snapshot())::text::numeric as nx ), prepared as ( select transaction::text::numeric as x from pg_prepared_xacts where database = current_database() ), holder as ( select min(x + 4294967296 * (floor(nx / 4294967296) + case when x - mod(nx, 4294967296) > 2147483648 then -1 when mod(nx, 4294967296) - x > 2147483648 then 1 else 0 end)) as oldest from ( select backend_xid::text::numeric as x from pg_stat_activity where datid = (select oid from pg_database where datname = current_database()) and pid <> pg_backend_pid() and backend_xid is not null union all select x from prepared ) held, snapshot_bounds ), writer as ( with next as materialized ( select (select nx::text::xid8 from snapshot_bounds)::text::numeric as nx ), locks as materialized ( select l.locktype, l.database, l.relation, l.virtualtransaction, l.pid, l.mode, l.granted, x + 4294967296 * (floor(nx / 4294967296) + case when x - mod(nx, 4294967296) > 2147483648 then -1 when mod(nx, 4294967296) - x > 2147483648 then 1 else 0 end) as xid from ( select *, transactionid::text::numeric as x from pg_locks where (locktype = 'transactionid' and mode = 'ExclusiveLock' and granted) or (locktype = 'relation' and mode = 'RowExclusiveLock' and granted and database = (select oid from pg_database where datname = current_database()) and relation = 'public.events'::regclass) ) l, next ), writers as materialized ( select t.pid, ( select min(x.xid) from locks x where x.virtualtransaction = t.virtualtransaction and x.locktype = 'transactionid' ) as xid from locks t where t.locktype = 'relation' and t.pid is distinct from pg_backend_pid() ) select case when bool_or(xid is null) then 0 else min(xid) end as oldest from writers ) select (case when holder.oldest is null or holder.oldest > coalesce($1::text::numeric, pg_current_xact_id_if_assigned()::text::numeric) then holder.oldest else (select oldest from writer) end)::text from holder": 1,
+	}
+	if !reflect.DeepEqual(counts, want) {
+		t.Errorf("public batch statement multiset = %#v, want %#v. The complete SQL list appears above.", counts, want)
+	}
+	var logReads int
+	for shape, count := range counts {
+		if strings.Contains(shape, "select e.id, e.issue_key,") {
+			logReads += count
+		}
+	}
+	if logReads != 1 {
+		t.Errorf("two subscribers to one batch read the log %d times, want one shared read", logReads)
 	}
 	if replay := subscribeEventsStart(t, alice, "events", &start); !replay.ReplayComplete {
-		t.Fatalf("six-event public replay was incomplete: %+v", replay)
+		t.Fatalf("twelve-event public replay was incomplete: %+v", replay)
 	}
-	for _, want := range frames {
+	for _, want := range append(warmFrames, frames...) {
 		if got := eventFeedEvent(t, alice, "events"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("replay = %+v, want the live frame %+v", got, want)
 		}
 	}
-	t.Logf("workload: %d live sockets, %d public events, one replay", len(rig.sockets(t, 2)), len(frames))
+	t.Logf("workload: %d live sockets, six warm-up events, %d measured public events, one replay", len(rig.sockets(t, 2)), len(frames))
 }
+
+type publicSocketBatchSeed struct{}
+
+type publicSocketBatchStatement struct {
+	sql  string
+	seed bool
+}
+
+type publicSocketBatchRecorder struct {
+	mu  sync.Mutex
+	sql []publicSocketBatchStatement
+}
+
+func (r *publicSocketBatchRecorder) record(ctx context.Context, sql string) {
+	seed, _ := ctx.Value(publicSocketBatchSeed{}).(bool)
+	r.mu.Lock()
+	r.sql = append(r.sql, publicSocketBatchStatement{sql: sql, seed: seed})
+	r.mu.Unlock()
+}
+
+func (r *publicSocketBatchRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.record(ctx, data.SQL)
+	return ctx
+}
+
+func (*publicSocketBatchRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *publicSocketBatchRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil {
+		for _, statement := range data.Batch.QueuedQueries {
+			r.record(ctx, statement.SQL)
+		}
+	}
+	return ctx
+}
+
+func (*publicSocketBatchRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (*publicSocketBatchRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (r *publicSocketBatchRecorder) statements() []publicSocketBatchStatement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sql)
+}
+
+type publicSocketBatchClock struct {
+	*clocktest.Fake
+	listenWaits atomic.Int64
+}
+
+func (c *publicSocketBatchClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	wait, cancel := c.Fake.WithTimeout(ctx, d)
+	if d == pglisten.DefaultListenIdle {
+		c.listenWaits.Add(1)
+	}
+	return wait, cancel
+}
+
+func publicSocketBatchRead(t *testing.T, relay *eventStreamRelay, timers *publicSocketBatchClock, reads <-chan relayRead, head int64) {
+	t.Helper()
+	at := timers.Now().Add(relay.window())
+	timers.AwaitArmedAt(t, "the relay's batch coalescing window", at)
+	timers.Set(at)
+	if read := testwait.Receive(t, "the relay to finish reading the committed batch", reads); read.safe != head || read.gap != events.GapNone {
+		t.Fatalf("relay read = %+v, want safe=%d with no gap", read, head)
+	}
+	if wakePending(relay) {
+		t.Fatal("the relay has a second batch notification pending")
+	}
+}
+
+func seedPublicSocketBatch(t *testing.T, database *store.Store, issue string) int64 {
+	t.Helper()
+	ctx := context.WithValue(t.Context(), publicSocketBatchSeed{}, true)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the public event batch: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, issues.last_seq + value, 'seeded', jsonb_build_object('kind', 'session', 'id', 'seed'),
+			jsonb_build_object('seq', value, 'pad', repeat('x', $3::int)), false
+		from issues, generate_series(1, $2::int) as value
+		where issues.key = $1
+	`, issue, 6, 0); err != nil {
+		t.Fatalf("seed six public events of %s: %v", issue, err)
+	}
+	if _, err := tx.Exec(ctx, `update issues set last_seq = last_seq + $2::int where key = $1`, issue, 6); err != nil {
+		t.Fatalf("advance %s's sequence past the public batch: %v", issue, err)
+	}
+	var head int64
+	if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&head); err != nil {
+		t.Fatalf("read the public batch's last event ID: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the public event batch: %v", err)
+	}
+	return head
+}
+
+const publicSocketBatchPersistenceSQL = `
+	insert into event_horizon (id, safe, safe_at)
+	select 1, e.id, e.created_at from public.events e where e.id = $1 and e.created_at = $2
+	on conflict (id) do update set safe = excluded.safe, safe_at = excluded.safe_at, updated_at = now()
+	where event_horizon.safe < excluded.safe
+		or not exists (select 1 from public.events e where e.id = event_horizon.safe and e.created_at = event_horizon.safe_at)
+`
 
 func publicRoomKeepsExistingReadPace(t *testing.T) {
 	database, recorder := publicSocketStore(t)
@@ -178,7 +383,7 @@ func publicDeliveryUsesOneView(t *testing.T) {
 		t.Errorf("two public subscribers to one timeline created %d delivery views, want one", count)
 	}
 	requireSameBody(t, "two public subscribers to one timeline", first.Body, second.Body)
-	requireSameBody(t, "the shared timeline snapshot", second.Body, getBody(t, rig.handler, windowTarget(t, deliveryLiveTimeline, second.Body, "")))
+	requireSameBody(t, "the shared timeline snapshot", second.Body, freshViewBody(t, rig.handler, rig.database, deliveryLiveTimeline, second.Body, ""))
 }
 
 func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {

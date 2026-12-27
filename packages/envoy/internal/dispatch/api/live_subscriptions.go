@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -194,10 +193,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 			s.endLive(socket, sub, held)
 		}
 		ctx := poolguard.WithTransactionTracking(socket.ctx)
-		var caller model.Actor
-		var readerEpoch <-chan struct{}
-		var err error
-		caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
+		caller, readerEpoch, err := s.liveSocketReader(ctx, socket)
 		if err != nil {
 			slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
 			socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees"))

@@ -26,7 +26,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	ctx := store.WithSystemWork(t.Context())
 	put := func(key, marker string) string {
 		t.Helper()
-		asked, err := f.served.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "bob"}, "", "Where is it?")
+		asked, err := f.served.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "bob"}, "", "Where is it?")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,6 +76,9 @@ func nextShortCardFrame(t *testing.T, stream *bufio.Reader) string {
 	}
 }
 
+// The model reads the kind, id and title of every item the seed gives it, and its words can name
+// one before the answer cites it, or without citing it at all. A reader who loses one of those
+// items partway through the answer gets the withdrawal on the next read, not the next words.
 func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -84,6 +87,10 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 	defer host.Close()
 	ctx, cancel := context.WithTimeout(store.WithSystemWork(t.Context()), time.Minute)
 	defer cancel()
+	caller, human, err := f.served.optionalActor(newDispatchRequest(t, http.MethodGet, "/api/v2/going-requests", nil, "bob"))
+	if err != nil || !human {
+		t.Fatalf("resolve bob: human=%t err=%v", human, err)
+	}
 	const opening = "Dispatch holds one item for this."
 	type card struct {
 		item, title string
@@ -93,12 +100,12 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 	start := func(item string) card {
 		t.Helper()
 		kind, id, _ := strings.Cut(item, " ")
-		asked, err := f.served.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "bob"}, "", "What does Dispatch hold?")
+		asked, err := f.served.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "bob"}, "", "What does Dispatch hold?")
 		if err != nil {
 			t.Fatal(err)
 		}
 		c := card{item: item, title: "title-of-" + kind + "-" + id, run: asked.ID}
-		if _, err := f.served.goingBodies(c.run, model.BrowserActor("bob"))(ctx, []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
+		if _, err := f.served.goingBodies(c.run, caller)(store.WithSystemWork(ctx), []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}
 		if _, err := appendGoingEvent(ctx, f.database.Pool, c.run, going.Text(opening)); err != nil {
@@ -156,7 +163,9 @@ func TestShortCardRefusesUnknownSourceKinds(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `insert into going_request_sources (request_id, kind, item_id) values ($1::uuid, 'unknown', 'not-an-item')`, asked.ID); err != nil {
 		t.Fatal(err)
 	}
-	if visible, err := served.canReplayShortCard(t.Context(), asked.ID, model.BrowserActor("alice")); err != nil || visible {
+	reader := model.BrowserActor("alice")
+	request := served.requestContext(withRequestViewer(t.Context(), reader))
+	if visible, err := served.canReplayShortCard(request, asked.ID, reader); err != nil || visible {
 		t.Fatalf("unknown source kind replayable=%t (%v), want false", visible, err)
 	}
 }

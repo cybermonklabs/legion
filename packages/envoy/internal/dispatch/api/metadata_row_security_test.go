@@ -444,7 +444,7 @@ func TestCheckStatesKeepTheirIssuePrivacyUnderTheRequestRole(t *testing.T) {
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
-	settleOwed(t, rig)
+	settleOwedBy(t, rig.database, rig.settlerOf(t, rig.served.deps.systemWork(), "check states privacy", checkStatesHooks{}))
 	takeProjectFromTheReader(t, rig.database, rig.served.deps.Events, ciJobProject)
 	for table, want := range map[string]int{"check_states": 2, "check_state_sets": 1, "check_state_serials": 1} {
 		for _, viewer := range []struct {

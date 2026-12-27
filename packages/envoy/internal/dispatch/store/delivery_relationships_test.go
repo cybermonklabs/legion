@@ -23,19 +23,21 @@ func TestDeliveryAttributionFillKeepsEarlierWritersReadable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	written, err := database.FillDeliveryRelationships(ctx)
-	if err != nil || written != 1 {
-		t.Fatalf("fill = %d, %v; want one stored attribution", written, err)
+	fill := func(want int64) {
+		t.Helper()
+		var written int64
+		if err := database.Pool.QueryRow(ctx, `select delivery_fill_deploys(500)`).Scan(&written); err != nil || written != want {
+			t.Fatalf("fill = %d, %v; want %d", written, err, want)
+		}
 	}
+	fill(1)
 	var equal bool
 	if err := database.Pool.QueryRow(ctx, `select (pr.deploy_id,pr.deploy_merge_sha,pr.deploy_attributed_at)
 		is not distinct from (a.deploy_id,a.merge_sha,a.attributed_at)
 		from delivery_pull_requests pr join pull_request_deploys a on a.repo=lower(pr.repo) and a.number=pr.number`).Scan(&equal); err != nil || !equal {
 		t.Fatalf("old and new attribution differ: %t, %v", equal, err)
 	}
-	if again, err := database.FillDeliveryRelationships(ctx); err != nil || again != 0 {
-		t.Fatalf("second fill = %d, %v; want no rewrite", again, err)
-	}
+	fill(0)
 	at := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 	if _, err := database.Pool.Exec(ctx, `update pull_request_deploys set attributed_at=$1 where number=7`, at); err != nil {
 		t.Fatal(err)

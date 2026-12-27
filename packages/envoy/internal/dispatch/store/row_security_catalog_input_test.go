@@ -71,7 +71,7 @@ func TestRowSecurityCatalogCaptureFillsRequireInstalledSourcesAndKeyedCoverage(t
 	}
 	capture := keyFill{
 		table: "comment_list_mark_sources", over: "comments",
-		progress: "comment_list_mark_sources", statement: RowSecurityRetainedCommentFillSQL(),
+		progress: "comment_list_mark_sources", run: fillRetainedCommentSources,
 	}
 	fills, err := rowSecurityCatalogFills(classes, []keyFill{{table: "comments"}, capture})
 	if err != nil {
@@ -102,7 +102,7 @@ func TestRowSecurityCatalogCaptureFillsRequireInstalledSourcesAndKeyedCoverage(t
 	}{
 		{"missing keyed output", func(_ RowSecurityList, fills *[]keyFill) { *fills = (*fills)[1:] }},
 		{"missing capture progress", func(_ RowSecurityList, fills *[]keyFill) { (*fills)[1].progress = "" }},
-		{"missing capture statement", func(_ RowSecurityList, fills *[]keyFill) { (*fills)[1].statement = "" }},
+		{"missing capture work", func(_ RowSecurityList, fills *[]keyFill) { (*fills)[1].run = nil }},
 		{"missing scan relation", func(_ RowSecurityList, fills *[]keyFill) { (*fills)[1].over = "absent" }},
 		{"non-keyed scan relation", func(_ RowSecurityList, fills *[]keyFill) { (*fills)[1].over = "comment_list_mark_sources" }},
 		{"inactive scan relation", func(classes RowSecurityList, _ *[]keyFill) {

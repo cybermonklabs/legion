@@ -89,6 +89,18 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
+	reader := s.requestReader(r)
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", "no_responder")
+		return
+	}
+	reader.Viewer = &viewer
+	allowed, err := s.socketReadsSession(socketReaderContext(ctx, reader), sessionID)
+	if err != nil || !allowed {
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", "no_responder")
+		return
+	}
 	input := v2Body[agentInterruptInput](r)
 	if !agentstream.ValidTurnID(input.TurnID) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
@@ -129,25 +141,38 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
+	var response agentInterruptResponse
+	if valid {
+		partialWriteRecipients(r.Context())
+		outcome = string(answer.Outcome)
+		response = agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
+		if answer.Outcome == agentstream.Stopped {
+			write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
+			defer cancelWrite()
+			var withdrawn []string
+			withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
+			recordError = err != nil
+			response.Withdrawn = &withdrawn
+		}
+	}
+	viewer, checkErr := s.resolveSocketViewer(ctx, s.requestReader(r))
+	if checkErr == nil {
+		reader.Viewer = &viewer
+		allowed, checkErr = s.socketReadsSession(socketReaderContext(ctx, reader), sessionID)
+	}
+	if checkErr != nil || !allowed {
+		outcome, cause = "no_answer", "no_responder"
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", cause)
+		return
+	}
 	if !valid {
 		cause = "unreadable"
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
-	partialWriteRecipients(r.Context())
-	outcome = string(answer.Outcome)
-	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
-	if answer.Outcome == agentstream.Stopped {
-		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
-		defer cancelWrite()
-		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
-		if err != nil {
-			recordError = true
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		response.Withdrawn = &withdrawn
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, response)
 }

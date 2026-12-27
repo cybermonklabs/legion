@@ -11,6 +11,7 @@ import (
 	"testing"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"

@@ -230,7 +230,7 @@ func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
 		Intents: served.background().RelayIntent,
 	})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -438,7 +438,7 @@ func wakeTheRelay(t *testing.T, database *store.Store) {
 
 func relayUntilStopped(t *testing.T, deps Deps) func() {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)

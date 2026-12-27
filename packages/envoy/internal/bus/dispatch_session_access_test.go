@@ -62,7 +62,7 @@ func TestAnAbsentSessionAccessServiceNeverAuthorizes(t *testing.T) {
 	}
 }
 
-func TestSessionAccessReportsItemsAndStatusHaveIndependentBoundedPools(t *testing.T) {
+func TestSessionAccessReportsAndItemsHaveIndependentBoundedPools(t *testing.T) {
 	t.Parallel()
 	for _, heldItems := range []bool{true, false} {
 		t.Run(fmt.Sprintf("held_items=%t", heldItems), func(t *testing.T) {
@@ -81,8 +81,6 @@ func TestSessionAccessReportsItemsAndStatusHaveIndependentBoundedPools(t *testin
 					}
 				}
 				return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: request.Item == nil}, nil
-			}, func(context.Context) (bus.DispatchSessionAccessStatus, error) {
-				return bus.DispatchSessionAccessStatus{Mode: bus.DispatchSessionAccessPublic, ObservedAt: time.Now()}, nil
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -117,10 +115,6 @@ func TestSessionAccessReportsItemsAndStatusHaveIndependentBoundedPools(t *testin
 			if err != nil || !independent.Allowed || independent.Settled != heldItems {
 				t.Fatalf("independent request = %+v, %v", independent, err)
 			}
-			status, err := access.Status(testwait.Context(t))
-			if err != nil || !status.Public() {
-				t.Fatalf("status while the other pool is saturated = %+v, %v", status, err)
-			}
 			busy := 0
 			if answer, err := access.Request(testwait.Context(t), request(heldItems, "seventeenth")); err != nil && err.Error() == "session access busy" && !answer.Allowed {
 				busy++
@@ -136,110 +130,7 @@ func TestSessionAccessReportsItemsAndStatusHaveIndependentBoundedPools(t *testin
 				}
 				allowed++
 			}
-			t.Logf("held allowed=%d busy=%d independent allowed=1 status public=1", allowed, busy)
+			t.Logf("held allowed=%d busy=%d independent allowed=1", allowed, busy)
 		})
-	}
-}
-
-func TestSessionAccessStatusDoesNotRenewAnExpiredPublicSnapshot(t *testing.T) {
-	t.Parallel()
-	client := keptClient(t)
-	status := bus.DispatchSessionAccessStatus{Mode: bus.DispatchSessionAccessPublic, ObservedAt: time.Now().Add(-10 * time.Second)}
-	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		return bus.DispatchSessionAccessAnswer{}, errors.New("item authorization unavailable")
-	}, func(context.Context) (bus.DispatchSessionAccessStatus, error) {
-		return status, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	if err := client.Connection().Flush(); err != nil {
-		t.Fatal(err)
-	}
-	access := bus.NewDispatchSessionAccess(client)
-	if got, err := access.Status(testwait.Context(t)); err == nil && got.Public() {
-		t.Fatalf("expired database evidence was renewed by its reply: %+v", got)
-	}
-}
-
-func TestSessionAccessInvalidationFencesAnInflightPublicStatusAnswer(t *testing.T) {
-	t.Parallel()
-	client := keptClient(t)
-	arrived := make(chan struct{}, 1)
-	release := make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(release) })
-	defer unblock()
-	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
-	}, func(ctx context.Context) (bus.DispatchSessionAccessStatus, error) {
-		status := bus.DispatchSessionAccessStatus{Mode: bus.DispatchSessionAccessPublic, ObservedAt: time.Now()}
-		arrived <- struct{}{}
-		select {
-		case <-release:
-			return status, nil
-		case <-ctx.Done():
-			return bus.DispatchSessionAccessStatus{}, ctx.Err()
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	if err := client.Connection().Flush(); err != nil {
-		t.Fatal(err)
-	}
-	access := bus.NewDispatchSessionAccess(client)
-	type result struct {
-		status bus.DispatchSessionAccessStatus
-		err    error
-	}
-	answered := make(chan result, 1)
-	go func() {
-		status, err := access.Status(t.Context())
-		answered <- result{status, err}
-	}()
-	testwait.Receive(t, "the in-flight authoritative status read", arrived)
-	if err := bus.InvalidateDispatchSessionAccessStatus(client); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.Connection().Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.Connection().Barrier(unblock); err != nil {
-		t.Fatal(err)
-	}
-	got := testwait.Receive(t, "the invalidated public status answer", answered)
-	if got.err == nil || got.status.Public() {
-		t.Fatalf("an invalidation allowed the old public answer to land: %+v, %v", got.status, got.err)
-	}
-}
-
-func TestSessionAccessStatusCacheSharesOneReadAcrossRecipientBatches(t *testing.T) {
-	t.Parallel()
-	client := keptClient(t)
-	reads := make(chan struct{}, 10)
-	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		return bus.DispatchSessionAccessAnswer{}, errors.New("item authorization unavailable")
-	}, func(context.Context) (bus.DispatchSessionAccessStatus, error) {
-		reads <- struct{}{}
-		return bus.DispatchSessionAccessStatus{Mode: bus.DispatchSessionAccessPublic, ObservedAt: time.Now()}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	if err := client.Connection().Flush(); err != nil {
-		t.Fatal(err)
-	}
-	access := bus.NewDispatchSessionAccess(client)
-	for range 8 {
-		status, err := access.Status(testwait.Context(t))
-		if err != nil || !status.Public() || !access.StatusCurrent(status) {
-			t.Fatalf("cached public evidence = %+v, %v", status, err)
-		}
-	}
-	if count := len(reads); count != 1 {
-		t.Fatalf("eight batches read authoritative status %d times, want one", count)
 	}
 }

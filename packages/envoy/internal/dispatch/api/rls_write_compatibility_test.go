@@ -121,7 +121,7 @@ func (world *compatibilityWorld) makeUnrelatedPrivate(t *testing.T) {
 	world.unrelatedState(t, model.ProjectPublic)
 	accessWrite(t, world.tour.database, "make the unrelated compatibility project private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, world.tour.served.deps.Events, compatibilityUnrelated,
-			model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+			model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"}, noWaitRestriction)
 		return err
 	})
 	if !world.canonicalSessions {

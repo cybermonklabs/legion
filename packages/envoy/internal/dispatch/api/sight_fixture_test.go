@@ -24,14 +24,14 @@ const (
 )
 
 type sightFixture struct {
-	rig                       *brokerTokenRig
-	seen, hidden, empty       projectFixture
-	hiddenChild, seenWaiting  string
-	hiddenSession, hiddenFile string
-	hiddenHandoff             string
-	walkValues, seenValues    map[string]string
-	walkMarkers               []string
-	hiddenNoLonger            func(t *testing.T)
+	rig                                 *brokerTokenRig
+	seen, hidden, empty                 projectFixture
+	hiddenChild, seenWaiting            string
+	hiddenSession, hiddenFile           string
+	hiddenHandoff                       string
+	walkValues, seenValues, emptyValues map[string]string
+	walkMarkers                         []string
+	hiddenNoLonger                      func(t *testing.T)
 }
 
 const sightHiddenSession = "session-of-HIDDEN-0001"
@@ -43,7 +43,7 @@ func newSightFixture(t *testing.T) *sightFixture {
 
 func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture)) *sightFixture {
 	t.Helper()
-	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession, walkValues: map[string]string{}, seenValues: map[string]string{}}
+	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession, walkValues: map[string]string{}, seenValues: map[string]string{}, emptyValues: map[string]string{}}
 	fixture.seen = seedProject(t, rig, sightSeen, "Seen")
 	fixture.hidden = seedCheckResult(t, rig, seedProject(t, rig, sightHidden, "Hidden"))
 	fixture.hiddenChild = createdIssue(t, "file HIDDEN's child of SEEN's issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
@@ -59,6 +59,27 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 	`, sightHiddenSession).Scan(&fixture.hiddenFile); err != nil {
 		t.Fatalf("store HIDDEN's session's file: %v", err)
 	}
+	for _, place := range []struct {
+		project string
+		values  map[string]string
+	}{
+		{sightHidden, fixture.walkValues},
+		{sightSeen, fixture.seenValues},
+	} {
+		var broadcast string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			insert into broadcasts (author, body, delivery)
+			values (jsonb_build_object('kind', 'user', 'id', 'alice', 'project', $1::text), $1::text || ' broadcast source words.', 'btw')
+			returning id::text`, place.project).Scan(&broadcast); err != nil {
+			t.Fatalf("store %s's broadcast: %v", place.project, err)
+		}
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			place.values["GET "+version+"/broadcasts/{id} {id}"] = broadcast
+		}
+		if place.project == sightHidden {
+			fixture.walkMarkers = append(fixture.walkMarkers, broadcast)
+		}
+	}
 	if seed != nil {
 		seed(fixture)
 	}
@@ -68,7 +89,7 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 		if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, sightHidden, "alice", by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 	seedMember(t, rig.database, rig.deps, sightControl, "full", sightHidden)
@@ -78,7 +99,7 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 	fixture.hiddenNoLonger = func(t *testing.T) {
 		t.Helper()
 		accessWrite(t, rig.database, "make HIDDEN public", func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPublic, by)
+			_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPublic, by, nil)
 			return err
 		})
 	}

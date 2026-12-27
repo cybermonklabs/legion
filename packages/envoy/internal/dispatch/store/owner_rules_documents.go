@@ -19,3 +19,7 @@ const OwnerCopiesDocumentKeys OwnerRule = "copy a document version's protection 
 // OwnerMaintainsDocumentWork reads and changes only a permitted document write's compaction
 // and settlement markers. Those server-owned rows must stay hidden from ordinary request SQL.
 const OwnerMaintainsDocumentWork OwnerRule = "maintain an authorized document's owed work"
+
+// OwnerChecksResultsRepository checks the default repository of the project already admitted
+// for a results token. Its raw viewer may not read that project's metadata.
+const OwnerChecksResultsRepository OwnerRule = "check an admitted results token's default repository"

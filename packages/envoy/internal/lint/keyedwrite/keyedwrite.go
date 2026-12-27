@@ -43,9 +43,9 @@
 // batch sent through such an interface is outside the rule: what a batch queues is often queued
 // by a function its sender is handed as a value, which the rule could judge only blind.
 //
-// Literal parameters follow the same receiver and SQL paths. AsOwnerIn hands its callback the
-// supplied Queryer's transaction when it has one; its pool-backed owner statements remain bare
-// statements judged at their calls.
+// Literal parameters and unchanged parameters captured from their declaring function follow the
+// same receiver and SQL paths. AsOwnerIn hands its callback the supplied Queryer's transaction
+// when it has one; its pool-backed owner statements remain bare statements judged at their calls.
 //
 // The rule is held to what it must see, so it cannot pass by seeing nothing: the functions of
 // Reached are reached, each of ReadsThroughAPool makes a bare pool statement and each of
@@ -121,6 +121,8 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.Query"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.QueryRow"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.SendBatch"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
@@ -141,9 +143,7 @@ var Allowed = []Exception{
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
 // create whose body, as the latest migration to define it leaves it, writes a row: a write
 // statement of its own, or a call of another such function. A statement that selects one writes
-// as an insert does. The list is sorted, and api's
-// TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList
-// (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
+// as an insert does. The list is sorted.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
 	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",

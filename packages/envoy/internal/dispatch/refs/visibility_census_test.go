@@ -108,6 +108,8 @@ var readsWithoutAViewer = map[string]string{
 	"BlockTextAt": nodeDetail,
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
+	"ConstraintAppliesTo": serverWork + " - a write that names a constraint from an issue reads whether the constraint stands on that issue or on none, " +
+		"after it read the constraint itself as its reader, and answers a constraint of another issue as one that does not exist",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
@@ -165,7 +167,9 @@ var readsWithoutAViewer = map[string]string{
 	"PlanDecisionNodes": serverWork + " - a deferred version write's read phase plans its typed-node pass against what the store holds of the document",
 	"PlanItemIfOwed":    serverWork + " - a write's read phase plans the index an item it writes beside is owed",
 	"PlanOpenedAskTies": serverWork + " - a settlement's read phase plans the ties of the ask blocks it opened against the document's block index",
-	"PlanReplace":       serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
+	"PlanQuestionCitations": serverWork + " - a settlement's read phase plans the links of the blocks citing the asks it opened " +
+		"against the document's block index, for a version whose other blocks the block-index reconciliation indexes",
+	"PlanReplace": serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
 	"PreventionRetractions": serverWork + " - the index pass, a retirement and the backfill read the prevented_by tuples at the checks " +
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
 	"ProjectRepositories": noNode + " - the names of the repositories a project's issues and their pull requests resolve " +

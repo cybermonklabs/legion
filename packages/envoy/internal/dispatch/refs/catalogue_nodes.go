@@ -42,21 +42,42 @@ func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 
 var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes))
 
+var constraintPlacementSQL = `select newest.to_id from (
+				` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
+	`t.from_kind = '`+graphstore.KindConstraint+`' and t.from_id = held.id and t.kind = '`+graphstore.TuplePartOf+`'
+					and t.to_kind = '`+graphstore.KindIssue+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+			) newest
+			where newest.asserted
+			order by newest.to_id
+			limit 1`
+
+// ConstraintAppliesTo reports whether the constraint id may be named from issue: it stands on that
+// issue or on none. A node's IssueKey cannot answer this, because it is empty both for a constraint
+// on no issue and for one on an issue its reader may not see. Read the node as its reader first.
+func ConstraintAppliesTo(ctx context.Context, q store.Queryer, id, issue string) (bool, error) {
+	var applies bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerChecksConstraintPlacement, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select exists (
+				select 1 from graph_nodes held
+				where held.kind = '`+graphstore.KindConstraint+`' and held.id = $1 and held.state <> '`+graphstore.StateGone+`'
+				  and coalesce((`+constraintPlacementSQL+`) = $2, true)
+			)`, id, issue).Scan(&applies)
+	}); err != nil {
+		return false, fmt.Errorf("read which issue the constraint %s stands on: %w", id, err)
+	}
+	return applies, nil
+}
+
 func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,
-		       placed.to_id
+		       placed.to_id,
+		       placed.to_id is null or `+VisibleKind("issue", "placed.to_id", "$4")+`
 		from graph_nodes held
 		left join lateral (
-			select newest.to_id from (
-				`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
-		`t.from_kind = held.kind and t.from_id = held.id and t.kind = '`+graphstore.TuplePartOf+`'
-					and t.to_kind = '`+graphstore.KindIssue+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
-			) newest
-			where newest.asserted
-			order by newest.to_id
-			limit 1
+			`+constraintPlacementSQL+`
 		) placed on true
 		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4"),
 		graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(who))
@@ -70,7 +91,8 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 		var madeAt time.Time
 		var project *string
 		var text string
-		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &text, &node.IssueKey); err != nil {
+		var issueSeen bool
+		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &text, &node.IssueKey, &issueSeen); err != nil {
 			return fmt.Errorf("scan constraint node: %w", err)
 		}
 		node.Ref = StoreRef(graphstore.KindConstraint, node.ID)
@@ -78,6 +100,7 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 			node.Project = *project
 		}
 		node.Parent = issueParent(node.IssueKey)
+		projectNodeParent(&node, issueSeen, issueSeen)
 		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
 			return err
 		}

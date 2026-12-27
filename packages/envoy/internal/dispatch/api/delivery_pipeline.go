@@ -2,11 +2,9 @@ package api
 
 import (
 	"context"
-	"net/http"
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/poolguard"
@@ -31,28 +29,6 @@ type deliveryPipelinePRChecks struct {
 	FailingJobs []measures.FailingJob `json:"failing_jobs"`
 }
 
-func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	at, err := parseOptionalRFC3339(r.URL.Query(), "at", s.clock().Now().UTC())
-	if err != nil {
-		writeError(w, r, apicode.InvalidQuery, err.Error())
-		return
-	}
-	at = at.UTC()
-	settings, ok := s.deliverySettings(w, r)
-	if !ok {
-		return
-	}
-	population, err := s.readPipelinePopulation(r.Context(), settings, at)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, deliveryPipelineCompute(settings, population, at, s.clock().Now().UTC()))
-}
-
 type pipelinePopulation struct {
 	checks, deploys delivery.RunsWithJobs
 	leadTimes       deliveryPopulation
@@ -75,13 +51,9 @@ func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.D
 	); err != nil {
 		return pipelinePopulation{}, err
 	}
-	var texts []*string
-	for _, jobs := range pop.checks.Jobs {
-		for i := range jobs {
-			texts = append(texts, &jobs[i].Name)
-		}
-	}
-	if err := projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
+	var err error
+	pop.checks, err = s.projectDeliveryCheckRuns(ctx, settings.DeployRepo, pop.checks)
+	if err != nil {
 		return pipelinePopulation{}, err
 	}
 	return pop, nil

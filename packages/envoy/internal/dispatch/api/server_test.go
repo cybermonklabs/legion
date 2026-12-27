@@ -253,6 +253,7 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
@@ -265,6 +266,7 @@ type testServerOptions struct {
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
 	exclusionRosterReaders       map[string]string
@@ -512,10 +514,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
+		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
+		SearchAddedIssues:        options.searchAddedIssues,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
@@ -1904,6 +1908,98 @@ func TestUserIssueStateSequenceRejectsStaleWrites(t *testing.T) {
 	}
 }
 
+func TestUserIssueStateHidesTargetsBeforeInvalidInputAndStaleState(t *testing.T) {
+	t.Parallel()
+	fixture := newSightFixture(t)
+	handler, database := fixture.rig.handler, fixture.rig.database
+	for _, login := range []string{sightRestricted, sightOutsider} {
+		seedExec(t, database, "seed a mark retained after its issue became hidden", `
+			insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq)
+			values ($1, $2, true, 3, '["private-mark"]', 7)
+		`, login, fixture.hidden.issue)
+		written := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+fixture.seen.issue+"/state",
+			map[string]any{"pinned": true, "last_read_seq": 3, "dismissed": []string{"own-mark"}, "seq": 7}, login)
+		if written.Code != http.StatusOK {
+			t.Fatalf("%s writes a visible issue's personal state: status=%d body=%s", login, written.Code, written.Body.String())
+		}
+		state := decodeBody[userIssueState](t, written)
+		if !state.Pinned || state.LastReadSeq != 3 || !slices.Equal(state.Dismissed, []string{"own-mark"}) || state.Seq != 7 {
+			t.Fatalf("%s's visible issue state = %#v", login, state)
+		}
+	}
+	var eventsBefore int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where type = 'user_state.updated'`).Scan(&eventsBefore); err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{sightRestricted, sightOutsider} {
+		for _, input := range []struct {
+			name, body string
+			seenStatus int
+		}{
+			{"valid", `{"pinned":false,"seq":8}`, http.StatusOK},
+			{"malformed JSON", `{"pinned":`, http.StatusBadRequest},
+			{"invalid field type", `{"pinned":"yes"}`, http.StatusBadRequest},
+			{"invalid read position", `{"last_read_seq":-1}`, http.StatusBadRequest},
+			{"stale sequence", `{"pinned":false,"seq":7}`, http.StatusConflict},
+		} {
+			t.Run(login+"/"+input.name, func(t *testing.T) {
+				at := func(issue string) *httptest.ResponseRecorder {
+					return fixture.keyedWrite(http.MethodPut, "/api/v1/me/issues/"+issue+"/state", input.body, "", login)
+				}
+				hidden, missing := at(fixture.hidden.issue), at(sightHidden+"-1999999999")
+				if hidden.Code != http.StatusNotFound || responseCode(t, hidden) != "ISSUE_NOT_FOUND" ||
+					missing.Code != hidden.Code || missing.Body.String() != hidden.Body.String() {
+					t.Fatalf("hidden state: %d %s; missing state: %d %s; want one 404 ISSUE_NOT_FOUND",
+						hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+				}
+				if !sightSameHeaders(hidden.Header(), sightCall{sent: []string{fixture.hidden.issue}},
+					missing.Header(), sightCall{sent: []string{sightHidden + "-1999999999"}}) {
+					t.Fatalf("hidden headers %v differ from missing headers %v", hidden.Header(), missing.Header())
+				}
+				if input.seenStatus != http.StatusOK {
+					control := at(fixture.seen.issue)
+					if control.Code != input.seenStatus {
+						t.Fatalf("the same input on a visible issue: status=%d body=%s, want %d",
+							control.Code, control.Body.String(), input.seenStatus)
+					}
+					if input.seenStatus == http.StatusConflict {
+						stale := decodeBody[userStateStaleError](t, control)
+						if stale.Code != "STATE_STALE" || !stale.State.Pinned || stale.State.LastReadSeq != 3 ||
+							!slices.Equal(stale.State.Dismissed, []string{"own-mark"}) || stale.State.Seq != 7 {
+							t.Fatalf("visible stale answer = %#v", stale)
+						}
+					}
+				}
+			})
+		}
+		for _, issue := range []struct{ key, dismissed string }{
+			{fixture.hidden.issue, "private-mark"}, {fixture.seen.issue, "own-mark"},
+		} {
+			var state userIssueState
+			var dismissed []byte
+			if err := database.Pool.QueryRow(t.Context(), `
+				select pinned, last_read_seq, dismissed, seq
+				from user_issue_state where login = $1 and issue_key = $2
+			`, login, issue.key).Scan(&state.Pinned, &state.LastReadSeq, &dismissed, &state.Seq); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(dismissed, &state.Dismissed); err != nil {
+				t.Fatal(err)
+			}
+			if !state.Pinned || state.LastReadSeq != 3 || !slices.Equal(state.Dismissed, []string{issue.dismissed}) || state.Seq != 7 {
+				t.Fatalf("%s's personal state for %s changed after refused writes: %#v", login, issue.key, state)
+			}
+		}
+	}
+	var eventsAfter int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where type = 'user_state.updated'`).Scan(&eventsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if eventsAfter != eventsBefore {
+		t.Fatalf("refused state writes appended events: before=%d after=%d", eventsBefore, eventsAfter)
+	}
+}
+
 func TestMessageMutationAppendsAndPublishesEvent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -2737,7 +2833,7 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database
 	var held bool
-	if err := database.Pool.QueryRow(context.Background(),
+	if err := database.Pool.QueryRow(store.WithSystemWork(context.Background()),
 		`select exists (select 1 from duty_holds where name = 'dispatch-outbox' and expires_at > now())`,
 	).Scan(&held); err != nil {
 		t.Fatalf("read whether an outbox holds the publisher hold on %s: %v", name, err)

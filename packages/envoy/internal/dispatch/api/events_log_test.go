@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -217,8 +218,65 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 	visible := rig.issue(t, brokerTestProject, "Visible log history", nil)
 	hidden := rig.issue(t, privateTestProject, "Hidden log history", nil)
 	document := createProjectDocument(t, rig.handler, privateTestProject, "Hidden document history", "Private document words.")
-	child := rig.issue(t, privateTestProject, "Hidden child history", map[string]any{"parent": visible})
+	tx, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	records := []model.Event{
+		{
+			Type: model.PlanRecordedEventType, Actor: model.Actor{Kind: "session", ID: legionDaemonSessionOf(hidden)},
+			Payload: model.PlanRecordedEventPayload{
+				PlanRecord: model.PlanRecord{ID: "840ac691-2a06-4a34-8b1f-c855040fd621", Issue: hidden, Generation: 1, Source: "default"},
+				Changed:    []string{"issue", "generation", "source"},
+			},
+		},
+		{
+			Type: model.StepRecordedEventType, Actor: model.Actor{Kind: "session", ID: legionDaemonSessionOf(hidden)},
+			Payload: model.StepRecordedEventPayload{
+				StepRecord: model.StepRecord{
+					ID: "ecc45d22-b37c-442f-88dd-dd6755108788", Issue: hidden, Task: "default", Step: 1, Kind: "step", Role: "implementer",
+					RatingReason: new("Keep this unrelated record detail."),
+				},
+				Changed: []string{"issue", "role"},
+			},
+		},
+	}
+	for i := range records {
+		records[i], err = rig.deps.Events.Append(t.Context(), tx, records[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	type recordRow struct {
+		ID      int64           `json:"id"`
+		Actor   model.Actor     `json:"actor"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	storedRecords := func() []recordRow {
+		t.Helper()
+		stored := make([]recordRow, len(records))
+		for i, record := range records {
+			var actor []byte
+			if err := rig.database.Pool.QueryRow(t.Context(), `select id, actor, payload::text from events where id = $1`,
+				record.ID).Scan(&stored[i].ID, &actor, &stored[i].Payload); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(actor, &stored[i].Actor); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return stored
+	}
+	before := storedRecords()
+	child := rig.issue(t, privateTestProject, "Hidden child history", nil)
+	requireTaken(t, "link the private child to the visible parent",
+		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": visible}), http.StatusOK)
 	marker := rig.issue(t, brokerTestProject, "Visible log horizon", nil)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	seedMember(t, rig.database, rig.deps, "restricted-event-reader@example.com", "restricted", brokerTestProject)
 	settleServed(t, rig.served)
 	cut := databaseCut(t, rig.database)
@@ -227,22 +285,23 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 	later := rig.issue(t, brokerTestProject, "Visible history after the cut", nil)
 	settleServed(t, rig.served)
 	readers := []struct {
-		name   string
-		get    func(string) *httptest.ResponseRecorder
-		inside bool
+		name      string
+		get       func(string) *httptest.ResponseRecorder
+		inside    bool
+		ownerless bool
 	}{
 		{"project owner", func(path string) *httptest.ResponseRecorder {
 			return rig.asPerson(t, http.MethodGet, path, nil)
-		}, true},
+		}, true, true},
 		{"full outsider", func(path string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
-		}, false},
+		}, false, true},
 		{"project credential", func(path string) *httptest.ResponseRecorder {
 			return rig.send(t, scopedToken, http.MethodGet, path, nil)
-		}, false},
+		}, false, true},
 		{"restricted member", func(path string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "restricted-event-reader@example.com")
-		}, false},
+		}, false, false},
 	}
 	for _, route := range []struct {
 		path string
@@ -272,7 +331,12 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 						issues[*event.IssueKey] = true
 					}
 					sawDocument = sawDocument || event.ArtifactID != nil && *event.ArtifactID == document.ID
-					sawChild = sawChild || event.Type == "child.added"
+					if event.Type == "child.added" {
+						sawChild = true
+						if event.IssueKey == nil || *event.IssueKey != visible || event.Project != brokerTestProject {
+							t.Fatalf("child event lost its visible parent owner: %+v", event)
+						}
+					}
 				}
 				if !issues[visible] || !issues[marker] || issues[later] == route.past {
 					t.Fatalf("visible events or cut differ: issues=%v past=%t body=%s", issues, route.past, response.Body)
@@ -280,6 +344,46 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 				if issues[hidden] != reader.inside || issues[child] != reader.inside || sawDocument != reader.inside || sawChild != reader.inside {
 					t.Fatalf("project visibility differs: private issue=%t child=%t document=%t child event=%t inside=%t body=%s",
 						issues[hidden], issues[child], sawDocument, sawChild, reader.inside, response.Body)
+				}
+				var recordRows []recordRow
+				if route.path == "/api/v2/events" {
+					recordRows = decodeBody[struct {
+						Items []recordRow `json:"items"`
+					}](t, response).Items
+				} else {
+					recordRows = decodeBody[[]recordRow](t, response)
+				}
+				for _, record := range before {
+					found := false
+					for _, event := range recordRows {
+						if event.ID != record.ID {
+							continue
+						}
+						found = true
+						var fields, original map[string]any
+						if err := json.Unmarshal(event.Payload, &fields); err != nil {
+							t.Fatalf("decode projected record %d payload %s: %v", event.ID, event.Payload, err)
+						}
+						if err := json.Unmarshal(record.Payload, &original); err != nil {
+							t.Fatal(err)
+						}
+						if reader.inside {
+							if !event.Actor.SameAs(record.Actor) || !reflect.DeepEqual(fields, original) {
+								t.Fatalf("authorized reader lost record identity or payload: %+v payload=%s want=%s", event.Actor, event.Payload, record.Payload)
+							}
+						} else {
+							if _, named := fields["issue"]; named || event.Actor.ID != "" || event.Actor.Kind != "session" {
+								t.Fatalf("visible record disclosed hidden identities: actor=%+v payload=%s", event.Actor, event.Payload)
+							}
+							delete(original, "issue")
+							if !reflect.DeepEqual(fields, original) {
+								t.Fatalf("record projection changed unrelated fields: %s want=%s", event.Payload, record.Payload)
+							}
+						}
+					}
+					if found != reader.ownerless {
+						t.Fatalf("ownerless record %d visible=%t, want %t: %s", record.ID, found, reader.ownerless, response.Body)
+					}
 				}
 				if !reader.inside {
 					for _, secret := range []string{hidden, child, document.ID, "Hidden document history", "Private document words."} {
@@ -313,6 +417,11 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 						response.Code, response.Body, missing.Code, missing.Body)
 				}
 			})
+		}
+	}
+	for i, record := range storedRecords() {
+		if !record.Actor.SameAs(before[i].Actor) || string(record.Payload) != string(before[i].Payload) {
+			t.Fatalf("event projection rewrote stored history: %+v payload=%s before=%s", record.Actor, record.Payload, before[i].Payload)
 		}
 	}
 }

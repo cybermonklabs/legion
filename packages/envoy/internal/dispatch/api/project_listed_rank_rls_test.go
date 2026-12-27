@@ -32,7 +32,7 @@ func TestProjectListedDeliveryRankKeepsItsDecisionUnderIssueRLS(t *testing.T) {
 	}
 	rig.makePrivate(t)
 	accessWrite(t, rig.database, "make the unlisted lender's project private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, otherTestProject, model.ProjectPrivate, model.Actor{Kind: "user", ID: brokerTestPerson})
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, otherTestProject, model.ProjectPrivate, model.Actor{Kind: "user", ID: brokerTestPerson}, noWaitRestriction)
 		return err
 	})
 	token := rig.namingTokenOf(unlistedPerson)

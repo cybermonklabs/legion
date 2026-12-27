@@ -9,9 +9,20 @@ import (
 	"net/http"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	gws "github.com/gorilla/websocket"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const storageCutoverRepo = "acme/widgets"
@@ -33,7 +44,8 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	}
 	ctx := context.Background()
 	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
+	serverEnv := map[string]string{"DISPATCH_ADMINS": "cutover-admin@example.com"}
+	previous := builds.startPrevious(t, serverEnv)
 	if got := defectsServerCommit(t, previous); got != builds.build.commit {
 		t.Fatalf("previous executable serves commit %q; want %s", got, builds.build.commit)
 	}
@@ -67,15 +79,26 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	}
 	storageCutoverRequireTimeline(t, builds, previous, 9001, first.DeployedAt)
 	storageCutoverRequireTailCommand(t, builds, builds.build.executable())
+	hiddenProject := previous.send(t, http.MethodPost, "/api/v1/projects",
+		jsonBody(t, map[string]string{"key": "GROUPSECRET", "name": "Earlier private group work"}), asUser(dispatchTestLogin))
+	if hiddenProject.status != http.StatusCreated {
+		t.Fatalf("create the preceding build's private-state fixture: %s", hiddenProject)
+	}
+	execSQL(`update projects set visibility = 'private' where key = 'GROUPSECRET'`)
 
 	builds.migrateLane(t, builds.executable)
-	current := builds.startCurrent(t, nil)
+	current := builds.startCurrent(t, serverEnv)
+	if got := defectsServerCommit(t, current); got != currentCommit {
+		t.Fatalf("current executable serves commit %q; want %s", got, currentCommit)
+	}
+	t.Logf("delivery coexistence executables: current=%s previous=%s", currentCommit, builds.build.commit)
 	if !hasTable(t, builds.database, "merge_bot_marks") {
 		t.Fatal("current executable did not migrate the merged marker table")
 	}
 	storageCutoverRequireAttribution(t, builds, 9001, first.ID, fmt.Sprintf("%040x", 0x9001), at)
 	storageCutoverRequireTimeline(t, builds, current, 9001, first.DeployedAt)
 	storageCutoverRequireTimeline(t, builds, previous, 9001, first.DeployedAt)
+	storageCutoverRequireSessionGroups(t, builds, previous, current)
 
 	second := storageCutoverRecordDeploy(t, builds, previous, fmt.Sprintf("%040x", 0xd2), at.Add(time.Minute))
 	third := storageCutoverRecordDeploy(t, builds, current, fmt.Sprintf("%040x", 0xd3), at.Add(2*time.Minute))
@@ -198,20 +221,33 @@ func storageCutoverListDeploys(t *testing.T, builds *twoBuilds, p *dispatchProce
 	return listed.Deploys
 }
 
+func storageCutoverTimeline(t *testing.T, builds *twoBuilds, p *dispatchProcess) json.RawMessage {
+	t.Helper()
+	if p == builds.previous() {
+		answer := p.send(t, http.MethodGet, "/api/v2/delivery/timeline", "", asUser(dispatchTestLogin))
+		switch {
+		case answer.status == http.StatusOK:
+			return answer.body
+		case answer.status == http.StatusNotFound && answer.code() == "NO_ROUTE":
+			t.Logf("%s serves no GET /api/v2/delivery/timeline (%s); requiring its /ws/live timeline content", builds.buildName(p), answer)
+		default:
+			t.Fatalf("%s delivery timeline: %s; want 200 or a retired route with a supported /ws/live timeline", builds.buildName(p), answer)
+		}
+	}
+	return storageCutoverLiveTimeline(t, builds, p)
+}
+
 func storageCutoverRequireTimeline(t *testing.T, builds *twoBuilds, p *dispatchProcess, number int, deployedAt time.Time) {
 	t.Helper()
-	answer := p.send(t, http.MethodGet, "/api/v2/delivery/timeline", "", asUser(dispatchTestLogin))
-	if answer.status != http.StatusOK {
-		t.Fatalf("%s delivery timeline: %s; want 200", builds.buildName(p), answer)
-	}
+	body := storageCutoverTimeline(t, builds, p)
 	var timeline struct {
 		PRs []struct {
 			Number     int        `json:"number"`
 			DeployedAt *time.Time `json:"deployed_at"`
 		} `json:"prs"`
 	}
-	if err := json.Unmarshal(answer.body, &timeline); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(body, &timeline); err != nil {
+		t.Fatalf("%s decode delivery timeline: %v: %s", builds.buildName(p), err, body)
 	}
 	for _, pr := range timeline.PRs {
 		if pr.Number == number {
@@ -221,7 +257,55 @@ func storageCutoverRequireTimeline(t *testing.T, builds *twoBuilds, p *dispatchP
 			return
 		}
 	}
-	t.Fatalf("%s timeline lacks PR %d: %s", builds.buildName(p), number, answer.body)
+	t.Fatalf("%s timeline lacks PR %d: %s", builds.buildName(p), number, body)
+}
+
+func storageCutoverLiveTimeline(t *testing.T, builds *twoBuilds, p *dispatchProcess) json.RawMessage {
+	t.Helper()
+	target := "ws" + strings.TrimPrefix(p.url("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), "http")
+	ctx := testwait.Context(t)
+	conn, response, err := gws.DefaultDialer.DialContext(ctx, target, asUser(dispatchTestLogin))
+	if err != nil {
+		status := "no response"
+		if response != nil {
+			status = response.Status
+		}
+		t.Fatalf("%s /ws/live timeline upgrade: %v (%s)\n%s", builds.buildName(p), err, status, p.Output.String())
+	}
+	defer func() { _ = conn.Close() }()
+	if deadline, bounded := ctx.Deadline(); bounded {
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			t.Fatalf("%s set the /ws/live timeline read deadline: %v", builds.buildName(p), err)
+		}
+	}
+	to := time.Now().UTC()
+	fromText, toText := to.Add(-7*24*time.Hour).Format(time.RFC3339Nano), to.Format(time.RFC3339Nano)
+	const sub = "storage-cutover-timeline"
+	if err := conn.WriteJSON(api.LiveSubscribe{
+		Type: "subscribe", Sub: sub,
+		View: api.LiveView{DeliveryLiveView: api.DeliveryLiveView{
+			Kind: "timeline", Window: &api.DeliveryLiveWindow{From: &fromText, To: &toText},
+		}},
+	}); err != nil {
+		t.Fatalf("%s subscribe to the /ws/live timeline: %v", builds.buildName(p), err)
+	}
+	for {
+		kind, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s read the /ws/live timeline snapshot: %v\n%s", builds.buildName(p), err, p.Output.String())
+		}
+		var frame api.DeliveryLiveSnapshot
+		if kind != gws.TextMessage || json.Unmarshal(data, &frame) != nil {
+			t.Fatalf("%s /ws/live timeline answered a frame other than JSON text: kind=%d data=%s", builds.buildName(p), kind, data)
+		}
+		if frame.Type == "heartbeat" || frame.Type == "freshness" {
+			continue
+		}
+		if frame.Type != "snapshot" || frame.Sub != sub {
+			t.Fatalf("%s /ws/live timeline answered %s; want the snapshot of %s", builds.buildName(p), data, sub)
+		}
+		return frame.Body
+	}
 }
 
 func storageCutoverRequireAttribution(t *testing.T, builds *twoBuilds, number int, deployID int64, sha string, at time.Time) {
@@ -258,6 +342,219 @@ func storageCutoverRequireTailCommand(t *testing.T, builds *twoBuilds, binary tw
 	} {
 		if !strings.Contains(string(output), want) {
 			t.Fatalf("%s merge-window-tail lacks %q: %s", binary.path, want, output)
+		}
+	}
+}
+
+func storageCutoverRequireSessionGroups(t *testing.T, builds *twoBuilds, previous, current *dispatchProcess) {
+	t.Helper()
+	const project = "GROUPROLL"
+	created := current.send(t, http.MethodPost, "/api/v1/projects",
+		jsonBody(t, map[string]string{"key": project, "name": "Group compatibility"}), asUser(dispatchTestLogin))
+	if created.status != http.StatusCreated {
+		t.Fatalf("create the group compatibility project: %s", created)
+	}
+	for _, process := range []*dispatchProcess{previous, current} {
+		signedIn := process.send(t, http.MethodGet, "/auth/whoami", "", asUser("cutover-admin@example.com"))
+		if signedIn.status != http.StatusOK {
+			t.Fatalf("%s administrator sign-in: %s", builds.buildName(process), signedIn)
+		}
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			for _, person := range []string{dispatchTestLogin, "cutover-admin@example.com"} {
+				var before, after string
+				const state = `select jsonb_build_array(to_jsonb(p),
+					(select coalesce(jsonb_agg(to_jsonb(a) order by a.principal_kind, a.principal), '[]'::jsonb) from project_access a where a.project_key=p.key),
+					(select count(*) from events where project_key=p.key))::text from projects p where key=$1`
+				if err := builds.database.Pool.QueryRow(t.Context(), state, project).Scan(&before); err != nil {
+					t.Fatal(err)
+				}
+				refused := process.send(t, http.MethodPut, version+"/projects/"+project+"/access",
+					`{"visibility":"private"}`, asUser(person))
+				if refused.status != http.StatusConflict || refused.code() != "PRIVATE_SWITCH_UNAVAILABLE" {
+					t.Fatalf("%s %s private switch as %s: %s; want the retained transition refusal",
+						builds.buildName(process), version, person, refused)
+				}
+				if err := builds.database.Pool.QueryRow(t.Context(), state, project).Scan(&after); err != nil || after != before {
+					t.Fatalf("%s %s refused switch changed project/access/event state: before=%s after=%s error=%v",
+						builds.buildName(process), version, before, after, err)
+				}
+			}
+		}
+	}
+	t.Logf("both exact executables refuse these owner and administrator private switches without changing project/access/events; this does not prove that a pre-existing hidden project, session or copied state is impossible")
+	actor := model.Actor{Kind: "user", ID: dispatchTestLogin}
+	newWrite := func(write func(pgx.Tx) (delivery.SessionGroup, error)) delivery.SessionGroup {
+		t.Helper()
+		tx, err := builds.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		group, err := write(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return group
+	}
+	read := func(process *dispatchProcess, group delivery.SessionGroup, present bool) {
+		t.Helper()
+		var body struct {
+			Groups []delivery.SessionGroup `json:"session_groups"`
+		}
+		raw := storageCutoverTimeline(t, builds, process)
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("%s group timeline: %v: %s", builds.buildName(process), err, raw)
+		}
+		for _, held := range body.Groups {
+			if held.ID != group.ID {
+				continue
+			}
+			if !present || held.Name != group.Name || !slices.Equal(held.Sessions, group.Sessions) ||
+				held.CreatedBy.ID != group.CreatedBy.ID || held.UpdatedBy.ID != group.UpdatedBy.ID ||
+				!held.CreatedAt.Equal(group.CreatedAt) || !held.UpdatedAt.Equal(group.UpdatedAt) {
+				t.Fatalf("%s reads group %+v, want %+v present=%t", builds.buildName(process), held, group, present)
+			}
+			return
+		}
+		if present {
+			t.Fatalf("%s lost group %+v: %s", builds.buildName(process), group, raw)
+		}
+	}
+	for _, version := range []string{"/api/v1/delivery/session-groups", "/api/v2/session-groups"} {
+		name := "Earlier " + version
+		sessions := []string{"earlier-a-" + version, "earlier-b-" + version}
+		create := previous.send(t, http.MethodPost, version,
+			jsonBody(t, map[string]any{"name": name, "sessions": sessions}), asUser(dispatchTestLogin))
+		if create.status != http.StatusCreated {
+			t.Fatalf("%s supported group create on new storage: %s", version, create)
+		}
+		var group delivery.SessionGroup
+		if err := json.Unmarshal(create.body, &group); err != nil || group.ID == "" || group.Name != name ||
+			!slices.Equal(group.Sessions, sessions) || group.CreatedBy.ID != dispatchTestLogin {
+			t.Fatalf("%s created group %+v: %v: %s", version, group, err, create)
+		}
+		read(current, group, true)
+		newName := "Newer rename " + version
+		group = newWrite(func(tx pgx.Tx) (delivery.SessionGroup, error) {
+			return delivery.UpdateSessionGroup(t.Context(), tx, group.ID,
+				delivery.SessionGroupUpdate{Name: &newName, Add: []string{"newer-member-" + version}, Remove: sessions[:1]}, actor)
+		})
+		read(previous, group, true)
+		oldName := "Earlier rename " + version
+		edit := previous.send(t, http.MethodPatch, version+"/"+group.ID,
+			jsonBody(t, map[string]any{"name": oldName, "add": []string{sessions[0]}, "remove": []string{sessions[1]}}),
+			asUser(dispatchTestLogin))
+		if edit.status != http.StatusOK {
+			t.Fatalf("%s supported group rename/member change on new storage: %s", version, edit)
+		}
+		if err := json.Unmarshal(edit.body, &group); err != nil || group.Name != oldName ||
+			!slices.Equal(group.Sessions, []string{sessions[0], "newer-member-" + version}) {
+			t.Fatalf("%s edited group %+v: %v: %s", version, group, err, edit)
+		}
+		read(current, group, true)
+		if gone := previous.send(t, http.MethodDelete, version+"/"+group.ID, "", asUser(dispatchTestLogin)); gone.status != http.StatusNoContent {
+			t.Fatalf("%s supported group delete on new storage: %s", version, gone)
+		}
+		read(current, group, false)
+		newer := newWrite(func(tx pgx.Tx) (delivery.SessionGroup, error) {
+			return delivery.CreateSessionGroup(t.Context(), tx, "Newer create "+version, sessions, actor)
+		})
+		read(previous, newer, true)
+		newWrite(func(tx pgx.Tx) (delivery.SessionGroup, error) {
+			return delivery.SessionGroup{}, delivery.DeleteSessionGroup(t.Context(), tx, newer.ID)
+		})
+		read(previous, newer, false)
+	}
+	storageCutoverRequirePreviousGroupPrivacy(t, builds, previous)
+}
+
+func storageCutoverRequirePreviousGroupPrivacy(t *testing.T, builds *twoBuilds, previous *dispatchProcess) {
+	t.Helper()
+	const reader = "cutover-reader@example.com"
+	if signedIn := previous.send(t, http.MethodGet, "/auth/whoami", "", asUser(reader)); signedIn.status != http.StatusOK {
+		t.Fatalf("sign in the preceding build's full reader: %s", signedIn)
+	}
+	for _, key := range []string{"GROUPSECRET", "NOEXIST"} {
+		answer := previous.send(t, http.MethodGet, "/api/v2/projects/"+key+"/access", "", asUser(reader))
+		if answer.status != http.StatusNotFound {
+			t.Fatalf("preceding full reader sees project %s: %s, want the missing-project answer", key, answer)
+		}
+	}
+	for _, version := range []string{"/api/v1/delivery/session-groups", "/api/v2/session-groups"} {
+		for _, operation := range []string{"rename", "add", "remove", "noop", "delete", "create-name", "create-held-session", "rename-name"} {
+			t.Run(version+"/pre-existing-private/"+operation, func(t *testing.T) {
+				session := "private-roll-" + version + "-" + operation
+				shown := "visible-roll-" + version + "-" + operation
+				if _, err := builds.database.Pool.Exec(t.Context(), `insert into agent_sessions (id, project_key, placed_by_broker, person)
+					values ($1, 'GROUPSECRET', true, $2)`, session, dispatchTestLogin); err != nil {
+					t.Fatal(err)
+				}
+				create := func(name string, sessions []string) delivery.SessionGroup {
+					t.Helper()
+					answer := previous.send(t, http.MethodPost, version,
+						jsonBody(t, map[string]any{"name": name, "sessions": sessions}), asUser(dispatchTestLogin))
+					if answer.status != http.StatusCreated {
+						t.Fatalf("preceding build's owner creates the private fixture: %s", answer)
+					}
+					var group delivery.SessionGroup
+					if err := json.Unmarshal(answer.body, &group); err != nil || group.ID == "" {
+						t.Fatalf("decode preceding group: %v: %s", err, answer)
+					}
+					return group
+				}
+				hidden := create("Private crew "+version+" "+operation, []string{session, shown})
+				const absent = "00000000-0000-4000-8000-000000000986"
+				method, hiddenPath, missingPath := http.MethodPatch, version+"/"+hidden.ID, version+"/"+absent
+				hiddenBody, missingBody := map[string]any{}, map[string]any{}
+				switch operation {
+				case "rename":
+					hiddenBody["name"], missingBody["name"] = "Renamed "+hidden.ID, "Renamed "+hidden.ID
+				case "add":
+					hiddenBody["add"], missingBody["add"] = []string{"added-" + shown}, []string{"added-" + shown}
+				case "remove":
+					hiddenBody["remove"], missingBody["remove"] = []string{shown}, []string{shown}
+				case "delete":
+					method = http.MethodDelete
+				case "create-name", "create-held-session":
+					method, hiddenPath, missingPath = http.MethodPost, version, version
+					hiddenBody = map[string]any{"name": hidden.Name, "sessions": []string{"free-" + shown}}
+					missingBody = map[string]any{"name": "Absent crew " + hidden.ID, "sessions": []string{"other-" + shown}}
+					if operation == "create-held-session" {
+						hiddenBody["name"], hiddenBody["sessions"] = "Held crew "+hidden.ID, []string{shown}
+						missingBody["name"], missingBody["sessions"] = "Missing held crew "+hidden.ID, []string{"unheld-" + shown}
+					}
+				case "rename-name":
+					visible := create("Visible crew "+hidden.ID, []string{"rename-" + shown})
+					hiddenPath, missingPath = version+"/"+visible.ID, version+"/"+visible.ID
+					hiddenBody["name"], missingBody["name"] = hidden.Name, "Absent crew "+hidden.ID
+				}
+				snapshot := func() string {
+					t.Helper()
+					var body string
+					if err := builds.database.Pool.QueryRow(t.Context(), `select jsonb_build_array(
+						(select to_jsonb(g) from delivery_session_groups g where id = $1::uuid),
+						(select coalesce(jsonb_agg(to_jsonb(m) order by m.session_id), '[]'::jsonb)
+							from delivery_session_group_members m where group_id = $1::uuid))::text`, hidden.ID).Scan(&body); err != nil {
+						t.Fatal(err)
+					}
+					return body
+				}
+				before := snapshot()
+				answer := previous.send(t, method, hiddenPath, jsonBody(t, hiddenBody), asUser(reader))
+				after := snapshot()
+				missing := previous.send(t, method, missingPath, jsonBody(t, missingBody), asUser(reader))
+				normalized := strings.ReplaceAll(string(answer.body), hidden.ID, absent)
+				if answer.status != missing.status || answer.code() != missing.code() ||
+					answer.status >= http.StatusBadRequest && normalized != string(missing.body) {
+					t.Errorf("applicable preceding-build hidden/missing comparison differs: hidden=%s missing=%s", answer, missing)
+				}
+				if before != after {
+					t.Errorf("preceding full reader changed the private group: before=%s after=%s", before, after)
+				}
+			})
 		}
 	}
 }

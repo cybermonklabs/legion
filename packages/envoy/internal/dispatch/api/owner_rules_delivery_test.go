@@ -28,7 +28,7 @@ func hideOwnerDeliveryProject(t *testing.T, database *store.Store, deps Deps, hi
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "PRIV", "alice", actor); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "PRIV", model.ProjectPrivate, actor)
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "PRIV", model.ProjectPrivate, actor, noWaitRestriction)
 		return err
 	})
 }
@@ -87,6 +87,8 @@ func TestOwnerWithdrawalRecordsHiddenMessagesWithoutAnsweringThem(t *testing.T) 
 			stream := agentstream.NewMemory()
 			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{agentStream: stream, settle: time.Hour})
 			seedOwnerDeliveryProjects(t, database, deps)
+			seedExec(t, database, "record the stopped session in the visible project", `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
+				values ($1, 'PUB', true, array['PUB'])`, interruptTestSession)
 			visible, private, unrelated := uuid.NewString(), uuid.NewString(), uuid.NewString()
 			for _, row := range []struct{ id, issue, session string }{
 				{visible, "PUB-1", interruptTestSession}, {private, "PRIV-1", interruptTestSession}, {unrelated, "PRIV-1", otherInterruptTestSession},
@@ -186,7 +188,7 @@ func TestOwnerHeadPersistenceDoesNotUseItsReadersAttribution(t *testing.T) {
 					seedExec(t, database, "seed the hidden head's earlier attribution", `insert into pull_request_heads
 						(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_complete)
 						values ($1, 71, $2, 'legion/x', 'main', 'open', 'PRIV-1', 'title_body', true)`,
-						repo, strings.Repeat("1", 40))
+						repo, strings.Repeat("7", 40))
 				}
 				hideOwnerDeliveryProject(t, database, served.deps, hidden)
 				headProject := `case when issue_key is null or ` + projectOfKey("issue_key") + ` = any((select dispatch_viewer_projects())::text[])
@@ -199,6 +201,9 @@ func TestOwnerHeadPersistenceDoesNotUseItsReadersAttribution(t *testing.T) {
 				})
 				forgetCommitPullReads(t, served)
 				standIn.fake.answers(openPullAt(71, "PRIV-1"))
+				standIn.fake.listsCommits(func(_, _ string) string {
+					return `{"message":"not a commit list"}`
+				})
 				response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/PUB-1/results", nil, "bob")
 				requireTaken(t, "discover a pull request of another project", response, http.StatusOK)
 				var issue, sha string
@@ -224,6 +229,15 @@ func TestOwnerHeadPersistenceDoesNotUseItsReadersAttribution(t *testing.T) {
 				}
 				if !existing && events != 1 {
 					t.Fatalf("the newly attributed hidden issue has %d move events, want one", events)
+				}
+				stale, err := delivery.ListStalePullRequestHeads(t.Context(), database.Pool, delivery.PullRequestHeadBatch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if slices.ContainsFunc(stale, func(head delivery.PullRequestHead) bool {
+					return head.Repo == repo && head.Number == 71
+				}) {
+					t.Fatalf("the reconcile offered %s#71 as stale after its owner-complete checked read", repo)
 				}
 			})
 		}

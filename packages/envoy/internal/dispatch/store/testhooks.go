@@ -42,9 +42,8 @@ type RequestViewerStateForTest struct {
 
 type requestViewerObserverKey struct{}
 
-// WithRequestViewerObserverForTest returns ctx under which each request statement and transaction
-// reports the database state it runs with to observe. A batched statement is sent with the read of
-// that state, so observe records and cannot stop it.
+// WithRequestViewerObserverForTest reports the database state of each request statement and transaction.
+// A batched statement is sent with the state read, so observe records and cannot stop it.
 func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.Context, RequestViewerStateForTest)) context.Context {
 	return context.WithValue(ctx, requestViewerObserverKey{}, observe)
 }
@@ -79,9 +78,7 @@ func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
 	return nil
 }
 
-// AcquireAllIdleForTest returns the request pool's idle connections for a timing test's inspection
-// of the statements prepared on the connections its requests used. It returns nil for a system
-// pool, whose ordinary AcquireAllIdle already permits that inspection.
+// AcquireAllIdleForTest permits inspection of a request pool's prepared statements without exposing a production raw handle.
 func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 	if p.request == nil {
 		return nil

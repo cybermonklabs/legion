@@ -1163,13 +1163,14 @@ func TestAKeyedCloseReplaysAConflict(t *testing.T) {
 
 func TestACommittedKeyedContentWriteWithholdsItsAnswerAfterAccessIsRevoked(t *testing.T) {
 	t.Parallel()
+	const reader = "keyed-reader@example.com"
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			rig := newPrivateProjectRig(t, testServerOptions{})
 			issue := rig.issue(t, privateTestProject, "A keyed private conversation", nil)
 			for _, resource := range []string{"comments", "messages", "asks"} {
 				t.Run(resource, func(t *testing.T) {
-					seedMember(t, rig.database, rig.deps, "alice", "full", "")
+					seedMember(t, rig.database, rig.deps, reader, "full", "")
 					path := "/api/" + version + "/issues/" + issue + "/" + resource
 					body := map[string]any{"body": "A private keyed answer."}
 					if resource == "asks" {
@@ -1177,7 +1178,7 @@ func TestACommittedKeyedContentWriteWithholdsItsAnswerAfterAccessIsRevoked(t *te
 					}
 					key := "revoked-" + version + "-" + resource
 					send := func(key string, body any) *httptest.ResponseRecorder {
-						request := withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), "alice")
+						request := withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), reader)
 						request.Header.Set(contracts.IdempotencyKeyHeader, key)
 						return rig.serve(request)
 					}
@@ -1187,7 +1188,7 @@ func TestACommittedKeyedContentWriteWithholdsItsAnswerAfterAccessIsRevoked(t *te
 						t.Fatal("the content write has no committed key")
 					}
 					before := rig.written(t, issue)
-					seedMember(t, rig.database, rig.deps, "alice", "restricted", brokerTestProject)
+					seedMember(t, rig.database, rig.deps, reader, "restricted", brokerTestProject)
 					hidden := send(key, body)
 					requireTaken(t, "retry after access was revoked", hidden, http.StatusNotFound)
 					for _, private := range []string{"A private keyed", decodeBody[struct{ ID string }](t, first).ID} {
@@ -1207,7 +1208,7 @@ func TestACommittedKeyedContentWriteWithholdsItsAnswerAfterAccessIsRevoked(t *te
 					if after := rig.written(t, issue); after != before {
 						t.Fatalf("the refused retries changed rows from %s to %s", before, after)
 					}
-					seedMember(t, rig.database, rig.deps, "alice", "full", "")
+					seedMember(t, rig.database, rig.deps, reader, "full", "")
 					again := send(key, body)
 					requireTaken(t, "replay with access restored", again, http.StatusCreated)
 					firstValue, _ := json.Marshal(decodeBody[any](t, first))
@@ -1360,7 +1361,7 @@ func TestAKeyedOpenedHitWithholdsItsAnswerAfterSearchAccessIsRevoked(t *testing.
 
 func TestAKeyedGoingRequestWithholdsItsAnswerAfterProjectAccessIsRevoked(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"/api/v1/going/requests", "/api/v2/going-requests"} {
+	for _, path := range []string{"/api/v2/going-requests"} {
 		t.Run(path, func(t *testing.T) {
 			rig := newPrivateProjectRig(t, testServerOptions{})
 			body := map[string]any{"words": "A private keyed command-bar question.", "project": privateTestProject}

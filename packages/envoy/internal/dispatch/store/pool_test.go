@@ -374,6 +374,11 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	}
 }
 
+// Listener hands out a connection of its own, outside the system pool: one taken while every
+// connection of the system pool is held is still served, it receives notifications, and once it is
+// closed the next call is served too. The system pool here holds four connections rather than
+// systemPoolSize's: the property is the same at any size, and every server connection a test holds
+// is one fewer for the other packages' tests that share the server.
 func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

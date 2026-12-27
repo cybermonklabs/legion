@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,11 +50,52 @@ func (r *listReadStatements) take() []listReadStatement {
 	return sent
 }
 
+type listReadNode struct {
+	NodeType         string         `json:"Node Type"`
+	Schema           string         `json:"Schema"`
+	RelationName     string         `json:"Relation Name"`
+	Rows             float64        `json:"Actual Rows"`
+	Loops            float64        `json:"Actual Loops"`
+	RemovedByFilter  float64        `json:"Rows Removed by Filter"`
+	RemovedByRecheck float64        `json:"Rows Removed by Index Recheck"`
+	Hit              int64          `json:"Shared Hit Blocks"`
+	Read             int64          `json:"Shared Read Blocks"`
+	Plans            []listReadNode `json:"Plans"`
+}
+
+func (node listReadNode) rowsExamined() float64 {
+	rows := 0.0
+	if node.RelationName != "" && strings.HasSuffix(node.NodeType, " Scan") &&
+		node.Schema != "pg_catalog" && node.Schema != "information_schema" && node.Schema != "pg_toast" {
+		rows = (node.Rows + node.RemovedByFilter + node.RemovedByRecheck) * node.Loops
+	}
+	for _, child := range node.Plans {
+		rows += child.rowsExamined()
+	}
+	return rows
+}
+
+type listReadCost struct {
+	buffers int64
+	rows    float64
+}
+
 func readBuffers(t *testing.T, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, sent []listReadStatement) int64 {
 	t.Helper()
-	var buffers int64
+	return readListWork(t, pool, sent, false).buffers
+}
+
+func readListWork(t *testing.T, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, sent []listReadStatement, examineRows bool) listReadCost {
+	t.Helper()
+	explain := "explain (analyze, buffers, format json) "
+	if examineRows {
+		explain = "explain (analyze, buffers, verbose, format json) "
+	}
+	var cost listReadCost
 	reads := 0
 	for _, statement := range sent {
 		head := strings.ToLower(strings.TrimSpace(statement.sql))
@@ -62,24 +104,24 @@ func readBuffers(t *testing.T, pool interface {
 		}
 		reads++
 		var planJSON []byte
-		if err := pool.QueryRow(context.Background(), "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&planJSON); err != nil {
+		if err := pool.QueryRow(context.Background(), explain+statement.sql, statement.args...).Scan(&planJSON); err != nil {
 			t.Fatalf("explain %s: %v", statement.sql, err)
 		}
 		var plans []struct {
-			Plan struct {
-				Hit  int64 `json:"Shared Hit Blocks"`
-				Read int64 `json:"Shared Read Blocks"`
-			} `json:"Plan"`
+			Plan listReadNode `json:"Plan"`
 		}
 		if err := json.Unmarshal(planJSON, &plans); err != nil || len(plans) != 1 {
 			t.Fatalf("decode the plan of %s: %v (%s)", statement.sql, err, planJSON)
 		}
-		buffers += plans[0].Plan.Hit + plans[0].Plan.Read
+		cost.buffers += plans[0].Plan.Hit + plans[0].Plan.Read
+		if examineRows {
+			cost.rows += plans[0].Plan.rowsExamined()
+		}
 	}
 	if reads == 0 {
 		t.Fatalf("the read sent no statement that reads (%d sent), so nothing of it was counted", len(sent))
 	}
-	return buffers
+	return cost
 }
 
 type longCommentList struct {
@@ -133,31 +175,28 @@ func (list *longCommentList) grow(t *testing.T, n int) {
 	list.world.settle(t)
 }
 
-// A comment list's validator and the update of a kept list read as much of the database for a list
-// eight times as long. The validator reads the list's watermark alone, which every write a
-// comment's document is decided from raises (20261221224053_comment_list_scope_marks), and no
-// comment; the update reads the comments marked since the kept list and nothing of the others. So a
-// 304 and a read after one comment is posted each touch the same buffers, give or take a page of an
-// index grown deeper, whether the issue holds 60 comments or 480: what a reader polling a large issue
-// pays does not grow with it. Each read is counted on the statements it sends, each run again under
-// EXPLAIN (readBuffers), so the count does not hang on the machine's load.
+// A comment list's validator and the update of a kept list must not examine more application rows
+// as untouched comments accumulate. Count every relation scan outside the system catalogs,
+// including rejected rows and repeated loops, rather than rows returned: a selective answer can
+// still scan the list. Buffer counts include backend-local catalog cache work that varies
+// independently of list length, while a full scan of a compact list can fit within the buffer
+// allowance. The row count detects that work even when the logged buffer totals do not.
 func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) {
 	t.Parallel()
 	list := newLongCommentList(t, "COSTL")
 	pool, target := list.database.Pool, list.target
-	type cost struct{ conditional, update int64 }
+	type cost struct{ conditional, update listReadCost }
 	measure := func(n int) cost {
 		t.Helper()
 		list.grow(t, n)
 		etag := listETagOf(t, listRead(t, list.handler, target, browserListRead), fmt.Sprintf("GET %s of %d comments", target, list.held))
-		key := commentListKey{owner: list.world.issue, trees: true, sight: commentListSight(t, list.served, "alice")}
 		list.recorder.take()
 		conditional := listRead(t, list.handler, target, listReadOptions{trees: true, gzip: true, etag: etag, counted: true})
 		if conditional.Code != http.StatusNotModified {
 			t.Fatalf("GET %s of %d comments with the validator just given: status=%d, want 304", target, list.held, conditional.Code)
 		}
 		var measured cost
-		measured.conditional = readBuffers(t, pool, list.recorder.take())
+		measured.conditional = readListWork(t, pool, list.recorder.take(), true)
 		list.world.comment(t, map[string]any{"body": "One more."})
 		list.held++
 		list.world.settle(t)
@@ -165,21 +204,26 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 		if updated.Code != http.StatusOK {
 			t.Fatalf("GET %s of %d comments after one more: status=%d, want 200", target, list.held, updated.Code)
 		}
-		if list.served.commentLists.get(key) == nil {
+		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true, sight: commentListSight(t, list.served, "alice")}) == nil {
 			t.Fatalf("GET %s of %d comments kept no list, so no update was measured", target, list.held)
 		}
-		measured.update = readBuffers(t, pool, list.recorder.take())
+		measured.update = readListWork(t, pool, list.recorder.take(), true)
 		return measured
 	}
 	short, long := measure(60), measure(480)
 	const slack = 64
-	if long.conditional > short.conditional+slack {
-		t.Errorf("a 304 reads %d buffers of a list of %d comments and %d of one of about 60: the validator reads the comments", long.conditional, list.held, short.conditional)
+	if long.conditional.rows > short.conditional.rows+slack {
+		t.Errorf("a 304 examines %.0f rows of a list of %d comments and %.0f of one of about 60: the validator reads the comments",
+			long.conditional.rows, list.held, short.conditional.rows)
 	}
-	if long.update > short.update+slack {
-		t.Errorf("an update after one comment reads %d buffers of a list of %d comments and %d of one of about 60: the update reads comments no mark names", long.update, list.held, short.update)
+	if long.update.rows > short.update.rows+slack {
+		t.Errorf("an update after one comment examines %.0f rows of a list of %d comments and %.0f of one of about 60: the update reads comments no mark names",
+			long.update.rows, list.held, short.update.rows)
 	}
-	t.Logf("buffers: 304 %d (about 60 comments) and %d (%d); update %d and %d", short.conditional, long.conditional, list.held, short.update, long.update)
+	t.Logf("rows examined: 304 %.0f (about 60 comments) and %.0f (%d); update %.0f and %.0f",
+		short.conditional.rows, long.conditional.rows, list.held, short.update.rows, long.update.rows)
+	t.Logf("buffers: 304 %d (about 60 comments) and %d (%d); update %d and %d",
+		short.conditional.buffers, long.conditional.buffers, list.held, short.update.buffers, long.update.buffers)
 }
 
 // A whole build of a comment list - a read with no list kept, the first after a server starts and
@@ -325,4 +369,139 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	if got := replyBlockDocumentOf(t, answer, reply, "bob's read once the document opened to him"); got != `"`+private.Artifact.ID+`"` {
 		t.Fatalf("bob's read once the document opened to him: the reply's block names %s, want the document", got)
 	}
+}
+
+func TestARequestWriterInvalidatesAKeptCommentListWhoseDependentsAreHidden(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "SCOPER")
+	handler, served := world.handler, world.served
+	first := uploadDocument(t, handler, "/api/v1/issues/"+world.issue, "first.md", "# First\n\nThe first passage.\n")
+	second := uploadDocument(t, handler, "/api/v1/issues/"+world.issue, "second.md", "# Second\n\nThe second passage.\n")
+	root := world.comment(t, map[string]any{"body": "Alpha.\n\nBeta.",
+		"anchor": map[string]any{"artifact": first.Artifact.Slug, "quote": "The first passage."}})
+	reply := world.comment(t, map[string]any{"body": "On beta.", "reply_to": root, "reply_to_block": "b2"})
+	unrelated := world.comment(t, map[string]any{"body": "An unchanged anchored comment.",
+		"anchor": map[string]any{"artifact": first.Artifact.Slug, "quote": "The first passage."}})
+	reserved, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setScopedNodeVisibility(t, served.deps.System, graphstore.KindComment, reply, privateNodeAuthor(), reserved)
+	world.settle(t)
+	target := commentListOf(world.issue)
+	warmed := listRead(t, handler, target, browserListRead)
+	etag := listETagOf(t, warmed, "alice's list before the anchor changed")
+	beforeBody := commentListBody(t, warmed, "alice's list before the anchor changed")
+	if got := questionDocumentOf(t, beforeBody, root, "alice's list before the anchor changed"); got != first.Artifact.ID {
+		t.Fatalf("the root names %s before the write, want %s", got, first.Artifact.ID)
+	}
+	key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, served, "alice")}
+	before := served.commentLists.get(key)
+	if before == nil || keptRowOf(before, root) == nil || keptRowOf(before, reply) == nil || keptRowOf(before, unrelated) == nil {
+		t.Fatal("alice's read kept no complete comment list")
+	}
+	viewer := store.WithViewer(t.Context(), store.Viewer{Sees: []string{"SCOPER"}, Person: "bob", Open: true})
+	err = pgx.BeginFunc(viewer, served.deps.Store.Pool, func(tx pgx.Tx) error {
+		var role string
+		var hidden int
+		if err := tx.QueryRow(viewer, `select current_user::text,
+			(select count(*) from comments where id = $1::uuid)`, reply).Scan(&role, &hidden); err != nil {
+			return err
+		}
+		if role != store.RequestRole || hidden != 0 {
+			return fmt.Errorf("writer role=%s reads %d dependent comments, want dispatch_app and zero", role, hidden)
+		}
+		written, err := tx.Exec(viewer, `update comments
+			set anchor = jsonb_build_object('artifact_id', $2::text, 'quote', 'The second passage.')
+			where id = $1::uuid`, root, second.Artifact.ID)
+		if err != nil {
+			return err
+		}
+		if written.RowsAffected() != 1 {
+			return fmt.Errorf("writer changed %d root comments, want one", written.RowsAffected())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("change the anchor under the request role with a hidden dependent comment: %v", err)
+	}
+	var marked bool
+	if err := served.deps.System.Pool.QueryRow(t.Context(), `select seq > $2 from comment_list_marks
+		where issue_key = $1 and comment_id = $3::uuid`, world.issue, before.watermark, reply).Scan(&marked); err != nil || !marked {
+		t.Fatalf("hidden dependent marked past the kept list=%t (%v), want true", marked, err)
+	}
+	response := listRead(t, handler, target, listReadOptions{trees: true, gzip: true, etag: etag})
+	if response.Code == http.StatusNotModified {
+		t.Fatal("alice's old validator was answered 304 after a writer changed the hidden comment's scope")
+	}
+	answer := commentListBody(t, response, "alice's list after bob changed the anchor")
+	if got := questionDocumentOf(t, answer, root, "alice's list after bob changed the anchor"); got != second.Artifact.ID {
+		t.Fatalf("the root names %s, want the replacement document %s", got, second.Artifact.ID)
+	}
+	if got := replyBlockDocumentOf(t, answer, reply, "alice's list after bob changed the anchor"); got != `"`+second.Artifact.ID+`"` {
+		t.Fatalf("the hidden reply's quoted block names %s, want the replacement document %s", got, second.Artifact.ID)
+	}
+	if whole := wholeCommentList(t, served, privateNodeAuthor(), issueOwner(world.issue), "", true); !bytes.Equal(answer, whole) {
+		t.Fatalf("alice's kept list differs from a full authorized read:\n\tkept: %s\n\twhole: %s", abbreviate(answer), abbreviate(whole))
+	}
+	after := served.commentLists.get(key)
+	if keptRowOf(after, root) == keptRowOf(before, root) || keptRowOf(after, reply) == keptRowOf(before, reply) {
+		t.Fatal("the kept list reused a hidden dependent's stale row")
+	}
+	if keptRowOf(after, unrelated) != keptRowOf(before, unrelated) {
+		t.Fatal("the authorized reread rebuilt the unrelated comment instead of updating the kept list")
+	}
+	var role string
+	var hidden int
+	if err := served.deps.Store.Pool.QueryRow(viewer, `select current_user::text,
+		(select count(*) from comments where id = $1::uuid)`, reply).Scan(&role, &hidden); err != nil {
+		t.Fatal(err)
+	}
+	if role != store.RequestRole || hidden != 0 {
+		t.Fatalf("maintenance exposed dependent comments to the writer: role=%s rows=%d", role, hidden)
+	}
+}
+
+func TestAWarmedCommentListShowsEachReaderItsOwnRowsAndCopiedParties(t *testing.T) {
+	t.Parallel()
+	const author, reader = "alice@example.com", "bob@example.com"
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t)})
+	seedPeople(t, database, author, reader)
+	issue := createTestIssue(t, handler, "WARMP", "A warmed list with protected sources")
+	ordinary := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "An ordinary comment."}, author)).ID
+	authorOnly := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The source author's private comment."}, author)).ID
+	parties := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A comment retaining copied source parties."}, author)).ID
+	seedExec(t, database, "the comment's source-only reader", `update comments set reader_person = $2 where id = $1::uuid`, authorOnly, author)
+	seedExec(t, database, "the comment's copied source parties", `update comments set copied_project_keys = '{}', copied_owner_required = true, copied_parties = array['person:' || $2::text] where id = $1::uuid`, parties, author)
+	awaitBackgroundWrites(t, served)
+	served.warmCommentLists(t.Context(), commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
+	read := func(login string, want []string) {
+		t.Helper()
+		served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
+		body := commentListBody(t, listRead(t, handler, commentListOf(issue), listReadOptions{login: login, trees: true}), login+" reads the warmed list")
+		var comments []model.Comment
+		if err := json.Unmarshal(body, &comments); err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, len(comments))
+		for index, comment := range comments {
+			ids[index] = comment.ID
+		}
+		slices.Sort(ids)
+		want = slices.Sorted(slices.Values(want))
+		if !slices.Equal(ids, want) {
+			t.Fatalf("%s reads comments %v, want %v", login, ids, want)
+		}
+	}
+	read(reader, []string{ordinary, parties})
+	read(author, []string{ordinary, authorOnly, parties})
+	read(reader, []string{ordinary, parties})
+	for _, login := range []string{author, reader} {
+		seedMember(t, database, deps, login, "restricted", "WARMP")
+	}
+	served.warmCommentLists(t.Context(), commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
+	read(author, []string{ordinary, authorOnly, parties})
+	read(reader, []string{ordinary})
+	read(author, []string{ordinary, authorOnly, parties})
+	read(reader, []string{ordinary})
 }

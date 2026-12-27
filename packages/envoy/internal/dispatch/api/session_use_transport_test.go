@@ -1,17 +1,23 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestSessionTransportCountsProverAndRequestWriterUse(t *testing.T) {
@@ -58,6 +64,7 @@ func TestSessionTransportCountsProverAndRequestWriterUse(t *testing.T) {
 		}
 		tokens[key] = decodeBody[agentTokenResponse](t, response).Token
 	}
+	notices := sessionAccessNotices(t, database)
 	use := func(t *testing.T, operation, session, person, project string) {
 		t.Helper()
 		if operation == "prover" {
@@ -171,7 +178,11 @@ func TestSessionTransportCountsProverAndRequestWriterUse(t *testing.T) {
 						page := sessionUseTransportPage(source, session)
 						sessionUseTransportHistory(t, rig, "bob@example.com", session, page, true)
 					}
+					notices(t)
 					use(t, operation, session, scenario.nextPerson, scenario.nextProject)
+					if announced := notices(t); len(announced) == 0 || slices.ContainsFunc(announced, func(payload string) bool { return payload != "" }) {
+						t.Errorf("the changed use sent the notices %q on %s, want at least one, each with the empty payload", announced, events.SessionAccessChannel)
+					}
 					source.SetReplay(session, agentstream.Frame(updatedReplay))
 					source.Publish(session, agentstream.Frame(afterUse))
 					if scenario.limitedStillReads {
@@ -205,6 +216,39 @@ func TestSessionTransportCountsProverAndRequestWriterUse(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func sessionAccessNotices(t *testing.T, database *store.Store) func(t *testing.T) []string {
+	t.Helper()
+	conn, err := database.Pool.Listener(t.Context())
+	if err != nil {
+		t.Fatalf("open the LISTEN connection: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(t.Context(), `listen `+events.SessionAccessChannel); err != nil {
+		t.Fatalf("listen on %s: %v", events.SessionAccessChannel, err)
+	}
+	reads := 0
+	return func(t *testing.T) []string {
+		t.Helper()
+		reads++
+		marker := fmt.Sprintf("marker-%d", reads)
+		if _, err := database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, events.SessionAccessChannel, marker); err != nil {
+			t.Fatalf("send the marker: %v", err)
+		}
+		ctx := testwait.Context(t)
+		var payloads []string
+		for {
+			notification, err := conn.WaitForNotification(ctx)
+			if err != nil {
+				t.Fatalf("wait for a notice on %s: %v", events.SessionAccessChannel, err)
+			}
+			if notification.Payload == marker {
+				return payloads
+			}
+			payloads = append(payloads, notification.Payload)
+		}
 	}
 }
 

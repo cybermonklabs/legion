@@ -291,6 +291,15 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, input.Body, editedAt, carried)
+	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
+		writeError(w, r, apicode.InvalidComment, carriedErr.Error())
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		if err := history(b); err != nil {
 			return err
@@ -319,15 +328,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
-	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
-		writeError(w, r, apicode.InvalidComment, carriedErr.Error())
-		return
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
 		s.writeHandlerError(w, r, err)

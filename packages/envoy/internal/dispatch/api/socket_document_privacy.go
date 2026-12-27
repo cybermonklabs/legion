@@ -2,11 +2,16 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"net"
 	"net/http"
 	"sync"
 
+	gws "github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -82,7 +87,12 @@ func (w *documentPrivacyWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 type documentPrivacyConn struct {
 	net.Conn
-	writer *documentPrivacyWriter
+	writer   *documentPrivacyWriter
+	upgraded bool
+	failed   bool
+	header   [10]byte
+	headerN  int
+	left     uint64
 }
 
 func (c *documentPrivacyConn) CloseWrite() error {
@@ -93,14 +103,87 @@ func (c *documentPrivacyConn) CloseWrite() error {
 }
 
 func (c *documentPrivacyConn) Write(p []byte) (int, error) {
+	if c.failed {
+		return 0, net.ErrClosed
+	}
+	if c.admissionClose(p) {
+		return c.write(p)
+	}
 	writer := c.writer
 	allowed, err := writer.server.documentRoomReads(writer.ctx, writer.reader, writer.room)
 	if err == nil && allowed {
-		return c.Conn.Write(p)
+		return c.write(p)
 	}
 	if err != nil {
 		writer.server.log().Error("dispatch: read the protected row of an open document socket's room", "room", writer.room, "error", err)
 	}
+	c.failed = true
 	_ = c.Conn.Close()
 	return 0, net.ErrClosed
+}
+
+func (c *documentPrivacyConn) admissionClose(p []byte) bool {
+	const reason = contracts.DocumentAdmissionRevokedCloseReason
+	return c.upgraded && c.headerN == 0 && c.left == 0 &&
+		len(p) == 4+len(reason) && p[0] == 0x80|gws.CloseMessage && int(p[1]) == 2+len(reason) &&
+		binary.BigEndian.Uint16(p[2:4]) == contracts.DocumentAdmissionRevokedCloseCode &&
+		bytes.Equal(p[4:], []byte(reason))
+}
+
+func (c *documentPrivacyConn) write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err != nil || n != len(p) {
+		c.failed = true
+		return n, err
+	}
+	c.noteWritten(p)
+	return n, nil
+}
+
+func (c *documentPrivacyConn) noteWritten(p []byte) {
+	if !c.upgraded {
+		c.upgraded = true
+		return
+	}
+	for len(p) > 0 {
+		if c.left > 0 {
+			n := int(min(uint64(len(p)), c.left))
+			c.left -= uint64(n)
+			p = p[n:]
+			continue
+		}
+		want := 2
+		if c.headerN >= 2 {
+			switch c.header[1] & 0x7f {
+			case 126:
+				want = 4
+			case 127:
+				want = 10
+			}
+		}
+		n := copy(c.header[c.headerN:want], p)
+		c.headerN += n
+		p = p[n:]
+		if c.headerN < 2 {
+			continue
+		}
+		switch c.header[1] & 0x7f {
+		case 126:
+			if c.headerN < 4 {
+				continue
+			}
+			c.left = uint64(binary.BigEndian.Uint16(c.header[2:4]))
+		case 127:
+			if c.headerN < 10 {
+				continue
+			}
+			c.left = binary.BigEndian.Uint64(c.header[2:10])
+		default:
+			c.left = uint64(c.header[1] & 0x7f)
+		}
+		if c.header[1]&0x80 != 0 {
+			c.left += 4
+		}
+		c.headerN = 0
+	}
 }

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 ISSUE_RULE = [
     "TestAGroupWriteTakesALimitedMember",
     "TestALimitedMemberIsAdmittedThroughAGroup",
-    "TestALimitedMembersGroupRevocationRecordsItsSessionsReach",
+    "TestALimitedMembersGroupRevocationRemovesItsProjectAccess",
     "TestDirectSignInAdmissionDoesNotIncludeGroupMembership",
     "TestTheRuleOverTheSeededCallers",
 ]
@@ -51,6 +51,7 @@ go_test(
         "person_error_test.go",
         "project_lock_test.go",
         "recipient_test.go",
+        "restriction_guard_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
         "session_directory_test.go",
@@ -77,6 +78,7 @@ go_test(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

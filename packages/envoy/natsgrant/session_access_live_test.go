@@ -21,17 +21,13 @@ func TestOnlyListenerAccountsCanReportSessionUseAndOnlyDispatchCanAnswer(t *test
 	listenerSeed, listenerKey := testnats.User(t)
 	dispatchSeed, dispatchKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
-	edgeSeed, edgeKey := testnats.User(t)
 	hostSeed, hostKey := testnats.User(t)
 	sessionGrant, err := natsgrant.Session("access-session")
-	require.NoError(t, err)
-	edgeGrant, err := natsgrant.Edge("access-edge", []string{"PRIV"})
 	require.NoError(t, err)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: listenerKey, Grant: streamNamesServerGrant(natsgrant.Listener("access-listener"))},
 		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch("access-dispatch"))},
 		testnats.GrantedUser{Public: sessionKey, Grant: streamNamesServerGrant(sessionGrant)},
-		testnats.GrantedUser{Public: edgeKey, Grant: streamNamesServerGrant(edgeGrant)},
 		testnats.GrantedUser{Public: hostKey, Grant: streamNamesServerGrant(natsgrant.Host("access-host"))},
 	)
 	admin := testnats.Connect(t, server.AdminURL)
@@ -59,58 +55,23 @@ func TestOnlyListenerAccountsCanReportSessionUseAndOnlyDispatchCanAnswer(t *test
 	require.NoError(t, listenerConn.Publish(bus.DispatchSessionAccessReplyPrefix+"forged", []byte(`{"allowed":true}`)))
 	require.NoError(t, listenerConn.Flush())
 	require.ErrorContains(t, testwait.Receive(t, "the listener's denied answer", listenerRefusals), "Permissions Violation")
-	require.NoError(t, intruder.Publish(bus.DispatchSessionAccessReplyPrefix+"forged", []byte(`{"allowed":true}`)))
-	require.NoError(t, intruder.Flush())
-	require.ErrorContains(t, testwait.Receive(t, "the session's denied answer", refusals), "Permissions Violation")
-
-	edge, edgeRefusals := streamNamesConnection(t, server.URL(), edgeSeed, "edge")
 	host, hostRefusals := streamNamesConnection(t, server.URL(), hostSeed, "host")
-	var statusSubscriptions [4]*natsgo.Subscription
-	for i, receiver := range []struct {
-		name string
-		conn *natsgo.Conn
-	}{
-		{"listener", listenerConn},
-		{"edge", edge},
-		{"dispatch", dispatch.Connection()},
-		{"host", host},
-	} {
-		sub, err := receiver.conn.SubscribeSync(bus.DispatchSessionAccessStatusSubject)
-		require.NoError(t, err, "%s subscribes to status", receiver.name)
-		require.NoError(t, receiver.conn.Flush())
-		statusSubscriptions[i] = sub
-	}
-	marker := []byte("session-access-status-control")
-	require.NoError(t, dispatch.Connection().Publish(bus.DispatchSessionAccessStatusSubject, marker))
-	require.NoError(t, dispatch.Connection().Flush())
-	for _, sub := range statusSubscriptions {
-		msg, err := sub.NextMsgWithContext(testnats.Context(t))
-		require.NoError(t, err, "%s receives Dispatch status", sub.Subject)
-		require.Equal(t, bus.DispatchSessionAccessStatusSubject, msg.Subject)
-		require.Equal(t, marker, msg.Data)
-	}
-	for _, publisher := range []struct {
+	for _, outsider := range []struct {
 		name     string
 		conn     *natsgo.Conn
 		refusals <-chan error
-	}{
-		{"listener", listenerConn, listenerRefusals},
-		{"edge", edge, edgeRefusals},
-		{"session", intruder, refusals},
-		{"host", host, hostRefusals},
-	} {
-		t.Run(publisher.name+" cannot publish status", func(t *testing.T) {
-			require.NoError(t, publisher.conn.Publish(bus.DispatchSessionAccessStatusSubject, marker))
-			require.NoError(t, publisher.conn.Flush())
-			denied := testwait.Receive(t, "the denied status publication", publisher.refusals)
+	}{{"session", intruder, refusals}, {"host", host, hostRefusals}} {
+		refused := func(what string) {
+			t.Helper()
+			require.NoError(t, outsider.conn.Flush())
+			denied := testwait.Receive(t, "the "+outsider.name+"'s denied "+what, outsider.refusals)
 			require.ErrorContains(t, denied, "Permissions Violation")
-			require.ErrorContains(t, denied, bus.DispatchSessionAccessStatusSubject)
-		})
+			require.ErrorContains(t, denied, bus.DispatchSessionAccessReplyPrefix)
+		}
+		require.NoError(t, outsider.conn.Publish(bus.DispatchSessionAccessReplyPrefix+"forged", []byte(`{"allowed":true}`)))
+		refused("answer")
+		_, err := outsider.conn.SubscribeSync(bus.DispatchSessionAccessReplyPrefix + ">")
+		require.NoError(t, err)
+		refused("subscription")
 	}
-	_, err = intruder.SubscribeSync(bus.DispatchSessionAccessStatusSubject)
-	require.NoError(t, err)
-	require.NoError(t, intruder.Flush())
-	denied := testwait.Receive(t, "the session's denied status subscription", refusals)
-	require.ErrorContains(t, denied, "Permissions Violation")
-	require.ErrorContains(t, denied, bus.DispatchSessionAccessStatusSubject)
 }

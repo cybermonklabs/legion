@@ -392,14 +392,14 @@ type keyActivationTransition struct {
 func keyActivationTransitions(ctx context.Context) []keyActivationTransition {
 	return []keyActivationTransition{
 		{"private", model.ProjectPrivate, string(model.MemberFull), 1, func(tx pgx.Tx) error {
-			written, event, err := access.SetVisibility(ctx, tx, events.NewBroker(), "KEYGUARD", model.ProjectPrivate, model.Actor{Kind: "user", ID: "key-owner@example.com"})
+			written, event, err := access.SetVisibility(ctx, tx, events.NewBroker(), "KEYGUARD", model.ProjectPrivate, model.Actor{Kind: "user", ID: "key-owner@example.com"}, func(context.Context, pgx.Tx) error { return nil })
 			if err == nil && (written.Visibility != model.ProjectPrivate || event.ID == 0 || event.Type != "project.access_changed") {
 				return fmt.Errorf("private transition returned project=%+v event=%+v", written, event)
 			}
 			return err
 		}},
 		{"restricted", model.ProjectPublic, string(model.MemberRestricted), 0, func(tx pgx.Tx) error {
-			written, err := access.SetMemberKind(ctx, tx, "key-member@example.com", model.MemberRestricted)
+			written, err := access.SetMemberKind(ctx, tx, "key-member@example.com", model.MemberRestricted, func(context.Context, pgx.Tx) error { return nil })
 			if err == nil && written.MemberKind != string(model.MemberRestricted) {
 				return fmt.Errorf("restricted transition returned member=%+v", written)
 			}
@@ -475,11 +475,11 @@ func TestIncompleteKeyCatalogDoesNotHoldPublicOrFullTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	written, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), "KEYGUARD", model.ProjectPublic, model.Actor{Kind: "user", ID: "key-owner@example.com"})
+	written, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), "KEYGUARD", model.ProjectPublic, model.Actor{Kind: "user", ID: "key-owner@example.com"}, func(context.Context, pgx.Tx) error { return nil })
 	if err != nil || written.Visibility != model.ProjectPublic {
 		t.Fatalf("make public = %+v, %v", written, err)
 	}
-	member, err := access.SetMemberKind(ctx, tx, "key-member@example.com", model.MemberFull)
+	member, err := access.SetMemberKind(ctx, tx, "key-member@example.com", model.MemberFull, func(context.Context, pgx.Tx) error { return nil })
 	if err != nil || member.MemberKind != string(model.MemberFull) {
 		t.Fatalf("make full = %+v, %v", member, err)
 	}

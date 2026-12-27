@@ -1,0 +1,340 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	rowSecurityFile         = "91000000-0000-4000-8000-000000000001"
+	rowSecurityAsk          = "91000000-0000-4000-8000-000000000002"
+	rowSecurityDefinition   = "91000000-0000-4000-8000-000000000003"
+	rowSecurityOwnerComment = "91000000-0000-4000-8000-000000000004"
+	rowSecurityQuote        = "91000000-0000-4000-8000-000000000005"
+	rowSecuritySource       = "91000000-0000-4000-8000-000000000006"
+)
+
+const rowSecurityInsertDefinition = `insert into definitions (id, person, ask_id, words)
+	values ($1, 'carol', $2, '{word}')`
+
+const rowSecurityInsertDefinitionKey = `insert into request_keys (login, idempotency_key, request_digest, method, path, source_relation, source_id)
+	values ('carol', 'new-child-request', 'digest', 'POST', '/api/v2/definitions', 'definitions', $1)`
+
+const rowSecurityEditAsk = `update asks set question = 'beta question', edited_at = now() where id = $1`
+
+const rowSecurityInsertIntent = `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery)
+	values ('comment', $1, 'person:dave', 1, 'person:dave', 'new-child-delivery', 'mention', 'btw')`
+
+const rowSecurityInsertFallbackCopy = `insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
+	values ($1, 'new-child', 1, 'recipient')`
+
+const rowSecurityEditSource = `update comments set body = 'beta source', edited_at = now() where id = $1`
+
+const rowSecurityEditedAsk = `{
+	"author":{"kind":"user","id":"carol","project":"ALPHA"}, "question":"beta question",
+	"project_key":"BETA", "writer_project":"BETA", "writer_person":"carol", "writer_recorded":true
+}`
+
+const rowSecurityAlphaDefinition = `{
+	"person":"carol", "words":["word"], "project":"ALPHA", "owner":null, "parties":null,
+	"writer_project":null, "writer_person":"carol", "writer_recorded":false,
+	"writer_decides":false, "writer_project_known":true, "writer_origin":"parent", "recipient_project":null
+}`
+
+const rowSecurityBetaDefinition = `{
+	"person":"carol", "words":["word"], "project":"BETA", "owner":null, "parties":null,
+	"writer_project":null, "writer_person":"carol", "writer_recorded":false,
+	"writer_decides":false, "writer_project_known":true, "writer_origin":"parent", "recipient_project":null
+}`
+
+const rowSecurityAlphaDefinitionKey = `{
+	"source_relation":"definitions", "source_id":"` + rowSecurityDefinition + `",
+	"subject_project":"ALPHA", "owner":null, "parties":null,
+	"target_project_keys":[], "target_owner_required":false, "target_parties":[],
+	"copied_project_keys":[], "copied_owner_required":false, "copied_parties":[]
+}`
+
+const rowSecurityAlphaSource = `{
+	"author":{"kind":"user","id":"carol","project":"ALPHA"}, "body":"alpha source",
+	"project_key":"ALPHA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
+	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"],
+	"writer_project":"ALPHA", "writer_person":"carol", "writer_recorded":false,
+	"writer_decides":true, "writer_project_known":true, "writer_origin":"legacy-actor", "recipient_project":null
+}`
+
+const rowSecurityBetaSource = `{
+	"author":{"kind":"user","id":"carol","project":"ALPHA"}, "body":"beta source",
+	"project_key":"BETA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
+	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"],
+	"writer_project":"BETA", "writer_person":"carol", "writer_recorded":true,
+	"writer_decides":true, "writer_project_known":true, "writer_origin":"credential", "recipient_project":null
+}`
+
+const rowSecurityAlphaIntent = `{
+	"attempt":1, "delivery":"btw", "addressee":"person:dave", "state":"pending",
+	"project_key":"ALPHA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
+	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"]
+}`
+
+const rowSecurityBetaIntent = `{
+	"attempt":1, "delivery":"btw", "addressee":"person:dave", "state":"pending",
+	"project_key":"BETA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
+	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"]
+}`
+
+const rowSecurityBetaFallbackCopy = `{
+	"destination":"new-child", "session_id":"recipient", "project_key":"BETA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
+	"copied_project_keys":[], "copied_owner_required":false, "copied_parties":[]
+}`
+
+func TestRowSecurityNewChildBeforeParentMove(t *testing.T) {
+	for _, commitChild := range []bool{true, false} {
+		name := "commit_child"
+		if !commitChild {
+			name = "rollback_child"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database := openTestStore(t)
+			seedRowSecurityAsk(t, database)
+			child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			if _, err := child.Exec(ctx, rowSecurityInsertDefinition, rowSecurityDefinition, rowSecurityAsk); err != nil {
+				t.Fatalf("insert an uncommitted definition: %v", err)
+			}
+			if _, err := child.Exec(ctx, rowSecurityInsertDefinitionKey, rowSecurityDefinition); err != nil {
+				t.Fatalf("copy the uncommitted definition into a keyed answer: %v", err)
+			}
+			requireRowSecurityFields(t, child.QueryRow(ctx, `select to_jsonb(t) from definitions t where id = $1`, rowSecurityDefinition), rowSecurityAlphaDefinition)
+
+			mover, moverPID := beginCredentialTransaction(t, ctx, database, "carol", "BETA")
+			moved := startRowSecurityStatement(t, ctx, mover, rowSecurityEditAsk, rowSecurityAsk)
+			moveErr, early := awaitBlockedBy(t, database, childPID, moverPID, moved)
+			if early {
+				t.Errorf("the ask edit answered before the child transaction ended: %v", moveErr)
+			}
+			if commitChild {
+				if err := child.Commit(ctx); err != nil {
+					t.Fatalf("commit the new child: %v", err)
+				}
+			} else if err := child.Rollback(ctx); err != nil {
+				t.Fatalf("roll back the new child: %v", err)
+			}
+			if !early {
+				moveErr = testwait.Receive(t, "the ask edit after the child transaction ends", moved)
+			}
+			if moveErr != nil {
+				t.Fatalf("edit the ask: %v", moveErr)
+			}
+			if err := mover.Commit(ctx); err != nil {
+				t.Fatalf("commit the ask edit: %v", err)
+			}
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from asks t where id = $1`, rowSecurityAsk), rowSecurityEditedAsk)
+			if !commitChild {
+				var childExists, copyExists bool
+				if err := database.Pool.QueryRow(ctx, `select exists (select from definitions), exists (select from request_keys)`).Scan(&childExists, &copyExists); err != nil {
+					t.Fatal(err)
+				}
+				if childExists || copyExists {
+					t.Fatalf("rolled-back definition exists=%t, keyed answer exists=%t", childExists, copyExists)
+				}
+				return
+			}
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from definitions t where id = $1`, rowSecurityDefinition), rowSecurityBetaDefinition)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from request_keys t`), rowSecurityAlphaDefinitionKey)
+		})
+	}
+}
+
+func TestRowSecurityNewChildAfterParentMove(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	seedRowSecurityAsk(t, database)
+	mover, moverPID := beginCredentialTransaction(t, ctx, database, "carol", "BETA")
+	if _, err := mover.Exec(ctx, rowSecurityEditAsk, rowSecurityAsk); err != nil {
+		t.Fatalf("edit the ask without committing: %v", err)
+	}
+	child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+	inserted := startRowSecurityStatement(t, ctx, child, rowSecurityInsertDefinition, rowSecurityDefinition, rowSecurityAsk)
+	insertErr, early := awaitBlockedBy(t, database, moverPID, childPID, inserted)
+	if early {
+		t.Errorf("the child insert answered before the ask edit committed: %v", insertErr)
+	}
+	if err := mover.Commit(ctx); err != nil {
+		t.Fatalf("commit the ask edit: %v", err)
+	}
+	if !early {
+		insertErr = testwait.Receive(t, "the child insert after the ask edit commits", inserted)
+	}
+	if insertErr != nil {
+		t.Fatalf("insert the late child: %v", insertErr)
+	}
+	if err := child.Commit(ctx); err != nil {
+		t.Fatalf("commit the late child: %v", err)
+	}
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from asks t where id = $1`, rowSecurityAsk), rowSecurityEditedAsk)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from definitions t where id = $1`, rowSecurityDefinition), rowSecurityBetaDefinition)
+}
+
+func TestRowSecurityCopiedProtectionIsFreshAfterParentWait(t *testing.T) {
+	for _, childFirst := range []bool{true, false} {
+		name := "parent_first"
+		if childFirst {
+			name = "child_first"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database := openTestStore(t)
+			seedRowSecurityCopiedSource(t, database)
+			child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			mover, moverPID := beginCredentialTransaction(t, ctx, database, "carol", "BETA")
+			wantIntent := rowSecurityBetaIntent
+			if childFirst {
+				if _, err := child.Exec(ctx, rowSecurityInsertIntent, rowSecuritySource); err != nil {
+					t.Fatalf("insert an uncommitted copied delivery intent: %v", err)
+				}
+				if _, err := child.Exec(ctx, rowSecurityInsertFallbackCopy, rowSecuritySource); err != nil {
+					t.Fatalf("insert an uncommitted live fallback copy: %v", err)
+				}
+				requireRowSecurityFields(t, child.QueryRow(ctx, `select to_jsonb(t) from delivery_intents t where post_id = $1`, rowSecuritySource), rowSecurityAlphaIntent)
+				moved := startRowSecurityStatement(t, ctx, mover, rowSecurityEditSource, rowSecuritySource)
+				moveErr, early := awaitBlockedBy(t, database, childPID, moverPID, moved)
+				if early {
+					t.Errorf("the source edit answered before the child transaction ended: %v", moveErr)
+				}
+				if err := child.Commit(ctx); err != nil {
+					t.Fatalf("commit the delivery intent and live fallback copy: %v", err)
+				}
+				if !early {
+					moveErr = testwait.Receive(t, "the source edit after the children commit", moved)
+				}
+				if moveErr != nil {
+					t.Fatalf("edit the source: %v", moveErr)
+				}
+				if err := mover.Commit(ctx); err != nil {
+					t.Fatalf("commit the source edit: %v", err)
+				}
+				wantIntent = rowSecurityAlphaIntent
+			} else {
+				if _, err := mover.Exec(ctx, rowSecurityEditSource, rowSecuritySource); err != nil {
+					t.Fatalf("edit the source without committing: %v", err)
+				}
+				inserted := startRowSecurityStatement(t, ctx, child, rowSecurityInsertIntent, rowSecuritySource)
+				insertErr, early := awaitBlockedBy(t, database, moverPID, childPID, inserted)
+				if early {
+					t.Errorf("the copied insert answered before the source edit committed: %v", insertErr)
+				}
+				if err := mover.Commit(ctx); err != nil {
+					t.Fatalf("commit the source edit: %v", err)
+				}
+				if !early {
+					insertErr = testwait.Receive(t, "the copied insert after the source edit commits", inserted)
+				}
+				if insertErr != nil {
+					t.Fatalf("insert the late copied delivery intent: %v", insertErr)
+				}
+				if _, err := child.Exec(ctx, rowSecurityInsertFallbackCopy, rowSecuritySource); err != nil {
+					t.Fatalf("insert the live fallback copy after the source wait: %v", err)
+				}
+				if err := child.Commit(ctx); err != nil {
+					t.Fatalf("commit the late children: %v", err)
+				}
+			}
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, rowSecuritySource), rowSecurityBetaSource)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from delivery_intents t where post_id = $1`, rowSecuritySource), wantIntent)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_fallback_copies t where comment_id = $1`, rowSecuritySource), rowSecurityBetaFallbackCopy)
+		})
+	}
+}
+
+func seedRowSecurityAsk(t *testing.T, database *Store) {
+	t.Helper()
+	seedRowSecurityFile(t, database)
+	changeRow(t, database, `insert into asks (id, artifact_id, author, question)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'alpha question')`, rowSecurityAsk, rowSecurityFile)
+}
+
+func seedRowSecurityCopiedSource(t *testing.T, database *Store) {
+	t.Helper()
+	seedRowSecurityFile(t, database)
+	changeRow(t, database, `insert into asks (id, artifact_id, author, question)
+		values ($1, $2, '{"kind":"user","id":"dave"}', 'owner question')`, rowSecurityAsk, rowSecurityFile)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, ask_id)
+		values ($1, $2, '{"kind":"user","id":"carol"}', 'alpha owner', $3)`, rowSecurityOwnerComment, rowSecurityFile, rowSecurityAsk)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to, replies_to_quote)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'alpha quote', $3, 'alpha owner')`, rowSecurityQuote, rowSecurityFile, rowSecurityOwnerComment)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to, replies_to_quote)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'alpha source', $3, 'alpha quote')`, rowSecuritySource, rowSecurityFile, rowSecurityQuote)
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where id = $1`, rowSecuritySource), rowSecurityAlphaSource)
+}
+
+func seedRowSecurityFile(t *testing.T, database *Store) {
+	t.Helper()
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, 'writer', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"ALPHA"}')`, rowSecurityFile)
+}
+
+func beginCredentialTransaction(t *testing.T, ctx context.Context, database *Store, person, project string) (pgx.Tx, uint32) {
+	t.Helper()
+	tx, pid := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+	if err := asCredential(ctx, tx, person, project); err != nil {
+		t.Fatalf("take the credential of %s for %s: %v", person, project, err)
+	}
+	return tx, pid
+}
+
+func beginRowSecurityTransaction(t *testing.T, ctx context.Context, database *Store, options pgx.TxOptions) (pgx.Tx, uint32) {
+	t.Helper()
+	tx, err := database.Pool.BeginTx(ctx, options)
+	if err != nil {
+		t.Fatalf("begin a row-security transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx, tx.Conn().PgConn().PID()
+}
+
+func startRowSecurityStatement(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, args ...any) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	answered := make(chan error, 1)
+	joined := make(chan struct{})
+	go func() {
+		defer close(joined)
+		_, err := tx.Exec(ctx, statement, args...)
+		answered <- err
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.ReceiveInCleanup(t, "the row-security statement worker to return before transaction cleanup", joined)
+	})
+	return answered
+}
+
+func requireRowSecurityFields(t *testing.T, row pgx.Row, expected string) {
+	t.Helper()
+	var got, want map[string]any
+	if err := row.Scan(&got); err != nil {
+		t.Fatalf("read the stored row's protection: %v", err)
+	}
+	if err := json.Unmarshal([]byte(expected), &want); err != nil {
+		t.Fatalf("decode the expected protection: %v", err)
+	}
+	for column, value := range want {
+		if held, found := got[column]; !found || !reflect.DeepEqual(held, value) {
+			t.Errorf("stored %s = %#v (present %t), want %#v", column, held, found, value)
+		}
+	}
+}

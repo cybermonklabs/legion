@@ -339,6 +339,18 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 }
 
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
+	if err := b.checkStoredSources(ctx, plan); err != nil {
+		return err
+	}
+	for i := range plan.Rows {
+		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *planBackend) checkStoredSources(ctx context.Context, plan *goingplan.Plan) error {
 	var seen bool
 	if err := b.q.QueryRow(ctx, `select exists (select from going_plans p where p.run_id=$1::uuid and p.plan=$2 and `+
 		goingStoredSourceSeen("going_plans", "p", "$3")+`)`, plan.Run, plan.Number, b.visibility).Scan(&seen); err != nil {
@@ -346,11 +358,6 @@ func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 	}
 	if !seen {
 		return planTargetRefusal()
-	}
-	for i := range plan.Rows {
-		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
-			return err
-		}
 	}
 	return nil
 }

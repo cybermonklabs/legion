@@ -4,12 +4,21 @@
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with `clickhouse-ci`.
+The table contains the key-value buckets `envoy_listener`, `legion_tasks`, `envoy_private_projects` and `envoy_privacy_answer`, `ENVOY_MEASURE`, `ENVOY_CI_EVENTS` with `clickhouse-ci`, `ENVOY_CI_COPIES` with `dispatch-ci`, and `ENVOY_CI_RECEIPTS` with `dispatch-ci-receipts`.
 It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
 Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
-delete undeclared streams such as `ENVOY_CI_REVISIONS`. The CI evidence lane uses
-`ENVOY_NOTIFICATIONS`; see [the notification stream purge procedure](nats-hub.md#purging-the-notification-stream).
+delete undeclared streams such as `ENVOY_CI_REVISIONS`.
+The CI evidence lane's copies and receipts use `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its
+repair answers `ENVOY_NOTIFICATIONS`; see
+[the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
+
+`envoy_privacy_answer` holds Dispatch's deployment-wide `answer` key with no expiry.
+Only Dispatch can write that key; every listener mode reads it from the stream leader.
+It is separate from `envoy_private_projects`, whose sync deletes keys not naming a private project.
+Apply the bucket and the read grants in every hub configuration and auth callout before starting a listener of this build.
+Record each deployed listener's actual grant before rollout, then deploy Dispatch and the listeners in that order.
+The [session-access rollback guide](../../../../docs/rollbacks/sections/rolling-back-dispatch-session-access.md) describes the stored states and reverse rollout order.
 
 `ENVOY_CI_EVENTS` carries workflow events for ClickHouse: it captures `notifications.ci.>`, where the webhook
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
@@ -31,6 +40,17 @@ Three replicas need a hub of three or more servers.
 Until a provisioning Job runs `apply`, the webhook listener creates the stream and `clickhouse-ci`
 at its start when the hub lacks them, exactly as the table declares them, and never updates either:
 it logs each way a held stream or durable differs from its row and uses it as the hub holds it.
+
+`ENVOY_CI_COPIES` holds the webhook listener's copy of each GitHub CI delivery on
+`envoy.ci.copies.>`, and `ENVOY_CI_RECEIPTS` its receipt of each copy on `envoy.ci.receipts.>`.
+Each uses limits retention, file storage, three replicas, discard new, no delete of one message,
+and an age limit and duplicate window of 12 hours for copies and 72 hours for receipts; at its byte
+limit it refuses new messages.
+Each has one declared consumer, Dispatch's `dispatch-ci` and `dispatch-ci-receipts`: a pull
+consumer of explicit acknowledgement over the stream's whole subject space, from the first
+message, replayed at once, with no redelivery limit, at most 1,000 deliveries unacknowledged and a
+2-minute ack wait.
+Dispatch binds them and creates neither.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \

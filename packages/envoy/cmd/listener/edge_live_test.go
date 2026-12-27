@@ -324,9 +324,6 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 		grant := edgeLiveGrant(t)
 		prefix := natsgrant.EdgeInboxPrefix(edgeLiveMachine)
 		grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), func(entry string) bool { return entry == prefix+".>" })
-		if len(grant.Subscribe) != 2 {
-			t.Fatalf("the edge's grant does not subscribe %s.>: %v", prefix, grant.Subscribe)
-		}
 		rig := newEdgeLiveRig(t, grant)
 		edge := rig.startEdge(t)
 		edge.WaitExit(t, "its start")

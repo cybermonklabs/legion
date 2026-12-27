@@ -318,8 +318,8 @@ func TestOrdinaryOperationalOwnerRulesRequired(t *testing.T) {
 			{store.OwnerReadsNewIssueSettings, http.MethodGet, prefix + "/settings/new-issue", nil},
 			{store.OwnerWritesNewIssueSettings, http.MethodPut, prefix + "/settings/new-issue", map[string]any{"label": "refused", "session": ""}},
 			{store.OwnerWritesNewIssueSettings, http.MethodDelete, prefix + "/settings/new-issue", nil},
-			{store.OwnerReadsDeliverySettings, http.MethodGet, prefix + "/settings/delivery", nil},
-			{store.OwnerReplacesDeliverySettings, http.MethodPut, prefix + "/settings/delivery", settings},
+			{delivery.OwnerReadsDeliverySettings, http.MethodGet, prefix + "/settings/delivery", nil},
+			{delivery.OwnerWritesDeliverySettings, http.MethodPut, prefix + "/settings/delivery", settings},
 			{store.OwnerReadsCIReconcilePasses, http.MethodGet, ciPath, nil},
 		} {
 			response := dispatchRequest(t, operationalWithoutRule(served, operation.rule), operation.method, operation.path, operation.body, "alice")
@@ -362,38 +362,5 @@ func TestOrdinaryOperationalSettingsKeepScopedRefusals(t *testing.T) {
 	var settings int
 	if err := rig.database.Pool.QueryRow(t.Context(), `select (select count(*) from new_issue_settings) + (select count(*) from delivery_settings)`).Scan(&settings); err != nil || settings != 0 {
 		t.Fatalf("scoped refusals stored %d settings rows: %v", settings, err)
-	}
-}
-
-func TestOrdinaryDeliverySettingsConsumerBoundaries(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, architectureAppOptions(t, deliverySettingsGitHub()))
-	operationalFalsePolicies(t, database, "delivery_settings", "delivery_runs")
-	settings := map[string]any{
-		"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml", "production_job_names": []string{"release"},
-		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
-	}
-	wantStatus(t, "configure delivery consumers", dispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", settings, "alice"), http.StatusOK)
-	seedExec(t, database, "seed a run that remains hidden", `insert into delivery_runs
-		(repo, run_id, kind, head_sha, head_commit_at, started_at, conclusion, url, head_branch, event)
-		values ('acme/widgets', 41, 'deploy', 'head', now(), now(), 'success', 'https://example.test/run/41', 'main', 'push')`)
-	operationalInvokerSeesNothing(t, served.deps.Store, "delivery_runs")
-	without := operationalWithoutRule(served, store.OwnerReadsDeliverySettings)
-	for _, version := range []string{"v1", "v2"} {
-		prefix := "/api/" + version
-		for _, path := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
-			target := prefix + path
-			wantStatus(t, "read delivery with hidden configuration", dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK)
-			wantStatus(t, "refuse the consumer without its singleton rule", dispatchRequest(t, without, http.MethodGet, target, nil, "alice"), http.StatusInternalServerError)
-		}
-		runPath := prefix + "/delivery/runs/41"
-		if version == "v2" {
-			runPath = prefix + "/deploy-runs/41"
-		}
-		response := dispatchRequest(t, handler, http.MethodGet, runPath, nil, "alice")
-		if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code == "DELIVERY_NOT_CONFIGURED" {
-			t.Fatalf("the singleton read hid settings or elevated a run: %d %s", response.Code, response.Body)
-		}
-		wantStatus(t, "refuse the run consumer without its singleton rule", dispatchRequest(t, without, http.MethodGet, runPath, nil, "alice"), http.StatusInternalServerError)
 	}
 }

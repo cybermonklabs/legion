@@ -636,7 +636,7 @@ func TestARevokedPersonCannotReadTheirMentionedThread(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "TEST", mentionAlice, by); err != nil {
 			return err
 		}
-		if _, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "TEST", "private", by); err != nil {
+		if _, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "TEST", "private", by, noWaitRestriction); err != nil {
 			return err
 		}
 		for _, login := range []string{mentionBob, mentionCarol} {

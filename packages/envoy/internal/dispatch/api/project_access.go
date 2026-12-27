@@ -89,7 +89,7 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		var answer model.ProjectAccess
 		var appended []model.Event
 		if input.Visibility != nil {
-			written, event, err := access.SetVisibility(ctx, tx, s.deps.Events, key, *input.Visibility, by)
+			written, event, err := access.SetVisibility(ctx, tx, s.deps.Events, key, *input.Visibility, by, nil)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}

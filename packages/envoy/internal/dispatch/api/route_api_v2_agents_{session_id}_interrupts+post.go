@@ -13,15 +13,18 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerRecordsWithdrawals},
 		Method:     http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Auth: authAny,
-		Sight: sightUntilPrivate,
-		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
+		Sight: sightFiltered,
+		Description: "Stop the turn named by turn_id under the same credential rules as sending the session a message, " +
+			"with current session-content access required before requesting a stop and before returning its answer. " +
+			"A hidden session or an access check that cannot complete answers as no responder. " +
+			"An admitted stop still records withdrawals if access changes before its answer. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
 			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, " +
-			"timeout or unreadable, respectively: no_responder when no session listened, so nothing stopped, " +
-			"timeout when the session did not answer in time, and unreadable when it answered with a frame the " +
-			"route cannot read. On timeout, the turn may still stop, and the live view says so for timeout and " +
-			"unreadable alike. While serving, Dispatch " +
+			"timeout or unreadable, respectively. An actual absent responder means nothing stopped; an answer masked " +
+			"by an access change does not establish that. A timeout means the session did not answer in time, and " +
+			"unreadable means it answered with a frame the route cannot read. On timeout, the turn may still stop, " +
+			"and the live view says so for timeout and unreadable alike. While serving, Dispatch " +
 			"accepts valid late answers for up to one minute after the timeout, without changing the HTTP answer, " +
 			"and records their withdrawals. Shutdown cancels late collection and recording. An unconfigured or " +
 			"failed relay is 503 STREAM_UNAVAILABLE." +

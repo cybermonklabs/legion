@@ -19,10 +19,11 @@ const LimitedReaderRole = "dispatch_row_limited"
 // ErrNoViewer refuses request SQL without a viewer or an explicit system-work context.
 var ErrNoViewer = errors.New("store: a statement on the request pool needs its request's viewer (store.WithViewer), or the mark of the server's own work (store.WithSystemWork)")
 
-// ErrNoTransactionViewer refuses a dynamic viewer carried into a fixed content snapshot without a snapshot-local resolver.
+// ErrNoTransactionViewer refuses a dynamic viewer in a fixed snapshot without its snapshot-local resolver.
 var ErrNoTransactionViewer = errors.New("store: a repeatable-read request transaction needs store.WithTransactionViewerSource")
 
-// ErrRequestPoolRefuses prevents SQL from escaping its request's viewer through a raw connection or separate pool.
+// ErrRequestPoolRefuses refuses a connection, a copy or a separate pool asked of a request pool:
+// a statement sent on one would run outside its request's viewer.
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or separate pool, since a statement on one would run outside its request's viewer: take it from the system pool")
 
 // Viewer is the transaction-local identity used by the database's viewer functions.

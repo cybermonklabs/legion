@@ -104,9 +104,15 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	}
 	issue := createProjectIssue(t, rig.handler, brokerTestProject, "An issue that sessions comment on", "")
 	token := func(login string) string {
-		minted := mintPersonalToken(t, rig.handler, login, "agent", nil)
-		seedExec(t, rig.database, login+"'s token of one project", `update agent_tokens set projects = '{BRK}' where owner = $1`, login)
-		return minted.Token
+		seedExec(t, rig.database, login+"'s project access", `insert into project_access (project_key, principal_kind, principal, added_by)
+			values ($1, 'person', $2, '{"kind":"user","id":"alice"}') on conflict do nothing`, brokerTestProject, login)
+		minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+			"name": "agent", "projects": []string{brokerTestProject},
+		}, login)
+		if minted.Code != http.StatusCreated {
+			t.Fatalf("mint %s's token: %d %s", login, minted.Code, minted.Body.String())
+		}
+		return decodeBody[agentTokenResponse](t, minted).Token
 	}
 	carol, dave := token("carol"), token("dave")
 	comment := func(session, token string) {
@@ -154,7 +160,7 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	wantSessionUse(t, rig.database, "ses_of_dave", "", "", "", brokerTestProject)
 }
 
-func TestACredentialThatNamesASessionAsTheActorCountsAsItsUser(t *testing.T) {
+func TestACredentialThatOnlyNamesASessionCountsAsAUser(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	seedSessionProjects(t, rig.database, brokerTestProject)
@@ -183,5 +189,54 @@ func TestACredentialThatNamesASessionAsTheActorCountsAsItsUser(t *testing.T) {
 	var used bool
 	if err := rig.database.Pool.QueryRow(context.Background(), `select exists (select from agent_sessions where id = 'ses_addressed')`).Scan(&used); err != nil || used {
 		t.Errorf("a mention of a session made its row (%t, %v), want none: to address a session is not to use it", used, err)
+	}
+}
+
+func TestAPersonlessCredentialPermanentlyEndsASessionsSolePerson(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	seedSessionProjects(t, rig.database, brokerTestProject)
+	caller := newBrokerCaller(t)
+	first := liveNamedToken(caller.jkt)
+	rig.broker.Says("person-first", first)
+	presentWhoami(t, rig, caller, "person-first")
+	wantSessionUse(t, rig.database, brokerTestSession, brokerTestProject, "broker", brokerTestPerson, brokerTestProject)
+	worker := liveJobNamedToken(caller.jkt)
+	worker.Session = brokerTestSession
+	rig.broker.Says("personless-next", worker)
+	presentWhoami(t, rig, caller, "personless-next")
+	wantSessionUse(t, rig.database, brokerTestSession, brokerTestProject, "broker", "", brokerTestProject)
+	presentWhoami(t, rig, caller, "person-first")
+	wantSessionUse(t, rig.database, brokerTestSession, brokerTestProject, "broker", "", brokerTestProject)
+}
+
+func TestSessionUseBookkeepingDoesNotCommitAKeyedContentWrite(t *testing.T) {
+	t.Parallel()
+	var rig *keyedRig
+	rig = newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		actor, _, err := rig.server.optionalActor(r)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		ctx := rig.server.requestContext(requestWithViewer(r, actor).Context())
+		if err := rig.server.recordNamedSession(ctx, model.Actor{
+			Owner: new("alice"), Credential: &model.Credential{TokenID: "personal-session-writer"},
+		}, "metadata-before-content"); err != nil {
+			t.Error(err)
+			return
+		}
+		if run == 1 {
+			WriteJSON(w, http.StatusInternalServerError, errorBody{Code: "BEFORE_CONTENT", Error: "the content write did not run"})
+			return
+		}
+		answerRun(run, w, r)
+	})
+	if first := rig.send(t, "session", nil, "alice", "session-use-only"); first.Code != http.StatusInternalServerError {
+		t.Fatalf("first request: %d %s", first.Code, first.Body.String())
+	}
+	wantSessionUse(t, rig.database, "metadata-before-content", "", "", "alice")
+	if again := rig.send(t, "session", nil, "alice", "session-use-only"); again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2 {
+		t.Fatalf("retry after metadata alone: %d %s, runs=%d; want the content request to run", again.Code, again.Body.String(), rig.runs.Load())
 	}
 }

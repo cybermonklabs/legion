@@ -47,6 +47,9 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if table == "issues" {
 		return issueRowSecurityMetadata(classes)
 	}
+	if entry.TargetOnly {
+		return RowSecurityMetadata{}, fmt.Errorf("row security: %s keeps only its target, and its source is not settled", table)
+	}
 	if slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
 	}
@@ -69,6 +72,9 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		Policies: genericRequestPolicies(predicate),
 		Source:   entry.Source,
 	}
+	if policy, evidence := goingEvidenceReadPolicy(table); evidence {
+		metadata.Policies = append(metadata.Policies, policy, goingEvidenceReaderPolicy(table))
+	}
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
 	}
@@ -90,6 +96,9 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		metadata.Complete = complete
 		if slices.Contains(retainedDocumentRevisionTables, table) && entry.Owner != "" {
 			metadata.Complete = "(" + metadata.Complete + ") and (" + documentRevisionSourceComplete(table) + ")"
+		}
+		if table == "going_request_sources" || table == "going_request_posts" || table == "going_events" {
+			metadata.Complete = "(" + metadata.Complete + ") and (copied_project_keys is not null and array_position(copied_project_keys, null) is null)"
 		}
 	}
 	if entry.RetainedComment {

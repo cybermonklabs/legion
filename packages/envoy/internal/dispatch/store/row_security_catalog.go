@@ -223,8 +223,8 @@ func rowSecurityCatalogFills(classes RowSecurityList, keyFills []keyFill) ([]str
 		if table.Keyed() {
 			filledTables[fill.table] = true
 		} else {
-			if table.Class != RowSecurityServer || fill.progress == "" || fill.over == "" || strings.TrimSpace(fill.statement) == "" {
-				return nil, keyNotHeld(fill.table, "source-capture fill lacks server metadata, progress, scan relation or statement")
+			if table.Class != RowSecurityServer || fill.progress == "" || fill.over == "" || fill.run == nil && strings.TrimSpace(fill.statement) == "" {
+				return nil, keyNotHeld(fill.table, "source-capture fill lacks server metadata, progress, scan relation or work")
 			}
 			source, exists := classes[fill.over]
 			if !exists || !source.Keyed() || source.Unkeyed || source.View || source.PartitionOf != "" || source.Surface != "" && !source.Activated {

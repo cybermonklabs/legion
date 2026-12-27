@@ -45,6 +45,7 @@ type routeTour struct {
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
 	keys                        atomic.Int32
+	external                    *relationshipExternalFixture
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
@@ -281,8 +282,9 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 }
 
 type tourGitHub struct {
-	mu      sync.Mutex
-	answers map[string]http.HandlerFunc
+	mu       sync.Mutex
+	answers  map[string]http.HandlerFunc
+	requests []string
 }
 
 func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
@@ -293,6 +295,7 @@ func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
 
 func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
+	g.requests = append(g.requests, r.Method+" "+r.URL.Path)
 	handler, ok := g.answers[r.Method+" "+r.URL.Path]
 	g.mu.Unlock()
 	if !ok {

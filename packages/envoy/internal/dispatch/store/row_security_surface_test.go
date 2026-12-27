@@ -128,6 +128,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	}
 	catalog := openTestStore(t)
 	requireInstalledRowSecurity(t, catalog)
+	slots := make(chan struct{}, 2)
 	for _, surface := range slices.Sorted(maps.Keys(allocated)) {
 		provider := rowSecurityKeyCaseProviders[surface]
 		if provider == nil {
@@ -139,6 +140,9 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		requireRowSecurityKeyCoverage(t, surface, allocated[surface], declared)
 		for _, declaration := range declared {
 			t.Run(surface+"/"+declaration.Name, func(t *testing.T) {
+				t.Parallel()
+				slots <- struct{}{}
+				t.Cleanup(func() { <-slots })
 				database := openTestStore(t)
 				fixtures := provider(t, database)
 				at := slices.IndexFunc(fixtures, func(fixture rowSecurityKeyCase) bool { return fixture.Name == declaration.Name })
@@ -244,13 +248,7 @@ func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []stri
 	var batch pgx.Batch
 	for index, table := range tables {
 		metadata := rowSecurityMetadataOf(t, table)
-		stored := make([]string, len(metadata.Columns))
-		expected := make([]string, len(metadata.Columns))
-		for index, column := range metadata.Columns {
-			stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-			expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
-		}
-		differs := "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
+		differs := rowSecurityExpectedKeyDifferenceSQL(metadata)
 		counts[index].table = table
 		batch.Queue("select count(*) filter (where " + differs + "), count(*) filter (where (" + metadata.Complete + ") is not true) from " +
 			pgx.Identifier{"public", table}.Sanitize() + " t").QueryRow(func(row pgx.Row) error {
@@ -271,6 +269,16 @@ func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []stri
 			t.Errorf("%d rows of %s have no complete key: %s", count.incomplete, count.table, rowSecurityKeyRows(t, database, []string{count.table})[count.table])
 		}
 	}
+}
+
+func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
+	stored := make([]string, len(metadata.Columns))
+	expected := make([]string, len(metadata.Columns))
+	for index, column := range metadata.Columns {
+		stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
+		expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
+	}
+	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
 }
 
 func statesItsOwnKey(table string) bool {

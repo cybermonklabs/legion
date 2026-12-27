@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys},
 		Method:     http.MethodGet, Pattern: "/near-copy-checks/{id}", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/near-copy-checks/{id}"),
 		Description: "One near-copy gate answer by id: the row GET /api/v2/projects/{key}/near-copy-checks lists, with " +
 			"spec, the spec as sent, on a refused row alone (absent on every other, whose issue holds it; empty for a " +

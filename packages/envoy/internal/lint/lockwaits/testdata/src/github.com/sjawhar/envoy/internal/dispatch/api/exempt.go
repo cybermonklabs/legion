@@ -2,8 +2,6 @@ package api // want `^lockwaits: internal/dispatch/api/gone\.go goneFunction is 
 
 import (
 	"context"
-	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -76,86 +74,4 @@ func notMigration(ctx context.Context, tx pgx.Tx) error {
 func staleEntry(ctx context.Context, tx pgx.Tx, id string) error { // want `^lockwaits: internal/dispatch/api/exempt\.go staleEntry is in lockwaits\.Exemptions, but the rule finds no lock that waits there that its entry "for update" names`
 	_, err := tx.Exec(ctx, `delete from messages where id = $1`, id) // allowed: no lock, so the entry above is stale
 	return err
-}
-
-const generatedConstant = `create function generated_constant() returns void language plpgsql as $$ begin perform 1 from messages for key share; end $$;`
-
-func generatedDefinition() string {
-	return `create or replace function generated_definition() returns void language plpgsql as $body$ begin perform 1 from messages for key share; end $body$;`
-}
-
-func generatedBody() string {
-	return `perform 1 from messages where id = $1 for key share;`
-}
-
-func generatedReplacement(source string) string {
-	return strings.Replace(source, "-- probe", "perform 1 from messages where id = $1 for key share;", 1)
-}
-
-func generatedBuilder() string {
-	var body strings.Builder
-	fragment := "perform 1 from messages where id = $1 for key share;"
-	body.WriteString(fragment)
-	return body.String()
-}
-
-func executedGeneratedBody(ctx context.Context, tx pgx.Tx) string {
-	body := "perform 1 from messages where id = $1 for key share;" // want `^lockwaits: .*executedGeneratedBody is in lockwaits\.Exemptions .*but its declaration executes SQL`
-	func() { _, _ = tx.Exec(ctx, body) }()
-	return body
-}
-
-func executedGeneratedDefinition(ctx context.Context, tx pgx.Tx) string {
-	definition := "create function executed_generated() returns void language plpgsql as $body$ begin perform 1 from messages for key share; end $body$;" // want `^lockwaits: .*executedGeneratedDefinition is in lockwaits\.Exemptions .*but its declaration executes SQL`
-	_, _ = tx.Exec(ctx, "select 1 from messages for key share")                                                                                           // want `^lockwaits: .*executedGeneratedDefinition is in lockwaits\.Exemptions .*but it contains a lock outside`
-	return definition
-}
-
-func generatedRuntimeLock() string {
-	return "select 1 from messages for key share" // want `^lockwaits: .*generatedRuntimeLock is in lockwaits\.Exemptions .*but it contains a lock outside`
-}
-
-func generatedDo() string {
-	return "do $$ begin perform 1 from messages for key share; end $$;" // want `^lockwaits: .*generatedDo is in lockwaits\.Exemptions .*but it contains a lock outside`
-}
-
-func generatedTaggedDo() string {
-	return "do $run$ begin perform 1 from messages for key share; end $run$;" // want `^lockwaits: .*generatedTaggedDo is in lockwaits\.Exemptions .*but it contains a lock outside`
-}
-
-func generatedQuotedDo() string {
-	return "do 'begin perform 1 from messages for key share; end';" // want `^lockwaits: .*generatedQuotedDo is in lockwaits\.Exemptions .*but it contains a lock outside`
-}
-
-func generatedTrailingLock() string {
-	return "create function generated_trailing() returns void language plpgsql as $$ begin perform 1 from messages for key share; end $$; select 1 from comments for key share;" // want `^lockwaits: .*generatedTrailingLock is in lockwaits\.Exemptions .*but it contains a lock outside`
-}
-
-func generatedCommentedTrailingLock() string {
-	return "-- definition\ncreate function generated_commented() returns void language plpgsql as $body$ begin perform 1 from messages for key share; end $body$;\nselect 1 from comments for key share;" // want `^lockwaits: .*generatedCommentedTrailingLock is in lockwaits\.Exemptions .*but it contains a lock outside`
-}
-
-func generatedStale() string { // want `^lockwaits: .*generatedStale is in lockwaits\.Exemptions, but the rule finds no lock that waits there`
-	return "select 1 from messages"
-}
-
-func generatedUnlistedLock(choose bool) string {
-	if choose {
-		return "perform 1 from messages for key share;"
-	}
-	return "select 1 from comments for key share" // want `^lockwaits: .*generatedUnlistedLock takes a lock that waits, outside the lock-wait helpers, and no entry of its location`
-}
-
-func generatedFormattedDefinition(table string) string {
-	return fmt.Sprintf(`create or replace function public.%s_probe() returns trigger language plpgsql as $$ begin perform 1 from public.%s held where held.ctid = new.ctid for update; return null; end $$;`, table, table)
-}
-
-func generatedFormattedTrailingLock(table string) string {
-	return fmt.Sprintf(`create or replace function public.%s_trailing() returns trigger language plpgsql as $$ begin perform 1 from public.%s held where held.ctid = new.ctid for update; return null; end $$; select 1 from messages for update;`, table, table) // want `^lockwaits: .*generatedFormattedTrailingLock is in lockwaits\.Exemptions .*but it contains a lock outside` `^lockwaits: .*generatedFormattedTrailingLock is in lockwaits\.Exemptions .*but it contains a lock outside`
-}
-
-func executedGeneratedFormat(ctx context.Context, tx pgx.Tx, table string) string {
-	definition := fmt.Sprintf(`create or replace function public.%s_executed() returns trigger language plpgsql as $$ begin perform 1 from public.%s held where held.ctid = new.ctid for update; return null; end $$;`, table, table) // want `^lockwaits: .*executedGeneratedFormat is in lockwaits\.Exemptions .*but its declaration executes SQL` `^lockwaits: .*executedGeneratedFormat is in lockwaits\.Exemptions .*but its declaration executes SQL`
-	_, _ = tx.Exec(ctx, "select 1")
-	return definition
 }

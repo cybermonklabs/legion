@@ -2,6 +2,9 @@ package delivery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -60,6 +63,13 @@ import (
 // (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
+// Two other stores of such inputs record the parser that read them instead, attributiontext.Version, and
+// read as none at another: the commit keys a head write stores (pull_request_heads.commit_keys and
+// commit_trailer_keys beside commit_keys_version, storedCommitKeys), and the body inputs a
+// listener carries in a cut envelope (`body_inputs`, attributiontext.ParseBodyInputs). The digest of a
+// read's other inputs (read_inputs_digest, readInputsDigest) folds the version in, so a digest of
+// another version equals no event's. A change to the parser's readings raises attributiontext.Version, and those
+// inputs are read again from GitHub rather than judged by this rule.
 const AttributionRuleVersion = 18
 
 type attributionSource string
@@ -113,6 +123,11 @@ func commitTrailerKeys(messages []string) []string {
 	return attributiontext.TrailerKeys(belows...)
 }
 
+// attributionFacts is what the attribution reads of a pull request. body is the inputs the
+// listener read from the whole body of an envelope whose body it cut (attributiontext.BodyInputs), which stand
+// in for Body, nil where Body is the whole body; commits is the keys the commit messages at the head
+// name as a write stored them (storedCommitKeys), which stand in for CommitMessages, nil where
+// CommitMessages are the messages read.
 type attributionFacts struct {
 	Repo           string
 	URL            string
@@ -121,6 +136,11 @@ type attributionFacts struct {
 	HeadRef        string
 	CommitMessages []string
 	body           *attributiontext.BodyInputs
+	commits        *commitKeys
+}
+
+type commitKeys struct {
+	keys, trailerKeys []string
 }
 
 func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {
@@ -142,7 +162,7 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 	titleAndBody := distinct.New()
 	titleAndBody.Add(attributiontext.Keys(facts.Title)...)
 	titleAndBody.Add(body.Keys...)
-	return AttributionInputs{
+	inputs := AttributionInputs{
 		TitleOnlyKeys:     attributiontext.Keys(facts.Title),
 		TitleKeys:         titleAndBody.List(),
 		CitedIssues:       body.Cites,
@@ -151,6 +171,25 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 		BodyTrailerKeys:   attributiontext.TrailerKeys(body.Trailers...),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
 	}
+	if facts.commits != nil {
+		inputs.CommitKeys, inputs.CommitTrailerKeys = facts.commits.keys, facts.commits.trailerKeys
+	}
+	return inputs
+}
+
+// readInputsDigest is the digest of the inputs other than the commits that a read of a pull
+// request decides its issue from (pull_request_heads.read_inputs_digest): the keys of its title,
+// of its title and body, of its branch and of its body's `Dispatch:` trailers, and the GitHub
+// issues its body cites, as attributiontext.Version reads them. Two reads of one head and base with one
+// digest differ at most in what Dispatch answers for those inputs, so an event whose digest is the
+// one the row's read stored cannot change the issue that read decided (keptHeadRead).
+func readInputsDigest(inputs AttributionInputs) string {
+	encoded, _ := json.Marshal(struct {
+		Version                                                 int
+		TitleOnly, TitleAndBody, Cited, Branch, BodyTrailerKeys []string
+	}{attributiontext.Version, inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 type attributionColumns struct {

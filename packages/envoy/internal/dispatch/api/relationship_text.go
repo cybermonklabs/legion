@@ -12,9 +12,6 @@ import (
 
 var relationshipIssueKeyPattern = regexp.MustCompile(`\b` + text.IssueKeyShape + `\b`)
 
-// projectRelationshipText blanks every issue key that the request viewer cannot read from each
-// non-nil text pointer, using one visibility lookup per call. Unrelated tokens that do not name a
-// hidden issue or hidden project stay unchanged.
 func projectRelationshipText(ctx context.Context, q store.Queryer, texts ...*string) error {
 	if !viewerHidesRows(ctx) || len(texts) == 0 {
 		return nil
@@ -37,7 +34,7 @@ func projectRelationshipText(ctx context.Context, q store.Queryer, texts ...*str
 		return nil
 	}
 	for _, field := range texts {
-		if field == nil || *field == "" {
+		if field == nil || *field == "" || !containsHiddenIssueKey(*field, hidden) {
 			continue
 		}
 		*field = blankHiddenIssueReferences(*field, hidden)

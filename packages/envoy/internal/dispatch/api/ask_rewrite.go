@@ -62,6 +62,10 @@ var (
 )
 
 func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, instructions string, chosen reviewer.Model) (askRewriteStart, string, bool, error) {
+	caller, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !ok {
+		return askRewriteStart{}, "", false, errNoRequestViewer
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return askRewriteStart{}, "", false, err
@@ -109,6 +113,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 		return askRewriteStart{}, project, true, err
 	}
 	run := askRewriteRun{askID: ask.ID, run: uuid.NewString(), person: person, instructions: instructions, model: chosen}
+	run.person.Credential, run.person.Project = caller.caller.Credential, caller.caller.Project
 	if run.waiting, err = s.waitingAskRewriteQuestion(ctx, tx, ask.ID); err != nil {
 		return askRewriteStart{}, project, true, err
 	}
@@ -259,14 +264,15 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		}
 		modelrun.Log(s.log(), record)
 	}()
-	subject, err := reviewer.AskSubject(ctx, s.deps.Store, run.askID)
+	requester := s.requestContext(withRequestViewer(ctx, run.person))
+	subject, err := reviewer.AskSubject(requester, s.deps.Store, run.askID)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the question")
 		slog.Warn("dispatch: read an ask to rewrite", "ask", run.askID, "error", err)
 		return
 	}
 	subject.Reader = run.person.ID
-	record, err := reviewer.BuildRecord(ctx, s.deps.Store, subject)
+	record, err := s.backgroundModelRecord(ctx, subject)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
 		slog.Warn("dispatch: read the record of an ask to rewrite", "ask", run.askID, "error", err)

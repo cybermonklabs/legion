@@ -13,15 +13,15 @@ import (
 )
 
 const (
-	PassDocumentSearchFill    = "document-search-fill"
-	PassSessionTitlesFill     = "session-titles-fill"
-	PassVersionCountsFill     = "version-counts-fill"
-	PassIssueSessionsFill     = "issue-sessions-fill"
-	PassDecisionsPhase1       = "decisions-phase-1"
-	PassParentStatusRepair    = "parent-status-repair"
-	PassProjectOwners         = "project-owners"
-	PassDeliveryRelationships = "delivery-relationships"
-	PassDashboardAssets       = "dashboard-assets"
+	PassDocumentSearchFill = "document-search-fill"
+	PassSessionTitlesFill  = "session-titles-fill"
+	PassVersionCountsFill  = "version-counts-fill"
+	PassTaskRunStartsFill  = "task-run-starts-fill"
+	PassIssueSessionsFill  = "issue-sessions-fill"
+	PassDecisionsPhase1    = "decisions-phase-1"
+	PassParentStatusRepair = "parent-status-repair"
+	PassProjectOwners      = "project-owners"
+	PassDashboardAssets    = "dashboard-assets"
 )
 
 var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
@@ -128,6 +128,9 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		{name: PassVersionCountsFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
+		{name: PassTaskRunStartsFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassTaskRunStartsFill, build.ReleaseBuild}},
 		{name: PassIssueSessionsFill, table: "issue_sessions_fill",
 			query: `select not exists (select 1 from public.issue_sessions_fill)`},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
@@ -136,9 +139,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},
-		{name: PassDeliveryRelationships, table: "release_pass_receipts",
-			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
-			args:  []any{PassDeliveryRelationships, build.ReleaseBuild}},
 	} {
 		if pass.skip {
 			continue

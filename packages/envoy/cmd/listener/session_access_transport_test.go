@@ -2,16 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -21,8 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pglisten"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -37,21 +39,22 @@ func listenerCredentialToken(t *testing.T, rig *privateRig, sessionID, person st
 	t.Helper()
 	token := sessionID + ":" + person + ":" + strings.Join(projects, ",")
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
-	answer.Projects = projects
+	answer.Projects = slices.Sorted(slices.Values(projects))
 	rig.broker.Says(token, answer)
 	return token
 }
 
-func canonicalListenerAccess(t *testing.T, rig *privateRig, database *dispatchstore.Store, notices ...*pglisten.Hub) {
+func canonicalListenerAccess(t *testing.T, rig *privateRig, database *dispatchstore.Store) {
 	t.Helper()
 	service := setupPublishTestClientOn(t, rig.url)
-	stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope, notices...)
+	stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(stop)
 	access := bus.NewDispatchSessionAccess(rig.harness.client)
 	rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerRestricted)
 	if err := service.Connection().Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +96,7 @@ func listenerStoredMessage(t *testing.T, database *dispatchstore.Store, topic, t
 
 func TestSessionTransportListenerHolderOnlyCountsAsSessionUser(t *testing.T) {
 	t.Parallel()
+	const holder = "00000000-0000-4000-8000-000000001021"
 	rig := newPrivateRig(t)
 	database := seedListenerAccess(t)
 	if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = 'alice';
@@ -100,11 +104,11 @@ func TestSessionTransportListenerHolderOnlyCountsAsSessionUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonicalListenerAccess(t, rig, database)
-	token := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA")
-	requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the listener-only registration")
-	const page = `{"v":1,"kind":"history","session_id":"` + privIntruder + `","frames":[{"kind":"opaque","seq":1}]}`
+	token := listenerCredentialToken(t, rig, holder, "outside@example.com", "INFRA")
+	requireStatus(t, rig.subscribe(t, token, holder), http.StatusOK, "the listener-only registration")
+	const page = `{"v":1,"kind":"history","session_id":"` + holder + `","frames":[{"kind":"opaque","seq":1}]}`
 	source := agentstream.NewMemory()
-	source.SetHistory(privIntruder, "cursor", agentstream.Frame(page))
+	source.SetHistory(holder, "cursor", agentstream.Frame(page))
 	handler, _, _ := dispatchMux(t, database, "", nil, nil, func(input *dispatchapi.DepsInput) { input.AgentStream = source })
 	for _, viewer := range []struct {
 		person string
@@ -113,7 +117,7 @@ func TestSessionTransportListenerHolderOnlyCountsAsSessionUser(t *testing.T) {
 		{"outside@example.com", http.StatusOK},
 		{"alice", http.StatusConflict},
 	} {
-		request := httptest.NewRequest(http.MethodGet, "/api/v2/agents/"+privIntruder+"/stream/history?before=cursor", nil)
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/agents/"+holder+"/stream/history?before=cursor", nil)
 		request.Header.Set(rigUserHeader, viewer.person)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -123,7 +127,7 @@ func TestSessionTransportListenerHolderOnlyCountsAsSessionUser(t *testing.T) {
 		}
 	}
 	var written int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where actor ->> 'id' = $1`, privIntruder).Scan(&written); err != nil || written != 0 {
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where actor ->> 'id' = $1`, holder).Scan(&written); err != nil || written != 0 {
 		t.Fatalf("the listener holder wrote %d content events (%v), want none", written, err)
 	}
 }
@@ -133,53 +137,76 @@ func TestAStaleUseReportCannotReplaceANewerReceivingRegistration(t *testing.T) {
 	for _, path := range []string{"registration", "claim"} {
 		t.Run(path, func(t *testing.T) {
 			rig := newPrivateRig(t)
-			arrived, release := make(chan struct{}, 1), make(chan struct{})
+			firstArrived, nextArrived := make(chan struct{}, 1), make(chan struct{}, 4)
+			release := make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
 			defer unblock()
-			var delay atomic.Bool
 			listenerAccessService(t, rig, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-				if request.Item == nil && delay.Load() {
-					arrived <- struct{}{}
+				if request.Item != nil {
+					return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
+				}
+				if len(request.Credential.Projects) == 1 {
+					firstArrived <- struct{}{}
 					select {
 					case <-release:
+						return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 					case <-ctx.Done():
 						return bus.DispatchSessionAccessAnswer{}, ctx.Err()
 					}
 				}
-				return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+				nextArrived <- struct{}{}
+				return bus.DispatchSessionAccessAnswer{}, errors.New("the newer credential's report failed")
 			})
 			first := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA")
-			requireStatus(t, rig.subscribe(t, first, privIntruder), http.StatusOK, "the first registration")
-			delay.Store(true)
+			requireStatus(t, rig.subscribe(t, first, privIntruder), http.StatusOK, "registration before its report finishes")
+			testwait.Receive(t, "the first replica's delayed report", firstArrived)
+			second := *rig.deps
+			second.receivingReports = nil
+			routes := http.NewServeMux()
+			registerV1Routes(routes, &second, "test-machine", rig.harness.config.logger)
+			handler := apiAuth(listenerAPIAuth{brokers: rig.brokers, logger: rig.harness.config.logger}, routes)
 			changed := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA", "PRIV")
-			answered := make(chan int, 1)
-			go func() {
-				if path == "claim" {
-					answered <- rig.claimAs(t, changed, privIntruder, "stale-report-role").Code
-				} else {
-					answered <- rig.subscribe(t, changed, privIntruder).Code
-				}
-			}()
-			testwait.Receive(t, "the delayed credential report", arrived)
-			newer, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
-			if err != nil || !found {
-				t.Fatalf("read the registration to replace: found=%t err=%v", found, err)
+			call := func(endpoint, body string) *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, brokerTokenRequest(t, rig.caller, http.MethodPost, endpoint, changed, body))
+				return response
 			}
-			credential := listenerwire.SessionCredential{Person: "newer@example.com", Projects: []string{"INFRA"}, Broker: true}
-			newer.AdmissionToken = "newer-admission"
-			newer.Receiving = &session.ReceivingCredential{Credential: credential, Settled: true}
-			if _, _, err := rig.deps.sessions.PutWithin(testwait.Context(t), privIntruder, newer, nil); err != nil {
-				t.Fatal(err)
+			if path == "claim" {
+				requireStatus(t, call("/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"stale-report-role"}`, privIntruder)),
+					http.StatusOK, "the newer credential's claim")
+			} else {
+				requireStatus(t, call("/v1/interests/subscribe", consumerRegistration(privIntruder, "epoch-1")),
+					http.StatusOK, "the newer credential's registration")
 			}
+			testwait.Receive(t, "the second replica's failed report", nextArrived)
+			waitForSecond := func() {
+				t.Helper()
+				testwait.Eventually(t, "the second replica's report to finish", func() bool {
+					second.receivingReports.mu.Lock()
+					defer second.receivingReports.mu.Unlock()
+					return len(second.receivingReports.pending) == 0
+				})
+			}
+			waitForSecond()
+			expected := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
+			before, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
+			credential, known := before.ReceivingCredential()
+			if err != nil || !found || !known || !credential.Equal(expected) || before.Receiving.Settled {
+				t.Fatalf("the newer operation lost or settled its credential: %+v found=%t known=%t err=%v", before, found, known, err)
+			}
+			revision := testnats.LastSequence(t, rig.harness.client.Conn, bus.SessionBucket, privIntruder)
 			unblock()
-			if status := testwait.Receive(t, "the stale request's refusal", answered); status != http.StatusServiceUnavailable {
-				t.Fatalf("the stale %s answered %d, want 503", path, status)
+			awaitReceivingReports(t, rig)
+			after, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
+			credential, known = after.ReceivingCredential()
+			if err != nil || !found || !known || !credential.Equal(expected) || after.Receiving.Settled ||
+				after.AdmissionToken != before.AdmissionToken || testnats.LastSequence(t, rig.harness.client.Conn, bus.SessionBucket, privIntruder) != revision {
+				t.Fatalf("the earlier report changed the newer registration: %+v found=%t known=%t err=%v", after, found, known, err)
 			}
-			current, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
-			held, known := current.ReceivingCredential()
-			if err != nil || !found || !known || current.AdmissionToken != "newer-admission" || !held.Equal(credential) {
-				t.Fatalf("the stale %s replaced the current registration: %+v known=%t err=%v", path, current, known, err)
-			}
+			requireStatus(t, call("/v1/interests/subscribe", consumerRegistration(privIntruder, "epoch-1")),
+				http.StatusOK, "the newer credential's next registration")
+			testwait.Receive(t, "the newer credential's retried report", nextArrived)
+			waitForSecond()
 		})
 	}
 }
@@ -203,7 +230,7 @@ func TestAFailedSessionUseReportRecoversThroughTheExistingReplay(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, first, privIntruder, infraEvent), http.StatusOK, "the first registration")
 	unavailable.Store(true)
 	changed := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA", "PRIV")
-	requireStatus(t, rig.subscribe(t, changed, privIntruder, infraEvent), http.StatusServiceUnavailable, "the failed credential report")
+	requireStatus(t, rig.subscribe(t, changed, privIntruder, infraEvent), http.StatusOK, "registration despite the failed credential report")
 	item := listenerTestEnvelope(infraEvent, "recover-unacknowledged-frame")
 	item.Source = "dispatch"
 	if _, err := rig.harness.client.JS().Publish(infraEvent, marshalListenerEnvelope(t, item)); err != nil {
@@ -292,6 +319,7 @@ func TestRevokingTheSameCredentialsGrantBeforeFinalRelayWithholdsWithoutConsumin
 	t.Cleanup(stop)
 	access := bus.NewDispatchSessionAccess(rig.harness.client)
 	rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerRestricted)
 	if err := service.Connection().Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -324,6 +352,7 @@ func TestAllPublicRegistrationAndKeptRoleHandoverBehaveAsMain(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonicalListenerAccess(t, rig, database)
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerOpen)
 	receiver := startSessionStandIn(t, rig.url, privOwner, answerDone)
 	token := listenerCredentialToken(t, rig, privOwner, "alice", "INFRA")
 	requireStatus(t, rig.subscribe(t, token, privOwner, infraEvent), http.StatusOK, "the public registration")
@@ -348,36 +377,6 @@ func TestAllPublicRegistrationAndKeptRoleHandoverBehaveAsMain(t *testing.T) {
 	})
 }
 
-func TestASuccessfulRoleClaimReplacesTheReceivingCredentialOnlyAfterItsUseReport(t *testing.T) {
-	t.Parallel()
-	const role = "reported-claim-credential"
-	rig := newPrivateRig(t)
-	reports := make(chan listenerwire.SessionCredential, 4)
-	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		if request.Item == nil {
-			reports <- request.Credential.Clone()
-		}
-		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
-	})
-	first := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA")
-	requireStatus(t, rig.subscribe(t, first, privIntruder), http.StatusOK, "the first registration")
-	testwait.Receive(t, "the first credential's use report", reports)
-	next := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA", "PRIV")
-	requireStatus(t, rig.claimAs(t, next, privIntruder, role), http.StatusOK, "the claim with the replacement credential")
-	reported := testwait.Receive(t, "the claim credential's use report", reports)
-	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
-	credential, known := entry.ReceivingCredential()
-	if err != nil || !found || !known || !credential.Equal(reported) || len(credential.Projects) != 2 {
-		t.Fatalf("the successful claim did not install its reported credential: %+v known=%t err=%v", entry, known, err)
-	}
-	requireStatus(t, rig.subscribe(t, next, privIntruder), http.StatusOK, "the same credential's next heartbeat")
-	select {
-	case extra := <-reports:
-		t.Fatalf("the settled claim credential was reported again on its heartbeat: %+v", extra)
-	default:
-	}
-}
-
 func TestKnownPublicListenerDeliverySurvivesItemAuthorizerFailure(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
@@ -398,16 +397,13 @@ func TestKnownPublicListenerDeliverySurvivesItemAuthorizerFailure(t *testing.T) 
 	t.Cleanup(stop)
 	access := bus.NewDispatchSessionAccess(rig.harness.client)
 	rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerOpen)
 	if err := service.Connection().Flush(); err != nil {
 		t.Fatal(err)
 	}
 	receiver := startSessionStandIn(t, rig.url, privOwner, answerDone)
 	token := listenerCredentialToken(t, rig, privOwner, "alice", "INFRA")
 	requireStatus(t, rig.subscribe(t, token, privOwner, infraEvent), http.StatusOK, "the public receiving registration")
-	status, err := access.Status(testwait.Context(t))
-	if err != nil || !status.Public() {
-		t.Fatalf("authoritative public status = %+v, %v", status, err)
-	}
 	issue := "INFRA-1"
 	for range 3 {
 		item := listenerStoredMessage(t, database, infraEvent, "session:"+privOwner, &issue)
@@ -437,208 +433,62 @@ func TestKnownPublicListenerDeliverySurvivesItemAuthorizerFailure(t *testing.T) 
 	}
 }
 
-func TestUnknownOrExpiredListenerStatusDoesNotBypassFailedItemAuthorization(t *testing.T) {
+func TestAStoredAnswerThatCannotAuthorizeAnItemKeepsItForRecovery(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"unknown", "expired", "scoped"} {
+	for _, mode := range []string{"refused", "expired", "restricted"} {
 		t.Run(mode, func(t *testing.T) {
 			rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
-			service := setupPublishTestClientOn(t, rig.url)
-			judged := make(chan struct{}, 64)
-			stop, err := bus.ServeDispatchSessionAccess(t.Context(), service, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+			var available atomic.Bool
+			var checks atomic.Int32
+			listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 				if request.Item == nil {
 					return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 				}
-				select {
-				case judged <- struct{}{}:
-				default:
+				checks.Add(1)
+				if available.Load() {
+					return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
 				}
 				return bus.DispatchSessionAccessAnswer{}, errors.New("item authorizer unavailable")
-			}, func(context.Context) (bus.DispatchSessionAccessStatus, error) {
-				switch mode {
-				case "expired":
-					return bus.DispatchSessionAccessStatus{Mode: bus.DispatchSessionAccessPublic, ObservedAt: time.Now().Add(-10 * time.Second)}, nil
-				case "scoped":
-					return bus.DispatchSessionAccessStatus{Mode: bus.DispatchSessionAccessScoped, ObservedAt: time.Now()}, nil
-				default:
-					return bus.DispatchSessionAccessStatus{}, errors.New("status unavailable")
-				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(stop)
-			access := bus.NewDispatchSessionAccess(rig.harness.client)
-			rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
-			if err := service.Connection().Flush(); err != nil {
-				t.Fatal(err)
-			}
+			answer := listenerPrivacyAnswer(t, rig.harness.client, bus.PrivacyAnswerOpen)
+			var wallOffset atomic.Int64
+			answer.wallNow = func() time.Time { return time.Now().Add(time.Duration(wallOffset.Load())) }
+			attachPrivacyAnswer(rig, answer)
 			receiver := startSessionStandIn(t, rig.url, privOwner, answerDone)
 			token := listenerCredentialToken(t, rig, privOwner, "alice", "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privOwner, infraEvent), http.StatusOK, "the receiving registration")
+			switch mode {
+			case "refused":
+				losePrivacyAnswer(t, answer)
+			case "expired":
+				wallOffset.Store(int64(31 * time.Second))
+			case "restricted":
+				if _, err := bus.WritePrivacyAnswer(t.Context(), rig.harness.client, bus.PrivacyAnswerRestricted, nil); err != nil {
+					t.Fatal(err)
+				}
+				answer.refresh(t.Context())
+			}
 			item := listenerTestEnvelope(infraEvent, "withheld-"+mode)
 			item.Source = "dispatch"
+			allowed, err := rig.deps.delivery.recipientAllows(testwait.Context(t), privOwner, item)
+			if allowed || err == nil {
+				t.Fatalf("%s authorization = %t, %v, want unread and held", mode, allowed, err)
+			}
 			if _, err := rig.harness.client.JS().Publish(infraEvent, marshalListenerEnvelope(t, item)); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Receive(t, "the withheld item's canonical authorization attempt", judged)
 			marker, _ := rig.storeEvent(t, infraEvent)
 			receiver.noneBefore(t, marker)
-		})
-	}
-}
-
-func TestFirstRestrictionRetiresPublicListenerStatusEvenWhenItsNoticeIsLost(t *testing.T) {
-	t.Parallel()
-	for _, notice := range []bool{true, false} {
-		t.Run(map[bool]string{true: "notice", false: "lost_notice"}[notice], func(t *testing.T) {
-			rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
-			database := migratedDispatchDatabase(t)
-			if _, err := database.Pool.Exec(t.Context(), `insert into projects(key, name, default_assignee) values ('INFRA', 'Infra', 'alice');
-				insert into issues(key, project_key, number, title, created_by, rank) values ('INFRA-1', 'INFRA', 1, 'Public issue', '{"kind":"user","id":"alice"}', 'U')`); err != nil {
-				t.Fatal(err)
+			if mode != "restricted" && checks.Load() != 0 {
+				t.Fatal("an unknown stored answer made a per-item question to Dispatch")
 			}
-			canonicalListenerAccess(t, rig, database)
-			receiver := startSessionStandIn(t, rig.url, privOwner, answerDone)
-			token := listenerCredentialToken(t, rig, privOwner, "outside@example.com", "INFRA")
-			requireStatus(t, rig.subscribe(t, token, privOwner, infraEvent), http.StatusOK, "the public registration")
-			access := rig.deps.sessionAccess
-			status, err := access.Status(testwait.Context(t))
-			if err != nil || !status.Public() {
-				t.Fatalf("initial public status = %+v, %v", status, err)
-			}
-			issue := "INFRA-1"
-			before := listenerStoredMessage(t, database, infraEvent, "session:"+privOwner, &issue)
-			if _, err := rig.harness.client.JS().Publish(infraEvent, marshalListenerEnvelope(t, before)); err != nil {
-				t.Fatal(err)
-			}
-			if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != before.EventID {
-				t.Fatalf("positive public delivery = %s, want %s", got, before.EventID)
-			}
-			changedAt := time.Now()
-			if _, err := database.Pool.Exec(t.Context(), `insert into people(email, member_kind) values ('outside@example.com', 'restricted') on conflict(email) do update set member_kind = 'restricted';
-				delete from project_access where project_key = 'INFRA' and principal = 'outside@example.com'`); err != nil {
-				t.Fatal(err)
-			}
-			if notice {
-				if err := bus.InvalidateDispatchSessionAccessStatus(rig.harness.client); err != nil {
-					t.Fatal(err)
-				}
-				if err := rig.harness.client.Connection().Flush(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			testwait.Eventually(t, "the old public status to end within the lost-notice bound", func() bool {
-				return !access.StatusCurrent(status)
-			})
-			if elapsed := time.Since(changedAt); elapsed > 10*time.Second {
-				t.Fatalf("public status survived its first restriction for %s", elapsed)
-			}
-			after := listenerStoredMessage(t, database, infraEvent, "session:"+privOwner, &issue)
-			if allowed, err := rig.deps.delivery.recipientAllows(testwait.Context(t), privOwner, after); err != nil || allowed {
-				t.Fatalf("first restriction authorization = %t, %v; want unread", allowed, err)
-			}
-			if _, err := rig.harness.client.JS().Publish(infraEvent, marshalListenerEnvelope(t, after)); err != nil {
-				t.Fatal(err)
-			}
-			marker, _ := rig.storeEvent(t, infraEvent)
-			receiver.noneBefore(t, marker)
-			if _, err := database.Pool.Exec(t.Context(), `insert into project_access(project_key, principal_kind, principal, added_by) values ('INFRA', 'person', 'outside@example.com', '{"kind":"user","id":"alice"}')`); err != nil {
-				t.Fatal(err)
-			}
-			if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != after.EventID {
-				t.Fatalf("protected positive replay = %s, want %s", got, after.EventID)
+			available.Store(true)
+			answer.read = bus.ReadPrivacyAnswer
+			answer.refresh(t.Context())
+			if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != item.EventID {
+				t.Fatalf("recovery delivered %s, want retained %s", got, item.EventID)
 			}
 		})
-	}
-}
-
-func TestPrivacyPreparationNoticeRetiresPublicListenerDeliveryBeforeItsNextSend(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateRig(t)
-	database := migratedDispatchDatabase(t)
-	if _, err := database.Pool.Exec(t.Context(), `insert into projects(key, name, default_assignee) values ('INFRA', 'Infra', 'alice')`); err != nil {
-		t.Fatal(err)
-	}
-	hub := &pglisten.Hub{Owner: "listener-access-test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
-		return database.Pool.Dedicated(ctx, "listener-access-test")
-	}}
-	service := setupPublishTestClientOn(t, rig.url)
-	var itemChecks atomic.Int32
-	stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, func(context.Context, dispatchstore.Queryer, model.Actor, contracts.Envelope) (bool, error) {
-		itemChecks.Add(1)
-		return false, errors.New("item authorization unavailable")
-	}, hub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	access := bus.NewDispatchSessionAccess(rig.harness.client)
-	rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
-	if err := service.Connection().Flush(); err != nil {
-		t.Fatal(err)
-	}
-	connected := make(chan struct{}, 1)
-	hub.OnConnected(func() { connected <- struct{}{} })
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		hub.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the shared notification hub to stop", done)
-	})
-	testwait.Receive(t, "the shared notification hub to listen", connected)
-	receiver := startSessionStandIn(t, rig.url, privOwner, answerDone)
-	token := listenerCredentialToken(t, rig, privOwner, "alice", "INFRA")
-	requireStatus(t, rig.subscribe(t, token, privOwner, infraEvent), http.StatusOK, "the public registration")
-	var status bus.DispatchSessionAccessStatus
-	testwait.Eventually(t, "a stable public status after hub connection", func() bool {
-		var err error
-		status, err = access.Status(testwait.Context(t))
-		return err == nil && status.Public()
-	})
-	before := listenerTestEnvelope(infraEvent, "before-preparing-notice")
-	before.Source = "dispatch"
-	if _, err := rig.harness.client.JS().Publish(infraEvent, marshalListenerEnvelope(t, before)); err != nil {
-		t.Fatal(err)
-	}
-	if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != before.EventID {
-		t.Fatalf("public delivery before preparation = %s, want %s", got, before.EventID)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `insert into project_privacy_preparations(project_key, revision, state, asked_by, asked_at) values ('INFRA', 1, 'preparing', 'alice', now())`); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "the preparation's real database notice to retire the public status", func() bool {
-		return !access.StatusCurrent(status)
-	})
-	if !status.Public() {
-		t.Fatal("public evidence expired before its notice was observed; the notice path was not proved")
-	}
-	testwait.Eventually(t, "a settled scoped status after the preparation notice", func() bool {
-		next, err := access.Status(testwait.Context(t))
-		return err == nil && next.Mode == bus.DispatchSessionAccessScoped
-	})
-	after := listenerTestEnvelope(infraEvent, "after-preparing-notice")
-	after.Source = "dispatch"
-	if _, err := rig.harness.client.JS().Publish(infraEvent, marshalListenerEnvelope(t, after)); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "the first preparing batch to use canonical item authorization", func() bool {
-		return itemChecks.Load() > 0
-	})
-	marker, _ := rig.storeEvent(t, infraEvent)
-	receiver.noneBefore(t, marker)
-	if _, err := database.Pool.Exec(t.Context(), `insert into project_privacy_preparations(project_key, revision, state, asked_by, asked_at) values ('INFRA', 2, 'cancelled', 'alice', now())`); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "the latest cancelled preparation to restore authoritative public status", func() bool {
-		current, err := access.Status(testwait.Context(t))
-		return err == nil && current.Public()
-	})
-	if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != after.EventID {
-		t.Fatalf("delivery after cancellation = %s, want retained %s", got, after.EventID)
 	}
 }
 
@@ -670,5 +520,678 @@ func TestAReplacementReceivingCredentialControlsProtectedListenerReplay(t *testi
 	requireStatus(t, rig.subscribe(t, first, privIntruder, infraEvent, privEvent), http.StatusOK, "the restored protected receiving credential")
 	if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != item.EventID {
 		t.Fatalf("protected delivery to replacement registration = %s, want retained %s", got, item.EventID)
+	}
+}
+
+type publicTransportSurface struct {
+	call  func(*testing.T, string, string, string, string) *httptest.ResponseRecorder
+	token func(*testing.T, string, ...string) string
+}
+
+type publicTransportFault struct {
+	mode      atomic.Pointer[string]
+	release   chan struct{}
+	unblock   func()
+	arrived   chan struct{}
+	requested chan string
+	stalled   chan string
+	active    atomic.Int32
+	timedOut  atomic.Bool
+	database  *dispatchstore.Store
+	completed chan string
+}
+
+func (f *publicTransportFault) set(mode string) {
+	f.mode.Store(&mode)
+}
+
+func servePublicTransportFaults(t *testing.T, rig *privateRig, backend *bus.DispatchSessionAccess) *publicTransportFault {
+	t.Helper()
+	fault := &publicTransportFault{
+		release: make(chan struct{}), arrived: make(chan struct{}, 16),
+		requested: make(chan string, 128), completed: make(chan string, 128), stalled: make(chan string, 128),
+	}
+	initialRelease := fault.release
+	fault.unblock = sync.OnceFunc(func() { close(initialRelease) })
+	fault.set("healthy")
+	service := setupPublishTestClientOn(t, rig.url)
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), service, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item == nil && (strings.HasSuffix(request.Session, "-new") ||
+			strings.HasPrefix(request.Session, "occupied-report-") || request.Credential != nil && len(request.Credential.Projects) == 3) {
+			switch *fault.mode.Load() {
+			case "failed":
+				fault.completed <- request.Session
+				return bus.DispatchSessionAccessAnswer{}, errors.New("injected use-record failure")
+			case "timeout":
+				fault.active.Add(1)
+				defer fault.active.Add(-1)
+				fault.stalled <- request.Session
+				release := fault.release
+				<-ctx.Done()
+				fault.timedOut.Store(true)
+				fault.completed <- request.Session
+				<-release
+				return bus.DispatchSessionAccessAnswer{}, ctx.Err()
+			case "busy":
+				select {
+				case fault.arrived <- struct{}{}:
+				default:
+				}
+				release := fault.release
+				<-release
+				return bus.DispatchSessionAccessAnswer{}, errors.New("injected occupied report")
+			}
+		}
+		return backend.Request(ctx, request)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	t.Cleanup(fault.unblock)
+	tap, err := rig.harness.client.Connection().Subscribe(bus.DispatchSessionAccessSubject, func(message *natsgo.Msg) {
+		var request bus.DispatchSessionAccessRequest
+		if json.Unmarshal(message.Data, &request) == nil && request.Item == nil {
+			select {
+			case fault.requested <- request.Session:
+			default:
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tap.Unsubscribe() })
+	access := bus.NewDispatchSessionAccess(rig.harness.client)
+	rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerOpen)
+	if err := service.Connection().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return fault
+}
+
+func occupyPublicTransportReports(t *testing.T, rig *privateRig, fault *publicTransportFault) func() {
+	t.Helper()
+	fault.set("busy")
+	ctx, cancel := context.WithCancel(t.Context())
+	completed := make(chan struct{}, 16)
+	for index := range 16 {
+		go func() {
+			defer func() { completed <- struct{}{} }()
+			_, _ = rig.deps.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{
+				Session: fmt.Sprintf("occupied-report-%d", index), Credential: &listenerwire.SessionCredential{Person: "alice"},
+			})
+		}()
+	}
+	for range 16 {
+		testwait.Receive(t, "one of sixteen occupied use-report slots", fault.arrived)
+	}
+	if _, err := rig.deps.sessionAccess.Request(testwait.Context(t), bus.DispatchSessionAccessRequest{
+		Session: "busy-probe", Credential: &listenerwire.SessionCredential{Person: "alice"},
+	}); err == nil || err.Error() != "session access busy" {
+		t.Errorf("saturated report service answered %v, want session access busy", err)
+	}
+	release := sync.OnceFunc(func() {
+		fault.unblock()
+		cancel()
+		for range 16 {
+			testwait.Receive(t, "an occupied report request to finish", completed)
+		}
+	})
+	t.Cleanup(release)
+	return release
+}
+
+func seedKnownPublicTransport(t *testing.T, database *dispatchstore.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into people(email, member_kind) values ('alice', 'full') on conflict (email) do update set member_kind = 'full';
+		insert into projects(key, name, default_assignee) values
+			('INFRA', 'Public transport', 'alice'), ('PUBL', 'Public transport peers', 'alice'),
+			('NEXT', 'Public transport replacement', 'alice') on conflict (key) do nothing`); err != nil {
+		t.Fatal(err)
+	}
+	var restricted bool
+	if err := database.Pool.QueryRow(t.Context(), `select
+		exists (select from projects where visibility <> 'public')
+		or exists (select from people where member_kind <> 'full')`).Scan(&restricted); err != nil || restricted {
+		t.Fatalf("known-public/full fixture: restricted=%t err=%v", restricted, err)
+	}
+}
+
+func knownPublicTransportAnswer(t *testing.T, answer *privacyAnswer, stage string) {
+	t.Helper()
+	if got := answer.current(); got != bus.PrivacyAnswerOpen {
+		t.Errorf("%s: stored privacy answer = %q, want open", stage, got)
+	}
+}
+
+func publicTransportFaultObserved(t *testing.T, fault *publicTransportFault, mode, prefix string) {
+	t.Helper()
+	channel := fault.requested
+	if mode == "failed" || mode == "timeout" {
+		channel = fault.completed
+	}
+	wanted := map[string]bool{prefix + "-new": true, prefix + "-receiver": true}
+	for len(wanted) != 0 {
+		delete(wanted, testwait.Receive(t, "the "+mode+" use-report outcome for the new registration and changed claim", channel))
+	}
+}
+
+func publicTransportFrame(t *testing.T, rig *privateRig, receiver *sessionStandIn, topic, event, payload string) {
+	t.Helper()
+	marker := listenerTestEnvelope(topic, event+"-after")
+	if _, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, marker)); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for {
+		frame := testwait.Receive(t, "the operation's delivered frame or its following public marker", receiver.frames)
+		if frame.item.EventID == marker.EventID {
+			break
+		}
+		if frame.item.EventID == event {
+			found = true
+			if frame.seq == 0 || frame.item.PayloadSummary != payload {
+				t.Errorf("delivered seq=%d payload=%q, want a durable frame with %q", frame.seq, frame.item.PayloadSummary, payload)
+			}
+		} else {
+			t.Errorf("delivered unrelated frame %s while waiting for %s", frame.item.EventID, event)
+		}
+	}
+	if !found {
+		t.Errorf("main-compatible delivery omitted event %s with payload %q before its following public marker", event, payload)
+	}
+}
+
+func publicDispatchDelivery(t *testing.T, rig *privateRig, receiver *sessionStandIn, topic, prefix string) {
+	t.Helper()
+	item := listenerTestEnvelope(topic, prefix+"-producer")
+	item.Source, item.PayloadSummary = "dispatch", "known-public durable producer frame"
+	if err := receiver.conn.Publish(topic, marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatal(err)
+	}
+	if err := receiver.conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	publicTransportFrame(t, rig, receiver, topic, item.EventID, item.PayloadSummary)
+}
+
+func publicMountedSurface(rig *privateRig) publicTransportSurface {
+	return publicTransportSurface{
+		call: rig.call,
+		token: func(t *testing.T, sessionID string, projects ...string) string {
+			return listenerCredentialToken(t, rig, sessionID, "alice", projects...)
+		},
+	}
+}
+
+func exerciseKnownPublicTransport(t *testing.T, rig *privateRig, setup, surface publicTransportSurface, prefix string, fault *publicTransportFault) (*sessionStandIn, string) {
+	t.Helper()
+	receiverID, registeringID, senderID := prefix+"-receiver", prefix+"-new", prefix+"-sender"
+	role, claimedRole := prefix+"-held", prefix+"-claim"
+	topic := "notifications.dispatch.issue.INFRA.INFRA-1." + prefix
+	receiver := startSessionStandIn(t, rig.url, receiverID, answerDone)
+	setupToken := setup.token(t, receiverID, "INFRA", "PUBL")
+	requireStatus(t, setup.call(t, http.MethodPost, setupToken, "/v1/interests/subscribe",
+		consumerRegistration(receiverID, "epoch-1", topic)), http.StatusOK, "the independent public receiving control")
+	requireStatus(t, setup.call(t, http.MethodPost, setupToken, "/v1/roles/set",
+		fmt.Sprintf(`{"session_id":%q,"role":%q}`, receiverID, role)), http.StatusOK, "the independent public role control")
+	type operationAnswer struct {
+		response *httptest.ResponseRecorder
+		timedOut bool
+	}
+	registered := make(chan operationAnswer, 1)
+	claimed := make(chan operationAnswer, 1)
+	newToken := surface.token(t, registeringID, "INFRA", "PUBL")
+	claimToken := surface.token(t, receiverID, "INFRA", "NEXT", "PUBL")
+	go func() {
+		defer close(registered)
+		response := surface.call(t, http.MethodPost, newToken, "/v1/interests/subscribe",
+			consumerRegistration(registeringID, "epoch-1", topic))
+		registered <- operationAnswer{response: response, timedOut: fault != nil && fault.timedOut.Load()}
+	}()
+	go func() {
+		defer close(claimed)
+		response := surface.call(t, http.MethodPost, claimToken, "/v1/roles/set",
+			fmt.Sprintf(`{"session_id":%q,"role":%q}`, receiverID, claimedRole))
+		claimed <- operationAnswer{response: response, timedOut: fault != nil && fault.timedOut.Load()}
+	}()
+	if fault != nil && *fault.mode.Load() == "timeout" {
+		wanted := map[string]bool{registeringID: true, receiverID: true}
+		for len(wanted) != 0 {
+			delete(wanted, testwait.Receive(t, "the deliberately stalled use reports", fault.stalled))
+		}
+	}
+	senderToken := surface.token(t, senderID, "INFRA", "PUBL")
+	t.Run("send", func(t *testing.T) {
+		response := surface.call(t, http.MethodPost, senderToken, "/v1/messages/send",
+			fmt.Sprintf(`{"target_session":%q,"source_session":%q,"source":"agent","message":"known-public direct message"}`, receiverID, senderID))
+		if response.Code != http.StatusOK {
+			t.Errorf("send = %d %s, want main's 200", response.Code, response.Body.String())
+			return
+		}
+		var answer listenerwire.SendResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Recipient != receiverID || answer.EventID == "" {
+			t.Errorf("send answer=%+v, want an event sent to %s", answer, receiverID)
+		}
+		publicTransportFrame(t, rig, receiver, topic, answer.EventID, "known-public direct message")
+	})
+	t.Run("publish", func(t *testing.T) {
+		response := surface.call(t, http.MethodPost, senderToken, "/v1/messages/publish",
+			fmt.Sprintf(`{"topic":%q,"source_session":%q,"source":"agent","message":"known-public role message"}`, contracts.RoleTopicPrefix+role, senderID))
+		if response.Code != http.StatusOK {
+			t.Errorf("publish = %d %s, want main's 200", response.Code, response.Body.String())
+			return
+		}
+		var answer listenerwire.PublishResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Holder != receiverID || answer.EventID == "" {
+			t.Errorf("publish answer=%+v, want the role message at %s", answer, receiverID)
+		}
+		publicTransportFrame(t, rig, receiver, topic, answer.EventID, "known-public role message")
+	})
+	t.Run("producer-live-frame", func(t *testing.T) {
+		source := agentstream.NewNATS(rig.harness.client.Connection())
+		frames := make(chan agentstream.Frame, 1)
+		stop, err := source.Subscribe(senderID, func(frame agentstream.Frame) { frames <- frame })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		if err := rig.harness.client.Connection().Flush(); err != nil {
+			t.Fatal(err)
+		}
+		const page = `{"v":1,"kind":"live","frames":[{"kind":"opaque","seq":1,"text":"known-public producer output"}]}`
+		if err := receiver.conn.Publish(contracts.AgentStreamFramesSubject(senderID), []byte(page)); err != nil {
+			t.Fatal(err)
+		}
+		if frame := testwait.Receive(t, "the real NATS producer's usable live frame", frames); string(frame) != page {
+			t.Errorf("producer live output=%s, want %s", frame, page)
+		}
+	})
+	t.Run("registration", func(t *testing.T) {
+		answer := testwait.Receive(t, "the new public registration answer", registered)
+		response := answer.response
+		if response == nil {
+			t.Error("the public registration returned no HTTP answer")
+			return
+		}
+		if fault != nil && *fault.mode.Load() == "timeout" && answer.timedOut {
+			t.Error("the registration did not answer before the stalled use report's timeout")
+		}
+		if response.Code != http.StatusOK {
+			t.Errorf("registration = %d %s, want main's 200", response.Code, response.Body.String())
+			return
+		}
+		var registration subscribeAnswer
+		if err := json.Unmarshal(response.Body.Bytes(), &registration); err != nil || registration.Delivery == nil ||
+			registration.Delivery.Mode != "consumer" || registration.Delivery.Subject != bus.DeliverSubject(registeringID) {
+			t.Errorf("registration = %s (%v), want consumer delivery for %s", response.Body.String(), err, registeringID)
+		}
+	})
+	t.Run("role-claim", func(t *testing.T) {
+		answer := testwait.Receive(t, "the public role claim answer", claimed)
+		response := answer.response
+		if response == nil {
+			t.Error("the role claim returned no HTTP answer")
+			return
+		}
+		if fault != nil && *fault.mode.Load() == "timeout" && answer.timedOut {
+			t.Error("the role claim did not answer before the stalled use report's timeout")
+		}
+		if response.Code != http.StatusOK {
+			t.Errorf("role claim = %d %s, want main's 200", response.Code, response.Body.String())
+			return
+		}
+		claim, err := rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), claimedRole)
+		if err != nil || claim.HolderSessionID != receiverID {
+			t.Errorf("claimed role holder=%q err=%v, want %s", claim.HolderSessionID, err, receiverID)
+		}
+	})
+	t.Run("wrong-session", func(t *testing.T) {
+		response := surface.call(t, http.MethodPost, senderToken, "/v1/roles/set",
+			fmt.Sprintf(`{"session_id":%q,"role":%q}`, receiverID, prefix+"-forged"))
+		if response.Code != http.StatusForbidden {
+			t.Errorf("claim as another authenticated session = %d %s, want 403", response.Code, response.Body.String())
+		}
+	})
+	return receiver, topic
+}
+
+func publicTransportBackend(t *testing.T) (*bus.DispatchSessionAccess, *dispatchstore.Store) {
+	t.Helper()
+	database := migratedDispatchDatabase(t)
+	seedKnownPublicTransport(t, database)
+	_, uri := testnats.Start(t)
+	service := setupPublishTestClientOn(t, uri)
+	stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	if err := service.Connection().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return bus.NewDispatchSessionAccess(setupPublishTestClientOn(t, uri)), database
+}
+
+func exercisePublicTransportFault(t *testing.T, rig *privateRig, setup, surface publicTransportSurface, fault *publicTransportFault, mode, prefix string) {
+	t.Helper()
+	fault.set("healthy")
+	gate := make(chan struct{})
+	fault.release = gate
+	fault.unblock = sync.OnceFunc(func() { close(gate) })
+	fault.timedOut.Store(false)
+	t.Cleanup(fault.unblock)
+	control := setup
+	var once sync.Once
+	var release func()
+	control.call = func(t *testing.T, method, token, path, body string) *httptest.ResponseRecorder {
+		response := setup.call(t, method, token, path, body)
+		if path == "/v1/roles/set" {
+			once.Do(func() {
+				if mode == "busy" {
+					release = occupyPublicTransportReports(t, rig, fault)
+				} else {
+					fault.set(mode)
+				}
+				knownPublicTransportAnswer(t, rig.deps.privacy, "during "+mode)
+			})
+		}
+		return response
+	}
+	receiver, topic := exerciseKnownPublicTransport(t, rig, control, surface, prefix, fault)
+	publicDispatchDelivery(t, rig, receiver, topic, prefix)
+	publicTransportFaultObserved(t, fault, mode, prefix)
+	if release != nil {
+		release()
+	}
+	if mode == "timeout" {
+		fault.unblock()
+	}
+	fault.set("healthy")
+	knownPublicTransportAnswer(t, rig.deps.privacy, "after "+mode)
+	if fault.database != nil {
+		t.Run("same-session-recovery", func(t *testing.T) {
+			for _, suffix := range []string{"-new", "-receiver"} {
+				projects := []string{"INFRA", "PUBL"}
+				if suffix == "-receiver" {
+					projects = []string{"INFRA", "NEXT", "PUBL"}
+				}
+				sessionID := prefix + suffix
+				token := surface.token(t, sessionID, projects...)
+				var recorded bool
+				testwait.Until(t, "the same receiving session's canonical use after recovery", func() (bool, bool) {
+					response := surface.call(t, http.MethodPost, token, "/v1/interests/subscribe",
+						consumerRegistration(sessionID, "epoch-1"))
+					if response.Code != http.StatusOK {
+						t.Errorf("recovery registration=%d %s, want 200", response.Code, response.Body.String())
+						return false, true
+					}
+					err := fault.database.Pool.QueryRow(t.Context(), `select exists (
+						select from agent_sessions where id = $1 and person = 'alice'
+							and project_key is null and target_project_keys = $2::text[])`, sessionID, projects).Scan(&recorded)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return recorded, recorded
+				})
+				if !recorded {
+					t.Errorf("session %s never persisted alice and projects %v after recovery", sessionID, projects)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionTransportUseFailureKeepsKnownPublicBehavior(t *testing.T) {
+	t.Parallel()
+	t.Run("mounted-canonical-use-failures", func(t *testing.T) {
+		rig := newPrivateRig(t)
+		backend, database := publicTransportBackend(t)
+		fault := servePublicTransportFaults(t, rig, backend)
+		fault.database = database
+		setup := publicMountedSurface(rig)
+		for _, mode := range []string{"failed", "timeout", "busy"} {
+			t.Run(mode, func(t *testing.T) {
+				exercisePublicTransportFault(t, rig, setup, setup, fault, mode, "mounted-"+mode)
+				t.Run("public-recovery", func(t *testing.T) {
+					fault.set("healthy")
+					receiver, topic := exerciseKnownPublicTransport(t, rig, setup, setup, "recovery-"+mode, nil)
+					publicDispatchDelivery(t, rig, receiver, topic, "recovery-"+mode)
+				})
+			})
+		}
+	})
+	t.Run("private-project-report-failure", func(t *testing.T) {
+		for _, mode := range []string{"failed", "timeout"} {
+			t.Run(mode, func(t *testing.T) {
+				rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
+				backend, database := publicTransportBackend(t)
+				if _, err := database.Pool.Exec(t.Context(), `
+					insert into people(email, member_kind) values ('private-owner', 'full');
+					insert into projects(key, name, default_assignee, visibility)
+					values ('PRIV', 'Private report fixture', 'private-owner', 'private')`); err != nil {
+					t.Fatal(err)
+				}
+				rig.makePrivate(t, "PRIV")
+				fault := servePublicTransportFaults(t, rig, backend)
+				rigPrivacyAnswer(t, rig, bus.PrivacyAnswerRestricted)
+				exercisePrivateReportFailure(t, rig, database, fault, mode)
+			})
+		}
+	})
+	t.Run("an-open-answer-needs-no-Dispatch", func(t *testing.T) {
+		rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
+		access := bus.NewDispatchSessionAccess(rig.harness.client)
+		rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
+		rigPrivacyAnswer(t, rig, bus.PrivacyAnswerOpen)
+		const holder, role = "open-without-dispatch", "open-without-dispatch-role"
+		receiver := startSessionStandIn(t, rig.url, holder, answerDone)
+		token := listenerCredentialToken(t, rig, holder, "alice", "INFRA", "PUBL")
+		requireStatus(t, rig.subscribe(t, token, holder, infraEvent), http.StatusOK, "registration with no Dispatch")
+		requireStatus(t, rig.claimAs(t, token, holder, role), http.StatusOK, "role claim with no Dispatch")
+		direct := listenerTestEnvelope(contracts.LegacyAgentSubject(holder), "open-direct")
+		direct.Source = "dispatch"
+		if _, err := rig.harness.client.JS().Publish(direct.Topic, marshalListenerEnvelope(t, direct)); err != nil {
+			t.Fatal(err)
+		}
+		if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != direct.EventID {
+			t.Fatalf("with no Dispatch the session received %s, want its own item %s", got, direct.EventID)
+		}
+		cfg := rig.harness.config
+		cfg.sessionAccess, cfg.privacy = access, rig.deps.privacy
+		cfg = wireTestRoleForwarder(t, cfg)
+		routed := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "open-role")
+		routed.Source = "dispatch"
+		coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: routed.Topic, Data: marshalListenerEnvelope(t, routed)})
+		cfg.roleForwards.settled(t)
+		if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != routed.EventID {
+			t.Fatalf("with no Dispatch the role's holder received %s, want the role's item %s", got, routed.EventID)
+		}
+		assertNothingKept(t, rig.harness.client, role)
+	})
+	t.Run("restricted-answer-keeps-session-and-same-role-holder-until-Dispatch-returns", func(t *testing.T) {
+		rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
+		database := migratedDispatchDatabase(t)
+		seedKnownPublicTransport(t, database)
+		access := bus.NewDispatchSessionAccess(rig.harness.client)
+		rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
+		rigPrivacyAnswer(t, rig, bus.PrivacyAnswerRestricted)
+		const holder, role = "public-responder-outage", "public-responder-outage-role"
+		receiver := startSessionStandIn(t, rig.url, holder, answerDone)
+		token := listenerCredentialToken(t, rig, holder, "alice", "INFRA", "PUBL")
+		requireStatus(t, rig.subscribe(t, token, holder, infraEvent), http.StatusOK, "registration with no Dispatch")
+		requireStatus(t, rig.claimAs(t, token, holder, role), http.StatusOK, "role claim with no Dispatch")
+		before, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), holder)
+		if err != nil || !found {
+			t.Fatalf("read the registered holder: found=%t err=%v", found, err)
+		}
+		var issue string
+		if err := database.Pool.QueryRow(t.Context(), `insert into issues(key, project_key, number, title, created_by, rank)
+			values ('INFRA-1', 'INFRA', 1, 'Public recovery', '{"kind":"user","id":"alice"}', 'U') returning key`).Scan(&issue); err != nil {
+			t.Fatal(err)
+		}
+		direct := listenerStoredMessage(t, database, contracts.LegacyAgentSubject(holder), "session:"+holder, &issue)
+		if allowed, err := rig.deps.delivery.recipientAllows(testwait.Context(t), holder, direct); err == nil || allowed {
+			t.Fatalf("missing authority answered allowed=%t err=%v, want unread and held", allowed, err)
+		}
+		if _, err := rig.harness.client.JS().Publish(direct.Topic, marshalListenerEnvelope(t, direct)); err != nil {
+			t.Fatal(err)
+		}
+		cfg := rig.harness.config
+		cfg.sessionAccess, cfg.privacy = access, rig.deps.privacy
+		cfg = wireTestRoleForwarder(t, cfg)
+		kept := listenerStoredMessage(t, database, contracts.RoleTopicPrefix+role, "role:"+role, &issue)
+		coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: kept.Topic, Data: marshalListenerEnvelope(t, kept)})
+		waitForKeptRoleMessage(t, rig.harness.client, role, kept.EventID)
+		awaitKeptHandoversIdle(t, &cfg, role)
+		sweepOnce(testwait.Context(t), cfg)
+		marker, _ := rig.storeEvent(t, infraEvent)
+		receiver.noneBefore(t, marker)
+
+		service := setupPublishTestClientOn(t, rig.url)
+		stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
+		if err := service.Connection().Flush(); err != nil {
+			t.Fatal(err)
+		}
+		sweepOnce(testwait.Context(t), cfg)
+		want := map[string]bool{direct.EventID: true, kept.EventID: true}
+		for range 2 {
+			frame := receiveFrames(t, receiver, 1)[0]
+			if !want[frame.item.EventID] || frame.seq == 0 {
+				t.Fatalf("recovery delivered event=%s seq=%d, want each held durable item once; remaining=%v", frame.item.EventID, frame.seq, want)
+			}
+			delete(want, frame.item.EventID)
+		}
+		after, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), holder)
+		if err != nil || !found || !before.SameReceivingRegistration(after) {
+			t.Fatalf("recovery changed the receiving registration: found=%t err=%v", found, err)
+		}
+		claim, err := rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), role)
+		if err != nil || claim.HolderSessionID != holder {
+			t.Fatalf("recovery holder=%q err=%v, want unchanged %s", claim.HolderSessionID, err, holder)
+		}
+		marker, _ = rig.storeEvent(t, infraEvent)
+		receiver.noneBefore(t, marker)
+	})
+}
+
+func exercisePrivateReportFailure(t *testing.T, rig *privateRig, database *dispatchstore.Store, fault *publicTransportFault, mode string) {
+	t.Helper()
+	receiverID := "private-report-" + mode + "-new"
+	fault.set(mode)
+	gate := make(chan struct{})
+	fault.release = gate
+	fault.unblock = sync.OnceFunc(func() { close(gate) })
+	fault.timedOut.Store(false)
+	t.Cleanup(fault.unblock)
+	receiver := startSessionStandIn(t, rig.url, receiverID, answerDone)
+	token := listenerCredentialToken(t, rig, receiverID, "alice", "INFRA", "PRIV", "PUBL")
+	response := rig.subscribe(t, token, receiverID, infraEvent)
+	if response.Code != http.StatusOK {
+		t.Errorf("private-deployment registration during %s=%d %s, want 200", mode, response.Code, response.Body.String())
+	}
+	if mode == "timeout" && fault.timedOut.Load() {
+		t.Error("private-deployment registration waited for its use report to time out")
+	}
+	changed := listenerCredentialToken(t, rig, receiverID, "alice", "INFRA", "NEXT", "PRIV", "PUBL")
+	response = rig.claimAs(t, changed, receiverID, "private-report-role")
+	if response.Code != http.StatusOK {
+		t.Errorf("private-deployment role claim during %s=%d %s, want 200", mode, response.Code, response.Body.String())
+	}
+	if mode == "timeout" && fault.timedOut.Load() {
+		t.Error("private-deployment role claim waited for its use report to time out")
+	}
+	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), receiverID)
+	credential, known := entry.ReceivingCredential()
+	if err != nil || !found || !known || credential == nil || credential.Person != "alice" || len(credential.Projects) != 4 {
+		t.Errorf("receiving credential after failed report=%+v found=%t known=%t err=%v", credential, found, known, err)
+	}
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	request := httptest.NewRequest(http.MethodGet, "/v1/registry/"+receiverID+"?view="+listenerwire.SessionAccessView, nil)
+	request = request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))
+	response = httptest.NewRecorder()
+	rig.mux.ServeHTTP(response, request)
+	requireStatus(t, response, http.StatusOK, "Dispatch reading the receiving credential during a failed use report")
+	var registration listenerwire.SessionAccessRegistration
+	if err := json.Unmarshal(response.Body.Bytes(), &registration); err != nil {
+		t.Fatal(err)
+	}
+	if registration.Credential == nil || !registration.Credential.Equal(*credential) || registration.Registration == "" {
+		t.Fatalf("Dispatch read receiving registration=%+v, want failed report's current credential=%+v", registration, credential)
+	}
+	var publicIssue string
+	if err := database.Pool.QueryRow(t.Context(), `insert into issues(key, project_key, number, title, created_by, rank)
+		values ('INFRA-1', 'INFRA', 1, 'Permitted during report failure', '{"kind":"user","id":"alice"}', 'U') returning key`).Scan(&publicIssue); err != nil {
+		t.Fatal(err)
+	}
+	permitted := listenerStoredMessage(t, database, infraEvent, "session:"+receiverID, &publicIssue)
+	if _, err := rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(receiverID), marshalListenerEnvelope(t, permitted)); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != permitted.EventID {
+		t.Fatalf("permitted delivery during failed report=%s, want %s", got, permitted.EventID)
+	}
+	var issue string
+	if err := database.Pool.QueryRow(t.Context(), `insert into issues(key, project_key, number, title, created_by, rank)
+		values ('PRIV-1', 'PRIV', 1, 'Private report control', '{"kind":"user","id":"alice"}', 'U') returning key`).Scan(&issue); err != nil {
+		t.Fatal(err)
+	}
+	protected := listenerStoredMessage(t, database, privEvent, "session:"+receiverID, &issue)
+	if allowed, err := rig.deps.delivery.recipientAllows(testwait.Context(t), receiverID, protected); err != nil || allowed {
+		t.Errorf("private item's final authorization=%t err=%v, want denied under the stored receiving credential", allowed, err)
+	}
+	if _, err := rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(receiverID), marshalListenerEnvelope(t, protected)); err != nil {
+		t.Fatal(err)
+	}
+	marker := listenerTestEnvelope(contracts.LegacyAgentSubject(receiverID), "private-report-public-marker")
+	if _, err := rig.harness.client.JS().Publish(marker.Topic, marshalListenerEnvelope(t, marker)); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code == http.StatusOK {
+		receiver.noneBefore(t, marker)
+	}
+	if mode == "timeout" {
+		testwait.Receive(t, "the private registration's failed timed-out report", fault.completed)
+	}
+	fault.unblock()
+	fault.set("healthy")
+	testwait.Until(t, "the same private-deployment holder's recovered canonical use", func() (bool, bool) {
+		response := rig.subscribe(t, changed, receiverID, infraEvent)
+		if response.Code != http.StatusOK {
+			t.Errorf("private-deployment recovery=%d %s, want 200", response.Code, response.Body.String())
+			return false, true
+		}
+		var recorded bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select from agent_sessions
+			where id = $1 and person = 'alice' and target_project_keys = array['INFRA','NEXT','PRIV','PUBL'])`, receiverID).Scan(&recorded); err != nil {
+			t.Fatal(err)
+		}
+		return recorded, recorded
+	})
+	if _, err := database.Pool.Exec(t.Context(), `insert into project_access(project_key, principal_kind, principal, added_by)
+		values ('PRIV', 'person', 'alice', '{"kind":"user","id":"alice"}')`); err != nil {
+		t.Fatal(err)
+	}
+	allowedToken := listenerCredentialToken(t, rig, receiverID, "alice", "INFRA", "NEXT", "PRIV", "PUBL")
+	requireStatus(t, rig.subscribe(t, allowedToken, receiverID, infraEvent), http.StatusOK, "the same holder's authorized private recovery")
+	testwait.Until(t, "the retained private frame to become readable by its authorized credential", func() (bool, bool) {
+		allowed, err := rig.deps.delivery.recipientAllows(testwait.Context(t), receiverID, protected)
+		return allowed, err == nil && allowed
+	})
+	if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != protected.EventID {
+		t.Errorf("authorized private recovery delivered %s, want retained %s", got, protected.EventID)
 	}
 }

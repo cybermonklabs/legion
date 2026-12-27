@@ -671,13 +671,6 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	if _, err := tx.Exec(ctx, `
-		update asks
-		set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
-		where id = $1
-	`, ask.ID, ask.Question, options, ask.Multiple, ask.Urgency, editedAt); err != nil {
-		return model.Ask{}, previous, nil, err
-	}
 	ask.EditedAt = timestampPtr(&editedAt)
 	// The ask's own references are read from the text its refs rows hold, before the edit and
 	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
@@ -696,6 +689,13 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	}
 	askChanges, err = s.queueAskParts(ctx, ledger, ask, indexed, nil, editedAt, true, askChanges)
 	if err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		update asks
+		set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
+		where id = $1
+	`, ask.ID, ask.Question, options, ask.Multiple, ask.Urgency, editedAt); err != nil {
 		return model.Ask{}, previous, nil, err
 	}
 	// An edit of an ask's words made for a run (store.WithRun, which withinGoingRun puts on a

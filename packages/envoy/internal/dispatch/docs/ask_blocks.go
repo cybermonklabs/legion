@@ -742,13 +742,6 @@ func (s *Service) reconcileAskBlocks(
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
-			if err := writeExec(ctx, tx, "update reconciled ask", `
-				update asks
-				set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
-				where id = $1
-			`, ask.ID, block.question, options, block.multiple, block.urgency, editedAt); err != nil {
-				return settlementReconciliation{}, err
-			}
 			ask.Question = block.question
 			ask.Options = block.options
 			ask.Multiple = block.multiple
@@ -761,12 +754,19 @@ func (s *Service) reconcileAskBlocks(
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
 			}
-			if err := write(ctx, tx, index); err != nil {
-				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
-			}
 			changes, parts, err := planAskPartsCounted(ctx, tx, reader, ask, indexed, editedAt, true, changes)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of reconciled ask %s: %w", ask.ID, err)
+			}
+			if err := writeExec(ctx, tx, "update reconciled ask", `
+				update asks
+				set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
+				where id = $1
+			`, ask.ID, block.question, options, block.multiple, block.urgency, editedAt); err != nil {
+				return settlementReconciliation{}, err
+			}
+			if err := write(ctx, tx, index); err != nil {
+				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
 			}
 			if err := write(ctx, tx, parts); err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of reconciled ask %s: %w", ask.ID, err)

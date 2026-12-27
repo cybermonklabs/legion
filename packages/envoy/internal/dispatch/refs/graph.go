@@ -1187,6 +1187,24 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 	return nodes, nil
 }
 
+func projectNodeParent(node *model.GraphNode, parentSeen, issueSeen bool) {
+	if !parentSeen {
+		node.Parent, node.ParentVersion = nil, nil
+	}
+	if !issueSeen {
+		node.IssueKey = nil
+	}
+}
+
+func replyBlockVisible(column, param string) string {
+	arms := make([]string, 0, len(itemKinds))
+	for _, item := range itemKinds {
+		arms = append(arms, `when split_part(`+column+`, '/', 1) = '`+string(item)+`' then `+
+			VisibleKind(item.BlockKind(), column, param))
+	}
+	return `(case ` + strings.Join(arms, " ") + ` else false end)`
+}
+
 var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes))
 var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes))
 var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes))
@@ -1315,7 +1333,9 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
+		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null,
+		       case when a.issue_key is not null then `+VisibleKind("issue", "a.issue_key", "$2")+`
+		         else `+VisibleKind("session", "a.session_id", "$2")+` end
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
@@ -1333,17 +1353,17 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		return fmt.Errorf("load artifact nodes: %w", err)
 	}
 	defer rows.Close()
-	// retiredIssues is the issue each retired document's address resolves to, by that address.
 	var retiredIssues map[string]string
 	for rows.Next() {
 		var id, refKey, project, slug, name, kind string
 		var issueKey, session *string
 		var primary, retired bool
+		var parentSeen bool
 		var createdBy, authors, deletedBy []byte
 		var createdAt time.Time
 		var versionAt, deletedAt *time.Time
 		var stored StoredNode
-		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt, &deletedAt, &deletedBy, &stored.State, &stored.Visibility, &retired); err != nil {
+		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt, &deletedAt, &deletedBy, &stored.State, &stored.Visibility, &retired, &parentSeen); err != nil {
 			return fmt.Errorf("scan artifact node: %w", err)
 		}
 		lookup := id
@@ -1372,6 +1392,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		case session != nil:
 			node.Parent = &model.NodeParent{Kind: "session", ID: *session, NamedDocument: noParentDocument()}
 		}
+		projectNodeParent(&node, parentSeen, issueKey == nil || parentSeen)
 		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
 	}
 	if err := rows.Err(); err != nil {
@@ -1614,12 +1635,18 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
 		       end,
-		       `+scopes.column(askNodeScope)+`, `+storedColumns+`
+		       `+scopes.column(askNodeScope)+`, `+storedColumns+`,
+		       case when doc.id is not null then `+VisibleKind("artifact", "doc.ref_key", "$2")+`
+		         else `+VisibleKind("issue", "k.issue_key", "$2")+` end,
+		       k.issue_key is null or `+VisibleKind("issue", "k.issue_key", "$2")+`
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
 		left join lateral (
-			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
+			select a.project_key, a.slug, case when `+VisibleKind("artifact", "a.ref_key", "$2")+` then a.name end as name
+			from artifacts a where a.id = k.artifact_id limit 1
+		) a on true
+		left join lateral (
+			select doc.id, doc.ref_key, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from artifacts doc where doc.id = case
 			  when `+anchorArtifact+` is not null then `+anchorArtifact+`
 			  when k.block_artifact_id is not null then k.block_artifact_id
@@ -1651,8 +1678,9 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		var document documentParent
 		var version *int
 		var stored StoredNode
+		var parentSeen, issueSeen bool
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility, &parentSeen, &issueSeen)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
 		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id)}
@@ -1665,6 +1693,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		if parent := document.parent(); parent != nil {
 			node.Parent, node.ParentVersion = parent, version
 		}
+		projectNodeParent(&node, parentSeen, issueSeen)
 		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question, documentName: projectDocumentName(issueKey, project, slug, name)}
 	}
 	return rows.Err()
@@ -1679,12 +1708,22 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+scopes.column(commentNodeScope)+`, `+scopes.column(commentParentScope)+`,
-		       `+storedColumns+`
+		       `+storedColumns+`,
+		       case
+		         when c.replies_to_block is not null then `+replyBlockVisible("c.replies_to_block", "$2")+`
+		         when c.reply_to is not null then `+VisibleKind("comment", "c.reply_to::text", "$2")+`
+		         when c.ask_id is not null then `+VisibleKind("ask", "c.ask_id::text", "$2")+`
+		         when doc.id is not null then `+VisibleKind("artifact", "doc.ref_key", "$2")+`
+		         else `+VisibleKind("issue", "c.issue_key", "$2")+` end,
+		       c.issue_key is null or `+VisibleKind("issue", "c.issue_key", "$2")+`
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
 		left join lateral (
-			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
+			select a.project_key, a.slug, case when `+VisibleKind("artifact", "a.ref_key", "$2")+` then a.name end as name
+			from artifacts a where a.id = c.artifact_id limit 1
+		) a on true
+		left join lateral (
+			select doc.id, doc.ref_key, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
@@ -1703,8 +1742,9 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		var document documentParent
 		var version *int
 		var stored StoredNode
+		var parentSeen, issueSeen bool
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &scope, &parentScope, &stored.State, &stored.Visibility)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &scope, &parentScope, &stored.State, &stored.Visibility, &parentSeen, &issueSeen)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
 		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
@@ -1729,6 +1769,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		default:
 			node.Parent = issueParent(issueKey)
 		}
+		projectNodeParent(&node, parentSeen, issueSeen)
 		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
 	}
 	return rows.Err()
@@ -1741,7 +1782,12 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	rows, err := q.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
-		       `+scopes.column(messageNodeScope)+`, `+scopes.column(messageParentScope)+`, `+storedColumns+`
+		       `+scopes.column(messageNodeScope)+`, `+scopes.column(messageParentScope)+`, `+storedColumns+`,
+		       case
+		         when m.replies_to_block is not null then `+replyBlockVisible("m.replies_to_block", "$2")+`
+		         when m.in_reply_to is not null then `+VisibleKind("message", "m.in_reply_to::text", "$2")+`
+		         else `+VisibleKind("issue", "m.issue_key", "$2")+` end,
+		       m.issue_key is null or `+VisibleKind("issue", "m.issue_key", "$2")+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
@@ -1758,8 +1804,9 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
 		var stored StoredNode
+		var parentSeen, issueSeen bool
 		if err := rows.Scan(&id, &issueKey, &project, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &inReplyTo, &replyBlock,
-			&scope, &parentScope, &stored.State, &stored.Visibility); err != nil {
+			&scope, &parentScope, &stored.State, &stored.Visibility, &parentSeen, &issueSeen); err != nil {
 			return fmt.Errorf("scan message node: %w", err)
 		}
 		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", id), EditedAt: editedAt}
@@ -1780,6 +1827,7 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		default:
 			node.Parent = issueParent(issueKey)
 		}
+		projectNodeParent(&node, parentSeen, issueSeen)
 		nodes[[2]string{"message", id}] = resolvedNode{GraphNode: node, text: body}
 	}
 	return rows.Err()
@@ -1796,7 +1844,8 @@ var _ = declareNodeKind("component", resolvedKind(loadComponentNodes))
 func loadComponentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("component", "c.project_key || '/' || c.id")
 	rows, err := q.Query(ctx, `
-		select c.project_key, c.id, c.title, f.made_at, f.changed_at, p.id, `+storedColumns+`
+		select c.project_key, c.id, c.title, f.made_at, f.changed_at,
+		       case when `+VisibleKind("component", "p.project_key || '/' || p.id", "$2")+` then p.id end, `+storedColumns+`
 		from components c
 		left join component_facts f on f.project_key = c.project_key and f.id = c.id
 		left join components p on p.project_key = c.project_key and p.id = c.parent

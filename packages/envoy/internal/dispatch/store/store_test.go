@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -60,7 +61,16 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the empty database's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return store
+	return withTestDeadline(t, store)
+}
+
+func withTestDeadline(t testing.TB, s *Store) *Store {
+	s.SetLockingDeadlineForTest(testDeadline(t))
+	return s
+}
+
+func testDeadline(t testing.TB) clock.Deadline {
+	return pgmigrate.DeadlineForTest(testwait.GiveUpAt(t))
 }
 
 func randomDatabaseSuffix(t *testing.T) string {
@@ -227,6 +237,8 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		})
 	}
 
+	// A test budget still refuses the parameter, naming its selected request and system ceilings
+	// rather than production's sizes.
 	budget := MinBudget()
 	scaled, err := ScaledPoolSizes(budget)
 	if err != nil {
@@ -237,7 +249,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
 	}
 	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceilings are %d for requests and %d for the server's own work.", scaled.Request, scaled.System)) {
-		t.Fatalf("with budget %d: open returned %v, want request and system ceilings %d and %d", budget, err, scaled.Request, scaled.System)
+		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected request and system ceilings %d and %d", budget, err, poolSizeParam, scaled.Request, scaled.System)
 	}
 
 	// The refusal is specific: the same connection string without the parameter still opens.
@@ -949,7 +961,7 @@ func storeWithPool(t *testing.T, databaseURL string, configure func(*pgxpool.Con
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the isolated pool to come back, so the pool closes", pool.Close)
 	})
-	return &Store{Pool: NewPool(pool)}
+	return withTestDeadline(t, &Store{Pool: NewPool(pool)})
 }
 
 // poolOf is openIsolatedStoreWithPool's configure for a pool of that many connections.
@@ -1154,7 +1166,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			store := openIsolatedStoreWithPool(t, poolOf(4))
-			store.locking = threeAttempts
+			store.locking.RetryBudget = threeAttempts
 			fake := underLocking(store, 0)
 			if _, err := store.Pool.Exec(ctx, "create table schema_migrations (version "+tc.versionType+" primary key, applied_at timestamptz not null default now())"); err != nil {
 				t.Fatalf("seed an earlier runner's schema_migrations: %v", err)
@@ -1480,6 +1492,15 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	return name
 }
 
+// The migrations leave this table empty, so without its row no test could store a session's person as a reader.
+const completeSessionHistory = `do $$
+begin
+  if to_regclass('public.session_history_complete') is not null then
+    insert into public.session_history_complete (complete_from) values ('-infinity') on conflict do nothing;
+  end if;
+end
+$$`
+
 // build makes rung's template: once base's build has ended, a file copy of base's template (of an
 // empty database when base is nil), moved forward by the set's migrations above base's version up
 // to rung's, then closed to connections and published. A failure ends t (t.Fatalf), and the
@@ -1508,6 +1529,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err != nil {
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
+	database.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
@@ -1534,6 +1556,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		}
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
+	}
+	if _, err := database.Pool.Exec(ctx, completeSessionHistory); err != nil {
+		t.Fatalf("complete the session history of the template through version %d: %v", rung.version, err)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
@@ -1571,7 +1596,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
-	return store
+	return withTestDeadline(t, store)
 }
 
 // copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
@@ -1646,6 +1671,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
 		os.Exit(1)
 	}

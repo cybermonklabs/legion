@@ -26,6 +26,7 @@ func TestAMergeTaskThatPassedAtNoHeadAndWhoseOwnPullRequestMergedToMainEndsItsMe
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"planner"}, agents: []claim.Agent{"planner-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+			ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", "planner-b")
 			ownB := f.pulls["b"]
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				return record.NewStore().DeletePullRequest(t.Context(), tx, ownB.Repo, ownB.Number)

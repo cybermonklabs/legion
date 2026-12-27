@@ -56,7 +56,7 @@ func (rig ownerIssueRig) hold(t *testing.T, hidden bool) {
 			if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, "PRIV", "alice", actor); err != nil {
 				return err
 			}
-			_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "PRIV", model.ProjectPrivate, actor)
+			_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "PRIV", model.ProjectPrivate, actor, noWaitRestriction)
 			return err
 		})
 	}

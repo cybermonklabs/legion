@@ -64,6 +64,7 @@ func TestCitedIssuesCreditsTheURLsOwnPath(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCitedIssuesCostsNoMoreThanTheBodyIsLong(t *testing.T) {
 	t.Parallel()
 	const cited = "https://github.com/acme/widgets/issues/7"

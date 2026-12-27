@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestLiveFillRepairsVerifiedMessagesAndTheirCopiedEvents(t *testing.T) {
@@ -155,17 +157,25 @@ func TestRefreshCopiedRowSecurityKeepsUnknownSourcePending(t *testing.T) {
 	}
 }
 
-func TestLiveCopiedFillRefusesBusyOwnerWithoutAdvancing(t *testing.T) {
+func TestUndeliveredIdentityFillTakesOwnerBeforeMessage(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	ctx := t.Context()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	event := seedLiveNote(t, database)
-	const message = "73737373-7373-4373-8373-737373737373"
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
-		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'summary', 'reviewer', array[$2::bigint])`, message, event)
-	changeRow(t, database, `update events set copied_project_keys = array_append(copied_project_keys, 'MOVED') where id = $1`, event)
-	changeRow(t, database, `update outbox_role_undelivered_notes set copied_project_keys = array_append(copied_project_keys, 'MOVED') where event_id = $1`, event)
-	changeRow(t, database, `insert into key_fills (table_name) values ('copied-refresh-owner-test')`)
+	const message = "74747474-7474-4474-8474-747474747474"
+	changeRow(t, database, `insert into messages (id, issue_key, author, body)
+		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'summary')`, message)
+	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $2, posted_at = now() where event_id = $1`, event, message)
+	var fill keyFill
+	for _, candidate := range liveRowSecurityKeyFills(nil) {
+		if candidate.progress == "messages_undelivered_identities" {
+			fill = candidate
+		}
+	}
+	if fill.table == "" {
+		t.Fatal("the live identity fill is absent")
+	}
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -174,36 +184,43 @@ func TestLiveCopiedFillRefusesBusyOwnerWithoutAdvancing(t *testing.T) {
 	if err := LockOwner(ctx, holder, IssueOwner("HOME-1")); err != nil {
 		t.Fatal(err)
 	}
-	walk := blockWalk{
-		over: "messages",
-		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
-			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null from key_fills
-				where table_name = 'copied-refresh-owner-test'`).Scan(&place.next, &place.stale, &place.done)
-			return place, err
-		},
-		run: fillUndeliveredCopies("messages"),
-		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
-			_, err := tx.Exec(ctx, `update key_fills set next_block = $1, stale = $2,
-				done_at = case when $3 then now() end where table_name = 'copied-refresh-owner-test'`,
-				reached.next, reached.stale, reached.done)
-			return err
-		},
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- database.fillTable(ctx, discardLog, RowSecurityClasses, fill)
+	}()
+	defer func() {
+		cancel()
+		_ = holder.Rollback(context.Background())
+		if done != nil {
+			testwait.ReceiveInCleanup(t, "the identity fill to stop", done)
+		}
+	}()
+	testwait.UntilBeforeAnswer(t, "the identity fill to wait on its owner", "the identity fill", done, func() (bool, bool) {
+		var waiting bool
+		if err := holder.QueryRow(ctx, `select exists (select from pg_locks
+			where locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if _, err := holder.Exec(ctx, `select id from messages where id = $1 for no key update nowait`, message); err != nil {
+		t.Fatalf("identity fill locked its message before its owner: %v", err)
 	}
-	if done, err := database.walkBatch(ctx, walk, keyFillBlocks); done || !ReadSQLState(err).Is("55P03") {
-		t.Fatalf("busy-owner batch done=%t error=%v, want unfinished and 55P03", done, err)
-	}
-	if progress := readKeyFill(t, database, "copied-refresh-owner-test"); progress.next != 0 || progress.filled != 0 || progress.done {
-		t.Fatalf("refused copied fill advanced its progress: %+v", progress)
-	}
-	if err := holder.Rollback(ctx); err != nil {
+	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.walkBatch(ctx, walk, keyFillBlocks); err != nil {
-		t.Fatalf("copied fill after the owner was released: %v", err)
+	if err := testwait.Receive(t, "the identity fill to finish", done); err != nil {
+		t.Fatal(err)
 	}
-	var projects []string
-	if err := database.Pool.QueryRow(ctx, `select copied_project_keys from messages where id = $1`, message).Scan(&projects); err != nil ||
-		!slices.Equal(projects, []string{"HOME", "MOVED", "SOURCE"}) {
-		t.Fatalf("released copied fill stored projects=%v (%v), want [HOME MOVED SOURCE]", projects, err)
+	done = nil
+	var role string
+	var ids []int64
+	if err := database.Pool.QueryRow(ctx, `select undelivered_role, undelivered_event_ids from messages where id = $1`, message).
+		Scan(&role, &ids); err != nil || role != "reviewer" || !slices.Equal(ids, []int64{event}) {
+		t.Fatalf("owner-guarded identity role=%q ids=%v (%v), want reviewer and its source", role, ids, err)
+	}
+	if record := readKeyFill(t, database, fill.progress); !record.done || record.filled != 1 {
+		t.Fatalf("identity fill progress %+v, want one committed repair and done", record)
 	}
 }

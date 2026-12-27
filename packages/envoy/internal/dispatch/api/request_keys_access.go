@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -37,6 +38,113 @@ func keyedSourceColumn(relation string) string {
 		return "id"
 	}
 	return ""
+}
+
+type removedArtifactReplayKey struct{}
+
+type removedArtifactReplay struct {
+	held    heldRequestKey
+	project string
+}
+
+func removedArtifactSuccess(r *http.Request, held heldRequestKey) bool {
+	route, mounted := mountedRoute(r.Context())
+	return mounted && route.Method == http.MethodDelete && route.Pattern == "/api/v2/artifacts/{id}" &&
+		held.method == r.Method && held.path == r.URL.Path && !held.expired && held.committed && held.kept &&
+		held.status != nil && *held.status == http.StatusNoContent && len(held.response) == 0 &&
+		held.sourceRelation == "artifacts" && canonicalUUID(held.sourceID)
+}
+
+func (s *server) removedArtifactProvenance(ctx context.Context, held heldRequestKey) (string, bool, error) {
+	_, complete, known := store.RowSecurityKeyCheck(store.RowSecurityClasses, "request_keys")
+	if !known {
+		return "", false, errors.New("request keys have no canonical protection completeness check")
+	}
+	var project string
+	var removed bool
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select coalesce(subject_project, ''),
+			       request_digest = $4 and method = $5 and path = $6 and source_relation = 'artifacts' and source_id = $3
+			       and status = 204 and committed_at is not null and response = '\x'::bytea
+			       and created_at >= now() - make_interval(secs => $7)
+			       and (`+complete+`)
+			       and not exists (select 1 from artifacts where id::text = $3)
+			from request_keys where login = $1 and idempotency_key = $2
+		`, held.login, held.key, held.sourceID, held.digest, held.method, held.path, contracts.IdempotencyKeyTTL.Seconds()).Scan(&project, &removed)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return project, removed, err
+}
+
+func (s *server) prepareRemovedArtifactReplay(r *http.Request) (*http.Request, error) {
+	route, mounted := mountedRoute(r.Context())
+	if !mounted || route.Method != http.MethodDelete || route.Pattern != "/api/v2/artifacts/{id}" {
+		return r, nil
+	}
+	key, present, err := requestKeyHeader(r)
+	if !present || err != nil {
+		return r, nil
+	}
+	r = s.withResolvedCaller(r)
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		return r, nil
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), keyedBookkeeping)
+	defer cancel()
+	held, found, err := s.readHeldRequestKey(ctx, requestKeyLogin(actor, human), key)
+	if err != nil {
+		return r, err
+	}
+	if !found || !removedArtifactSuccess(r, held) || !strings.HasPrefix(held.sourceID, r.PathValue("id")) {
+		return r, nil
+	}
+	project, removed, err := s.removedArtifactProvenance(ctx, held)
+	if err != nil {
+		return r, fmt.Errorf("read the removed document's request-key protection: %w", err)
+	}
+	if !removed || len(r.PathValue("id")) < 8 {
+		return r, nil
+	}
+	_, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		return r, err
+	}
+	if !resolved {
+		return r, nil
+	}
+	originalID := r.PathValue("id")
+	r.SetPathValue("id", held.sourceID)
+	visible, err := s.keyedAnswerVisible(r, held, viewer)
+	if err != nil || !visible {
+		r.SetPathValue("id", originalID)
+		return r, err
+	}
+	return r.WithContext(context.WithValue(r.Context(), removedArtifactReplayKey{}, removedArtifactReplay{held: held, project: project})), nil
+}
+
+func (s *server) answerRemovedArtifactReplay(w http.ResponseWriter, r *http.Request, removed removedArtifactReplay) {
+	route, _ := mountedRoute(r.Context())
+	actor, human, err := s.optionalActor(r)
+	key, present, keyErr := requestKeyHeader(r)
+	if err != nil || keyErr != nil || !present || requestKeyLogin(actor, human) != removed.held.login || key != removed.held.key {
+		s.writeKeyedPathMissing(w, r)
+		return
+	}
+	s.answerFromKeyAlone(w, r, *route, patternWildcards(route.Pattern), removed.held.login, removed.held.key, keyedRoute{},
+		func(w http.ResponseWriter, _ bool, _ json.RawMessage) { s.writeKeyedPathMissing(w, r) })
+}
+
+func (s *server) removedArtifactReplayVisible(r *http.Request) (bool, bool, error) {
+	removed, found := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay)
+	if !found {
+		return false, false, nil
+	}
+	visible, err := s.keyedAnswerReadable(r, removed.held)
+	return visible, true, err
 }
 
 func keyedPathSource(r *http.Request) (relation, id string) {
@@ -109,12 +217,20 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 			return visible
 		}
 	}
+	statement := `select exists (select 1 from ` +
+		pgx.Identifier{relation}.Sanitize() + ` where ` + pgx.Identifier{keyedSourceColumn(relation)}.Sanitize() + `::text = $1)`
 	var visible bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from `+
-		pgx.Identifier{relation}.Sanitize()+` where `+pgx.Identifier{keyedSourceColumn(relation)}.Sanitize()+`::text = $1)`,
-		id).Scan(&visible); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), statement, id).Scan(&visible); err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
+	}
+	if !visible && admittedIssueWriteProject(r.Context()) != "" {
+		if err := pgx.BeginFunc(r.Context(), s.deps.Store.Pool, func(tx pgx.Tx) error {
+			return tx.QueryRow(r.Context(), statement, id).Scan(&visible)
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
 	}
 	if !visible {
 		var err error
@@ -227,6 +343,9 @@ func (s *server) writeKeyedPathMissing(w http.ResponseWriter, r *http.Request) {
 }
 
 func keyedRecoverySource(held heldRequestKey) (string, string) {
+	if held.sourceRelation == agentMarkRecoverySource {
+		return held.sourceRelation, held.sourceID
+	}
 	var point struct {
 		MessageID    string `json:"message_id"`
 		CommentID    string `json:"comment_id"`
@@ -337,6 +456,14 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 	if visible {
 		return true
 	}
+	if route, mounted := mountedRoute(r.Context()); mounted && route.Scope == scopeProject {
+		if covers, scoped := s.callerProject(r); scoped {
+			w.Header().Del(contracts.IdempotencyKeyHeader)
+			w.Header().Del(contracts.IdempotencyReplayedHeader)
+			s.writeHandlerError(w, r, projectScopeRefusal(r, *route, covers))
+			return false
+		}
+	}
 	relation, source := keyedRecoverySource(held)
 	if relation == "going_runs" {
 		writeGoingRunNotFound(w, r)
@@ -360,7 +487,15 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 }
 
 func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer model.Viewer) (bool, error) {
+	if handled, visible, err := s.agentMarkAnswerVisible(r, held); handled {
+		return visible, err
+	}
 	ctx := r.Context()
+	if removed, replay := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay); replay &&
+		(held.login != removed.held.login || held.key != removed.held.key || held.digest != removed.held.digest ||
+			held.sourceID != removed.held.sourceID || held.sourceID != r.PathValue("id") || !removedArtifactSuccess(r, held)) {
+		return false, nil
+	}
 	relation, id := keyedRecoverySource(held)
 	legacy := relation == "" && held.recovery == nil
 	if legacy {
@@ -423,6 +558,10 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 	}
 	if !visible || relation == "" || id == "" {
 		return visible, nil
+	}
+	if removedArtifactSuccess(r, held) && held.sourceID == r.PathValue("id") {
+		_, removed, err := s.removedArtifactProvenance(ctx, held)
+		return removed, err
 	}
 	column := keyedSourceColumn(relation)
 	if column == "" {

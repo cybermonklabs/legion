@@ -59,19 +59,17 @@ func validateUndeliveredMessageSources(ctx context.Context, tx pgx.Tx, message m
 	if len(message.UndeliveredEventIDs) == 0 {
 		return nil
 	}
-	var count int
-	if err := tx.QueryRow(ctx, `
-		select count(*) from (
-			select n.event_id from outbox_role_undelivered_notes n
-			join events e on e.id = n.event_id
-			where n.role = $1 and n.issue_key = $2 and n.event_id = any($3::bigint[])
-			  and (n.message_id is null or n.message_id = $4::uuid)
-			for key share of n, e
-		) sources
-	`, message.UndeliveredRole, message.IssueKey, message.UndeliveredEventIDs, message.ID).Scan(&count); err != nil {
+	tag, err := store.ExecLockWaitTag(ctx, tx, `
+		select n.event_id from outbox_role_undelivered_notes n
+		join events e on e.id = n.event_id
+		where n.role = $1 and n.issue_key = $2 and n.event_id = any($3::bigint[])
+		  and (n.message_id is null or n.message_id = $4::uuid)
+		for key share of n, e
+	`, message.UndeliveredRole, message.IssueKey, message.UndeliveredEventIDs, message.ID)
+	if err != nil {
 		return fmt.Errorf("read message %s's undelivered sources: %w", message.ID, err)
 	}
-	if count != len(message.UndeliveredEventIDs) {
+	if tag.RowsAffected() != int64(len(message.UndeliveredEventIDs)) {
 		return fmt.Errorf("message %s needs distinct stored source notes for its role on %s", message.ID, message.IssueKey)
 	}
 	return nil
@@ -87,13 +85,16 @@ func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, mes
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return false, err
 	}
+	if err := lockDeliveredMessage(ctx, tx, message.ID); err != nil {
+		return false, fmt.Errorf("lock message %s: %w", message.ID, err)
+	}
 	var issue *string
 	var kind, id, role string
 	var sourceIDs []int64
 	err = tx.QueryRow(ctx, `
 		select issue_key, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', ''),
 		       coalesce(undelivered_role, ''), undelivered_event_ids
-		from messages where id = $1::uuid for no key update
+		from messages where id = $1::uuid
 	`, message.ID).Scan(&issue, &kind, &id, &role, &sourceIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, validateUndeliveredMessageSources(ctx, tx, message)

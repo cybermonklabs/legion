@@ -34,7 +34,6 @@ go_library(
         "github_prs.go",
         "github_runs.go",
         "groups.go",
-        "head_commit_messages.go",
         "held_durable.go",
         "held_durable_export.go",
         "held_durable_takeover.go",
@@ -55,6 +54,7 @@ go_library(
         "parent_agent.go",
         "parent_pull_requests.go",
         "population.go",
+        "production_warnings.go",
         "pull_request_heads.go",
         "reconcile.go",
         "reconcile_backfill.go",
@@ -220,6 +220,7 @@ go_test(
         "github_prs_test.go",
         "github_runs_test.go",
         "groups_test.go",
+        "head_commit_reads_test.go",
         "held_durable_holder_test.go",
         "intake_checks_test.go",
         "intake_ci_copies_test.go",
@@ -267,6 +268,7 @@ go_test(
         "parent_pull_requests_test.go",
         "parent_pull_requests_timer_test.go",
         "population_test.go",
+        "production_warnings_test.go",
         "pull_request_heads_attribution_complete_test.go",
         "pull_request_heads_edited_test.go",
         "pull_request_heads_test.go",
@@ -290,6 +292,7 @@ go_test(
         "session_titles_plan_test.go",
         "settings_cache_test.go",
         "sha256_commits_test.go",
+        "shared_pull_request_head_repo_test.go",
         "store_issues_test.go",
         "store_jobs_test.go",
         "store_order_test.go",
@@ -315,6 +318,7 @@ go_test(
         "window_ci_ok_end_test.go",
         "window_clean_pass_test.go",
         "window_code_owners_test.go",
+        "window_cut_envelope_test.go",
         "window_events_body_test.go",
         "window_events_test.go",
         "window_evidence_readers_test.go",
@@ -333,6 +337,7 @@ go_test(
         "window_new_subject_test.go",
         "window_pace_test.go",
         "window_pass_bound_test.go",
+        "window_position_deadlock_test.go",
         "window_precedence_test.go",
         "window_queue_clock_test.go",
         "window_queue_membership_test.go",
@@ -366,7 +371,6 @@ go_test(
         "cpu:3",
         "resources:memory:1600",
     ],  # keep
-    # mergewindowtest's fixture and the conflicts worker run git.
     tools = ["git"],  # keep
     deps = [
         "//packages/envoy/attributiontext",

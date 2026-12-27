@@ -104,31 +104,23 @@ func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds ti
 	return s.goingGrantCallerChecked(ctx, s.deps.Store.Pool, run, budgetEnds, false, refreshGoingMembership)
 }
 
-func (s *server) goingGrantCallerOn(ctx context.Context, q store.Queryer, run string, budgetEnds time.Time, hold bool) (resolvedCaller, error) {
+func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool) (resolvedCaller, error) {
 	return s.goingGrantCallerChecked(ctx, q, run, budgetEnds, hold, currentGoingMembership)
 }
 
-func (s *server) goingGrantCallerAsOwnerOn(ctx context.Context, q store.Queryer, run string, budgetEnds time.Time, hold bool) (resolvedCaller, error) {
-	var caller resolvedCaller
-	err := store.AsOwnerIn(ctx, q, store.OwnerRevalidatesGoingRunGrant, func(q store.Queryer) error {
-		var err error
-		caller, err = s.goingGrantCallerOn(ctx, q, run, budgetEnds, hold)
-		return err
-	})
-	return caller, err
-}
-
-func (s *server) goingGrantCallerChecked(ctx context.Context, q store.Queryer, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck) (resolvedCaller, error) {
+func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck) (resolvedCaller, error) {
 	lock := ""
 	if hold {
 		lock = " for share"
 	}
 	var grant goingGrant
-	if err := q.QueryRow(ctx, `
-		select kind, login, generation, expires_at, token_id::text
-		from going_run_grants
-		where run_id = $1::uuid
-	`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select kind, login, generation, expires_at, token_id::text
+			from going_run_grants
+			where run_id = $1::uuid
+		`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token)
+	}); err != nil {
 		return resolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
 	}
 	switch grant.kind {
@@ -153,7 +145,7 @@ func (s *server) goingGrantCallerChecked(ctx context.Context, q store.Queryer, r
 	return goingBarCaller(person, true, run), nil
 }
 
-func (s *server) goingSignInStands(ctx context.Context, q store.Queryer, grant goingGrant, hold bool, check goingMembershipCheck) error {
+func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGrant, hold bool, check goingMembershipCheck) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.generation == nil || grant.expires == nil {
 		return goingGrantEnded{Reason: goingGrantSessionEnded}
@@ -173,7 +165,7 @@ func (s *server) goingSignInStands(ctx context.Context, q store.Queryer, grant g
 	return nil
 }
 
-func goingSignInCurrent(ctx context.Context, q store.Queryer, sessions auth.SessionStore, grant goingGrant) error {
+func goingSignInCurrent(ctx context.Context, q queryer, sessions auth.SessionStore, grant goingGrant) error {
 	read := sessions.CurrentSessionGeneration
 	if postgres, ok := sessions.(*peoplestore.PgSessionStore); ok && q != nil {
 		read = func(ctx context.Context, login string) (int64, bool, error) {
@@ -193,9 +185,9 @@ func goingSignInCurrent(ctx context.Context, q store.Queryer, sessions auth.Sess
 	return nil
 }
 
-type goingMembershipCheck func(*identity.Membership, context.Context, store.Queryer, string) error
+type goingMembershipCheck func(*identity.Membership, context.Context, queryer, string) error
 
-func (s *server) goingMembershipStands(ctx context.Context, q store.Queryer, login string, check goingMembershipCheck) error {
+func (s *server) goingMembershipStands(ctx context.Context, q queryer, login string, check goingMembershipCheck) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Membership == nil {
 		return nil
@@ -207,12 +199,12 @@ func (s *server) goingMembershipStands(ctx context.Context, q store.Queryer, log
 	return err
 }
 
-func refreshGoingMembership(membership *identity.Membership, ctx context.Context, _ store.Queryer, login string) error {
+func refreshGoingMembership(membership *identity.Membership, ctx context.Context, _ queryer, login string) error {
 	_, err := membership.Confirm(ctx, login)
 	return err
 }
 
-func currentGoingMembership(membership *identity.Membership, ctx context.Context, q store.Queryer, login string) error {
+func currentGoingMembership(membership *identity.Membership, ctx context.Context, q queryer, login string) error {
 	read := membership.People.Membership
 	if postgres, ok := membership.People.(*peoplestore.PgPeopleStore); ok && q != nil {
 		read = func(ctx context.Context, login string) (auth.PersonMembership, bool, error) {
@@ -221,7 +213,7 @@ func currentGoingMembership(membership *identity.Membership, ctx context.Context
 	}
 	return membership.ConfirmCurrent(ctx, login, read)
 }
-func (s *server) goingTokenCaller(ctx context.Context, q store.Queryer, grant goingGrant, run, lock string) (resolvedCaller, error) {
+func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGrant, run, lock string) (resolvedCaller, error) {
 	if grant.token == nil {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
@@ -229,15 +221,17 @@ func (s *server) goingTokenCaller(ctx context.Context, q store.Queryer, grant go
 	var scopes, projects []string
 	var revokedAt *time.Time
 	var expired bool
-	err := q.QueryRow(ctx, `
-		with current_token as materialized (
-			select owner, name, scopes, projects, revoked_at, expires_at
-			from agent_tokens
-			where id = $1::uuid`+lock+`
-		)
-		select owner, name, scopes, projects, revoked_at, expires_at <= clock_timestamp()
-		from current_token
-	`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expired)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			with current_token as materialized (
+				select owner, name, scopes, projects, revoked_at, expires_at
+				from agent_tokens
+				where id = $1::uuid`+lock+`
+			)
+			select owner, name, scopes, projects, revoked_at, expires_at <= clock_timestamp()
+			from current_token
+		`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expired)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}

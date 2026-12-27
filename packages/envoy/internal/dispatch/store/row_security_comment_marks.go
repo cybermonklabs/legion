@@ -1,8 +1,11 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const retainedCommentMarkKeys = `select s.project_key as key_project_key, s.owner as key_owner, s.parties as key_parties,
@@ -82,15 +85,30 @@ func RowSecurityRetainedCommentStampSQL(name string) (string, bool, error) {
 	return sql[start:start+end+len(endMarker)] + "create or replace trigger zz_row_security_stamp before insert or update on public." + name + "\n  for each row execute function " + signature + ";\n", true, nil
 }
 
-// RowSecurityRetainedCommentFillSQL captures only live comments whose actual source record is missing.
-func RowSecurityRetainedCommentFillSQL() string {
-	return `with captured as (
-		update public.comments c set project_key = c.project_key
+func fillRetainedCommentSources(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+	rows, err := tx.Query(ctx, `select c.id::text from public.comments c
 		where c.ctid >= $1::tid and c.ctid < $2::tid
+			and not exists (select from public.comment_list_mark_sources s
+				where s.comment_id = c.id and (s.issue_key = c.issue_key or s.artifact_id = c.artifact_id))`, first, past)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	if err := lockCopiedItemOwners(ctx, tx, "comments", ids); err != nil {
+		return 0, err
+	}
+	var changed int64
+	err = tx.QueryRow(ctx, `with captured as (
+		update public.comments c set project_key = c.project_key
+		where c.id = any($1::uuid[])
 			and not exists (select from public.comment_list_mark_sources s
 				where s.comment_id = c.id and (s.issue_key = c.issue_key or s.artifact_id = c.artifact_id))
 		returning 1
-	) select count(*) from captured`
+	) select count(*) from captured`, ids).Scan(&changed)
+	return changed, err
 }
 
 // RowSecurityRetainedCommentStorage lists the retained-source dependencies of a kept comment list.

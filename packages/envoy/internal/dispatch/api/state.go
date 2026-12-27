@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -237,17 +236,11 @@ var userAgentStatesQuery = `
 	from direct_marks
 	full join unread on unread.session_id = direct_marks.session_id
 	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
-	where $3::text is not null or ` + access.SessionClause("coalesce(direct_marks.session_id, unread.session_id, pinned.session_id)", "$4") + `
 	order by 1
 `
 
 func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionID *string) (userAgentStates, error) {
-	viewer, err := s.requestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	args := append(unreadDirectRepliesArgs(login, sessionID), access.VisibilityArgument(viewer))
-	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, args...)
+	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, unreadDirectRepliesArgs(login, sessionID)...)
 	if err != nil {
 		return nil, err
 	}

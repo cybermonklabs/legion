@@ -416,7 +416,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		return s.holdOpenViewer(name+" is served to no restricted member", next)
 	case sightPath, sightProjectSettings:
 		if s.heldByTheHiddenTargetCheck(route) {
-			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
 		read, addressed := s.sightOf(route.ProjectOf)
@@ -429,8 +428,10 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
 			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
-				next(w, r)
-				return
+				if _, _, err := s.optionalActor(r); err != nil {
+					next(w, r)
+					return
+				}
 			}
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
@@ -447,6 +448,16 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 					next(w, r)
 					return
 				}
+			}
+			if visible, removed, err := s.removedArtifactReplayVisible(r); removed {
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+				} else if visible {
+					next(w, r)
+				} else {
+					writeError(w, r, notFound, noun+" not found")
+				}
+				return
 			}
 			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
 				route.AccessAccountsReach && s.isAccessAccount(r) {

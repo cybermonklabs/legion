@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -479,4 +480,69 @@ func assertSystemMessageConsumers(t *testing.T, handler http.Handler, database *
 		}
 		seen[messageID] = true
 	}
+}
+
+func TestSystemMessageConcurrentPostsKeepOneStoredMessage(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createTestIssue(t, handler, "ONCE", "Concurrent system posts")
+	other := createTestIssue(t, handler, "ELSE", "Another issue")
+	message := model.SystemMessage{ID: uuid.NewString(), IssueKey: issue, Body: "One ordinary system message"}
+	actor := model.Actor{Kind: "system", ID: "outbox"}
+	type answer struct {
+		id  string
+		err error
+	}
+	done := make(chan answer, 2)
+	for range 2 {
+		go func() {
+			id, err := served.background().PostSystemMessage(t.Context(), actor, message)
+			done <- answer{id, err}
+		}()
+	}
+	for range 2 {
+		result := testwait.Receive(t, "the concurrent system post", done)
+		if result.err != nil || result.id != message.ID {
+			t.Fatalf("concurrent post returned %q, %v", result.id, result.err)
+		}
+	}
+	for _, query := range []string{
+		`select count(*) from messages where id = $1::uuid`,
+		`select count(*) from events where type = 'message.created' and payload ->> 'id' = $1`,
+	} {
+		var count int
+		if err := database.Pool.QueryRow(t.Context(), query, message.ID).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("concurrent post has count=%d (%v) for %s, want one", count, err, query)
+		}
+	}
+	message.IssueKey = other
+	if _, err := served.background().PostSystemMessage(t.Context(), actor, message); err == nil {
+		t.Fatal("same-id retry accepted another issue")
+	}
+}
+
+//nolint:paralleltest // the lock-wait fixture gives every statement a 200 ms role default.
+func TestSystemMessageSourceLockWaitsPastTheRolesDefault(t *testing.T) {
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
+	issue := createTestIssue(t, handler, "SOURCEWAIT", "System source lock wait")
+	var event int64
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, type, actor, payload, notify, seq)
+		values ($1, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false,
+			(select coalesce(max(seq), 0) + 1 from events where issue_key = $1)) returning id`, issue).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, database, "the source lock note", `insert into outbox_role_undelivered_notes
+		(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
+		values ($1, 'waiter', $2, 'issue.updated', 1, 'expired', now())`, event, issue)
+	message := model.SystemMessage{ID: uuid.NewString(), IssueKey: issue, UndeliveredRole: "waiter", UndeliveredEventIDs: []int64{event}}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{{
+		Name: "verified source identities",
+		Hold: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select event_id from outbox_role_undelivered_notes where event_id = $1 for update`, event)
+			return err
+		},
+		Wait: func(ctx context.Context, tx pgx.Tx) error {
+			return validateUndeliveredMessageSources(ctx, tx, message)
+		},
+	}})
 }

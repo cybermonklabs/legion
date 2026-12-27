@@ -37,7 +37,7 @@ func TestUndeliveredDocumentNoticeRetainsTheCopiedDocumentProject(t *testing.T) 
 		t.Fatal(err)
 	}
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
-		ArtifactID: &document, Type: "artifact.human_edited", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: document, Name: "Private notes", FromVersion: 1, ToVersion: 2, Editors: []string{"alice"}},
 	})
 	deps, handler := rig.withIssueMessageAPI(t, rig.deps())

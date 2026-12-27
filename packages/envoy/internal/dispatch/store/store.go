@@ -250,8 +250,7 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 func deferredIndexVersion(version int) bool {
 	switch version {
 	case 20261221100612, 20261221120305, 20261221211037,
-		20261222175303, 20261222175305, 20261222175310,
-		20261225233022, 20261225233023, 20261225233024:
+		20261222175303, 20261222175305, 20261222175310:
 		return true
 	}
 	return false
@@ -767,6 +766,10 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "issues", attempt)
 		return ran, err
 	}
+	if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
+		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, table, attempt)
+		return ran, err
+	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 	return ran, err
 }
@@ -810,6 +813,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if migration.Name == issueRowSecurityMigration {
 			if _, err := tx.Exec(ctx, `lock table public.issues in access exclusive mode nowait`); err != nil {
+				return executeError{err}
+			}
+		}
+		if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
+			if _, err := tx.Exec(ctx, "lock table only "+pgx.Identifier{"public", table}.Sanitize()+" in access exclusive mode nowait"); err != nil {
 				return executeError{err}
 			}
 		}

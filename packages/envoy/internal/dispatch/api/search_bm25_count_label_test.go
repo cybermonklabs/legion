@@ -39,7 +39,7 @@ func TestKeywordCountsMatchTheRequestedSourceProjects(t *testing.T) {
 				read := presentCountedRead(t, ctx, database, parameters)
 				page := presentPageStatement(parameters, false)
 				answer := readStatementAnswer(t, ctx, database, page,
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read), nil)
+					searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read, true), nil)
 				if answer.total != want {
 					t.Errorf("%s, %q, %s: count %d, want source count %d", scope.name, words, form.name, answer.total, want)
 				}

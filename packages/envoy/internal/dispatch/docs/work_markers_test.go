@@ -45,6 +45,10 @@ func TestAnAuthorizedDocumentWriteKeepsItsWorkMarkersServerOwned(t *testing.T) {
 	if err != nil || !owed || last == nil || !last.SameAs(actor) {
 		t.Fatalf("maintenance reads owed=%t writer=%+v error=%v", owed, last, err)
 	}
+	recorded, kept, err := readSettlementEditSource(ctx, tx, artifactID)
+	if err != nil || recorded == nil || !recorded.SameAs(actor) || kept {
+		t.Fatalf("maintenance reads edit source=%+v kept=%t error=%v", recorded, kept, err)
+	}
 	if err := clearSettlementPending(ctx, tx, artifactID, nil); err != nil {
 		t.Fatal(err)
 	}

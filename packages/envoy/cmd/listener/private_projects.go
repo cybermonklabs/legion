@@ -192,12 +192,13 @@ type privateProjectsView struct {
 }
 
 type privateProjects struct {
-	conn   func() *nats.Conn
-	logger *logging.Logger
-	now    func() time.Time
-	stale  time.Duration
-	static bool
-	view   atomic.Pointer[privateProjectsView]
+	conn    func() *nats.Conn
+	logger  *logging.Logger
+	now     func() time.Time
+	stale   time.Duration
+	static  bool
+	view    atomic.Pointer[privateProjectsView]
+	privacy *privacyAnswer
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
@@ -232,6 +233,13 @@ func (p *privateProjects) current() ([]string, bool) {
 		return nil, false
 	}
 	return view.projects, true
+}
+
+func (p *privateProjects) placed() ([]string, bool) {
+	if p.privacy != nil && p.privacy.current() == "" {
+		return nil, false
+	}
+	return p.current()
 }
 
 func (p *privateProjects) unknown() int64 {
@@ -432,11 +440,16 @@ func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 	return &privateHold{named: caller.Projects, source: p}
 }
 
+func (h *privateHold) identifiersOnly(err error) bool {
+	return h != nil && len(h.named) == 0 && errors.Is(err, errPrivateProjectsUnknown) &&
+		h.source.privacy != nil && h.source.privacy.current() == ""
+}
+
 func (h *privateHold) refuses(project string) (bool, error) {
 	if h == nil || project == "" || project == contracts.NoProject || slices.Contains(h.named, project) {
 		return false, nil
 	}
-	private, readable := h.source.current()
+	private, readable := h.source.placed()
 	if !readable {
 		return false, errPrivateProjectsUnknown
 	}
@@ -444,7 +457,7 @@ func (h *privateHold) refuses(project string) (bool, error) {
 }
 
 func (h *privateHold) unnamed() ([]string, error) {
-	private, readable := h.source.current()
+	private, readable := h.source.placed()
 	if !readable {
 		return nil, errPrivateProjectsUnknown
 	}
@@ -473,22 +486,25 @@ func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
 	return nil
 }
 
-func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.Agent, error) {
+func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.Agent, []string, error) {
 	if h == nil {
-		return agents, nil
+		return agents, nil, nil
 	}
 	shown := agents[:0]
+	var unplaced []string
 	for _, agent := range agents {
 		err := h.agentRefusal(agent.LegionAgentEntry)
 		switch {
 		case errors.Is(err, errHiddenAgent):
+		case h.identifiersOnly(err):
+			unplaced = append(unplaced, agent.SessionID)
 		case err != nil:
-			return nil, err
+			return nil, nil, err
 		default:
 			shown = append(shown, agent)
 		}
 	}
-	return shown, nil
+	return shown, unplaced, nil
 }
 
 func (h *privateHold) holdsRole(key string) bool {
@@ -611,7 +627,7 @@ func (h *privateHold) hides(projects []string) (bool, error) {
 	if h == nil || len(projects) == 0 || slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(h.named, project) }) {
 		return false, nil
 	}
-	private, readable := h.source.current()
+	private, readable := h.source.placed()
 	if !readable {
 		return false, errPrivateProjectsUnknown
 	}
@@ -745,6 +761,9 @@ func (h *privateHold) roles(roles []string) ([]string, error) {
 		project, _ := contracts.ParseRoleClaimKey(role)
 		refused, err := h.refuses(project)
 		if err != nil {
+			if h.identifiersOnly(err) {
+				continue
+			}
 			return nil, err
 		}
 		if !refused {
@@ -762,6 +781,9 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 	for _, topic := range topics {
 		refused, err := h.topicRefused(sessionID, topic)
 		if err != nil {
+			if h.identifiersOnly(err) {
+				continue
+			}
 			return nil, err
 		}
 		if !refused {
@@ -773,7 +795,7 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 
 func privateProjectsUnknownRefusal() *edgeRefusal {
 	refusal := refuseEdge(http.StatusServiceUnavailable, privateProjectsUnknown,
-		"this listener has not read the list of private projects yet, or its last read is too old, so it acts for no project the access token does not name; try again shortly")
+		"this listener cannot read the current project privacy or member restrictions. It cannot act for an unplaced project or person. Try again shortly")
 	refusal.retryAfter = 1
 	return refusal
 }
