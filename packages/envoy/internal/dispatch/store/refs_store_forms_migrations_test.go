@@ -51,7 +51,7 @@ func TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue(t *testing.T) {
 			('artifact', $1::uuid), ('ask', $1::uuid), ('comment', $1::uuid), ('message', $1::uuid), ('message', $2::uuid)
 	`, gone, fixture.direct)
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
-	assertOwedIn(t, store, queue)
+	assertOwedIn(t, store, queue, fixture.directTwin())
 
 	write("owe every source", `
 		insert into refs_forms_owed (kind, id) values
@@ -64,7 +64,8 @@ func TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue(t *testing.T) {
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
 		owedSource{"message", fixture.message},
-		fixture.twin())
+		fixture.twin(),
+		fixture.directTwin())
 }
 
 func TestTheRefsStoreFormsDrainReadsItsIndexInOrder(t *testing.T) {

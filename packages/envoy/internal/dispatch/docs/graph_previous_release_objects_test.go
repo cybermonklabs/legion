@@ -36,12 +36,13 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 	}
 
 	file, ask, message := writeRowsAsThePreviousRelease(t, database)
-	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing", "comment " + message + ": missing"}
+	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing"}
 	if alone := awaitedBlockIndexTick(t, service); alone.AnotherBuild || alone.ObjectNodes != 0 {
 		t.Fatalf("a tick with this build serving alone wrote %d object node(s) and found another build %t, want none: the pass reads the four tables whole only on a roll's tick",
 			alone.ObjectNodes, alone.AnotherBuild)
 	}
 	requireProjectComplete(t, database, missing, "after a tick with this build serving alone")
+	requireMovedComments(t, database, []string{message}, "after a tick with this build serving alone")
 
 	registerProcess(t, database, "")
 	registerProcess(t, database, previousReleaseCommit)
@@ -51,6 +52,7 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 			roll.ObjectNodes, roll.AnotherBuild)
 	}
 	requireProjectComplete(t, database, nil, "after the tick with the release before serving, with no second backfill")
+	requireMovedComments(t, database, nil, "after the tick with the release before serving, with no second backfill")
 	for _, want := range []struct {
 		kind, id, project string
 		parties           []string
@@ -122,11 +124,12 @@ func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T
 		t.Fatalf("the process's first tick wrote %d object node(s), want the nodes of CORE-1 and CORE-2", joined.ObjectNodes)
 	}
 	file, ask, message := writeRowsAsThePreviousRelease(t, database)
-	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing", "comment " + message + ": missing"}
+	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing"}
 	if alone := awaitedBlockIndexTick(t, service); alone.ObjectNodes != 0 {
 		t.Fatalf("a tick within the interval wrote %d object node(s), want none", alone.ObjectNodes)
 	}
 	requireProjectComplete(t, database, missing, "within the interval of the process's last pass")
+	requireMovedComments(t, database, []string{message}, "within the interval of the process's last pass")
 
 	fake.Advance(objectPassInterval)
 	if due := awaitedBlockIndexTick(t, service); due.AnotherBuild || due.ObjectNodes != 3 {
@@ -134,6 +137,7 @@ func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T
 			due.ObjectNodes, due.AnotherBuild)
 	}
 	requireProjectComplete(t, database, nil, "once the interval passed, with no second backfill")
+	requireMovedComments(t, database, nil, "once the interval passed, with no second backfill")
 	var later string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)
@@ -292,6 +296,33 @@ func requireProjectComplete(t *testing.T, database *store.Store, want []string, 
 	}
 	if len(incomplete) != len(want) || len(named) != len(want) {
 		t.Fatalf("the project census names %q %s, want exactly %q", incomplete, when, want)
+	}
+}
+
+func requireMovedComments(t *testing.T, database *store.Store, want []string, when string) {
+	t.Helper()
+	ctx := context.Background()
+	census, err := graphcensus.ProjectCensus(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("take the project census %s: %v", when, err)
+	}
+	for _, kind := range census {
+		if kind.Kind == graphstore.KindComment && kind.Moved != int64(len(want)) {
+			t.Fatalf("the project census counts %d moved comment(s) naming no node %s, want %d", kind.Moved, when, len(want))
+		}
+	}
+	rows, err := database.Pool.Query(ctx, `select id::text from comments where moved and node_kind is null order by id`)
+	if err != nil {
+		t.Fatalf("read the moved comments naming no node %s: %v", when, err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("scan the moved comments naming no node %s: %v", when, err)
+	}
+	expected := slices.Clone(want)
+	slices.Sort(expected)
+	if !slices.Equal(got, expected) {
+		t.Fatalf("moved comments naming no node %s are %q, want %q", when, got, expected)
 	}
 }
 

@@ -16,14 +16,11 @@ const (
 
 func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeRefsDecisionsForms)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateAndCopy(t, store)
 
 	assertOwedIn(t, store, "refs_decisions_forms_seed_owed",
 		owedSource{"artifact", fixture.document},
@@ -46,9 +43,7 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 	owed := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	enqueued := owed[owedSource{"comment", fixture.comment}]
 
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateAndCopy(t, store)
 
 	after := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
@@ -183,7 +178,7 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 			('artifact', $1::uuid), ('ask', $1::uuid), ('comment', $1::uuid), ('message', $1::uuid), ('message', $2::uuid)
 	`, gone, fixture.direct)
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
-	assertOwedIn(t, store, queue)
+	assertOwedIn(t, store, queue, fixture.directTwin())
 
 	write("owe every source", `
 		insert into refs_forms_owed (kind, id) values
@@ -196,7 +191,8 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
 		owedSource{"message", fixture.message},
-		fixture.twin())
+		fixture.twin(),
+		fixture.directTwin())
 }
 
 func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {

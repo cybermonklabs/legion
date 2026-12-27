@@ -238,7 +238,7 @@ func storeKinds() []StoreKind {
 			" state, and either its part_of the role it claimed with that role's held_by and the retraction that ends it," +
 			" or a page of its own with that page's visibility, state and part_of - three tuples either way, and two" +
 			" nodes at most, since which one a session took is the role bucket's and no table's",
-		count: `(select count(*) from (` + recordedSessions(sizingAuthors) + `) recorded
+		count: `(select count(*) from (` + recordedSessionsFrom(allCommentWriters, sizingAuthors) + `) recorded
 			where recorded.at > ` + sizingWindow + ` and octet_length(recorded.id) <= ` + addressBound + `)`,
 	}, {
 		Name: graphstore.KindRole, MovedBy: movedHere, Nodes: 1, Tuples: 2,
@@ -603,9 +603,6 @@ func reachesANode(topic string) string {
 // takes part in. Its message names the target the mirror gives the message side
 // (mirror_comment_target): its session or the role it was carried to where it is on no issue, and
 // on an issue its one mention of a session or a role.
-//
-// The people are the ones the census holds to a node (commentWriterPeople), each with the time
-// the first comment naming them was written.
 var sizingWritesWith = `
 	with sized_comments as (
 		select c.id, coalesce(c.ask_id, c.reply_to, c.id) as thread,
@@ -659,7 +656,7 @@ var sizingWritesWith = `
 	),
 	sized_people as (
 		select named.login, min(named.at) as first
-		from (` + commentWriterPeople + `) named
+		from (` + writerPeople(allCommentWriters) + `) named
 		group by named.login
 	),
 	sized_roles as (

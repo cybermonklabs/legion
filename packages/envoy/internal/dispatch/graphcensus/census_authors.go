@@ -86,37 +86,26 @@ func provedSessionOwner(actor string) string {
 		  and octet_length(` + actor + `->>'id') <= ` + addressBound
 }
 
-// commentWriters are the comments the store holds, each as the actor that wrote it and the time it
-// was written: every comments row the store holds (refs.CommentInTheStore) but a row of the class
-// of moved rows (movedClass), whose writer the store holds to a node only once release 1's comment
-// pass states the row's node and its author's beside it. It is who wrote a comment, as
-// commentWriterPeople and recordedSessions read it.
+var allCommentWriters = `
+	select c.author as actor, c.created_at as at
+	from comments c` + refs.CommentStoreJoins + `
+	where ` + refs.CommentInTheStore
+
 var commentWriters = `
 	select c.author as actor, c.created_at as at
 	from comments c` + refs.CommentStoreJoins + `
 	where ` + refs.CommentInTheStore + ` and not ` + movedClass
 
-// commentWriterPeople is each person a comment the store holds names as its writer
-// (commentWriters), one row for each such comment and person, with the time the comment was
-// written. It reads each comment's actor through actorPeople: the person graphstore.AuthorOf reads
-// off it (actorAuthor) and, where the actor is a session the server proved within the store's
-// bound, that session's owner (provedSessionOwner).
-//
-// Only the comments the store holds name anybody here (refs.CommentInTheStore): a comment
-// anchored to or owned by a document whose address is past the bound is left whole out of the
-// store, so it states no authored_by and makes no author node, and a person whose only comment is
-// one of those is no node of the store and no difference of this census.
-//
-// It is the one reading of who a comment names, read by two: the census's person row side
-// (commentPeople) and the sizing's people (sizingWritesWith), so the sizing counts the people
-// the census holds to a node for a comment. It reads no table of the store, so the sizing can
-// read it on a database the store does not exist in yet.
-var commentWriterPeople = `
+func writerPeople(writers string) string {
+	return `
 	select user_threads_login(author.login) as login, written.at
-	from (` + commentWriters + `) written
+	from (` + writers + `) written
 	cross join lateral (` + actorPeople("written.actor") + `
 	) author (login)
 	where author.login is not null and user_threads_login(author.login) <> ''`
+}
+
+var commentWriterPeople = writerPeople(commentWriters)
 
 // commentPeople are the people the census holds to a person node, each once: who wrote a comment
 // the store holds (commentWriterPeople), and the people an ask, a decision or a reading of the
@@ -365,10 +354,14 @@ func storedOwners(authors string) string {
 // read as: the census binds what it read once (censusAuthors), the backfill reads it in its own
 // statement (inlineAuthors).
 func recordedSessions(authors string) string {
+	return recordedSessionsFrom(commentWriters, authors)
+}
+
+func recordedSessionsFrom(writers, authors string) string {
 	return `
 	select id, min(event) as event, min(at) as at from (
 		select written.actor->>'id' as id, null::bigint as event, written.at
-		from (` + commentWriters + `) written
+		from (` + writers + `) written
 		where written.actor->>'kind' = 'session' and coalesce(written.actor->>'id', '') <> ''
 		union all
 		select r.author->>'id', null, r.created_at from going_requests r

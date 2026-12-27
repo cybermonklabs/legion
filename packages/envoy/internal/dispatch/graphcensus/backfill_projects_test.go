@@ -28,11 +28,16 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	for _, want := range []string{
 		"issue BACK-1: missing" + backfillCure, "artifact BACK-1/notes-md: missing" + backfillCure,
 		"artifact BACK/runbook-md: missing" + backfillCure,
-		"comment " + seeded.issueMessage + ": missing" + backfillCure, "comment " + seeded.direct + ": missing" + backfillCure,
-		"comment " + seeded.reply + ": missing" + backfillCure, "comment " + seeded.comment + ": unscoped" + backfillCure,
+		"comment " + seeded.comment + ": unscoped" + backfillCure,
 	} {
 		if !slices.Contains(before, want) {
 			t.Errorf("before the run ProjectComplete answers %v, which lacks %q", before, want)
+		}
+	}
+	requireMovedCommentCount(t, ctx, database, 3, "before the run")
+	for _, id := range []string{seeded.issueMessage, seeded.direct, seeded.reply} {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, id); err != nil || held {
+			t.Errorf("before the run comment %s holds a node (held %t, %v), want none", id, held, err)
 		}
 	}
 
@@ -41,6 +46,7 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		t.Fatalf("run the backfill: %v\n%s", err, out.String())
 	}
 	requireComplete(t, ctx, database, "after the run")
+	requireMovedCommentCount(t, ctx, database, 0, "after the run")
 
 	direct := []string{"person:alice", "session:" + seeded.session}
 	for _, want := range []struct {
@@ -123,6 +129,19 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 			}
 		} else if kind.Findings() != want {
 			t.Errorf("the census reads %+v for %s, want nothing", kind, kind.Kind)
+		}
+	}
+}
+
+func requireMovedCommentCount(t *testing.T, ctx context.Context, database *store.Store, want int64, when string) {
+	t.Helper()
+	census, err := ProjectCensus(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("take the project census %s: %v", when, err)
+	}
+	for _, kind := range census {
+		if kind.Kind == graphstore.KindComment && kind.Moved != want {
+			t.Errorf("%s the project census reads %+v for comments, want moved=%d", when, kind, want)
 		}
 	}
 }
