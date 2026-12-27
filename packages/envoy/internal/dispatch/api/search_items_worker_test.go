@@ -283,6 +283,47 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 	}
 }
 
+// A queue of rows that one full batch cannot write inside the statement_timeout is empty after one
+// pass of the worker, which ends in a rest: it goes on with smaller batches at once and arms no
+// retry. A trigger that sleeps 60 ms for each row makes twelve items cost at least 720 ms, and the
+// worker's sessions have 500 ms.
+//
+// Negative control: a worker that always takes a full batch has its first batch ended, keeps the
+// twelve rows queued and arms its retry.
+func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const rows = 12
+	seedSlowSearchItems(t, database, rows)
+	bounded := &store.Store{Pool: storetest.Traced(t, database.Pool, &storetest.StatementCounter{}, map[string]string{"statement_timeout": "500ms"})}
+	wake := make(chan struct{}, 1)
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+		return searchItemsWorker(bounded, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
+	})
+	run.Next(t, "the worker's wait before its boot pass")
+	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
+		t.Errorf("after its boot pass the worker waits %+v, want a rest after one pass and no retry", rest)
+	}
+	var queued, written int
+	if err := database.Pool.QueryRow(testwait.Context(t), `select (select count(*) from search_items_queue), (select count(*) from search_items where kind = 'comment')`).Scan(&queued, &written); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 || written != rows {
+		t.Errorf("after one pass the queue holds %d rows and search_items %d comments, want 0 and %d", queued, written, rows)
+	}
+}
+
+func seedSlowSearchItems(t *testing.T, database *store.Store, rows int) {
+	t.Helper()
+	seedSearchItemsParent(t, database)
+	drainSearchItems(t, testwait.Context(t), database)
+	searchItemsCommit(t, database, "seed comments whose rows of search_items each take 60 ms to write", []searchItemsStatement{
+		searchItemsSQL(`create function slow_search_item() returns trigger language plpgsql as 'begin perform pg_sleep(0.06); return new; end'`),
+		searchItemsSQL(`create trigger slow_search_item before insert on search_items for each row execute function slow_search_item()`),
+		searchItemsSQL(`insert into comments (issue_key, author, body) select 'SRCH-1', $2, 'comment ' || n from generate_series(1, $1::int) as n`, rows, searchItemsAuthorJSON),
+	})
+}
+
 // A statement that queues a row of search_items_queue notifies dispatch_events (EventsChannel),
 // and one that queues no row notifies nothing. The wakes are a listener hub's of the test's own
 // (hubtest.Wakes); a notification on a marker channel sent after the insert of no row, which the
