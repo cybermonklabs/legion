@@ -91,6 +91,8 @@ const TOPICS = Array.from({ length: CATCHUP_LIMITS.topics }, (_, i) => {
 const HELD_CHANGE = sessionUser("sess-answers-held-change");
 const HELD_PART = sessionUser("sess-answers-held-part");
 const HELD_TAIL = sessionUser("sess-answers-held-tail");
+const HEARTBEATS = sessionUser("sess-answers-heartbeats");
+const TWO_REFUSED = sessionUser("sess-answers-two-refused");
 const BUDGET = sessionUser("sess-answers-budget");
 const LANDING = sessionUser("sess-answers-landing");
 const TEXT = sessionUser("sess-answers-text-missing");
@@ -148,7 +150,7 @@ async function nothingSentBefore(
 
 describe.skipIf(!takesStandInRows)("the store's unavailable and missing answers", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [HELD_CHANGE, HELD_PART, HELD_TAIL, BUDGET, LANDING, TEXT],
+    sessions: [HELD_CHANGE, HELD_PART, HELD_TAIL, HEARTBEATS, TWO_REFUSED, BUDGET, LANDING, TEXT],
   });
   const sessions: NativeSession[] = [];
   let harness: NatsConnection;
@@ -174,7 +176,8 @@ describe.skipIf(!takesStandInRows)("the store's unavailable and missing answers"
    *  once the session stopped, so a wait on it ends at once. */
   async function start(
     user: NativeSessionUser,
-    follows: readonly string[]
+    follows: readonly string[],
+    own: Parameters<typeof nativePeriods>[0] = {}
   ): Promise<{
     readonly clock: DrivenClock;
     readonly session: NativeSession;
@@ -182,7 +185,13 @@ describe.skipIf(!takesStandInRows)("the store's unavailable and missing answers"
   }> {
     const clock = drivenClock(START_MS);
     const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now(), follows });
-    const session = await startSession({ cluster, user, clock, host, periods });
+    const session = await startSession({
+      cluster,
+      user,
+      clock,
+      host,
+      periods: { ...periods, ...own },
+    });
     sessions.push(session);
     let stopped: string | undefined;
     void session.ended.then((end) => {
@@ -293,6 +302,49 @@ describe.skipIf(!takesStandInRows)("the store's unavailable and missing answers"
     expect(first?.request?.request_id).toMatch(/^[0-9a-f]{32}$/);
     expect(again?.request?.request_id).toMatch(/^[0-9a-f]{32}$/);
     expect(again?.request?.request_id).not.toBe(first?.request?.request_id);
+  });
+
+  test("a heartbeat that falls due inside the interval of a tail check answered unavailable sends no tail check before the interval ends, and one goes once it has ended", async () => {
+    const heartbeatMs = 4_000;
+    const { clock, running } = await start(HEARTBEATS, [SEED], { heartbeatMs });
+    await until("the context's first read", () => {
+      running();
+      return catchup.requestsOf("catchup", HEARTBEATS).length > 0;
+    });
+    await requestsAnswered(clock, periods);
+    const sent = () => catchup.requestsOf("tail", HEARTBEATS).length;
+    const before = sent();
+    catchup.refuse("tail", { code: "unavailable", retry_after_ms: HOLD_MS });
+    clock.advance(heartbeatMs);
+    await until("the heartbeat's tail check", () => sent() === before + 1);
+    await sendsNothingBefore(clock, HEARTBEATS, "tail", before + 1, HOLD_MS);
+    await until("a tail check once the interval ended", () => sent() === before + 2);
+    await requestsAnswered(clock, periods);
+    expect(sent()).toBe(before + 2);
+  });
+
+  test("two tail checks out at once and refused with two intervals: no tail check goes before the later interval ends, and then one goes for both", async () => {
+    const heartbeatMs = 1_700;
+    const { clock, running } = await start(TWO_REFUSED, [SEED], { heartbeatMs });
+    await until("the context's first read", () => {
+      running();
+      return catchup.requestsOf("catchup", TWO_REFUSED).length > 0;
+    });
+    await requestsAnswered(clock, periods);
+    const sent = () => catchup.requestsOf("tail", TWO_REFUSED).length;
+    const before = sent();
+    catchup.refuse("tail", { code: "unavailable", retry_after_ms: 4_000 });
+    catchup.refuse("tail", { code: "unavailable", retry_after_ms: HOLD_MS });
+    catchup.hold("tail", 2);
+    clock.advance(heartbeatMs);
+    await until("the first heartbeat's tail check", () => sent() === before + 1);
+    clock.advance(heartbeatMs);
+    await until("the second heartbeat's tail check", () => sent() === before + 2);
+    catchup.release("tail");
+    await sendsNothingBefore(clock, TWO_REFUSED, "tail", before + 2, HOLD_MS);
+    await until("a tail check once both intervals ended", () => sent() === before + 3);
+    await requestsAnswered(clock, periods);
+    expect(sent()).toBe(before + 3);
   });
 
   test("a part request of a registration in parts answered unavailable with the wait until its byte budget refills, after the stand-in stored its first items, is sent again only once that wait has passed, the same part under the same change id; its retry stores the remaining keys, no key is stored twice, and the registration lands once", async () => {

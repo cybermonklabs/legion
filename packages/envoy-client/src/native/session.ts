@@ -784,6 +784,10 @@ class Session implements HeldContext {
   private catchupAgain = false;
   private catchupScheduled = false;
   private tailScheduled = false;
+  /** The interval a refused tail check named, until it ends: no tail check goes inside it. */
+  private tailHold: Promise<void> | undefined;
+  /** The one tail check that goes once `tailHold` ends, for every caller that asked inside it. */
+  private heldTail: Promise<CatchupOutcome<"tail"> | undefined> | undefined;
   /** An inherited read is owed: a tail answer offered predecessor mail, a page named the
    *  predecessor to go on from, or an inherited read ended short of its answer's frames. */
   private inheritedWanted = false;
@@ -1654,7 +1658,8 @@ class Session implements HeldContext {
           const reply = outcome.value;
           if (!("refusal" in reply) || isContextGone(reply.refusal)) return reply;
           if (!isRetryRefusal(reply.refusal)) return undefined;
-          await this.sleep(reply.refusal.retry_after_ms);
+          // `sendTail` waits out the interval of its own checks.
+          if (this.tailHold === undefined) await this.sleep(reply.refusal.retry_after_ms);
           break;
         }
         case "no_responders":
@@ -1890,7 +1895,6 @@ class Session implements HeldContext {
         case "buffer":
           break;
         case "start_tail_read":
-          // A refusal's interval holds every tail check, this read's included, until it ends.
           if (!this.tailScheduled) void this.sendTail();
           break;
         case "drop":
@@ -2179,8 +2183,13 @@ class Session implements HeldContext {
 
   /** Sends a tail check carrying the predecessor progress not yet reported, whose answer
    *  `tailOutcome` takes first, and resolves with what became of it; undefined, sending nothing,
-   *  once the session stopped. */
+   *  once the session stopped. Inside the interval of a refused check it sends nothing yet, and
+   *  resolves with what becomes of the one check that goes once the interval ends. */
   private sendTail(): Promise<CatchupOutcome<"tail"> | undefined> {
+    if (this.tailHold !== undefined) {
+      this.heldTail ??= this.tailAfterHold();
+      return this.heldTail;
+    }
     const client = this.client;
     const acceptance = this.acceptance;
     if (this.stopped || client === undefined || acceptance === undefined) {
@@ -2196,6 +2205,15 @@ class Session implements HeldContext {
         this.tailOutcome(requestId, sentAt, progress, outcome);
         return outcome;
       });
+  }
+
+  private async tailAfterHold(): Promise<CatchupOutcome<"tail"> | undefined> {
+    for (let hold = this.tailHold; hold !== undefined; hold = this.tailHold) {
+      await hold;
+      if (this.tailHold === hold) this.tailHold = undefined;
+    }
+    this.heldTail = undefined;
+    return this.sendTail();
   }
 
   private tailOutcome(
@@ -2227,8 +2245,11 @@ class Session implements HeldContext {
     if (outcome.type === "answer" && "refusal" in outcome.value) {
       const { refusal } = outcome.value;
       if (isRetryRefusal(refusal)) {
-        // Armed before the loss is acted on, so a tail read the loss starts waits out the interval.
-        this.retryTail(refusal.retry_after_ms, true);
+        // Held before the loss is acted on, so a tail read the loss starts waits out the interval.
+        // A check that another refusal still holds back goes once the later interval ends.
+        const held = this.sleep(refusal.retry_after_ms);
+        this.tailHold = Promise.all([this.tailHold, held]).then(() => {});
+        void this.sendTail();
         this.act(lost);
         return;
       }
@@ -2244,15 +2265,14 @@ class Session implements HeldContext {
     this.retryTail(this.periods.unavailableRetryMs);
   }
 
-  /** A tail check got no answer, or a refusal named its interval (`refused`): another after `ms`.
-   *  An answer that was lost while the context holds its identity needs none: the next heartbeat's
-   *  check serves. */
-  private retryTail(ms: number, refused = false): void {
-    if (this.tailScheduled || (!refused && this.acceptance?.heldIdentity() !== undefined)) return;
+  /** A tail check got no answer: another after `ms`, unless the context holds its identity, which
+   *  the next heartbeat's check serves. */
+  private retryTail(ms: number): void {
+    if (this.tailScheduled || this.acceptance?.heldIdentity() !== undefined) return;
     this.tailScheduled = true;
     this.after(ms, () => {
       this.tailScheduled = false;
-      if (refused || this.acceptance?.heldIdentity() === undefined) void this.sendTail();
+      if (this.acceptance?.heldIdentity() === undefined) void this.sendTail();
     });
   }
 
