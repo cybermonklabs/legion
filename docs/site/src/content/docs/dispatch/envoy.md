@@ -400,8 +400,10 @@ back and checks again a few seconds later. One copy is not guaranteed: when the 
 times out, or its send is stranded for over a minute, Dispatch records it as failed though it may
 have landed, and when a process stops between a mention's claim and its send, Dispatch sends the
 comment on the session's inbox topic once that claim lapses and sends the mention again, so the
-session can get the comment twice, once as the mention and once on its inbox topic. A session
-treats the second copy as the same comment. A comment's edit reaches every one
+session can get the comment twice, once as the mention and once on its inbox topic. A mention of a
+role that nobody holds is kept for the role's next holder, so a session that got its own copy and
+claims the role later gets the comment again. A Retry of a mention also sends the comment again. A
+session treats each further copy as the same comment. A comment's edit reaches every one
 of these sessions, mentioned or not; a resolution or reopening reaches the route, the claimant, the
 ask's followers and the thread root's author (unless that author left the thread), mentioned or
 not. Neither is held back with the new

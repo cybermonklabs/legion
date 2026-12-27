@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -199,15 +198,16 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 	}
 }
 
-// A mention of a role nobody holds is kept for the role's next holder, and its attempt settles
-// queued and names no session. That gave the comment to nobody yet, so a copy decided after the keep
-// still goes to the issue's claimant and to an ask's follower. Beside an older attempt for the same
-// role, that older attempt decides: while it waits, the copy for the role's holder waits for it, and
-// where it failed, the copy goes out under the mention's key.
+// A mention of a role of the comment's own issue, while nobody holds it, is kept for the role's
+// next holder, and its attempt settles queued and names no session. That gave the comment to nobody
+// yet, so a copy decided after the keep still goes to the issue's claimant and to an ask's
+// follower. Beside an older attempt for the same role, that older attempt decides: while it waits,
+// the copy for the role's holder waits for it, and where it failed, the copy goes out under the
+// mention's key.
 //
-// The first try of an event can decide these copies while the mention is pending. NATS refuses
-// that try here, and the outbox rests on it with the mention kept before a second try is let go, so
-// no copy decided before the keep is still on its way.
+// The first try of an event can decide these copies while the mention is pending. The test's
+// publisher refuses that try here, and the outbox rests on it with the mention kept before a second
+// try is let go, so no copy decided before the keep is still on its way.
 func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	t.Parallel()
 	const claimant = "s-unheld-claimant"
@@ -228,7 +228,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 
 		rig.published.setRefuse(func(item contracts.Envelope) error {
 			if strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix) {
-				return bus.ErrNotAcknowledged
+				return errHeldBack
 			}
 			return nil
 		})
@@ -242,7 +242,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 				attempt, model.DeliveryStateQueued)
 		}
 		if at := publishedAt(t, rig.database, created); at != nil {
-			t.Fatalf("the comment's event was published at %v by the try NATS refused", at)
+			t.Fatalf("the comment's event was published at %v by the try that was refused", at)
 		}
 		rig.published.setRefuse(nil)
 		awaitFiring(t, timers, "the comment's event published by a later try", func() bool {

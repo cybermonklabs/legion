@@ -24,17 +24,19 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // targets are the targets of that event's own intents - the mentions this event carries, and no
 // other of the comment, so an edit that adds one decides on that one alone - and sessionID the
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
-// intent(s) on this chain have settled, and leaves out each one that waits for the later release
-// (model.MentionLeftToLaterReleaseSQL), which can still fail:
+// intent(s) on this chain have settled. It leaves out each one that waits for the later release
+// (model.MentionLeftToLaterReleaseSQL), which can still fail, and each taken attempt of a role that
+// names no session: the listener keeps it for the role's next holder, so it reached nobody yet.
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
 //     (the session already got the comment through the mention);
 //   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
 //     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
 //     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
 //     the event's own key;
-//   - if the newest attempt of one of them naming sessionID (or a session:<sessionID> target)
-//     ended failed, returns dedupeKey = contracts.AgentSendDedupeKey(sessionID, mentionKey) so a
-//     host that already holds the mention drops the copy;
+//   - if the newest attempt it read of one of them ended failed - one naming sessionID, one of a
+//     session:<sessionID> target, or one of a role that names no session - returns dedupeKey =
+//     contracts.AgentSendDedupeKey(sessionID, mentionKey) so a host that already holds the
+//     mention drops the copy;
 //   - otherwise returns skip = false, dedupeKey = "" (the copy goes under the event's own key).
 //
 // A copy no mention of the event can name reads nothing at all (intentCopyTargets): the read
