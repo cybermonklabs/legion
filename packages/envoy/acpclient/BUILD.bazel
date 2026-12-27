@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "acpclient",
+    srcs = [
+        "acpclient.go",
+        "errors.go",
+        "session.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/acpclient",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)
+
+go_test(
+    name = "acpclient_test",
+    size = "small",
+    srcs = [
+        "acpclient_test.go",
+        "rig_test.go",
+    ],
+    embed = [":acpclient"],
+    deps = [
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)

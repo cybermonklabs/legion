@@ -1,0 +1,245 @@
+package acpclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/legionacp"
+)
+
+// ReopenRequest is what Resume and Load need beside the session's ID.
+type ReopenRequest struct {
+	// Cwd is the session's working directory, which must be the one it was opened with.
+	Cwd string
+	// McpServers are the servers to connect for the session. Nil is sent as an empty list,
+	// because ACP's request has no default for it.
+	McpServers []acp.McpServer
+	// Meta goes in the request's _meta.
+	Meta map[string]any
+}
+
+// Session is one conversation with the agent.
+type Session struct {
+	c    *Conn
+	id   acp.SessionId
+	meta map[string]any
+}
+
+// ID is the session's ID, as the agent gave it.
+func (s *Session) ID() acp.SessionId { return s.id }
+
+// Meta is the _meta of the answer that opened the session, unchanged. A number in it keeps every
+// digit, as a json.Number.
+func (s *Session) Meta() map[string]any { return s.meta }
+
+// New opens a new session. Nothing else in this package does.
+func (c *Conn) New(ctx context.Context, r acp.NewSessionRequest) (*Session, error) {
+	resp, err := c.csc.NewSession(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{c: c, id: resp.SessionId, meta: metaMap(resp.Meta)}, nil
+}
+
+// Resume sends session/resume and nothing else. It fails with ErrNotOffered where the agent does
+// not offer it, and with ErrNoSession where the agent does not hold id. A failure is an error: it
+// never becomes Load and never becomes a new session.
+func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Session, error) {
+	if c.agent.AgentCapabilities.SessionCapabilities.Resume == nil {
+		return nil, ErrNotOffered
+	}
+	meta, err := metaOf(r.Meta)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.csc.ResumeSession(ctx, acp.ResumeSessionRequest{
+		SessionId:  id,
+		Cwd:        r.Cwd,
+		McpServers: servers(r.McpServers),
+		Meta:       meta,
+	})
+	if err != nil {
+		return nil, reopenError(err)
+	}
+	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, nil
+}
+
+// Load sends session/load and nothing else, also where the agent offers session/resume. A caller
+// that needs the stored updates again uses it. It fails as Resume does.
+func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Session, error) {
+	if !c.agent.AgentCapabilities.LoadSession {
+		return nil, ErrNotOffered
+	}
+	meta, err := metaOf(r.Meta)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.csc.LoadSession(ctx, acp.LoadSessionRequest{
+		SessionId:  id,
+		Cwd:        r.Cwd,
+		McpServers: servers(r.McpServers),
+		Meta:       meta,
+	})
+	if err != nil {
+		return nil, reopenError(err)
+	}
+	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, nil
+}
+
+// Prompt starts a turn and returns when that turn ends, after the handler had each update that
+// came before the answer. A handler therefore never calls Prompt itself. It fails with ErrBusy
+// where the agent says that a turn runs.
+//
+// A cancelled ctx stops the wait and not the turn: the request runs on the connection's own
+// context, so no $/cancel_request follows the caller's ctx to the agent. Cancel stops the turn.
+func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptResponse, error) {
+	r.SessionId = s.id
+
+	type answer struct {
+		resp acp.PromptResponse
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		resp, err := s.c.csc.Prompt(s.c.live, r)
+		answered <- answer{resp: resp, err: err}
+	}()
+
+	select {
+	case a := <-answered:
+		if a.err != nil {
+			if hasReason(a.err, reasonBusy) {
+				return a.resp, named(ErrBusy, a.err)
+			}
+			return a.resp, a.err
+		}
+		// Every update the agent sent before the answer is in the queue by now, because the SDK
+		// answers a request only after the handlers of the notifications before it have returned.
+		// The wait can cover a few updates that arrived after the answer as well; they are in the
+		// queue too, so it ends on the same handler.
+		if err := s.c.waitDelivered(ctx, s.c.arrivedCount()); err != nil {
+			return a.resp, err
+		}
+		return a.resp, nil
+	case <-ctx.Done():
+		return acp.PromptResponse{}, ctx.Err()
+	}
+}
+
+// Steer puts a message into the running turn through _session/steering. It fails with ErrIdle
+// where no turn runs, and with ErrNoSteering where the agent does not offer it. A Steer that
+// answers ErrIdle put nothing into the conversation, so the caller can send the same blocks with
+// Prompt: this package always asks for that behaviour, and meta cannot change it.
+func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map[string]any) error {
+	if !s.c.steering {
+		return ErrNoSteering
+	}
+	m, err := metaOf(meta)
+	if err != nil {
+		return err
+	}
+	if m == nil {
+		m = acp.Meta{}
+	}
+	if err := m.Set(legionacp.SteeringKey, legionacp.SteeringMeta{IdleBehavior: legionacp.IdlePromptRequired}); err != nil {
+		return err
+	}
+
+	raw, err := s.c.csc.CallExtension(ctx, legionacp.MethodSteering, legionacp.SteeringParams{
+		SessionID: string(s.id),
+		Prompt:    blocks,
+		Meta:      m,
+	})
+	if err != nil {
+		if isMethodNotFound(err) {
+			return named(ErrNoSteering, err)
+		}
+		return err
+	}
+
+	var result legionacp.SteeringResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return fmt.Errorf("acpclient: the agent's steering answer: %w", err)
+	}
+	if result.Outcome == legionacp.OutcomePromptRequired {
+		return ErrIdle
+	}
+	return nil
+}
+
+// Cancel stops the running turn and keeps the session.
+func (s *Session) Cancel(ctx context.Context) error {
+	return s.c.csc.Cancel(ctx, acp.CancelNotification{SessionId: s.id})
+}
+
+// SetOption sets one of the session's configuration options, such as its model.
+func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value string) error {
+	_, err := s.c.csc.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: s.id,
+			ConfigId:  id,
+			Value:     acp.SessionConfigValueId(value),
+		},
+	})
+	return err
+}
+
+// reopenError names what a failed session/resume or session/load means, where the agent said so.
+// Anything else stays as the agent answered it.
+func reopenError(err error) error {
+	switch {
+	case isMethodNotFound(err):
+		return named(ErrNotOffered, err)
+	case hasReason(err, reasonUnknownSession):
+		return named(ErrNoSession, err)
+	default:
+		if re, ok := requestError(err); ok && re.Code == codeResourceNotFound {
+			return named(ErrNoSession, err)
+		}
+		return err
+	}
+}
+
+// servers is the list to send, never nil, because ACP's resume and load requests state no default
+// for it.
+func servers(list []acp.McpServer) []acp.McpServer {
+	if list == nil {
+		return []acp.McpServer{}
+	}
+	return list
+}
+
+// metaOf encodes a caller's _meta, and is nil for none.
+func metaOf(values map[string]any) (acp.Meta, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	meta, err := acp.NewMeta(values)
+	if err != nil {
+		return nil, fmt.Errorf("acpclient: encoding _meta: %w", err)
+	}
+	return meta, nil
+}
+
+// metaMap is an agent's _meta as the caller reads it. A number keeps every digit as a
+// json.Number, and a value this package cannot decode stays as the agent's own bytes.
+func metaMap(meta acp.Meta) map[string]any {
+	if len(meta) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(meta))
+	for key, raw := range meta {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			out[key] = json.RawMessage(bytes.Clone(raw))
+			continue
+		}
+		out[key] = value
+	}
+	return out
+}

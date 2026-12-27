@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `acpclient` is the one client Legion speaks the Agent Client Protocol with, version 1, on
+  `coder/acp-go-sdk` v0.20.0. The worker's shim uses it beside Claude Code, Codex and Oh My Pi, on
+  the program's standard input and output; the daemon and Dispatch use it for the Go harness, over
+  the gateway's network connection. It starts no process, stores nothing, and knows no agent
+  program and no Legion rule: a profile for each program reads what differs out of `_meta` and out
+  of an error's `Data`. `Connect` opens a connection, `New` opens a session, `Resume` and `Load`
+  each send one request and nothing else, so a failed resume never becomes a new session, and
+  `Prompt`, `Steer`, `Cancel` and `SetOption` drive a session. It names the answers a caller must
+  tell apart: `ErrBusy`, `ErrIdle`, `ErrNoSteering`, `ErrNotOffered`, `ErrNoSession` and
+  `ErrBacklog`, each keeping the agent's own `RequestError` readable with `errors.As`.
+  It reads `session/update` itself, before the SDK, because the SDK refuses a notification whose
+  `sessionUpdate` it does not list and Codex's wake after a background command rests on such
+  kinds: every update reaches the handler with the agent's own bytes, in the order the agent sent
+  them, from a queue of its own, so a slow handler holds back no answer.
+time: 2026-12-27T07:40:10Z
+custom:
+  Issue: INFRA-8609
