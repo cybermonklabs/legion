@@ -51,6 +51,28 @@ func (c *campaign) recallHeld(j *campaignJob) error {
 	return c.recallCustody()
 }
 
+func (c *campaign) recallOutlived(j *campaignJob) error {
+	if j.Role != campaignRoleRecall {
+		return nil
+	}
+	host := c.job(j.Host)
+	if host == nil {
+		return fmt.Errorf("the recall attempt %s names no host the campaign holds: %q", j.Name, j.Host)
+	}
+	deleted, err := time.Parse(time.RFC3339, argAfterFlag(host.Args, "--delete-after"))
+	if err != nil {
+		return fmt.Errorf("the recall attempt %s's host %s names no time its instance is deleted: %w", j.Name, j.Host, err)
+	}
+	bound, err := time.ParseDuration(argAfterFlag(j.Args, "--deadline"))
+	if err != nil {
+		return fmt.Errorf("the recall attempt %s records no deadline: %w", j.Name, err)
+	}
+	if ends := c.now().Add(bound + c.readyMax()); deleted.Before(ends) {
+		return fmt.Errorf("the recall attempt %s was not started: it can run until %s and its host's instance is deleted at %s", j.Name, stampUTC(ends), stampUTC(deleted))
+	}
+	return nil
+}
+
 func (c *campaign) takeRecallStage(ctx context.Context, j *campaignJob) error {
 	if _, real := c.kube.(kubeCampaignCluster); !real || j.Role != campaignRoleRecall {
 		return nil

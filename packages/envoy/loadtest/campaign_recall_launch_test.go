@@ -314,6 +314,25 @@ func TestCampaignRecallContractNamesItsLoadgenAndItsFailure(t *testing.T) {
 	}
 }
 
+func TestCampaignStartsNoRecallThatItsHostsInstanceCannotOutlive(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	attempt := &campaignJob{Name: "example-rc1", Role: campaignRoleRecall, Host: "example-c1", Args: []string{campaignRoleRecall, "--deadline", "7200s"}}
+	for _, tc := range []struct {
+		name    string
+		deleted time.Time
+		starts  bool
+	}{
+		{"an instance deleted as the attempt's bound ends", now.Add(2 * time.Hour), true},
+		{"an instance deleted a minute sooner", now.Add(2*time.Hour - time.Minute), false},
+	} {
+		c := &campaign{now: func() time.Time { return now }, st: &campaignState{Config: campaignConfig{DryRun: true},
+			Jobs: []*campaignJob{{Name: "example-c1", Role: campaignRolePrepare, Args: []string{campaignRolePrepare, "--delete-after", stampUTC(tc.deleted)}}, attempt}}}
+		if err := c.recallOutlived(attempt); (err == nil) != tc.starts {
+			t.Errorf("%s: the attempt's start ended with %v, want it started %t", tc.name, err, tc.starts)
+		}
+	}
+}
+
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil

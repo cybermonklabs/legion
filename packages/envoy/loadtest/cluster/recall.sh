@@ -70,7 +70,7 @@ reach_limit() {
   kill -TERM "$pid" 2>/dev/null || true
 }
 mkdir -p "$private/source" "$private/executable" "$private/outcome" || exit 125
-chmod 700 "$private" "$private/source" "$private/executable" "$private/outcome" || exit 125
+chmod 700 "$private/source" "$private/executable" "$private/outcome" || exit 125
 trap 'cancel TERM 143' TERM
 trap 'cancel INT 130' INT
 trap 'cancel HUP 129' HUP
@@ -171,7 +171,7 @@ recall_prepared_job_end() {
         jq -r '[.items[] | select(.status.phase == "Running") | .metadata.name][0] // empty') || RECALL_JOB_POD=""
       if [ -n "$RECALL_JOB_POD" ]; then
         local transfer_rc=0
-        tar -C "$stage" -cf - . | kube_for 1800 exec -i "$RECALL_JOB_POD" -c "$container" -- tar -C "$stage" -xf - || transfer_rc=$?
+        (cd -- "$stage" && find . -mindepth 1 -maxdepth 1 -print0 | tar --null -T - -cf -) | kube_for 1800 exec -i "$RECALL_JOB_POD" -c "$container" -- tar -C "$stage" -xf - || transfer_rc=$?
         if ((transfer_rc == 0)) && kube exec "$RECALL_JOB_POD" -c "$container" -- touch /work/check/ready >/dev/null; then
           :
         else
@@ -516,7 +516,7 @@ check=${RECALL_CHECK:-/work/check}
 stage=${RECALL_STAGE:?} source=${RECALL_SOURCE:?}
 stamp() { date -u +%Y-%m-%dT%H:%M:%S.%NZ; }
 mkdir -p "$private/source" "$private/executable" "$private/outcome" || exit 2
-chmod 700 "$private" "$private/source" "$private/executable" "$private/outcome" || exit 2
+chmod 700 "$private/source" "$private/executable" "$private/outcome" || exit 2
 while IFS= read -r kv || [ -n "$kv" ]; do export "$kv"; done <"$control/observe.env"
 jq '{schema:"recall-observation-intervals-v1",attempt:.attempt,claim_uid:.claim_uid,intervals:(.bounds|with_entries(select(.key=="transfer" or .key=="readiness" or .key=="observation_work" or .key=="cooperative_stop" or .key=="escalation" or .key=="backend_confirmation" or .key=="terminal_persistence")|.value={limit:.value,started_at:null,ended_at:null,status:"unobserved",source:"writer"}))}' "$control/observe.request" >"$private/outcome/intervals.json" || exit 2
 interval() {
@@ -700,7 +700,7 @@ cmd_recall_observe() {
     done
     deadline_left=$((end - $(now)))
     ((deadline_left > 0)) || die "recall-observe: transfer bound expired"
-    tar -C "$stage" -cf - . | kube_for "$deadline_left" exec -i "$pod" -c observation -- tar -C "$stage" -xf - || die "recall-observe: stage transfer failed"
+    (cd -- "$stage" && find . -mindepth 1 -maxdepth 1 -print0 | tar --null -T - -cf -) | kube_for "$deadline_left" exec -i "$pod" -c observation -- tar -C "$stage" -xf - || die "recall-observe: stage transfer failed"
     kube exec "$pod" -c observation -- touch /work/check/ready >/dev/null || die "recall-observe: transfer marker failed"
     return
   fi

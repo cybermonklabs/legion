@@ -4069,6 +4069,9 @@ func (c *campaign) create(ctx context.Context, j *campaignJob) error {
 		return err
 	}
 	if s.State == jobAbsent {
+		if err := c.recallOutlived(j); err != nil {
+			return err
+		}
 		if err := c.takeRecallStage(ctx, j); err != nil {
 			return err
 		}

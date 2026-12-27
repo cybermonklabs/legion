@@ -461,7 +461,7 @@ func (k kubeCampaignCluster) RecallContract(ctx context.Context, stage string, v
 	name := "recall-contract-" + version.Hash[:12]
 	args := []string{"recall", "--contract", "--namespace", k.cfg.Namespace, "--image", k.cfg.Image, "--check-stage", stage,
 		"--command-file", version.Command, "--check-version", version.ContentVersion, "--check-file-version", version.Hash,
-		"--name", name, "--deadline", "60s", "--check-goarch", goarch}
+		"--name", name, "--deadline", "15m", "--check-goarch", goarch}
 	for _, input := range version.Inputs {
 		args = append(args, "--check-input", input)
 	}
