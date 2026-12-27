@@ -25,10 +25,12 @@ worker() {
       code=0
       (cd "$work/$arm/packages/envoy/internal/catchup" && "$work/$arm.test" -test.run "$cases" -test.v -test.count=1 -test.timeout=54s) > "$log" 2>&1 || code=$?
       printf '%s %s %s\n' "$name" "$arm" "$code" >> "$out/$name-$id.results"
-      if (( code != 0 || n <= 20 )); then cp "$log" "$out/$name-$arm-$id-$n-exit$code.log"; fi
+      if (( code != 0 || n == 1 )); then cp "$log" "$out/$name-$arm-$id-$n-exit$code.log"; fi
     done
   done
 }
-for id in 1 2 3 4 5 6 7 8 9 10; do worker expired '^TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded$' "$id" & done
+for id in 1 2 3 4; do worker latestop '^TestALateStopOfServingKeepsTheConsumptionsTheNextServingTook$' "$id" & done
+for id in 1 2 3; do worker texts '^TestTextsLookupKeepsRecentRecordsAcrossTheBucketClockSkew$' "$id" & done
+for id in 1 2 3; do worker fallback '^TestEveryConditionalWriteTakesEachRefusalShapeOnTheFallbackSync$/^fallback-sync$/^10071-at-0$' "$id" & done
 wait
 cat "$out"/*.results | awk '{k=$1 " " $2; runs[k]++; if ($3 != 0) failed[k]++} END {for (k in runs) print "PAIR " k " runs=" runs[k] " failed=" failed[k]+0}' | sort | tee "$out/summary.txt"
