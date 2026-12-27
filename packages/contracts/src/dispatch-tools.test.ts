@@ -2,19 +2,21 @@ import { describe, expect, test } from "bun:test";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { ISSUE_TITLE_MAX } from "./dispatch-api";
+import { dispatchToolSpecs } from "./dispatch-tools/catalogue";
 import {
   DISPATCH_HANDOFF_BODY_MAX,
   type DispatchToolSpec,
   dispatchToolSchema,
-  dispatchToolSpecs,
   ISSUE_STATUS_OPTIONS,
   ISSUE_UPDATE_PATCH_FIELDS,
   PROJECT_KEY_RULE,
+} from "./dispatch-tools/shared";
+import {
   pathKeepsBytesOf,
   SEARCH_QUERY_MAX,
   uploadExtensionOf,
   uploadTypeFrom,
-} from "./dispatch-tools";
+} from "./dispatch-tools-constants";
 import { type SchemaApi, type SchemaNode, zodSchemaApi } from "./tool-schema";
 
 const schemaApi = zodSchemaApi(z);
@@ -1064,7 +1066,9 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", labels_add: ["x".repeat(41)] }).success).toBe(false);
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
     expect(update.validation?.message).toContain("labels_add goes without labels.");
-    expect(argumentDescription("dispatch_issue_update", "labels")).toContain("Use labels or labels_add, not both.");
+    expect(argumentDescription("dispatch_issue_update", "labels")).toContain(
+      "Use labels or labels_add, not both."
+    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1126,9 +1130,7 @@ describe("dispatchToolSpecs", () => {
       ).toEqual([refusal]);
     }
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
-    expect(update.validation?.message).toEndWith(
-      "Omit all other update fields."
-    );
+    expect(update.validation?.message).toEndWith("Omit all other update fields.");
   });
 
   test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
