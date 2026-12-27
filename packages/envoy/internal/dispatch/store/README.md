@@ -16,9 +16,8 @@ The `ALTER TABLE` that adds them takes ACCESS EXCLUSIVE, so a session that holds
 `/healthz` reports `schema_version` as the highest applied version (`max(version)`), not proof that every lower version has applied.
 
 The apply-order test's `gitfs.Read` batches missing blobs in a partial clone with `git diff-tree`, which ignores `diff.orderFile`; an unreadable order file can make the porcelain `git diff` fail.
-To run that test by hand over other commits, set `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` under `go test`; the Bazel target reads neither, and [`bazel/change_base.bzl`](../../../../../bazel/change_base.bzl) shows its form.
-The target's key holds the two sets of migrations and no commit, so a new base with the same migrations reuses the result.
-A pull request that leaves a table empty after the test's seed adds that table's entry to `applyOrderSeedValues` in `apply_order_test.go`.
+To run that test by hand over other commits, set `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` under `go test`; the head must hold no `.census.sql` file.
+A pull request that leaves a table empty after the test's seed adds an entry to `applyOrderSeedValues` in `apply_order_test.go`, for the table or column that the failure names.
 
 A failure on the schemas says nothing about the rows, because that test compares rows only where the schemas agree.
 A failure that names no pair clears no pair: a third migration, or a later write to a differing table, can keep the replay of a guilty pair from reproducing the whole set's difference.
@@ -30,9 +29,9 @@ The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum`
 `envoy-dispatch` must refuse a subcommand that it does not know rather than serve: an image that predates the subcommand would otherwise boot, and with the migrate step off migrate, when a deployment asks it for that subcommand.
 
 Where a deployment runs the migrate step (`envoy-dispatch migrate` under `DISPATCH_MIGRATE_STEP=on`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
-The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so a migration's time is planned against the deadline less the slowest start of the migrate pod seen on earlier applies.
+It ends the pod and not a statement that PostgreSQL already runs: a concurrent index build runs on and holds the migration lock, and the next Job waits for that lock.
+The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so plan everything that one run does, every pending migration and release pass included, against the deadline less the slowest start of the migrate pod seen on earlier applies.
 A run that outlasts the deadline fails the Job, so the apply fails without rolling the app, and the earlier build serves on.
-So each migration's schema change must fit in what is left of the deadline.
 Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
 
 Use `public` as the effective migration schema because some migrations qualify names with `public`; creating other objects elsewhere can leave an incompatible schema.
@@ -152,20 +151,22 @@ Postgres can go on refusing a write that repeats a key through that INVALID inde
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
 During a roll the new build's required migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
-Make a schema change in two releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
+Spread a schema change over releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
+Stop writing the old shape no earlier than the release after the one that stops reading it, and drop it no earlier than the release after that, because a migration runs while the release before it still serves.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
-Do not then drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
-Ship the contraction no earlier than the following release, once no running build uses the old shape.
+`NOT VALID` skips only the stored rows, so a constraint or a unique index that a write of the release before can break comes in a later release.
+The migration-lock test refuses ACCESS EXCLUSIVE, which adding a column or a check takes, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
+In that release, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
   A constant default does not rewrite the table.
   A later release can remove the default once every running build supplies the column.
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
-  The previous build writes only the old column during the roll, so read that one until a second backfill, and drop it in a later release; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
+  The previous build writes only the old column during the roll, so read that one until a second backfill; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
 
-- To narrow a type, make a nullable column `NOT NULL` or add a check, first release code that writes only values the narrower shape allows.
-  Apply the narrowing in a later release.
+- To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
+  Fill the stored rows and apply the narrowing in a later release.
 
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store once the process serves rather than in a migration ([Retired indexes](#retired-indexes)).
 
@@ -193,7 +194,7 @@ Keep the unused `events` index from `20261120140005_events_repo_project` with `r
 
 Keep the columns that an event append writes (`last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`) out of every index of `issues`, so that its update of the issue can stay heap-only.
 In four load runs with one seed and one request mix, an indexed newest-event id on `issues` cut the heap-only share of its updates from about 73% to about 38.6%, and raised the WAL records from about 7.1 million to about 10.2 million.
-Put neither `title` nor `claimed_by` in a btree index of `issues`: an index row holds at most 2,704 bytes, which a title can exceed, and `claimed_by` holds a claiming session's origin as its request sent it, so a valid create, rename or claim could fail.
+Put neither `title` nor `claimed_by` in a btree index of `issues`: an index row holds at most 2,704 bytes, which a title can exceed, and `claimed_by` holds a claiming session's origin, whose length has no cap, so a valid create, rename or claim could fail.
 
 `issues` has autovacuum settings of its own, because the append's heap-only updates clear each page's all-visible bit while page pruning keeps the dead rows under the default trigger, so autovacuum would run on it too rarely.
 Once 25% to 30% of the pages are not all-visible, the planner leaves the list-order indexes for a sequential scan: a page of every project took 723 ms at 175,020 issues with 49.8% of the pages not all-visible, against 160 ms at 0%.
@@ -207,7 +208,7 @@ It never reads the events by the issue, because an issue can have hundreds of th
 `priority_members_recompute` must read the facts of an issue's ancestors by key: with the ancestors named by `in (select …)`, the planner on tables without statistics reads every `advances` fact of the database, and each write whose trigger calls the function pays for that at its commit.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
-Where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again:
+After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; the two still differ after it:
 
 ```sql
 begin;
@@ -301,17 +302,17 @@ They run under the default.
 The index of a whole document version has `wholeVersionStatementTimeout`, because its statements grow with the version's blocks: at 150,000 blocks the `graph_nodes` insert took 17.8 s and the `document_blocks` insert 23.1 s alone on a build runner, and past 30 s under load.
 Begin a transaction with that bound only where none of its lock waits must stay unbounded, as in a document's settlement and the block-index reconciliation.
 Their lock waits end at the same bound.
-A settlement that starts at shutdown ends sooner: it has at most `ShutdownDrainBudget`, and waits only 100 ms for the document's cursor lock.
+At shutdown, the settlement of an open document ends sooner: it has at most `ShutdownDrainBudget`, and waits only 100 ms for the document's cursor lock.
 `wholeVersionStatementTimeout` is more than three times the longest hold of a document's owner lock measured, 44 s, by a block-index pass.
 Every other transaction of the server bounds the index alone, so that its lock waits keep the bound they had.
 Queue `refs.ClearExcerpts` after the index gives its bound back, because it waits for row locks.
 
 The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
-The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they hold owners' locks that other writes wait for.
+The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
 
 ## Retired indexes
 
-Once no statement of a release reads an index, a later release can retire it, unless it backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+Once no statement of a release reads an index, a later release can retire it, unless it is unique, backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes drops the index after it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
 Do not queue a concurrent drop behind an index build of the same table: the drop holds an older snapshot while waiting for the build's table lock, and the build can wait for that snapshot, forming a deadlock.
@@ -324,7 +325,8 @@ The release that drops it deploys in this order:
 
 1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
 
-2. The deployment proves that every process of a build before that release has ended: for each such container, the runtime's exit record and the kubelet's record of the container's death, bound to the container's identity and its pod's build, read from the cluster's node logs.
+2. The deployment proves that every process of a build before that release has ended: for each such container, the runtime's record of its exit, bound to the container's identity and its build.
+   On Kubernetes that is the runtime's exit record and the kubelet's record of the container's death, read from the cluster's node logs.
    A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails can go on serving (`processes.Registration`), and an idle one scans nothing.
    Unknown or contradictory state stops the release.
 
@@ -369,8 +371,8 @@ Start the earlier build, or drop a covering index, only after the catalog shows 
 pg_textsearch 1.5.1 can omit a term from a multi-word score after building over HOT-updated rows and later merging segments.
 Its build records a HOT row under the chain root, whose position can put documents out of the CTID order the merge assumes.
 An update of unindexed columns can create such a chain when the page has room; `REINDEX` reads the same heap and is not the repair.
-Such an update harms every later build over the same heap, not an index that exists, and a spill or a merge alone never brings the defect back.
-Version 1.7.0 fixes the defect; `SELECT extversion FROM pg_extension WHERE extname = 'pg_textsearch'` answers the version that a database holds.
+Such an update can harm each later bm25 build over the same heap, not an index that exists, and a spill or a merge alone never brings the defect back.
+Version 1.7.0 of the library fixes the defect; `SHOW pg_textsearch.library_version` answers the version that the server has loaded, which can be newer than the catalog's `extversion`.
 Single-word scores and the scores that a search computes from text stay right.
 Treat `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` as a request to repack, including when it is logged as the process leaves a build running.
 The repair is a repack: `pg_repack` copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
@@ -384,7 +386,7 @@ Before it:
 
 - Free disk is at least twice `pg_total_relation_size('search_items')`, read from Cloud Monitoring's disk bytes used against the disk's size: the new copy, and WAL of about its size.
 
-- The login is a member of `cloudsqlsuperuser` and of the role that owns `search_items` (`select tableowner from pg_tables where tablename = 'search_items'`).
+- The login is a superuser or, on Cloud SQL, a member of `cloudsqlsuperuser`, of the role that owns `search_items` (`select tableowner from pg_tables where tablename = 'search_items'`) and of the role that owns the extension `pg_repack`, where it exists (`select extowner::regrole from pg_extension where extname = 'pg_repack'`).
 
 - No index on `search_items` is `INVALID`: from 1.5.2 pg_repack refuses such a table.
   Let `api.RunSearchIndexBuild` finish its build, or drop the leftover.
@@ -413,7 +415,7 @@ Set `lock_timeout = '1s'` for that cleanup and retry rather than queuing every s
 
 `VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
 It holds ACCESS EXCLUSIVE on `search_items` from its start to its end, so every search of the present and every write of `search_items` waits: run it in a maintenance window, with Dispatch stopped.
-It needs free disk for a second copy of the table and its indexes.
+It needs free disk for a second copy of the table and its indexes, and for WAL of about that size.
 An INVALID index needs no drop first, unless its `indislive` is false: `VACUUM FULL` builds it again and leaves it valid.
 
 ```
@@ -421,7 +423,7 @@ PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c 
 psql "$DATABASE_URL" -c 'vacuum full public.search_items'
 ```
 
-Dispatch's own login may run it, since it owns the table.
+Run it as the login that owns `search_items`: for a login that may not vacuum the table, PostgreSQL only warns and skips it.
 
 ## Meaning vectors
 
@@ -435,7 +437,7 @@ Continue past rejected stale or hidden candidates, with the live-row checks insi
 Obtain a person's ruling before shipping an arm that cannot meet that rule.
 
 The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
-After a move to another project an owner's vectors stay in the old partition until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
+After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
 `select progress_at from meaning_vectors_fill;` answers when the fill's row last changed, by a batch, a pause or a resume: a resume that measures the database's load over a past hour reads it first, to tell whether that hour can hold the fill's own batches.
 `progress_at` records changes of the row alone, not the partitions' first graph builds that run once the fill is done, or that a pause lets finish.
@@ -466,7 +468,7 @@ To run the first fill:
 3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
    The table refuses an unpause when it requires a backup and no backup is recorded.
 
-4. Watch the `dispatch: meaning vector fill is running` log, replication lag and free storage.
+4. Watch the log lines that start `dispatch: meaning vector fill`, replication lag and free storage.
    To pause the paced fill and each partition's first index build, run `update meaning_vectors_fill set paused = true;`.
    A batch stops at its next boundary; a sent concurrent index build runs on, and can still fail.
    Set `paused = false` to resume.

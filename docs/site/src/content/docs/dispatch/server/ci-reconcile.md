@@ -49,27 +49,24 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
 
 - The pass keys a record by the name that GitHub's check suites give the repository, or by the stored row's until it has read one, because Dispatch can store a pull request's row in lower case, while the listener keys a webhook's record by GitHub's own case.
 
-- An older listener that writes a record again drops a suite's `no_pull_request`, and Dispatch's next read writes it back.
+- Dispatch writes back a suite's `no_pull_request` that an older listener dropped.
   That write must move neither the settlement nor the quiet period (`recordSuite`), or it would void that listener's claim and start a read loop.
 
 - Dispatch stops a verify episode with the hash that the listener's claim holds and does not hash the record again, because another listener build can hash the same record differently.
 
 - The `ci-verify` lease can move between processes, so a process can compare a suite's runs with an older set of run ids than another process holds.
   That is safe because the run listing keeps every attempt (`filter=all`): an older set of a suite's runs can only make the process hold its answer more often.
-  A process with no set, as after a restart, skips that comparison; the suite's times still hold the head.
 
 - GitHub can leave a GitHub Actions suite in progress after its last run completed, so an open suite alone must not hold the verify answer for good.
   `actionsSuiteQuiet` covers the moment between a job's end and GitHub's creation of the jobs that depend on it.
 
 - When Dispatch finds that the CI record of an open pull request's head has expired and no read brings it back, it marks the issues that hold the pull request.
-  The bucket sends no event when it expires a record, so the check states that Dispatch computed from the record would otherwise stand.
+  The bucket sends no event when it expires a record.
   A webhook can make the record again later, and the new record then holds only the runs written since.
   The pass cannot tell such a record from one that later writes kept alive, so a record in the bucket does not spare a head whose deadline has passed the whole read.
-  A probe of the bucket that fails moves that deadline one interval on, and a later writer can then extend it without that read.
   Where the pass leaves a head whose record is gone unstamped, it does not clear the passed deadline until it gives the head up: a cleared deadline would take the expiry of a record that a webhook makes again, and the pass would stamp the head without a read.
 
-- A whole read that `pull_request_heads.ci_read_whole_sha` asked for marks the issues that hold the pull request even where its writes change nothing, because an earlier pass can have written the record and stopped before its mark.
-  Where GitHub refused the list of workflow runs, it marks nothing and keeps the request.
+- A whole read that `pull_request_heads.ci_read_whole_sha` asked for must not leave out its mark because its writes change nothing: an earlier pass can have written the record and stopped before its mark.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
 
 - GitHub counts no `304` against the primary rate limit, so a repeated read sends the `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
@@ -78,21 +75,19 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
   A head's own listings need no such request, because growth changes the page's `total_count` or its newest-first body.
   The read of a pull request that a verify stop rests on is never conditional (`githubapp.Unconditional`), so each is GitHub's whole answer of that moment.
 
-- Beside a listener that writes no webhook marks, the pass remembers, in its own process alone, when it read each open head and reads the others first.
-  The pass takes a listener for one that writes no marks once the newest mark is an hour old (`cireconcile.MarkWindow`), so that round starts up to an hour after a listener's rollback.
-  An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round, which takes about 70 minutes for 2,700 open heads.
+- The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`), and then reads the open heads in turn.
+  An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.
   The pass's log line then reads `listener_marks=false`, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
   Once the process has read the marks, or has served for an hour, the pass also reads again each stamped head that it has not given up and whose record has not overflowed, because such a listener asks for no read of a head that it holds, so only the pass's own read brings a result whose webhook was lost.
-  Where a read leaves a record that did not overflow, the pass clears the head's stamp, so that a pass reads the head again once a listener that writes marks serves.
-  `cireconcile.UnrecordedRetryMax` also ends that memory, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
+  `cireconcile.UnrecordedRetryMax` ends the pass's memory of when it read a head, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
 
 - `kvwatch.BackoffScanIdleTimeout` must stay shorter than nats.go's first heartbeat check of an ordered consumer, 10 seconds after the create.
   Otherwise nats.go can create the consumer of a stalled read again before the watcher retires it, and a consumer that delivered nothing starts again at the stream's first sequence.
   The watcher backs off its rereads so it limits fresh scans while a NATS hub stalls.
   The CI bucket expires an old request with no delete marker, so the watch forgets any request older than the bucket's `MaxAge`.
 
-- Keep `ENVOY_CI_VERIFY=on` on the listener wherever legacy settlement must see required commit statuses, until the guarded listener is ready for the [CI lane switch](/legion/dispatch/server/ci-lane/#recovery).
-  But for a completed GitHub Actions suite, whose webhook carries its run count, a record cannot tell "no more checks" from "their webhooks never reached me".
+- Keep `ENVOY_CI_VERIFY=on` on the listener wherever legacy settlement must see required commit statuses, and set it on again after a return from the [CI lane](/legion/dispatch/server/ci-lane/#recovery) to legacy.
+  But for a completed GitHub Actions suite whose own webhook, which carries the run count, arrived, a record cannot tell "no more checks" from "their webhooks never reached me".
   A commit status that a GitHub Actions job posts can land seconds before the job's last check run completes.
   The verify read brings a run that GitHub never delivered only where GitHub had created the run before that read.
   The verify read records no commit status that is still pending, and none at all where the installation does not grant Commit statuses.
@@ -111,9 +106,9 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
 - A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger of migration `20261223141033` installed.
   Run that migration's down SQL only after every Dispatch instance runs a build that does not use the columns.
   The migration's version remains recorded, so if you ran the down SQL, run the up SQL before you upgrade again.
-  Existing verify stops outlive a rollback: one with a retry time waits for it, and one with none stays until a new observation changes the snapshot, a guarded clear succeeds or the record expires.
+  An existing verify stop outlives a rollback: it ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
 
-- With `ENVOY_CI_VERIFY=on`, deploy Dispatch before the listener and roll the listener back first: beside a Dispatch that drops claim IDs, the listener settles no head.
+- With `ENVOY_CI_VERIFY=on`, deploy Dispatch before the listener and roll the listener back first: beside a Dispatch that drops claim IDs, no head gets its first settlement.
 
 - The `ci_results_*` counts on the `ci reconcile pass` line are always 0 in a deployment, which does not mean that no CI-results run was read.
   Its `records` count includes writes that are not repairs.
