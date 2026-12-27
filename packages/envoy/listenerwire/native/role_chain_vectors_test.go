@@ -140,8 +140,7 @@ func (v *roleChainRequestValue) writableRequest(t *testing.T) native.RoleChainRe
 	return request
 }
 
-func (v roleChainAnswerValue) answer(t *testing.T) native.RoleChainAnswer {
-	t.Helper()
+func (v roleChainAnswerValue) answer() native.RoleChainAnswer {
 	answer := native.RoleChainAnswer{Outcome: v.Outcome, RetryAfterMs: v.RetryAfterMs, Reason: v.Reason}
 	if v.Continuation != nil {
 		answer.Continuation = *v.Continuation
@@ -152,8 +151,7 @@ func (v roleChainAnswerValue) answer(t *testing.T) native.RoleChainAnswer {
 	return answer
 }
 
-func roleChainPlain(t *testing.T, a native.RoleChainAnswer) roleChainAnswerValue {
-	t.Helper()
+func roleChainPlain(a native.RoleChainAnswer) roleChainAnswerValue {
 	plain := roleChainAnswerValue{Outcome: a.Outcome, RetryAfterMs: a.RetryAfterMs, Reason: a.Reason}
 	if a.Outcome != native.RoleChainOutcomePage {
 		return plain
@@ -239,7 +237,7 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DecodeRoleChainAnswer: %v", err)
 			}
-			if got := roleChainPlain(t, answer); !reflect.DeepEqual(got, vector.Decoded) {
+			if got := roleChainPlain(answer); !reflect.DeepEqual(got, vector.Decoded) {
 				t.Fatalf("answer = %+v, want %+v", got, vector.Decoded)
 			}
 			want := vector.Encoded
@@ -258,7 +256,7 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DecodeRoleChainAnswer: %v", err)
 			}
-			if got := roleChainPlain(t, answer); !reflect.DeepEqual(got, vector.Decoded) {
+			if got := roleChainPlain(answer); !reflect.DeepEqual(got, vector.Decoded) {
 				t.Fatalf("answer = %+v, want %+v", got, vector.Decoded)
 			}
 			if encoded, err := native.EncodeRoleChainAnswer(answer, request); err == nil {
@@ -281,7 +279,7 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 		}
 		t.Run(vector.Name, func(t *testing.T) {
 			request := vector.Request.writableRequest(t)
-			if encoded, err := native.EncodeRoleChainAnswer(vector.Answer.answer(t), request); err == nil {
+			if encoded, err := native.EncodeRoleChainAnswer(vector.Answer.answer(), request); err == nil {
 				t.Fatalf("wrote %s", encoded)
 			}
 		})
