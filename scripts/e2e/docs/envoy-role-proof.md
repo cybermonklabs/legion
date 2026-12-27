@@ -347,8 +347,9 @@ A call resolves through these rules, and through nothing else:
   Each package whose code converts to one type with no name has a wrapper of its own, and a binary enters the wrapper of a package it links.
   SSA keeps one body for identical types, so the packages a body takes are read from what makes types identical: an interface counts by its methods, whatever interfaces it embeds.
   An unexported method or field counts the package that declares it by its import path, as Go's type identity does, so the binary of a package's test variant links it as well.
-  `<type>`, and each other type a finding's text gives, is written from that identity too, so a finding's key is the same whichever package's code SSA read first.
-  It has no syntax, so a call in it is placed at the declaration of that named type, which both ends of a range hold while they hold the type, and named by that name.
+  `<type>`, each other type a finding's text gives, and the receiver of an interface call are written from that identity too, so a finding's key is the same whichever package's code SSA read first.
+  A wrapper, thunk or bound method has no syntax, so a call in it is named by its name and placed at the declaration of its receiver's named type, which both ends of a range hold while they hold the type.
+  Where that type has no name, the call is placed at the declaration of the method SSA kept, which can be in the other package; no key holds a position.
   A method of the standard library or the NATS client reached this way is classified as a call outside the repository.
 
 - A value made outside the repository: the result of a call of a function outside it, a variable or a field of a package outside it, and a method value of a method outside it.

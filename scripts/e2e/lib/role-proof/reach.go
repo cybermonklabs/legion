@@ -1026,7 +1026,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 			}
 		}
 		if onNATS {
-			add(kindSocket, site.call.Pos(), s.p.funcLabel(site.method)+" on a NATS value of a connection that is not in-process", site.method.FullName(), "")
+			add(kindSocket, site.call.Pos(), site.methodName()+" on a NATS value of a connection that is not in-process", site.methodName(), "")
 		}
 	}
 	if s.reachesNoCallee(site) && len(unseen) == 0 {
@@ -1130,7 +1130,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 				slices.Sort(outsideNames)
 				names = slices.Compact(outsideNames)
 			} else {
-				names = []string{site.method.FullName()}
+				names = []string{site.methodName()}
 			}
 			for _, name := range names {
 				if !operating[name] {

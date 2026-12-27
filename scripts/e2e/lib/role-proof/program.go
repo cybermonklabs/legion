@@ -322,6 +322,8 @@ type callSite struct {
 	callText string
 }
 
+func (c *callSite) methodName() string { return "(" + typeText(c.iface) + ")." + c.method.Name() }
+
 func (c *callSite) funExpr() string {
 	c.texts()
 	return c.funText
