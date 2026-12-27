@@ -42,7 +42,7 @@ func (s *Session) Meta() map[string]any { return s.meta }
 
 // New opens a new session. Nothing else in this package does.
 func (c *Conn) New(ctx context.Context, r acp.NewSessionRequest) (*Session, error) {
-	resp, err := c.csc.NewSession(ctx, r)
+	resp, err := request(ctx, c, func(ctx context.Context) (acp.NewSessionResponse, error) { return c.csc.NewSession(ctx, r) })
 	if err != nil {
 		return nil, err
 	}
@@ -64,14 +64,16 @@ func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.csc.ResumeSession(ctx, acp.ResumeSessionRequest{
-		SessionId:  id,
-		Cwd:        r.Cwd,
-		McpServers: r.McpServers,
-		Meta:       meta,
+	resp, err := request(ctx, c, func(ctx context.Context) (acp.ResumeSessionResponse, error) {
+		return c.csc.ResumeSession(ctx, acp.ResumeSessionRequest{
+			SessionId:  id,
+			Cwd:        r.Cwd,
+			McpServers: r.McpServers,
+			Meta:       meta,
+		})
 	})
 	if err != nil {
-		return nil, reopenError(asked(ctx, err))
+		return nil, reopenError(err)
 	}
 	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
 }
@@ -87,30 +89,36 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.csc.LoadSession(ctx, acp.LoadSessionRequest{
-		SessionId:  id,
-		Cwd:        r.Cwd,
-		McpServers: r.McpServers,
-		Meta:       meta,
+	resp, err := request(ctx, c, func(ctx context.Context) (acp.LoadSessionResponse, error) {
+		return c.csc.LoadSession(ctx, acp.LoadSessionRequest{
+			SessionId:  id,
+			Cwd:        r.Cwd,
+			McpServers: r.McpServers,
+			Meta:       meta,
+		})
 	})
 	if err != nil {
-		return nil, reopenError(asked(ctx, err))
+		return nil, reopenError(err)
 	}
 	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
 }
 
 // Prompt starts a turn and returns when that turn ends, well or with an error, after the handler
-// had each update that came before the answer. A handler therefore never calls Prompt itself. It
-// fails with ErrBusy where the agent says that a turn runs.
+// had each update that came before the answer. It fails with ErrBusy where the agent says that a
+// turn runs.
 //
-// A cancelled ctx stops the wait and not the turn: the request runs on the connection's own
-// context, so no $/cancel_request follows the caller's ctx to the agent. Cancel stops the turn.
+// A ctx that ends during the turn stops the wait and not the turn: the request runs on the
+// connection's own context, so no $/cancel_request follows the caller's ctx to the agent. Cancel
+// stops the turn. A ctx that had ended before the call starts no turn: that is ErrNotSent.
 //
 // The answer is the agent's whenever the turn ended, also beside an error: a ctx that ends during
 // the wait for the handler gives the agent's acp.PromptResponse and a non-nil error, where a
 // failed turn gives the zero value. This package reads nothing out of that answer, so a caller
 // that tells the two apart by its StopReason is trusting the agent to have sent one.
 func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptResponse, error) {
+	if ctx.Err() != nil {
+		return acp.PromptResponse{}, stopped(ctx, ErrNotSent)
+	}
 	r.SessionId = s.id
 
 	type answer struct {
@@ -125,14 +133,15 @@ func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptRe
 
 	select {
 	case a := <-answered:
-		err := a.err
+		// The request ran on the connection's own context, so only its end can have stopped it.
+		err := s.c.answer(context.Background(), a.err)
 		if hasReason(err, reasonBusy) {
 			err = named(ErrBusy, err)
 		}
 		// A failed turn sent updates too, so the wait comes before either answer.
 		return a.resp, errors.Join(err, s.c.settle(ctx))
 	case <-ctx.Done():
-		return acp.PromptResponse{}, ctx.Err()
+		return acp.PromptResponse{}, stopped(ctx, nil)
 	}
 }
 
@@ -143,7 +152,9 @@ func (s *Session) Close(ctx context.Context) error {
 	if s.c.agent.AgentCapabilities.SessionCapabilities.Close == nil {
 		return ErrNotOffered
 	}
-	_, err := s.c.csc.CloseSession(ctx, acp.CloseSessionRequest{SessionId: s.id})
+	_, err := request(ctx, s.c, func(ctx context.Context) (acp.CloseSessionResponse, error) {
+		return s.c.csc.CloseSession(ctx, acp.CloseSessionRequest{SessionId: s.id})
+	})
 	if err != nil {
 		return reopenError(err)
 	}
@@ -155,9 +166,9 @@ func (s *Session) Close(ctx context.Context) error {
 // answers ErrIdle put nothing into the conversation, so the caller can send the same blocks with
 // Prompt: this package always asks for that behaviour, and meta cannot change it.
 //
-// Only an answer that says the agent took the message is a success. codex-acp answers "failed"
-// for a steer it could not take (src/AcpExtensions.ts), and an answer this package does not know
-// is an error too, because a caller that read it as a success would lose the message.
+// Only an answer that says the agent took the message is a success. An answer this package does
+// not know is an error too, because a caller that read it as a success would lose the message.
+// Where the caller's ctx or the connection ended first, the agent may have taken the message.
 func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map[string]any) error {
 	if !s.c.steering {
 		return ErrNoSteering
@@ -173,16 +184,16 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 		return err
 	}
 
-	raw, err := s.c.csc.CallExtension(ctx, legionacp.MethodSteering, legionacp.SteeringParams{
+	raw, err := s.c.Call(ctx, legionacp.MethodSteering, legionacp.SteeringParams{
 		SessionID: string(s.id),
 		Prompt:    blocks,
 		Meta:      m,
 	})
 	if err != nil {
 		if isMethodNotFound(err) {
-			return named(ErrNoSteering, asked(ctx, err))
+			return named(ErrNoSteering, err)
 		}
-		return asked(ctx, err)
+		return err
 	}
 
 	var result legionacp.SteeringResult
@@ -205,17 +216,21 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 
 // Cancel stops the running turn and keeps the session.
 func (s *Session) Cancel(ctx context.Context) error {
-	return s.c.csc.Cancel(ctx, acp.CancelNotification{SessionId: s.id})
+	return s.c.tell(ctx, func(ctx context.Context) error {
+		return s.c.csc.Cancel(ctx, acp.CancelNotification{SessionId: s.id})
+	})
 }
 
 // SetOption sets one of the session's configuration options, such as its model.
 func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value string) error {
-	_, err := s.c.csc.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
-		ValueId: &acp.SetSessionConfigOptionValueId{
-			SessionId: s.id,
-			ConfigId:  id,
-			Value:     acp.SessionConfigValueId(value),
-		},
+	_, err := request(ctx, s.c, func(ctx context.Context) (acp.SetSessionConfigOptionResponse, error) {
+		return s.c.csc.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+			ValueId: &acp.SetSessionConfigOptionValueId{
+				SessionId: s.id,
+				ConfigId:  id,
+				Value:     acp.SessionConfigValueId(value),
+			},
+		})
 	})
 	return err
 }

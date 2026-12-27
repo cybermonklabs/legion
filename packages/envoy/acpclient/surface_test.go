@@ -462,27 +462,35 @@ func TestCloseEndsTheConnection(t *testing.T) {
 	}
 }
 
-// Raw is a copy of its own: the agent's bytes reach the handler whatever the reader does with its
-// buffer afterwards.
-func TestRawIsACopyOfTheAgentsBytes(t *testing.T) {
+// A queued notification keeps its own copy of the agent's bytes: the reader writes the next line
+// over the ones it was read from.
+func TestAQueuedNotificationKeepsItsOwnBytes(t *testing.T) {
 	t.Parallel()
-	h := newRecorder()
-	c, _ := connect(t, resumeAndLoad, nil, h)
-	params := []byte(`{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first"}}}`)
-	if !c.take(params) {
-		t.Fatal("take refused an update on an empty queue")
+	c, _ := connect(t, resumeAndLoad, nil, newRecorder())
+	read := func(line string) notification {
+		t.Helper()
+		buffer := []byte(line)
+		n, ok := c.queued(buffer)
+		if !ok {
+			t.Fatalf("the queue does not take %s", line)
+		}
+		for i := range buffer {
+			buffer[i] = 'z'
+		}
+		return n
 	}
-	for i := range params {
-		params[i] = 'z'
-	}
-	h.awaitUpdates(t, 1)
 
-	got := h.all()[0]
-	if !strings.Contains(string(got.Raw), `"text":"first"`) {
-		t.Errorf("Raw reads back as %.80s, and the reader's buffer was written over under it", got.Raw)
+	const params = `{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first"}}}`
+	update := read(`{"jsonrpc":"2.0","method":"session/update","params":` + params + `}`).update
+	if update == nil || string(update.Raw) != params {
+		t.Fatalf("the update reads back as %+v, want its params as they were sent", update)
 	}
-	if got.Typed == nil || got.Typed.Update.AgentMessageChunk == nil {
-		t.Errorf("the update lost its typed value: fault %s, err %v", got.Fault, got.Err)
+	if update.Typed == nil || update.Typed.Update.AgentMessageChunk == nil {
+		t.Errorf("the update lost its typed value: fault %s, err %v", update.Fault, update.Err)
+	}
+	const end = `{"sessionId":"ses-1","turnId":"t1"}`
+	if n := read(`{"jsonrpc":"2.0","method":"_omp/turn/end","params":` + end + `}`); n.method != "_omp/turn/end" || string(n.params) != end {
+		t.Errorf("the notification reads back as %s %s", n.method, n.params)
 	}
 }
 

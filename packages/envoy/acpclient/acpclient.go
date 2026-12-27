@@ -11,9 +11,10 @@
 //     differs between programs out of _meta and out of an error's Data.
 //   - It never says which turn an update belongs to. Updates outside a turn, and updates of
 //     several sessions, can overlap a Prompt. Each reaches Handler.Update with its session ID.
-//   - Updates reach the handler in the order the agent sent them, from a queue of their own, so a
-//     slow handler never holds back an answer. The queue holds backlogSize updates; a full queue
-//     ends the connection with ErrBacklog, and no update is dropped without that error.
+//   - Updates and extension notifications reach the handler one at a time, in the order in which
+//     the agent sent them, from one queue, so a slow handler never holds back an answer. The queue
+//     holds backlogSize of them; a full queue ends the connection with ErrBacklog, and none is
+//     dropped without that error.
 //   - It reads session/update itself, before the SDK: acp-go-sdk v0.20.0 refuses a notification
 //     whose sessionUpdate it does not list (types_gen.go, "no matching variant for union", and
 //     client_gen.go, which answers invalid params and never calls the client), and Codex's wake
@@ -23,7 +24,8 @@
 //     Load each send one request and nothing else, and a failure of either is an error. A failed
 //     resume never becomes a new session.
 //   - An error that the agent answered reads with errors.As as *acp.RequestError, with its Data as
-//     the agent sent it, also through the errors this package names.
+//     the agent sent it, also through the errors this package names. A lost connection (ErrLost)
+//     and a call that the caller stopped never read as one.
 package acpclient
 
 import (
@@ -35,14 +37,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// backlogSize is how many updates the queue holds before the connection ends with ErrBacklog. It
-// is the size of the SDK's own notification queue (connection.go, defaultMaxQueuedNotifications).
+// backlogSize is how many updates and extension notifications the queue holds before the
+// connection ends with ErrBacklog. It is the size of the SDK's own notification queue
+// (connection.go, defaultMaxQueuedNotifications).
 const backlogSize = 1024
 
 // readBufferSize and maxReadLine bound one line of the agent's output, as the SDK's reader does.
@@ -115,17 +119,26 @@ type Update struct {
 	Err error
 }
 
-// Handler gets what the agent sends. No method of it calls Prompt: Update would then wait for an
-// answer that waits for it, and Extension runs inside the SDK's own handler, where a request made
-// on another context returns only when that context ends or the connection does
-// (acp-go-sdk connection.go, SendRequest).
+// Handler gets what the agent sends. Update, and Extension for a notification, are called one at a
+// time, in the order in which the agent sent them.
+//
+// A handler never calls Prompt, Resume, Load or Session.Close. Each of them waits until the
+// handler has had what came before its answer, so it would wait for itself.
 type Handler interface {
-	// Update gets each session/update, in the order the agent sent them.
+	// Update gets each session/update.
 	Update(Update)
 	// Permission answers a tool permission request. No person is present.
 	Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
-	// Extension answers a request or notification whose method starts with "_".
+	// Extension gets each request and notification whose method starts with "_". A request can come
+	// while another method of the handler runs. The answer to a notification goes nowhere.
 	Extension(ctx context.Context, method string, params json.RawMessage) (any, *acp.RequestError)
+}
+
+// notification is one entry of the queue: an update, or an extension notification.
+type notification struct {
+	update *Update
+	method string
+	params json.RawMessage
 }
 
 // Conn is a connection to one agent.
@@ -143,7 +156,7 @@ type Conn struct {
 	live     context.Context
 	liveDone context.CancelFunc
 
-	updates chan Update
+	queue chan notification
 
 	mu        sync.Mutex
 	cond      *sync.Cond
@@ -173,15 +186,15 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 		log:      log,
 		live:     live,
 		liveDone: liveDone,
-		updates:  make(chan Update, backlogSize),
+		queue:    make(chan notification, backlogSize),
 		ended:    make(chan struct{}),
 	}
 	c.cond = sync.NewCond(&c.mu)
 
-	// The agent's lines reach the SDK through this pipe, without the session/update
-	// notifications, which split takes.
+	// The agent's lines reach the SDK through this pipe, without the notifications that split
+	// takes.
 	toSDK, fromSplit := io.Pipe()
-	c.csc = acp.NewClientSideConnection(c, rw, toSDK)
+	c.csc = acp.NewClientSideConnection(c, agentInput{c}, toSDK)
 	c.csc.SetLogger(log)
 
 	go c.split(rw, fromSplit)
@@ -196,10 +209,12 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 	}()
 
 	client := o.Client
-	resp, err := c.csc.Initialize(ctx, acp.InitializeRequest{
-		ProtocolVersion:    acp.ProtocolVersionNumber,
-		ClientInfo:         &client,
-		ClientCapabilities: o.Capabilities,
+	resp, err := request(ctx, c, func(ctx context.Context) (acp.InitializeResponse, error) {
+		return c.csc.Initialize(ctx, acp.InitializeRequest{
+			ProtocolVersion:    acp.ProtocolVersionNumber,
+			ClientInfo:         &client,
+			ClientCapabilities: o.Capabilities,
+		})
 	})
 	if err != nil {
 		c.fail(err)
@@ -237,17 +252,23 @@ func (c *Conn) Close() error {
 
 // Authenticate is called after Connect and before a session is used, where the agent asks for it.
 func (c *Conn) Authenticate(ctx context.Context, r acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
-	return c.csc.Authenticate(ctx, r)
+	return request(ctx, c, func(ctx context.Context) (acp.AuthenticateResponse, error) { return c.csc.Authenticate(ctx, r) })
 }
 
 // Call sends an extension method on this same connection and returns the agent's answer.
 func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	return c.csc.CallExtension(ctx, method, params)
+	return request(ctx, c, func(ctx context.Context) (json.RawMessage, error) { return c.csc.CallExtension(ctx, method, params) })
 }
 
 // Notify sends an extension notification on this same connection.
 func (c *Conn) Notify(ctx context.Context, method string, params any) error {
-	return c.csc.NotifyExtension(ctx, method, params)
+	return c.tell(ctx, func(ctx context.Context) error { return c.csc.NotifyExtension(ctx, method, params) })
+}
+
+// tell is request for what has no answer: it returns once the notification is written.
+func (c *Conn) tell(ctx context.Context, send func(context.Context) error) error {
+	_, err := request(ctx, c, func(ctx context.Context) (struct{}, error) { return struct{}{}, send(ctx) })
+	return err
 }
 
 // SessionUpdate refuses a session/update that the agent sent as a request. ACP states it as a
@@ -261,7 +282,8 @@ func (c *Conn) RequestPermission(ctx context.Context, p acp.RequestPermissionReq
 	return c.h.Permission(ctx, p)
 }
 
-// HandleExtensionMethod gives the handler every method that starts with "_".
+// HandleExtensionMethod gives the handler every request whose method starts with "_". split takes
+// the notifications before the SDK sees them.
 func (c *Conn) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	result, reqErr := c.h.Extension(ctx, method, params)
 	if reqErr != nil {
@@ -312,10 +334,11 @@ func (c *Conn) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitReque
 // split reads the agent's lines, takes each session/update notification into the queue, and gives
 // the SDK the rest. An update therefore never passes through the SDK's notification queue, so a
 // slow handler holds back no answer, and no union decoder can lose an update. An update that came
-// before an answer is in the queue before the SDK gets that answer, which settle rests on. split
+// before an answer is in the queue before the SDK gets that answer, which settle rests on. An
+// extension notification takes the same way, so that it keeps its place among the updates. split
 // is the only sender on the queue, and closes it when it ends.
 func (c *Conn) split(r io.Reader, w *io.PipeWriter) {
-	defer close(c.updates)
+	defer close(c.queue)
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, readBufferSize), maxReadLine)
 
@@ -324,14 +347,9 @@ func (c *Conn) split(r io.Reader, w *io.PipeWriter) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		var envelope struct {
-			ID     *json.RawMessage `json:"id"`
-			Method string           `json:"method"`
-			Params json.RawMessage  `json:"params"`
-		}
-		if json.Unmarshal(line, &envelope) == nil && envelope.ID == nil && envelope.Method == acp.ClientMethodSessionUpdate {
-			if !c.take(envelope.Params) {
-				// Reading on would give the handler later updates with a gap before them.
+		if next, ok := c.queued(line); ok {
+			if !c.take(next) {
+				// Reading on would give the handler later ones with a gap before them.
 				c.fail(ErrBacklog)
 				_ = w.CloseWithError(ErrBacklog)
 				return
@@ -349,12 +367,32 @@ func (c *Conn) split(r io.Reader, w *io.PipeWriter) {
 	_ = w.CloseWithError(err)
 }
 
-// take puts one update into the queue, and is false where the queue is full. Nothing it cannot
-// decode is dropped: the handler gets the agent's own bytes with the fault that says what could
-// not be read.
-func (c *Conn) take(params json.RawMessage) bool {
+// queued is the notification in one line of the agent, where the line is one that the queue takes:
+// a session/update, or a notification whose method starts with "_". It keeps its own copy of the
+// bytes, because the reader uses line's again.
+func (c *Conn) queued(line []byte) (notification, bool) {
+	var envelope struct {
+		ID     *json.RawMessage `json:"id"`
+		Method string           `json:"method"`
+		Params json.RawMessage  `json:"params"` // Decoding copies it out of line.
+	}
+	if json.Unmarshal(line, &envelope) != nil || envelope.ID != nil {
+		return notification{}, false
+	}
+	switch {
+	case envelope.Method == acp.ClientMethodSessionUpdate:
+		update := c.read(envelope.Params)
+		return notification{update: &update}, true
+	case strings.HasPrefix(envelope.Method, "_"):
+		return notification{method: envelope.Method, params: envelope.Params}, true
+	}
+	return notification{}, false
+}
 
-	update := Update{Raw: bytes.Clone(params)}
+// read makes an Update of a session/update's params. Nothing it cannot decode is dropped: the
+// handler gets the agent's own bytes with the fault that says what could not be read.
+func (c *Conn) read(params json.RawMessage) Update {
+	update := Update{Raw: params}
 
 	var head struct {
 		SessionID acp.SessionId `json:"sessionId"`
@@ -390,15 +428,19 @@ func (c *Conn) take(params json.RawMessage) bool {
 		c.log.Log(c.live, level, "acpclient: an update this SDK cannot decode",
 			"fault", update.Fault.String(), "kind", update.Kind, "session", string(update.SessionID), "err", update.Err)
 	}
+	return update
+}
 
+// take puts one notification into the queue, and is false where the queue is full.
+func (c *Conn) take(n notification) bool {
 	select {
-	case c.updates <- update:
+	case c.queue <- n:
 		c.mu.Lock()
 		c.arrived++
 		c.mu.Unlock()
 		return true
 	default:
-		c.log.Error("acpclient: the update queue is full", "capacity", backlogSize, "kind", update.Kind)
+		c.log.Error("acpclient: the queue of the agent's notifications is full", "capacity", backlogSize)
 		return false
 	}
 }
@@ -419,11 +461,17 @@ func listsKind(kind string) bool {
 	return json.Unmarshal(probe, &update) == nil
 }
 
-// deliver gives the handler each update, in the order the agent sent them, until split has closed
-// the queue and the handler has had what it held.
+// deliver gives the handler each notification, in the order in which the agent sent them, until
+// split has closed the queue and the handler has had what it held.
 func (c *Conn) deliver() {
-	for u := range c.updates {
-		c.h.Update(u)
+	// What the queue holds when the connection ends is still given, so its ctx does not end then.
+	ctx := context.WithoutCancel(c.live)
+	for n := range c.queue {
+		if n.update != nil {
+			c.h.Update(*n.update)
+		} else if _, err := c.h.Extension(ctx, n.method, n.params); err != nil && err.Code != codeMethodNotFound {
+			c.log.Warn("acpclient: the handler refused a notification", "method", n.method, "err", err)
+		}
 		c.mu.Lock()
 		c.delivered++
 		c.cond.Broadcast()
@@ -431,13 +479,13 @@ func (c *Conn) deliver() {
 	}
 }
 
-// settle returns once the handler has had every update that came before the answer the caller
-// just got, or ctx ends. It can also cover a few that came after it.
+// settle returns once the handler has had every notification that came before the answer the
+// caller just got, or ctx ends. It can also cover a few that came after it.
 func (c *Conn) settle(ctx context.Context) error {
 	return c.waitDelivered(ctx, c.arrivedCount())
 }
 
-// waitDelivered returns once the handler has had the first target updates, or ctx ends.
+// waitDelivered returns once the handler has had the first target notifications, or ctx ends.
 func (c *Conn) waitDelivered(ctx context.Context, target uint64) error {
 	stop := make(chan struct{})
 	defer close(stop)
@@ -463,7 +511,7 @@ func (c *Conn) waitDelivered(ctx context.Context, target uint64) error {
 	return nil
 }
 
-// arrivedCount is how many updates the queue has taken.
+// arrivedCount is how many notifications the queue has taken.
 func (c *Conn) arrivedCount() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -503,6 +551,17 @@ func (c *Conn) end(cause error) {
 
 // errClosedByCaller is Err's answer after Close.
 var errClosedByCaller = errors.New("acpclient: the caller closed the connection")
+
+// agentInput is what the SDK writes to. A failed write ends the connection with its own cause.
+type agentInput struct{ c *Conn }
+
+func (w agentInput) Write(p []byte) (int, error) {
+	n, err := w.c.rw.Write(p)
+	if err != nil {
+		w.c.fail(fmt.Errorf("acpclient: writing to the agent: %w", err))
+	}
+	return n, err
+}
 
 // readCause is why the agent's output ended, and nil for an ordinary end of input, which Close and
 // the agent's own exit both give.
