@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -605,7 +604,7 @@ func TestTheStallBackstopTellsTheControllerNothingOfAWorkersStall(t *testing.T) 
 	}
 }
 
-func TestARetriedStallNoticeOfATreeArchitectCopiesTheControllerOnlyWhenItFailedTheClaimOverAnUnconfirmedStop(t *testing.T) {
+func TestARetriedStallNoticeOfATreeArchitectTellsOnlyItsOwner(t *testing.T) {
 	t.Parallel()
 	for _, end := range supervise.ProcessEnds() {
 		if !end.TellsOwner() {
@@ -635,22 +634,11 @@ func TestARetriedStallNoticeOfATreeArchitectCopiesTheControllerOnlyWhenItFailedT
 					t.Fatalf("supervision tried %d writes, want 2: the refused one and the next sweep's", tried)
 				}
 				rows := rig.written("LEGION-232")
-				copied := end == supervise.EndFailed && unconfirmed
-				want := 1
-				if copied {
-					want = 2
+				if len(rows) != 1 {
+					t.Fatalf("rows after the retry = %+v, want the architect's notice alone", rows)
 				}
-				if len(rows) != want {
-					t.Fatalf("rows after the retry = %+v, want %d: the architect's notice, and the controller's copy only for an end that failed the claim over a stop the runtime did not confirm", rows, want)
-				}
-				notice, isNotice := rows[0].(record.Notice)
-				if !isNotice || notice.Kind != stallBackstopNotice {
-					t.Fatalf("rows = %+v, want a worker-stalled notice to the architect first", rows)
-				}
-				if copied {
-					if controllers, isController := rows[1].(record.ControllerNotice); !isController || !reflect.DeepEqual(record.Notice(controllers), notice) {
-						t.Fatalf("rows = %+v, want the controller's copy of the architect's notice second", rows)
-					}
+				if notice, isNotice := rows[0].(record.Notice); !isNotice || notice.Kind != stallBackstopNotice {
+					t.Fatalf("rows = %+v, want a worker-stalled notice to the architect", rows)
 				}
 			})
 		}
