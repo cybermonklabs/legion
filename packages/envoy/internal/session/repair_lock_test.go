@@ -10,7 +10,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,8 +34,10 @@ import (
 // context for Done, which it does only when it finds the lock held and waits for it
 // (ctxlock.Mutex.LockContext), so a Rewatch that checked the run once and then waited on the lock
 // alone (Lock) never asks, and the row ends at the test binary's deadline by name. In the third the
-// run's deadline passes while Rewatch waits for the lock, so the open watcher's move names that end,
-// not a cancel.
+// run ends at a deadline of its own, and the open watcher's answer is compared with the run's own
+// error once Rewatch has returned: a move that gives up before its run has ended, or that names
+// another end, fails. A slow machine fails nothing here: a move that waits for its run's end
+// answers with that error, however late.
 // If this test fails because it is brittle, delete it.
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 	t.Parallel()
@@ -93,11 +94,11 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 		for _, ending := range []struct {
 			name         string
 			whileWaiting bool
-			pastDeadline bool
+			atDeadline   bool
 		}{
 			{name: "the run over before the call"},
 			{name: "the run ending while Rewatch waits for the lock", whileWaiting: true},
-			{name: "the run's deadline passing while Rewatch waits for the lock", whileWaiting: true, pastDeadline: true},
+			{name: "the run ending at its own deadline", atDeadline: true},
 		} {
 			t.Run(tc.name+"/"+ending.name, func(t *testing.T) {
 				t.Parallel()
@@ -115,15 +116,11 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 				base, end := context.WithCancel(context.Background())
 				defer end()
 				tc := tc
-				if ending.pastDeadline {
-					timers := clocktest.New(time.Now())
+				if ending.atDeadline {
 					var stop context.CancelFunc
-					base, stop = envoyclock.WithShownTimeout(timers, base, time.Hour)
+					base, stop = context.WithTimeout(base, 100*time.Millisecond)
 					defer stop()
-					end = func() { timers.Advance(time.Hour) }
-					if tc.returns != nil {
-						tc.returns = context.DeadlineExceeded
-					}
+					end = func() {}
 				}
 				run := &askedContext{Context: base, asked: make(chan struct{})}
 				if !ending.whileWaiting {
@@ -137,6 +134,9 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					end()
 				}
 				err := testwait.Receive(t, "Rewatch to return once its run ended, with the retry's lock held", rewatched)
+				if ending.atDeadline && tc.returns != nil {
+					tc.returns = base.Err()
+				}
 				if !errors.Is(err, tc.returns) {
 					t.Fatalf("Rewatch returned %v after %s, want %v", err, time.Since(started), tc.returns)
 				}

@@ -555,8 +555,10 @@ func (d *denyingNATS) recorded() []string {
 // clock does not see. nats.go's Request, NextMsg and FlushTimeout take their timers from a pool
 // that the whole process shares: one of them in the open or the gate could wait on a timer of
 // another test, or could leave the pool a timer of this bubble, and a test outside it that took
-// that timer would crash under its own name. Each comes with a line sent, a PUB, a SUB or a PING,
-// so any line beside the lookup and the subscription that takes its answer fails this row.
+// that timer would crash under its own name. Most such calls send a line beside the lookup and the
+// subscription that takes its answer, and fail this row. A lookup sent by Request sends only those
+// two: TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives, which wants the lookup asked
+// by KeyValue, fails for it by name.
 // If this test fails because it is brittle, delete it.
 func TestADeniedKnownBucketHoldsTheStartForOneLookupsWaitAndNoLonger(t *testing.T) {
 	t.Parallel()
