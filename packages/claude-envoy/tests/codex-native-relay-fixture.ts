@@ -932,7 +932,9 @@ async function checkManagedLifecycle(
     return envoy
   }
 
+  let repliesFrom = 0
   function sendOrdinary(seq = 1, reply = "_INBOX.managed-ordinary", attempt = 1): void {
+    if (reply === "_INBOX.managed-ordinary") repliesFrom = hub.published.length
     const event = attempt === 1 ? "fixture-managed-ordinary" : `fixture-managed-retry-${attempt}`
     const key = `agent.${threadId}.${fixtureMessage}:steer`
     const words = acceptCrash
@@ -2553,9 +2555,18 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
     }
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
       if (beforeAdd) sendOrdinary()
-      await until("the replayed managed relay to settle after exact consumption", () =>
-        answers("_INBOX.managed-ordinary").includes("done"),
-      )
+      await until("the replayed managed relay to settle after exact consumption", () => {
+        const replies = hub.published
+          .slice(repliesFrom)
+          .filter(({ subject }) => subject === "_INBOX.managed-ordinary")
+          .map(({ payload }) => payload)
+        if (replies.includes("nak")) {
+          throw new Error(
+            `Envoy refused the replayed relay, which the stand-in hub sends once (${replies.join(", ")}): ${envoy.stderr()}`,
+          )
+        }
+        return replies.includes("done")
+      })
       expect(cards()).toEqual([])
       expect(accepted).toHaveLength(1)
       if (capacity) {
