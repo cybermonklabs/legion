@@ -575,7 +575,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		writeError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
 	}
-	if filters.ChangedAfter != nil && slices.Contains(filters.Include, "steps") {
+	steps := slices.Contains(filters.Include, "steps")
+	if filters.ChangedAfter != nil && steps {
 		writeError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
 		return
 	}
@@ -676,12 +677,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
 			moved: filters.Moved, pinned: filters.Pinned, login: login,
 			routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
-			known: claimRoster, steps: slices.Contains(filters.Include, "steps"),
+			known: claimRoster,
 		}
 		if filterSet.ChangedAfter {
 			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 			return
 		}
+		read.steps = steps
 		s.answerFilteredIssueListV2(w, r, read)
 		return
 	}
@@ -709,7 +711,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
-		listed: claimRoster, steps: slices.Contains(filters.Include, "steps"),
+		listed: claimRoster, steps: steps,
 	}
 	if read.texts.board {
 		read.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}

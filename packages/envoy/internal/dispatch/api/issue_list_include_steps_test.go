@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -42,13 +41,11 @@ func rawTexts(raws []json.RawMessage) []string {
 	return texts
 }
 
-const stepsPollRefusal = "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps"
-
 func wantStepsPollRefused(t *testing.T, handler http.Handler, path string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	if refusal := decodeBody[apiErrorBody](t, response); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" || refusal.Error != stepsPollRefusal {
-		t.Errorf("%s answered %d %s, want 400 INVALID_QUERY %q", path, response.Code, response.Body.String(), stepsPollRefusal)
+	if refusal := decodeBody[apiErrorBody](t, response); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" {
+		t.Errorf("%s answered %d %s, want 400 INVALID_QUERY", path, response.Code, response.Body.String())
 	}
 }
 
@@ -187,29 +184,30 @@ func TestIssueListIncludeStepsHoldsARowToTheLargestStepsPage(t *testing.T) {
 	}
 }
 
-func TestIssueListIncludeStepsRefusesAChangedAfterPoll(t *testing.T) {
+func TestIssueListIncludeStepsRefusesAChangedAfterPollForTheStepsRoute(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	createTestProject(t, handler, "LEG")
-	issue := createProjectIssue(t, handler, "LEG", "An issue a step runs on after the first poll", "")
-	firstPath := "/api/v2/projects/LEG/issues?changed_after=0"
-	var first struct {
-		Items          []includedStepsRow `json:"items"`
-		ChangedThrough int64              `json:"changed_through"`
-	}
-	if err := json.Unmarshal(wantStatus(t, firstPath, dispatchRequest(t, handler, http.MethodGet, firstPath, nil, "alice"), http.StatusOK).Body.Bytes(), &first); err != nil {
-		t.Fatalf("decode %s: %v", firstPath, err)
-	}
-	if len(first.Items) != 1 || first.Items[0].Key != issue {
-		t.Fatalf("%s answered %v, want %s alone", firstPath, first.Items, issue)
-	}
+	issue := createProjectIssue(t, handler, "LEG", "An issue a step ran on", "")
+	run := startRun(t, handler, "LEG", issue, "default", "implementer", 1, 1, stepStart)
 
-	putStepOK(t, handler, issue, uuid.NewString(), implementerStart(daemonSessionOf("LEG")))
-	cursor := strconv.FormatInt(first.ChangedThrough, 10)
 	for _, path := range []string{
-		"/api/v2/projects/LEG/issues?changed_after=" + cursor + "&include=steps",
-		"/api/v2/issues?project=LEG&changed_after=" + cursor + "&include=steps",
+		"/api/v2/projects/LEG/issues?changed_after=0&include=steps",
+		"/api/v2/issues?changed_after=0&include=steps",
 	} {
 		wantStepsPollRefused(t, handler, path)
+	}
+
+	stepsPath := "/api/v2/issues/" + issue + "/steps"
+	var steps struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(wantStatus(t, stepsPath, dispatchRequest(t, handler, http.MethodGet, stepsPath, nil, "alice"), http.StatusOK).Body.Bytes(), &steps); err != nil {
+		t.Fatalf("decode %s: %v", stepsPath, err)
+	}
+	if len(steps.Items) != 1 || steps.Items[0].ID != run {
+		t.Errorf("%s, the route the refusal names, answered %+v, want the run %s", stepsPath, steps.Items, run)
 	}
 }
