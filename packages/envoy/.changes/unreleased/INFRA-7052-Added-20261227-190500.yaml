@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `gcp:ClusteredNatsHub` takes `natsComputeClassName`, the custom ComputeClass whose machines the hub
+  pods run on. The hub pods select it by the node label `cloud.google.com/compute-class`, and the
+  component holds such a hub to none of Autopilot's general-purpose bounds, as GKE does: `natsMemory`
+  48Gi with `natsCpu` 5, about 9.4 GiB for each CPU, is taken. The memory floor and `GOMEMLIMIT` keep
+  their rules, and a hub without the input is refused as before.
+time: 2026-12-27T19:05:00Z
+custom:
+  Issue: INFRA-7052

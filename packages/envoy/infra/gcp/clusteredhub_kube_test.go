@@ -423,6 +423,43 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	require.Equal(t, want, chartValues(t, m))
 }
 
+// A hub on 5 CPUs of the machines its class names renders what the same memory renders on the CPUs
+// that Autopilot's ratio asks for, but for the CPU and the class's selector. The breaks it catches: a
+// request or a limit other than the inputs, a GOMEMLIMIT by another rule, a hub sized for machines
+// that its pods do not select, a priority class that the selector overwrites, and a selector on the
+// listener or the tailnet hosts, which Autopilot's general-purpose bounds still hold.
+func TestClusteredNatsHubOnNamedMachinesRendersItsSizeAndSelectsTheClass(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                             string
+		streamMaxBytes                   *int
+		memory, autopilotCPU, goMemLimit string
+	}{
+		{"48Gi", nil, "48Gi", "8", "39321MiB"},
+		{"86Gi with streamMaxBytes", pulumi.IntRef(infra546StreamMaxBytes), "86Gi", sizedCPU, "59373MiB"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := clusteredArgs()
+			args.StreamMaxBytes, args.NatsMemory = row.streamMaxBytes, pulumi.StringRef(row.memory)
+			args.PriorityClassName = pulumi.StringRef("envoy-critical")
+			args.NatsCpu = pulumi.StringRef(row.autopilotCPU)
+			want := chartValues(t, runClusteredHub(t, args))
+			want["container"].(map[string]any)["resources"] = appResources("5", row.memory)
+			want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": row.goMemLimit}
+			want["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"] = map[string]any{
+				"priorityClassName": "envoy-critical",
+				"nodeSelector":      map[string]any{"cloud.google.com/compute-class": exampleMachineClass},
+			}
+
+			args.NatsCpu, args.NatsComputeClassName = pulumi.StringRef("5"), pulumi.StringRef(exampleMachineClass)
+			m := runClusteredHub(t, args)
+			require.Equal(t, want, chartValues(t, m))
+			require.NotContains(t, clusteredListenerPodSpec(t, m), "nodeSelector")
+			require.NotContains(t, clusteredTailnetPodSpec(t, m), "nodeSelector")
+		})
+	}
+}
+
 func withoutKeys(values map[string]any, paths ...[]string) map[string]any {
 	for _, path := range paths {
 		parent := values

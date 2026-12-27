@@ -13,12 +13,30 @@ type autopilotPod struct {
 	cpu, memory               *string
 	defaultCPU, defaultMemory string
 	memoryExamples            string
+	namedMachines             bool
 	sidecars                  []autopilotSidecar
 }
 
 type autopilotSidecar struct{ name, cpu, memory string }
 
 var clusteredHubPodMinCPU = big.NewRat(1, 4)
+
+const computeClassLabel = "cloud.google.com/compute-class"
+
+func namedMachineClass(input string, name *string) (string, error) {
+	if name == nil {
+		return "", nil
+	}
+	switch {
+	case *name == "":
+		return "", core.InputErrorf(input, "%s is empty; leave it unset for no compute class", input)
+	case len(*name) > 63 || !dnsSubdomain(*name):
+		return "", core.InputErrorf(input, "%s %q must be a DNS subdomain of at most 63 characters: the name of a custom ComputeClass, which the hub pods select by a node label's value", input, *name)
+	case strings.HasPrefix(*name, "autopilot") || strings.HasPrefix(*name, "gke"):
+		return "", core.InputErrorf(input, "%s %q begins with a prefix GKE reserves for itself (autopilot or gke); name a custom ComputeClass of your own, whose priorities name machines", input, *name)
+	}
+	return *name, nil
+}
 
 func autopilotPodSize(pod autopilotPod) (cpu, memory string, err error) {
 	cpu, podCPU, err := appQuantity(pod.cpuInput, pod.cpu, pod.defaultCPU, "1, 1500m or 2")
@@ -28,6 +46,9 @@ func autopilotPodSize(pod autopilotPod) (cpu, memory string, err error) {
 	memory, podMemory, err := appQuantity(pod.memoryInput, pod.memory, pod.defaultMemory, pod.memoryExamples)
 	if err != nil {
 		return "", "", err
+	}
+	if pod.namedMachines {
+		return cpu, memory, nil
 	}
 	sidecarCPU, sidecarMemory := new(big.Rat), new(big.Rat)
 	for _, sidecar := range pod.sidecars {

@@ -134,6 +134,10 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 				"runs with GOMEMLIMIT at 70% of natsMemory less 2271 MiB", "leave it unset for 85Gi"}},
 		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("86735Mi") }, "natsMemory",
 			[]string{`natsMemory "86735Mi" is below the 84.71 GiB that streamMaxBytes 44023414784 and the topology table need`}},
+		{"natsMemory a MiB below F on named machines", func(a *A) {
+			limit(a).NatsComputeClassName, a.NatsCpu, a.NatsMemory = str(exampleMachineClass), str("5"), str("86735Mi")
+		}, "natsMemory",
+			[]string{`natsMemory "86735Mi" is below the 84.71 GiB that streamMaxBytes 44023414784 and the topology table need`}},
 
 		{"an empty storage class", func(a *A) { a.StorageClassName = str("") }, "storageClassName", []string{"storageClassName"}},
 		{"a storage class with an underscore", func(a *A) { a.StorageClassName = str("premium_rwo") }, "storageClassName", []string{`storageClassName "premium_rwo"`}},
@@ -156,6 +160,24 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{`natsCpu "4" and natsMemory "2Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
 		{"too much memory per CPU", func(a *A) { a.NatsCpu, a.NatsMemory = str("500m"), str("8Gi") }, "natsCpu",
 			[]string{`natsCpu "500m" and natsMemory "8Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{"48Gi on 5 CPUs with no named machines", func(a *A) { a.NatsCpu, a.NatsMemory = str("5"), str("48Gi") }, "natsCpu",
+			[]string{`natsCpu "5" and natsMemory "48Gi": with the reloader's 50m and 64Mi and the exporter's 50m and 128Mi the hub pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two`}},
+		{"an empty natsMemory on named machines", func(a *A) { a.NatsComputeClassName, a.NatsMemory = str(exampleMachineClass), str("") }, "natsMemory",
+			[]string{"natsMemory is empty; leave it unset for 2Gi"}},
+		{"a listener with too much memory per CPU beside a hub on named machines", func(a *A) {
+			a.NatsComputeClassName = str(exampleMachineClass)
+			listener(a).Cpu, listener(a).Memory = str("500m"), str("8Gi")
+		}, "tailnet.listener.cpu", []string{"the listener pod must hold between 1 and 6.5 GiB of memory per CPU"}},
+
+		{"an empty compute class", func(a *A) { a.NatsComputeClassName = str("") }, "natsComputeClassName", []string{"natsComputeClassName is empty"}},
+		{"a built-in class of an Autopilot cluster", func(a *A) { a.NatsComputeClassName = str("Balanced") }, "natsComputeClassName",
+			[]string{`natsComputeClassName "Balanced"`, "DNS subdomain"}},
+		{"a compute class too long for a node label's value", func(a *A) { a.NatsComputeClassName = str(strings.Repeat("a.", 31) + "aa") }, "natsComputeClassName",
+			[]string{"at most 63 characters"}},
+		{"a built-in Autopilot class", func(a *A) { a.NatsComputeClassName = str("autopilot-spot") }, "natsComputeClassName",
+			[]string{`natsComputeClassName "autopilot-spot"`, "a prefix GKE reserves"}},
+		{"a compute class with GKE's own prefix", func(a *A) { a.NatsComputeClassName = str("gke-example") }, "natsComputeClassName",
+			[]string{`natsComputeClassName "gke-example"`, "a prefix GKE reserves"}},
 
 		{"an empty priority class", func(a *A) { a.PriorityClassName = str("") }, "priorityClassName", []string{"priorityClassName is empty"}},
 		{"a priority class with an uppercase letter", func(a *A) { a.PriorityClassName = str("Envoy") }, "priorityClassName", []string{"DNS subdomain"}},
@@ -358,6 +380,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"storageClassName", "storageClassName", "storageClassName", func(a *A, s string) { a.StorageClassName = str(strings.ToLower(s)) }},
 		{"natsCpu", "natsCpu", "natsCpu", func(a *A, s string) { a.NatsCpu = str(s) }},
 		{"natsMemory", "natsMemory", "natsMemory", func(a *A, s string) { a.NatsMemory = str(s + "Gi") }},
+		{"natsComputeClassName", "natsComputeClassName", "natsComputeClassName", func(a *A, s string) { a.NatsComputeClassName = str("envoy-" + strings.ToLower(s)) }},
 		{"priorityClassName", "priorityClassName", "priorityClassName", func(a *A, s string) { a.PriorityClassName = str("envoy-" + strings.ToLower(s)) }},
 		{"notificationsRetention", "notificationsRetention", "notificationsRetention", func(a *A, s string) { a.NotificationsRetention = str("interest-" + s) }},
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},

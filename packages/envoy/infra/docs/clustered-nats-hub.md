@@ -11,9 +11,10 @@ to Envoy's session listener, which the hub runs as a workload of its own. It hol
 its users and their grants unchanged;
 [Operating a clustered hub](nats-hub.md#the-clustered-hub-gcpclusterednatshub)
 says how running and updating it differ from the VM, and what its metrics are. The cluster, the
-namespace, the priority class, the Tailscale Service, and the listener's seed or, for a listener
-with `natsAudience`, its entry in the broker's `BROKER_NATS_SERVICES`, are the consumer's; the
-component creates none of them (see [Before the first deployment](#before-the-first-deployment)).
+namespace, the priority class, the compute class, the Tailscale Service, and the listener's seed or,
+for a listener with `natsAudience`, its entry in the broker's `BROKER_NATS_SERVICES`, are the
+consumer's; the component creates none of them
+(see [Before the first deployment](#before-the-first-deployment)).
 
 A hub whose `name` is `<n>` registers these resources in `namespace`, each a child of the hub and
 named after `<n>` rather than after the hub's own name:
@@ -117,7 +118,8 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `syncAlways` | `false` | `true` sets JetStream's `sync_interval: always` on every server: each replicated store's Raft log syncs every write to disk, the leader's before it sends it and a follower's before it answers, so an acknowledged write is on disk on two of the three servers and survives one server's OS or VM failure. It slows every write. `false` renders no `sync_interval`, and nats-server keeps its default, a sync every 2 minutes, which covers only a process crash. A change restarts the hub pods one at a time (see above). |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
-| `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` defaults to the memory floor (see [Sizing](#sizing)), 85Gi at today's table, which Autopilot runs only with `natsCpu` of at least `13006m`, 14 in whole CPUs | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
+| `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` defaults to the memory floor (see [Sizing](#sizing)), 85Gi at today's table, which Autopilot runs only with `natsCpu` of at least `13006m`, 14 in whole CPUs, unless `natsComputeClassName` names the hub's machines | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
+| `natsComputeClassName` | none | The name, a DNS subdomain of at most 63 characters, of an existing custom ComputeClass whose priorities name the machines the hub pods run on, each by `machineType` or `machineFamily`. The hub pods select it by the node label `cloud.google.com/compute-class`; the tailnet hosts and the listener pod do not. GKE holds a pod on such machines to none of Autopilot's general-purpose bounds, so the component holds the hub pod to none of them (see [Sizing](#sizing)). The component neither reads the class nor creates it. A change rolls the hub pods. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
 | `clientNamespaces` | required | The namespaces admitted to NATS's client port, 4222: at least one, each a DNS label, none repeated. |
 | `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
@@ -147,7 +149,8 @@ input:
 
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
-  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists,
+  `natsComputeClassName`, `priorityClassName`, `notificationsRetention`, an entry of any of the three
+  namespace lists,
   `accountLayout`, an `accountLayoutEdgeMachines` entry, a user's `machineId`,
   `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
   `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
@@ -174,10 +177,14 @@ input:
 - a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or below the file store the topology table
   needs (see [Sizing](#sizing)), with or without `streamMaxBytes`; a `diskSizeGb` at or below the
   `maxFileStoreGb` it gives by default;
-- a `natsCpu` or `natsMemory` that is empty or not a quantity, and a size at which Autopilot would
-  not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory
-  floor that limit and the topology table need, naming the floor, the 32 GiB servers where the
-  floor is above them, and the subject counts still owed (see [Sizing](#sizing));
+- a `natsCpu` or `natsMemory` that is empty or not a quantity; without `natsComputeClassName`, a
+  size at which Autopilot would not run the hub pod as rendered; and, with `streamMaxBytes`, a
+  `natsMemory` below the memory floor that limit and the topology table need, naming the floor, the
+  subject counts still owed and, without `natsComputeClassName`, the 32 GiB servers where the floor
+  is above them (see [Sizing](#sizing));
+- a `natsComputeClassName` that is empty, not a DNS subdomain of at most 63 characters, the longest
+  value a node label takes, or begins with `autopilot` or `gke`, the prefixes GKE
+  [reserves](https://cloud.google.com/kubernetes-engine/docs/how-to/autopilot-classes-standard-clusters);
 - a `storageClassName` that is not a DNS subdomain, the empty string included;
 - a `priorityClassName` that is empty, not a DNS subdomain, or in the `system-` prefix Kubernetes
   reserves for its own `system-cluster-critical` and `system-node-critical`;
@@ -550,8 +557,8 @@ chart's one transform therefore protects the StatefulSet `<n>` with Pulumi's own
 protects nothing else. A change of `diskSizeGb` or `storageClassName`, or a chart version that
 changes one of those fields, makes the preview plan to replace the StatefulSet and fail, because it
 is protected; nothing is applied. Pod-template changes (an image, a size, the session user, the
-callout's lines, the priority class, the file store's limit) are updates, which roll the pods one
-at a time, and are not affected.
+callout's lines, the priority class, the compute class, the file store's limit) are updates, which
+roll the pods one at a time, and are not affected.
 
 The StatefulSet's claim template is fixed once Kubernetes has created the StatefulSet, and the
 running claims, `<n>-js-<n>-0`, `-1` and `-2`, never follow a template change, so `diskSizeGb`
@@ -626,7 +633,8 @@ first `pulumi up`:
   enforce NetworkPolicy accepts both objects and admits every caller, and the deployment looks
   healthy either way. Google Managed Prometheus's managed collection is on, so the `PodMonitoring`
   kind exists.
-- `namespace` exists, and so does the PriorityClass `priorityClassName` names, if any.
+- `namespace` exists, and so do the PriorityClass `priorityClassName` names and the ComputeClass
+  `natsComputeClassName` names, if any.
 - The kubeconfig's identity may create, read (get, list, watch), update, patch and delete, in
   `namespace`: Deployments and StatefulSets (`apps`); Services, ConfigMaps, Secrets and
   ServiceAccounts; NetworkPolicies (`networking.k8s.io`); PodDisruptionBudgets (`policy`); and
@@ -752,19 +760,20 @@ the five owed counts.
 
 Without `streamMaxBytes`, nats-server runs with `GOMEMLIMIT` at ⌊80%⌋ of `natsMemory`, in whole
 MiB, as the chart's README recommends: `1638MiB` for `2Gi`. With `streamMaxBytes`, it runs with
-`GOMEMLIMIT` at ⌊70% of `natsMemory` − 2,271 MiB⌋, in whole MiB: `58657MiB` for `85Gi`. The
-2,271 MiB leaves room for the memory outside the heap, so resident memory stays at or under 70% of
-the container's limit. On nats-server 2.15.4 at 32 GiB, resident memory peaked at 24,301 to 24,942
-MiB with `GOMEMLIMIT` at 26,214 MiB, the 80% rule, above 70% (22,937 MiB); with 20,666 MiB, the
-70% rule, two runs peaked at 19,533 to 19,808 MiB with no refused publish.
+`GOMEMLIMIT` at ⌊70% of `natsMemory` − 2,271 MiB⌋, in whole MiB: `58657MiB` for `85Gi` and
+`32135MiB` for `48Gi`. The 2,271 MiB leaves room for the memory outside the heap, so resident memory
+stays at or under 70% of the container's limit. On nats-server 2.15.4 at 32 GiB, resident memory
+peaked at 24,301 to 24,942 MiB with `GOMEMLIMIT` at 26,214 MiB, the 80% rule, above 70% (22,937
+MiB); with 20,666 MiB, the 70% rule, two runs peaked at 19,533 to 19,808 MiB with no refused publish.
 
 Without `GOMEMLIMIT` the Go runtime lets the heap grow to about twice its live size before it
 collects, so a live duplicate map and subject index could reach the container's limit and have it
 OOM-killed; with it the runtime collects before the heap reaches the limit, which is why F is the
 `natsMemory` at which `GOMEMLIMIT` equals the three parts.
 
-Autopilot sizes a pod by its containers' sum, so the component holds each pod to Autopilot's
-general-purpose bounds for a pod with neither pod anti-affinity nor the safe-to-evict annotation,
+Autopilot sizes a pod by its containers' sum, so the component holds each pod, but a hub pod with
+`natsComputeClassName` (below), to Autopilot's general-purpose bounds for a pod with neither pod
+anti-affinity nor the safe-to-evict annotation,
 which none of the hub's pods carries (they spread by topology spread constraints alone): at least
 `250m` and `512Mi`, the minimum on a cluster without bursting (one with bursting runs pods from
 `50m` and `52Mi`), between 1 and 6.5 GiB of memory per CPU, and at most 30 CPU and `110Gi`
@@ -780,6 +789,39 @@ alone, so `<l>.cpu` and `<l>.memory` are that pod's whole request and
 meet the floors, the ratio and the ceilings on their own. Each of those two refusals names the
 listener pod and the input: `<l>.cpu` or `<l>.memory`, with `<l>` the path the listener is
 declared at, `listener` or `tailnet.listener`.
+
+`natsComputeClassName` takes the hub pod out of those bounds. It names a
+[custom ComputeClass](https://cloud.google.com/kubernetes-engine/docs/concepts/about-custom-compute-classes)
+whose machines the deployment chose: each of its `priorities` gives a `machineType` or a
+`machineFamily`, and its `whenUnsatisfiable` is `DoNotScaleUp`. For a pod on specific machine types
+or families GKE sets "no minimum values for CPU or memory", and "the maximum value is the resource
+capacity of the Compute Engine instance"
+([About Autopilot mode workloads](https://cloud.google.com/kubernetes-engine/docs/concepts/about-autopilot-mode-standard-clusters),
+"Resource requests for Autopilot workloads"). The ratio goes with the minimums, since Autopilot
+applies it by raising the smaller of the two requests, and GKE's table gives "N/A" as the ratio of
+the class that runs on a chosen machine series
+([Autopilot resource requests](https://cloud.google.com/kubernetes-engine/docs/concepts/autopilot-resource-requests)).
+On an Autopilot cluster at GKE 1.36, pods that selected such a class ran with their requests
+unchanged at 8 GiB per CPU, at 0.88 GiB per CPU and at 32 CPU. So the component holds that hub pod
+to no floor, no ratio and no ceiling. It reads neither the class nor its machines, which leaves two
+checks to the deployment:
+
+- The pod fits a machine of the class. It asks for `natsCpu` and `100m`, and for `natsMemory` and
+  `192Mi`, beside what the machine's own system and DaemonSet pods take. A pod that fits none stays
+  Pending.
+- No priority of the class is a `podFamily`, and the class does not scale up on other machines
+  (`ScaleUpAnyway`). A `podFamily` priority runs the pod on Autopilot's general-purpose platform,
+  whose bounds GKE then applies.
+
+Name the class here even where it is already the namespace's default. GKE adds a default class to the
+pod's specification itself, and Autopilot has raised a pod that took its class that way to the
+general-purpose ratio.
+
+The memory floor stays: `natsMemory` below F is refused on named machines too, and `GOMEMLIMIT`
+follows the same rules. `natsMemory: 48Gi` with `natsCpu: "5"` makes a pod of `5100m` and `49344Mi`,
+about 9.4 GiB per CPU. Without the class it is refused, naming `natsCpu`. With the class it is
+taken without `streamMaxBytes`, and with `streamMaxBytes` it is taken once F is at most 48 GiB,
+which at today's table it is not.
 
 ### Metrics and alerts
 

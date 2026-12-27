@@ -94,6 +94,7 @@ type ClusteredNatsHubArgs struct {
 	StorageClassName       *string                    `pulumi:"storageClassName,optional"`
 	NatsCpu                *string                    `pulumi:"natsCpu,optional"`
 	NatsMemory             *string                    `pulumi:"natsMemory,optional"`
+	NatsComputeClassName   *string                    `pulumi:"natsComputeClassName,optional"`
 	PriorityClassName      *string                    `pulumi:"priorityClassName,optional"`
 	ClientNamespaces       []string                   `pulumi:"clientNamespaces"`
 	MonitorNamespaces      []string                   `pulumi:"monitorNamespaces,optional"`
@@ -201,6 +202,7 @@ type clusteredHubSettings struct {
 	syncAlways                   bool
 	size                         clusteredHubSize
 	storageClassName             string
+	natsComputeClassName         string
 	priorityClassName            string
 	clientNamespaces             []string
 	monitorNamespaces            []string
@@ -255,6 +257,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	opt("storageClassName", args.StorageClassName)
 	opt("natsCpu", args.NatsCpu)
 	opt("natsMemory", args.NatsMemory)
+	opt("natsComputeClassName", args.NatsComputeClassName)
 	opt("priorityClassName", args.PriorityClassName)
 	opt("notificationsRetention", args.NotificationsRetention)
 	list("clientNamespaces", args.ClientNamespaces)
@@ -378,6 +381,9 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	}
 	s.syncAlways = args.SyncAlways
 	var err error
+	if s.natsComputeClassName, err = namedMachineClass("natsComputeClassName", args.NatsComputeClassName); err != nil {
+		return clusteredHubSettings{}, err
+	}
 	if s.size, err = hubSizing(args); err != nil {
 		return clusteredHubSettings{}, err
 	}
@@ -523,7 +529,7 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	}
 	memory, _ := quantityValue(size.natsMemory)
 	if memoryFloor != nil && memory.Cmp(memoryFloor) < 0 {
-		return clusteredHubSize{}, memoryBelowFloor(size.natsMemory, *args.StreamMaxBytes, memoryFloor, subjectIndex, subjectsOwed, defaultMemoryGi)
+		return clusteredHubSize{}, memoryBelowFloor(args, size.natsMemory, memoryFloor, subjectIndex, subjectsOwed, defaultMemoryGi)
 	}
 	size.goMemLimit = clusteredHubGoMemLimit(memory, args.StreamMaxBytes != nil)
 	return size, nil
@@ -543,14 +549,14 @@ func storeBelowNeed(store int, needGiB *big.Rat, owed []string, streamMaxBytes b
 	return core.InputErrorf("maxFileStoreGb", "%s", text)
 }
 
-func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor, subjectIndex *big.Rat, owed []string, defaultMemoryGi int64) error {
-	messages := new(big.Rat).Quo(big.NewRat(int64(streamMaxBytes), 1), clusteredHubMeanMessageBytes)
+func memoryBelowFloor(args *ClusteredNatsHubArgs, natsMemory string, floor, subjectIndex *big.Rat, owed []string, defaultMemoryGi int64) error {
+	messages := new(big.Rat).Quo(big.NewRat(int64(*args.StreamMaxBytes), 1), clusteredHubMeanMessageBytes)
 	subjects := new(big.Rat).Quo(subjectIndex, clusteredHubSubjectEntryBytes)
 	text := fmt.Sprintf("natsMemory %q is below the %s GiB that streamMaxBytes %d and the topology table need: nats-server holds the id of each of the stream's %s messages at that limit for its duplicate window, %s B each, "+
 		"and a subject-index entry of %s B for each of the %s subjects the table's stores hold at ten times, beside its idle memory, and runs with GOMEMLIMIT at 70%% of natsMemory less 2271 MiB, the most memory measured outside its heap; leave it unset for %dGi",
-		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), streamMaxBytes, messages.FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
+		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), *args.StreamMaxBytes, messages.FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
 		clusteredHubSubjectEntryBytes.FloatString(2), subjects.FloatString(0), defaultMemoryGi)
-	if floor.Cmp(clusteredHubServerMemory) > 0 {
+	if args.NatsComputeClassName == nil && floor.Cmp(clusteredHubServerMemory) > 0 {
 		text += ". That is above the 32 GiB each server of the clustered hub runs with (dispatch://INFRA-7052/spec#b-storage-headroom)"
 	}
 	if len(owed) > 0 {
@@ -616,6 +622,7 @@ func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, mem
 		cpu: args.NatsCpu, memory: args.NatsMemory,
 		defaultCPU: defaultClusteredHubNatsCPU, defaultMemory: defaultMemory,
 		memoryExamples: "2Gi or 4096Mi",
+		namedMachines:  args.NatsComputeClassName != nil,
 		sidecars: []autopilotSidecar{
 			{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
 			{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},

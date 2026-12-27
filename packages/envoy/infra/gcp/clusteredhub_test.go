@@ -239,6 +239,8 @@ const tableStoreGiB = 2292
 // most 6.5 GiB for each CPU (TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID).
 const sizedCPU = "14"
 
+const exampleMachineClass = "example-hub-machines"
+
 func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 	t.Parallel()
 	type A = gcp.ClusteredNatsHubArgs
@@ -257,6 +259,12 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(tableStoreGiB + 1) }, tableStoreGiB + 1, tableStoreGiB, "85Gi"},
 		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("86Gi") }, 2547, tableStoreGiB, "86Gi"},
 		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("86736Mi") }, 2547, tableStoreGiB, "86736Mi"},
+		{"the default natsMemory on 5 CPUs of named machines", infra546StreamMaxBytes, func(a *A) {
+			a.NatsComputeClassName, a.NatsCpu = pulumi.StringRef(exampleMachineClass), pulumi.StringRef("5")
+		}, 2547, tableStoreGiB, "85Gi"},
+		{"an explicit natsMemory at F rounded up to a MiB on 5 CPUs of named machines", infra546StreamMaxBytes, func(a *A) {
+			a.NatsComputeClassName, a.NatsCpu, a.NatsMemory = pulumi.StringRef(exampleMachineClass), pulumi.StringRef("5"), pulumi.StringRef("86736Mi")
+		}, 2547, tableStoreGiB, "86736Mi"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -275,11 +283,12 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 
 // With streamMaxBytes, GOMEMLIMIT is 70% of natsMemory less 2,271 MiB, the most memory measured
 // outside nats-server's heap, so its resident memory stays at or under 70% of the container's
-// limit. Every hub with streamMaxBytes refuses 32 GiB, below its memory floor, so this reads the
-// rule by itself.
+// limit. Every hub with streamMaxBytes refuses 32 GiB and 48 GiB, below its memory floor, so this
+// reads the rule by itself.
 func TestClusteredNatsHubGoMemLimitWithStreamMaxBytesHoldsResidentMemoryAt70Percent(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "20666MiB", gcp.ClusteredHubGoMemLimit(big.NewRat(32<<30, 1), true))
+	require.Equal(t, "32135MiB", gcp.ClusteredHubGoMemLimit(big.NewRat(48<<30, 1), true))
 }
 
 // Each server's file store holds every byte limit the topology table declares, the CI state
@@ -433,6 +442,14 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 	require.ErrorContains(t, err, `natsMemory "5Gi" is below the 84.71 GiB that streamMaxBytes 44023414784 and the topology table need`)
 	require.ErrorContains(t, err, "above the 32 GiB each server of the clustered hub runs with")
 	require.ErrorContains(t, err, "5 subject counts are owed")
+
+	production.NatsComputeClassName = pulumi.StringRef(exampleMachineClass)
+	production.NatsCpu, production.NatsMemory = pulumi.StringRef("5"), pulumi.StringRef("48Gi")
+	_, err = gcp.ResolveClusteredNatsHub(production)
+	require.ErrorAs(t, err, &input, "48Gi on 5 CPUs of named machines")
+	require.Equal(t, "natsMemory", input.Input)
+	require.ErrorContains(t, err, `natsMemory "48Gi" is below the 84.71 GiB that streamMaxBytes 44023414784 and the topology table need`)
+	require.NotContains(t, err.Error(), "32 GiB", "a hub on named machines runs with their memory")
 }
 
 // accountStoreLimits is each account's JetStream file-store limit that authConf declares, under any
@@ -548,6 +565,35 @@ func TestClusteredNatsHubTakesPodsAboveTheirOwnAutopilotFloor(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "300m", s.NatsCPU)
 	require.Equal(t, "250m", s.Listener.CPU)
+}
+
+// For a pod on the machines that a compute class names, GKE sets no minimum, and its maximum is the
+// machine's capacity. So a hub with natsComputeClassName takes each size that Autopilot's
+// general-purpose bounds refuse, and the same size without the class is still refused. The breaks it
+// catches: any one of those bounds held on named machines, and any one of them dropped for a hub
+// that names no class.
+func TestClusteredNatsHubOnNamedMachinesIsHeldToNoGeneralPurposeBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, cpu, memory, refused string }{
+		{"more than 6.5 GiB for each CPU", "5", "48Gi", "natsCpu"},
+		{"less than 1 GiB for each CPU", "4", "2Gi", "natsMemory"},
+		{"a CPU below the minimum", "100m", "512Mi", "natsCpu"},
+		{"a CPU above the maximum", "30", "64Gi", "natsCpu"},
+		{"a memory below the minimum", "400m", "256Mi", "natsMemory"},
+		{"a memory above the maximum", "20", "110Gi", "natsMemory"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := clusteredArgs()
+			args.NatsCpu, args.NatsMemory = pulumi.StringRef(row.cpu), pulumi.StringRef(row.memory)
+			_, err := gcp.ResolveClusteredNatsHub(args)
+			requireInputError(t, err, row.refused)
+
+			args.NatsComputeClassName = pulumi.StringRef(exampleMachineClass)
+			s, err := gcp.ResolveClusteredNatsHub(args)
+			require.NoError(t, err)
+			require.Equal(t, []string{row.cpu, row.memory}, []string{s.NatsCPU, s.NatsMemory})
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.
