@@ -1,3 +1,4 @@
+import type { BrokerOperation } from "@legion/cipher-client/token-client";
 import { holdSecret } from "@legion/contracts/held-secrets";
 import {
   type CommandMode,
@@ -26,10 +27,9 @@ export type BearerSection = "DISPATCH" | "ENVOY";
 export type AuthScheme = "Bearer" | "DPoP";
 
 /**
- * Presents a request to Dispatch or Envoy. `signal` ends the wait for this one call. `operation`,
- * where given, is the signal of the command the call serves: work the credential shares between
- * calls, such as a secrets broker's client setup and its trade loop, is held for the call until it
- * aborts, and stops once no call holds it.
+ * `signal` bounds a caller's wait. `operation` also owns settlement of shared broker work it
+ * releases last. Aborting requests cooperative shutdown; awaiting that settlement retains custody
+ * of local setup and cryptographic work that cannot be interrupted.
  */
 export interface RequestCredential {
   readonly scheme: AuthScheme;
@@ -39,11 +39,14 @@ export interface RequestCredential {
     url: string,
     session?: string,
     signal?: AbortSignal,
-    operation?: AbortSignal
+    operation?: BrokerOperation
   ): Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
   stale?(session?: string, presented?: Readonly<Record<string, string>>): void;
   identity?(presented: Readonly<Record<string, string>>): string | undefined;
-  approveRoute?(signal?: AbortSignal, operation?: AbortSignal): Promise<ApproveRoute | undefined>;
+  approveRoute?(
+    signal?: AbortSignal,
+    operation?: BrokerOperation
+  ): Promise<ApproveRoute | undefined>;
   secret(): string;
 }
 
@@ -72,7 +75,7 @@ export function bearerCredential(token: string): RequestCredential {
 /** `credential`, with each of its headers made under `operation`. */
 export function underOperation(
   credential: RequestCredential,
-  operation: AbortSignal
+  operation: BrokerOperation
 ): RequestCredential {
   return {
     ...credential,

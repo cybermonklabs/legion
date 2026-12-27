@@ -687,40 +687,59 @@ describe("dispatch --deadline-at <unix-ms>", () => {
     }
   });
 
-  test("a command that ends before its deadline ends the broker retries it started, and waits for them before it returns", async () => {
+  test("a command whose deadline ends a broker trade stays pending until that trade has settled", async () => {
     const stateDir = makeDirectory();
     const dispatch = fakeDispatchFetch();
+    const windDown = Promise.withResolvers<void>();
+    const order: string[] = [];
     let trades = 0;
+    let stopped = false;
     const broker = spyOn(globalThis, "fetch").mockImplementation((async (
       _input: string | URL | Request,
       init?: RequestInit
     ) => {
       trades += 1;
       await new Response(init?.body).arrayBuffer();
-      return new Response("the broker is away", { status: 503 });
+      const signal = init?.signal ?? undefined;
+      const { promise, reject } = Promise.withResolvers<Response>();
+      signal?.addEventListener(
+        "abort",
+        () => {
+          stopped = true;
+          void windDown.promise.then(() => {
+            order.push("the trade ended");
+            reject(signal.reason);
+          });
+        },
+        { once: true }
+      );
+      return await promise;
     }) as typeof fetch);
     let ended: Ran | undefined;
     jest.useFakeTimers();
     try {
       const call = run(
-        [...READ, "--deadline-at", String(Date.now() + 60_000)],
+        [...READ, "--deadline-at", String(Date.now() + 1_000)],
         stateDir,
         hostlessBrokerEnvironment(stateDir),
         dispatch.fetchImpl
       ).then((result) => {
+        order.push("the command ended");
         ended = result;
       });
-      await turnsUntil("the command to end with the broker's answer", () => ended !== undefined);
+      await turnsUntil("the trade to reach the broker", () => trades === 1);
+      jest.advanceTimersByTime(1_000);
+      await turnsUntil("the deadline to stop the trade", () => stopped);
+      windDown.resolve();
       await call;
-      expect(trades).toBe(1);
-      jest.advanceTimersByTime(5 * 60_000);
-      for (let turns = 0; turns < 3; turns += 1) await turn();
-      expect(trades).toBe(1);
     } finally {
+      windDown.resolve();
       jest.useRealTimers();
       broker.mockRestore();
       forgetBrokerClients();
     }
+    expect(order).toEqual(["the trade ended", "the command ended"]);
+    expect(trades).toBe(1);
     expect(ended?.code, ended?.stdout).toBe(REFUSED);
     expect(dispatch.calls).toEqual([]);
   });

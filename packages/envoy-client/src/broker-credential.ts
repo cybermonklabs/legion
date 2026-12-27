@@ -13,6 +13,7 @@ import {
 } from "@legion/cipher-client/environment";
 import { chooseSignIn, type SignInRecord } from "@legion/cipher-client/signins";
 import {
+  type BrokerOperation,
   type BrokerToken,
   type BrokerTokenClient,
   SharedWork,
@@ -62,8 +63,6 @@ interface Held {
 
 const CLIENTS = new Map<string, Map<string, Held>>();
 
-const LET_GO = new Set<Promise<void>>();
-
 function closeAll(entries: Map<string, Held> | undefined): void {
   for (const held of entries?.values() ?? []) held.made?.client?.close();
 }
@@ -71,17 +70,6 @@ function closeAll(entries: Map<string, Held> | undefined): void {
 export function forgetBrokerClients(): void {
   for (const entries of CLIENTS.values()) closeAll(entries);
   CLIENTS.clear();
-  LET_GO.clear();
-}
-
-/**
- * Resolves once the broker work that every operation holding it has let go of has ended: the
- * making of a client, and a client's trade loop. Work a caller still holds, under a live operation
- * or under none, is not waited for.
- */
-export async function brokerWorkSettled(): Promise<void> {
-  const entries = [...CLIENTS.values()].flatMap((sessions) => [...sessions.values()]);
-  await Promise.all([...LET_GO, ...entries.map((held) => held.made?.client?.released())]);
 }
 
 export function forgetBrokerSession(session: string): void {
@@ -134,13 +122,25 @@ function startMaking(
   entry: Held,
   env: BrokerEnvironment,
   own: string,
-  read: ReadTrade | undefined
+  read: ReadTrade | undefined,
+  operation: BrokerOperation | undefined
 ): Promise<Made> {
+  operation?.signal.throwIfAborted();
   const work = new SharedWork();
+  work.hold(operation);
   const started = make(env, own, read, work.signal);
   entry.making = started;
   entry.starting = work;
-  const ended: Promise<void> = started
+  work.signal.addEventListener(
+    "abort",
+    () => {
+      if (entry.making !== started) return;
+      entry.making = undefined;
+      entry.starting = undefined;
+    },
+    { once: true }
+  );
+  void started
     .then(
       (made) => {
         if (entry.making === started) entry.made = made;
@@ -152,33 +152,39 @@ function startMaking(
     .then(() => {
       if (entry.starting === work) entry.starting = undefined;
       work.ended();
-      LET_GO.delete(ended);
     });
-  work.signal.addEventListener(
-    "abort",
-    () => {
-      if (entry.making === started) {
-        entry.making = undefined;
-        entry.starting = undefined;
-      }
-      LET_GO.add(ended);
-    },
-    { once: true }
-  );
   return started;
+}
+
+/**
+ * A refused client's read of the sign-ins. Under an operation it is held as shared setup is, so
+ * the command that ends the operation is handed the read and waits for it to settle.
+ */
+async function chooseSignInFor(
+  env: BrokerEnvironment,
+  operation: BrokerOperation | undefined
+): Promise<SignInRecord | undefined> {
+  if (operation === undefined) return await chooseSignIn(env);
+  operation.signal.throwIfAborted();
+  const work = new SharedWork();
+  work.hold(operation);
+  try {
+    return await chooseSignIn(env, work.signal);
+  } finally {
+    work.ended();
+  }
 }
 
 async function clientFor(
   env: BrokerEnvironment,
   own: string,
   read: ReadTrade | undefined,
-  signal: AbortSignal | undefined,
-  operation: AbortSignal | undefined
+  operation: BrokerOperation | undefined
 ): Promise<{ readonly entry: Held; readonly made: Made }> {
   const key = keyOf(env, own, read);
   const entry = entryFor(key);
   if (entry.refused.size > 0) {
-    const record = await chooseSignIn(env, signal);
+    const record = await chooseSignInFor(env, operation);
     const chosen = record === undefined ? "" : signInName(record);
     if (entry.refused.has(chosen)) throw entry.refused.get(chosen);
     if (entry.made !== undefined && entry.made.signIn !== chosen) {
@@ -187,8 +193,9 @@ async function clientFor(
       entry.made = undefined;
     }
   }
-  const making = entry.making ?? startMaking(entry, env, key.session, read);
-  entry.starting?.hold(operation);
+  let making = entry.making;
+  if (making === undefined) making = startMaking(entry, env, key.session, read, operation);
+  else entry.starting?.hold(operation);
   return { entry, made: await making };
 }
 
@@ -232,7 +239,7 @@ interface TradeOptions {
   readonly signal?: AbortSignal | undefined;
   readonly waitForReady?: boolean | undefined;
   readonly read?: ReadTrade | undefined;
-  readonly operation?: AbortSignal | undefined;
+  readonly operation?: BrokerOperation | undefined;
 }
 
 async function tokenFor(
@@ -241,7 +248,7 @@ async function tokenFor(
   signIn: string,
   signal: AbortSignal | undefined,
   waitForReady: boolean,
-  operation: AbortSignal | undefined
+  operation: BrokerOperation | undefined
 ): Promise<BrokerToken> {
   try {
     return await client.token(signal, { waitForReady, operation });
@@ -266,11 +273,9 @@ async function tokenForSession(
       identity: JSON.stringify([client.session, keyOf(env, own, read).variables]),
     };
   }
-  const waiting = eitherAborts(signal, operation);
-  const { entry, made } = await untilAborted(
-    clientFor(env, own, read, waiting, operation),
-    waiting
-  );
+  const waiting = eitherAborts(signal, operation?.signal);
+  operation?.signal.throwIfAborted();
+  const { entry, made } = await untilAborted(clientFor(env, own, read, operation), waiting);
   const { client } = made;
   if (client === undefined) {
     throw new LoggableError(
@@ -339,7 +344,7 @@ export function brokerCredential(
       url: string,
       acting?: string,
       signal?: AbortSignal,
-      operation?: AbortSignal
+      operation?: BrokerOperation
     ): Promise<Readonly<Record<string, string>>> {
       const traded = await tokenForSession(env, own(acting), { signal, read, operation });
       const { token, key, identity } = traded;
@@ -363,12 +368,13 @@ export function brokerCredential(
     },
     async approveRoute(
       signal?: AbortSignal,
-      operation?: AbortSignal
+      operation?: BrokerOperation
     ): Promise<ApproveRoute | undefined> {
       if (usesTokenFile(env)) return undefined;
-      const waiting = eitherAborts(signal, operation);
+      const waiting = eitherAborts(signal, operation?.signal);
+      operation?.signal.throwIfAborted();
       const { entry, made } = await untilAborted(
-        clientFor(env, own(undefined), read, waiting, operation),
+        clientFor(env, own(undefined), read, operation),
         waiting
       );
       const { client, signIn } = made;

@@ -3,19 +3,27 @@ body: |-
   Every `dispatch` command but `proxy`, `login` and `envoy-credential` takes
   `--deadline-at <unix-ms>`, one absolute deadline in milliseconds since the Unix epoch. Each
   Dispatch client the command makes gets only the time left, or its own shorter bound, and a
-  signal that ends at that time, so its requests, the pauses between write attempts and its
-  no-route retries stop by then, and a write it stops is reported as one that may or may not have
-  taken effect. The client hands its credential that signal as the operation its calls serve
-  (`RequestCredential.headers`, `DispatchClientOptions.operation`), and the subscription read does
-  the same, cut to the time left: the making of the secrets broker client (`brokerTokenClient`
-  now takes a signal: an agent box's wait for its enrollment, the reads of the sign-ins and the
-  role key, and the check of a sign-in's enrollment) and the client's trade loop, its trades and
-  its pauses, are held only while an operation that holds them lasts (`SharedWork`), and stop
-  once none is left, while a loop another caller still holds goes on until that caller's own
-  operation ends and a call with no operation holds them as before. Once the command has its
-  outcome, `runDispatchCli` ends its operation and waits for that broker work to end
-  (`brokerWorkSettled`, `BrokerTokenClient.released`). The deadline does not bound the reads of
-  the configuration and of the Envoy settings, the writes of the session's state, an `envoy.json`
+  signal that ends at that time, so its requests, the pauses between write attempts, its
+  no-route retries and its wait for a secrets broker token stop by then, and a write it stops is
+  reported as one that may or may not have taken effect. The client hands its credential the
+  command's operation (`BrokerOperation`: that signal, and `owe`, through which the command is
+  handed the broker work it let go of last; `RequestCredential.headers`,
+  `DispatchClientOptions.operation`), and the subscription read does the same, cut to the time
+  left. An operation that has already ended starts no making of a secrets broker client and no
+  trade. The making (`brokerTokenClient` now takes a signal: an agent box's wait for its
+  enrollment, the reads of the sign-ins and the role key, and the check of a sign-in's enrollment)
+  and the client's trade loop are held only while an operation that holds them lasts
+  (`SharedWork`), and are asked to stop once none is left, while work another caller still holds
+  goes on and a call with no operation holds it as before. Once the command has its outcome,
+  `runDispatchCli` ends its operation and waits for the settlement of each piece of broker work
+  its operation let go of last, and for no other. A step that takes no signal or cannot stop
+  once begun (key imports and signing, a file read under way, a device login's reads) finishes
+  inside that settlement with no bound of its own; a token-file identity's setup is not covered.
+  A call that waits for a token and comes while a loop stops waits for it to settle before it
+  starts another, and one that does not wait still gets `TradeRetryingError` at once. The trade
+  errors say whether a trade goes on in the background, only while a command holds it, or has
+  stopped with the last command that held it. The deadline does not bound the reads of the
+  configuration and of the Envoy settings, the writes of the session's state, an `envoy.json`
   `!` token command, whose process group ends at its own `ENVOY_COMMAND_TIMEOUT_MS`, or the lookup
   of the command's origin or of its working directory's repository, whose tmux, jj or git child
   `defaultExec` kills with SIGKILL at the lookup's own timer. `parseCommand` now reads no

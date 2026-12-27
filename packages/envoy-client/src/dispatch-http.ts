@@ -1,3 +1,4 @@
+import type { BrokerOperation } from "@legion/cipher-client/token-client";
 import { TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
   AcceptedMessageDelivery,
@@ -1331,7 +1332,7 @@ export interface DispatchClientOptions {
   readonly userAgent?: string | undefined;
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
   /** The operation the client's calls serve, handed to its credential with each call. */
-  readonly operation?: AbortSignal | undefined;
+  readonly operation?: BrokerOperation | undefined;
 }
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
@@ -1341,7 +1342,7 @@ export class DispatchClient {
   readonly #resolvedIssues = new Map<string, Promise<string>>();
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
-  readonly #operation: AbortSignal | undefined;
+  readonly #operation: BrokerOperation | undefined;
   #extendable: boolean;
   readonly #onRunWait: ((wait: DispatchRunWait) => void) | undefined;
   readonly #credential: RequestCredential;

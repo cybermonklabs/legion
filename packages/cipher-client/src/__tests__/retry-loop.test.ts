@@ -3,7 +3,12 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { newDpopKey } from "../dpop";
 import type { SubjectToken, TokenSource } from "../source";
-import { type BrokerToken, BrokerTokenClient, TRADE_ATTEMPT_MS } from "../token-client";
+import {
+  type BrokerOperation,
+  type BrokerToken,
+  BrokerTokenClient,
+  TRADE_ATTEMPT_MS,
+} from "../token-client";
 import {
   BrokerRefusedError,
   RegistrationPendingError,
@@ -166,6 +171,27 @@ async function outcome(call: Promise<BrokerToken>): Promise<unknown> {
   const box = settlement(call);
   for (let turns = 0; turns < 3 && box.outcome === undefined; turns += 1) await turn();
   return box.outcome === undefined ? "pending" : box.outcome.value;
+}
+
+interface Owning {
+  readonly operation: BrokerOperation;
+  readonly owed: Promise<void>[];
+  end(reason: Error): void;
+}
+
+function owning(): Owning {
+  const ends = new AbortController();
+  const owed: Promise<void>[] = [];
+  return {
+    operation: {
+      signal: ends.signal,
+      owe: (settlement) => {
+        owed.push(settlement);
+      },
+    },
+    owed,
+    end: (reason) => ends.abort(reason),
+  };
 }
 
 interface Row {
@@ -508,62 +534,66 @@ const ROWS: [string, Row][] = [
     waitsOut(asking(KEY_SET_OUTAGE, "90"), 60_000),
   ],
   [
-    "a caller's operation that ends lets the loop go: with no other caller holding it, its pause ends and it trades no more",
+    "a caller's operation that ends lets the loop go: with no other caller holding it, its pause ends, the operation is handed the loop's settlement, and the loop trades no more",
     {
       answer: () => "503",
       budget: 0,
-      drive: async ({ client, waits, trades, advance }) => {
-        const operation = new AbortController();
-        const call = client.token(undefined, { ...READY, operation: operation.signal });
+      drive: async ({ client, waits, trades }) => {
+        const command = owning();
+        const call = client.token(undefined, { ...READY, operation: command.operation });
         await until(() => waits.length === 1, "at the pause after the 503");
-        operation.abort(new Error("the caller's deadline"));
+        command.end(new Error("the caller's deadline"));
         expect(await outcome(call)).toBeInstanceOf(TradeRetryingError);
-        expect(await settledWith(client.released(), "the loop to end")).toBeUndefined();
-        advance();
-        for (let turns = 0; turns < 3; turns += 1) await turn();
+        expect(command.owed).toHaveLength(1);
+        expect(await settledWith(Promise.all(command.owed), "the loop to settle")).toEqual([
+          undefined,
+        ]);
         expect(trades()).toBe(1);
         expect(waits).toEqual([15_000]);
       },
     },
   ],
   [
-    "a second caller whose operation is live keeps the loop trading after the first's ends, until its own ends",
+    "a second caller whose operation is live keeps the loop trading after the first's ends, and only the second is handed the loop's settlement",
     {
       answer: () => "503",
       budget: 0,
       drive: async ({ client, waits, trades, advance }) => {
-        const first = new AbortController();
-        const second = new AbortController();
-        const early = client.token(undefined, { ...READY, operation: first.signal });
-        const late = client.token(undefined, { ...READY, operation: second.signal });
+        const first = owning();
+        const second = owning();
+        const early = client.token(undefined, { ...READY, operation: first.operation });
+        const late = client.token(undefined, { ...READY, operation: second.operation });
         await until(() => waits.length === 1, "at the pause after the first 503");
-        first.abort(new Error("the first caller's deadline"));
+        first.end(new Error("the first caller's deadline"));
         expect(await outcome(early)).toBeInstanceOf(TradeRetryingError);
+        expect(first.owed).toEqual([]);
         expect(await outcome(late)).toBe("pending");
         advance();
         await until(() => trades() === 2 && waits.length === 2, "at the second pause");
-        second.abort(new Error("the second caller's deadline"));
+        second.end(new Error("the second caller's deadline"));
         expect(await outcome(late)).toBeInstanceOf(TradeRetryingError);
-        expect(await settledWith(client.released(), "the loop to end")).toBeUndefined();
-        advance();
-        for (let turns = 0; turns < 3; turns += 1) await turn();
+        expect(second.owed).toHaveLength(1);
+        expect(await settledWith(Promise.all(second.owed), "the loop to settle")).toEqual([
+          undefined,
+        ]);
         expect(trades()).toBe(2);
         expect(waits).toEqual([15_000, 30_000]);
       },
     },
   ],
   [
-    "a caller that names no operation keeps the loop trading, as before, after a caller that names one lets go",
+    "a caller that names no operation keeps the loop trading, as before, after a caller that names one lets go, which is handed nothing to wait for",
     {
       answer: (n) => (n === 1 ? "503" : "granted"),
       budget: 0,
       drive: async ({ client, waits, trades, advance }) => {
-        const operation = new AbortController();
-        const bounded = client.token(undefined, { ...READY, operation: operation.signal });
+        const command = owning();
+        const bounded = client.token(undefined, { ...READY, operation: command.operation });
         const unbounded = client.token(new AbortController().signal, READY);
         await until(() => waits.length === 1, "at the pause after the 503");
-        operation.abort(new Error("the bounded caller's deadline"));
+        command.end(new Error("the bounded caller's deadline"));
         expect(await outcome(bounded)).toBeInstanceOf(TradeRetryingError);
+        expect(command.owed).toEqual([]);
         advance();
         expect(await settledWith(unbounded, "the unbounded caller's token")).toMatchObject({
           accessToken: expect.stringMatching(/^granted-/),
@@ -590,9 +620,11 @@ test.each(ROWS)("%s", async (_name, row) => {
   }
 });
 
-test("a loop that no caller holds any more is released only once its trade has ended", async () => {
+test("a loop that no caller holds any more hands its operation a settlement that resolves only once its trade has ended", async () => {
   const windDown = Promise.withResolvers<void>();
+  const order: string[] = [];
   let asked = 0;
+  let stopped = false;
   const client = new BrokerTokenClient({
     brokerUrl: "http://broker.test",
     key: await newDpopKey(),
@@ -607,7 +639,11 @@ test("a loop that no caller holds any more is released only once its trade has e
       signal?.addEventListener(
         "abort",
         () => {
-          void windDown.promise.then(() => reject(signal.reason));
+          stopped = true;
+          void windDown.promise.then(() => {
+            order.push("the trade ended");
+            reject(signal.reason);
+          });
         },
         { once: true }
       );
@@ -615,18 +651,161 @@ test("a loop that no caller holds any more is released only once its trade has e
     }) as typeof fetch,
   });
   try {
-    const operation = new AbortController();
+    const command = owning();
     const call = client
-      .token(undefined, { ...READY, operation: operation.signal })
+      .token(undefined, { ...READY, operation: command.operation })
       .catch((error: unknown) => error);
     await turnsUntil("the trade to reach the broker", () => asked === 1);
-    operation.abort(new Error("the caller's deadline"));
-    const released = settlement(client.released());
-    for (let turns = 0; turns < 3; turns += 1) await turn();
-    expect(released.outcome).toBeUndefined();
-    windDown.resolve();
-    await turnsUntil("the loop to end once its trade has", () => released.outcome !== undefined);
+    command.end(new Error("the caller's deadline"));
     expect(await call).toBeInstanceOf(TradeUnansweredError);
+    expect(command.owed).toHaveLength(1);
+    void Promise.all(command.owed).then(() => order.push("the loop settled"));
+    await turnsUntil("the trade to be told to stop", () => stopped);
+    windDown.resolve();
+    await turnsUntil("the loop to settle", () => order.includes("the loop settled"));
+    expect(order).toEqual(["the trade ended", "the loop settled"]);
+    expect(asked).toBe(1);
+  } finally {
+    windDown.resolve();
+    client.close();
+  }
+});
+
+test("while a loop no caller holds stops, a call that does not wait is told at once, and one that waits starts the next loop only once the first has settled, after the rest of its pause", async () => {
+  const windDown = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const pauses: { readonly ms: number; readonly end: () => void }[] = [];
+  let asked = 0;
+  const client = new BrokerTokenClient({
+    brokerUrl: "http://broker.test",
+    key: await newDpopKey(),
+    subject: POD,
+    session: SESSION,
+    now: () => 1_700_000_000_000,
+    random: () => 1,
+    log: () => {},
+    sleep: (ms: number, signal?: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        pauses.push({ ms, end: resolve });
+        signal?.addEventListener(
+          "abort",
+          () => {
+            void windDown.promise.then(() => {
+              order.push("the pause ended");
+              resolve();
+            });
+          },
+          { once: true }
+        );
+      }),
+    fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+      asked += 1;
+      return await respond(asked === 1 ? "503" : "granted", init);
+    }) as typeof fetch,
+  });
+  try {
+    const first = owning();
+    const call = client
+      .token(undefined, { ...READY, operation: first.operation })
+      .catch((error: unknown) => error);
+    await turnsUntil("the pause after the 503", () => pauses.length === 1);
+    first.end(new Error("the first caller's deadline"));
+    expect(await call).toBeInstanceOf(TradeRetryingError);
+    expect(first.owed).toHaveLength(1);
+    void Promise.all(first.owed).then(() => order.push("the loop settled"));
+    const told = settlement(client.token());
+    await turnsUntil("the call that does not wait to be told", () => told.outcome !== undefined);
+    expect(told.outcome?.value).toBeInstanceOf(TradeRetryingError);
+    const second = owning();
+    const waiting = settlement(client.token(undefined, { ...READY, operation: second.operation }));
+    windDown.resolve();
+    await turnsUntil("the next loop to wait out the rest of the pause", () => pauses.length === 2);
+    expect(order).toEqual(["the pause ended", "the loop settled"]);
+    expect(waiting.outcome).toBeUndefined();
+    pauses[1]?.end();
+    await turnsUntil("the waiting call's token", () => waiting.outcome !== undefined);
+    expect(waiting.outcome?.value).toMatchObject({
+      accessToken: expect.stringMatching(/^granted-/),
+    });
+    expect(asked).toBe(2);
+    expect(pauses.map((pause) => pause.ms)).toEqual([15_000, 15_000]);
+  } finally {
+    windDown.resolve();
+    client.close();
+  }
+});
+
+test("once a loop its last operation let go has settled, a call that does not wait is still told at once, and a new loop takes up the rest of the pause", async () => {
+  const pauses: { readonly ms: number; readonly end: () => void }[] = [];
+  let asked = 0;
+  const client = new BrokerTokenClient({
+    brokerUrl: "http://broker.test",
+    key: await newDpopKey(),
+    subject: POD,
+    session: SESSION,
+    now: () => 1_700_000_000_000,
+    random: () => 1,
+    log: () => {},
+    sleep: (ms: number, signal?: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        pauses.push({ ms, end: resolve });
+        signal?.addEventListener("abort", () => resolve(), { once: true });
+      }),
+    fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+      asked += 1;
+      return await respond(asked === 1 ? "503" : "granted", init);
+    }) as typeof fetch,
+  });
+  try {
+    const command = owning();
+    const call = client
+      .token(undefined, { ...READY, operation: command.operation })
+      .catch((error: unknown) => error);
+    await turnsUntil("the pause after the 503", () => pauses.length === 1);
+    command.end(new Error("the command's deadline"));
+    expect(await call).toBeInstanceOf(TradeRetryingError);
+    expect(command.owed).toHaveLength(1);
+    await Promise.all(command.owed);
+    const told = settlement(client.token());
+    await turnsUntil("the call that does not wait to be told", () => told.outcome !== undefined);
+    expect(told.outcome?.value).toBeInstanceOf(TradeRetryingError);
+    expect(pauses.map((pause) => pause.ms)).toEqual([15_000, 15_000]);
+    expect(asked).toBe(1);
+    pauses[1]?.end();
+    expect(await client.token(undefined, READY)).toMatchObject({
+      accessToken: expect.stringMatching(/^granted-/),
+    });
+    expect(asked).toBe(2);
+  } finally {
+    client.close();
+  }
+});
+
+test("an operation that has already ended starts no trade and is handed nothing to wait for", async () => {
+  let asked = 0;
+  const client = new BrokerTokenClient({
+    brokerUrl: "http://broker.test",
+    key: await newDpopKey(),
+    subject: POD,
+    session: SESSION,
+    log: () => {},
+    fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+      asked += 1;
+      return await respond("granted", init);
+    }) as typeof fetch,
+  });
+  try {
+    const command = owning();
+    const ended = new Error("the command's deadline");
+    command.end(ended);
+    const refused = await client
+      .token(undefined, { ...READY, operation: command.operation })
+      .catch((error: unknown) => error);
+    expect(refused).toBe(ended);
+    expect(command.owed).toEqual([]);
+    expect(await client.token()).toMatchObject({
+      accessToken: expect.stringMatching(/^granted-/),
+    });
     expect(asked).toBe(1);
   } finally {
     client.close();

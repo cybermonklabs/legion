@@ -1,3 +1,4 @@
+import type { BrokerOperation } from "@legion/cipher-client/token-client";
 import type {
   Actor,
   Artifact,
@@ -70,6 +71,7 @@ export interface ExecuteDispatchToolInput {
   readonly dryRun?: boolean;
   readonly deadlineAt?: number;
   readonly idempotencyKey?: string;
+  readonly operation?: BrokerOperation;
 }
 
 export interface DispatchToolResult {
@@ -140,11 +142,17 @@ export function withinDeadline(
           )
         )
       : AbortSignal.timeout(leftMs);
-  const signal = options.signal === undefined ? ends : AbortSignal.any([options.signal, ends]);
+  const signal = AbortSignal.any(
+    [ends, options.signal, options.operation?.signal].filter(
+      (given): given is AbortSignal => given !== undefined
+    )
+  );
   return {
     ...options,
     signal,
-    operation: signal,
+    ...(options.operation === undefined
+      ? {}
+      : { operation: { signal, owe: options.operation.owe } }),
     deadlineMs: Math.max(1, Math.min(leftMs, options.deadlineMs ?? leftMs)),
   };
 }
@@ -317,6 +325,7 @@ export function dispatchClientFor(
     | "userAgent"
     | "onRunWait"
     | "deadlineAt"
+    | "operation"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
@@ -326,6 +335,7 @@ export function dispatchClientFor(
     input.fetchImpl ?? fetch,
     withinDeadline(input.deadlineAt, {
       signal: input.signal,
+      operation: input.operation,
       writeRetry: input.writeRetry,
       sleep: input.sleep,
       userAgent: input.userAgent,

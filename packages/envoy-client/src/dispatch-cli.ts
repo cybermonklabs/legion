@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { BrokerOperation } from "@legion/cipher-client/token-client";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { type RequestCredential, underOperation } from "./bearer";
-import { brokerWorkSettled } from "./broker-credential";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -305,9 +305,8 @@ async function runProxyCommand(
 }
 
 /**
- * Runs one `dispatch` command line. Once the command has its outcome, every operation it ran
- * under ends, and the call waits for the secrets broker work those operations no longer hold to
- * end before it returns.
+ * Stops admitting broker work when the command ends, then awaits only cooperative shutdowns
+ * released by this command. Another caller's live or unbounded participation is never awaited.
  */
 export async function runDispatchCli(
   argv: readonly string[],
@@ -315,11 +314,22 @@ export async function runDispatchCli(
   io: DispatchCliIo
 ): Promise<number> {
   const finish = new AbortController();
+  const owed = new Set<Promise<void>>();
+  const operation: BrokerOperation = {
+    signal: finish.signal,
+    owe: (settlement) => {
+      owed.add(settlement);
+    },
+  };
   try {
-    return await runCommandLine(argv, rawEnv, io, finish.signal);
+    return await runCommandLine(argv, rawEnv, io, operation);
   } finally {
     finish.abort();
-    await brokerWorkSettled();
+    while (owed.size > 0) {
+      const settling = [...owed];
+      owed.clear();
+      await Promise.all(settling);
+    }
   }
 }
 
@@ -327,7 +337,7 @@ async function runCommandLine(
   argv: readonly string[],
   rawEnv: Readonly<Record<string, string | undefined>>,
   io: DispatchCliIo,
-  finished: AbortSignal
+  operation: BrokerOperation
 ): Promise<number> {
   const held: string[] = [];
   const print = (text: string): void => {
@@ -429,7 +439,7 @@ async function runCommandLine(
   if (pending.kind === "refused") return refuseParse(pending, job);
   const projectResult = pending.tool === "dispatch_result" && pending.fields.has("project");
   const { deadlineAt } = pending;
-  const underDeadline = deadlineAt === undefined ? {} : { signal: finished };
+  const underDeadline = deadlineAt === undefined ? {} : { operation };
   const refuseLate = (tool: string): number | undefined => {
     if (deadlineAt === undefined) return undefined;
     const late = projectResult
@@ -596,7 +606,8 @@ async function runCommandLine(
             credential,
             dispatchFetch(credential),
             withinDeadline(deadlineAt, {
-              signal: deadlineAt === undefined ? deadline : AbortSignal.any([deadline, finished]),
+              signal: deadline,
+              ...underDeadline,
               ...askOnceWithinDryRun(deadlineMs),
               userAgent: io.userAgent,
             })
@@ -640,7 +651,7 @@ async function runCommandLine(
     | "userAgent"
     | "deadlineAt"
     | "idempotencyKey"
-    | "signal"
+    | "operation"
   > => ({
     cwd: io.cwd,
     host,
@@ -695,10 +706,10 @@ async function runCommandLine(
       const credential =
         deadlineAt === undefined || envoy.credential === undefined
           ? envoy.credential
-          : underOperation(
-              envoy.credential,
-              AbortSignal.any([finished, AbortSignal.timeout(timeoutMs)])
-            );
+          : underOperation(envoy.credential, {
+              signal: AbortSignal.any([operation.signal, AbortSignal.timeout(timeoutMs)]),
+              owe: operation.owe,
+            });
       const listener = createEnvoyClient({
         baseUrl: envoy.url,
         fetch: io.fetchImpl ?? fetch,

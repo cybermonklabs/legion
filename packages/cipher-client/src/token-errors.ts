@@ -69,13 +69,22 @@ export class BrokerRefusedError extends Error {
   }
 }
 
+export type TradeContinuation = "background" | "operations" | "stopped";
+
 export class RegistrationPendingError extends Error {
   constructor(
     readonly session: string,
-    refusal: BrokerRefusedError
+    refusal: BrokerRefusedError,
+    continuation: TradeContinuation = "background"
   ) {
+    const next =
+      continuation === "background"
+        ? "is being retried in the background until it lands"
+        : continuation === "operations"
+          ? "is retried only while a command still holds it"
+          : "has stopped with the last command that held it and is not retried";
     super(
-      `the secrets broker has no registration for this pod's session ${session} yet, and the trade is being retried in the background until it lands${refusal.said === "" ? "" : ` (${refusal.said})`}`,
+      `the secrets broker has no registration for this pod's session ${session} yet, and the trade ${next}${refusal.said === "" ? "" : ` (${refusal.said})`}`,
       { cause: refusal }
     );
     this.name = "RegistrationPendingError";
@@ -83,15 +92,27 @@ export class RegistrationPendingError extends Error {
 }
 
 export class TradeRetryingError extends Error {
-  constructor(said: string) {
-    super(`${said}, and the trade is being retried in the background`);
+  constructor(said: string, continuation: TradeContinuation = "background") {
+    const next =
+      continuation === "background"
+        ? "is being retried in the background"
+        : continuation === "operations"
+          ? "is retried only while a command still holds it"
+          : "has stopped with the last command that held it and is not retried";
+    super(`${said}, and the trade ${next}`);
     this.name = "TradeRetryingError";
   }
 }
 
 export class TradeUnansweredError extends Error {
-  constructor(said: string) {
-    super(`${said}, and the trade goes on in the background`);
+  constructor(said: string, continuation: TradeContinuation = "background") {
+    const next =
+      continuation === "background"
+        ? "goes on in the background"
+        : continuation === "operations"
+          ? "continues only while a command still holds it"
+          : "has stopped with the last command that held it";
+    super(`${said}, and the trade ${next}`);
     this.name = "TradeUnansweredError";
   }
 }
