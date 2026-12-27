@@ -101,3 +101,4 @@ From `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of it
 Each `<fixture>/answers.json` here is byte-identical to that fixture's captured stable answer.
 The temporary sink is not part of the test.
 They are recorded at that base commit because an answer of the base belongs in the base's recorded answers rather than in a list of members the test leaves out.
+For each ask entry of `f03` to `f29`, the expected answer also holds `question_document`, the document that the reader resolves the ask's text against.
