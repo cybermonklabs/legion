@@ -55,7 +55,7 @@ func acceptanceHoldOf(s State) (code, names string, holds bool) {
 
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
-	merged := s.PullRequest.State == PullRequestMerged
+	merged := s.PullRequest.State == PullRequestMerged && !s.PullRequest.Unprotected
 	return len(s.OpenChildren) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
 		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
 }

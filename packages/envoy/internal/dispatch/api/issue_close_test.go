@@ -961,6 +961,7 @@ func TestAVerifiedCloseOfWorkWithEveryMergeWaivedNeedsItsApprovedVerificationChe
 		tasks         []any
 		runs          []positionalRun
 		merged        map[int]string
+		elsewhere     map[int]string
 		later         map[string]any
 		evidence      func(*testing.T, closeRig)
 		closes        bool
@@ -987,6 +988,18 @@ func TestAVerifiedCloseOfWorkWithEveryMergeWaivedNeedsItsApprovedVerificationChe
 			runs: []positionalRun{{task: "made", role: "implementer", place: 1, pull: 70, start: baseMergeCommit, end: headCommit},
 				{task: "kept", role: "implementer", place: 1, start: mergeCommit, end: mergeCommit}},
 			merged: map[int]string{70: headCommit}, closes: true},
+		{name: "a later unchanged task naming a pull merged into another branch after its earlier task's protected merge", project: "VCLWL",
+			tasks: []any{positionalTask("made", yes, nil, "implementer"), positionalTask("kept", yes, []string{"made"}, "implementer")},
+			runs: []positionalRun{{task: "made", role: "implementer", place: 1, pull: 70, start: baseMergeCommit, end: headCommit},
+				{task: "kept", role: "implementer", place: 1, pull: 74, start: mergeCommit, end: mergeCommit}},
+			merged: map[int]string{70: headCommit}, elsewhere: map[int]string{74: newHeadCommit},
+			refused: apicode.CloseDeliveryMissing, says: []string{"its tasks kept have no delivered pull request merge"}},
+		{name: "a later unchanged task at the head of a pull merged into another branch after its earlier task's protected merge", project: "VCLWM",
+			tasks: []any{positionalTask("made", yes, nil, "implementer"), positionalTask("kept", yes, []string{"made"}, "implementer")},
+			runs: []positionalRun{{task: "made", role: "implementer", place: 1, pull: 70, start: baseMergeCommit, end: headCommit},
+				{task: "kept", role: "implementer", place: 1, start: newHeadCommit, end: newHeadCommit}},
+			merged: map[int]string{70: headCommit}, elsewhere: map[int]string{74: newHeadCommit},
+			refused: apicode.CloseDeliveryMissing, says: []string{"its tasks kept have no delivered pull request merge"}},
 		{name: "a later plan that drops changed work beside waived work", project: "VCLWG", tasks: madeAndKept,
 			runs:  []positionalRun{{task: "made", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit}, unchanged("kept", "implementer", 1)},
 			later: map[string]any{"tasks": []any{positionalTask("kept", yes, nil, "implementer")}}, refused: apicode.CloseDeliveryMissing, says: []string{noEvidence}},
@@ -1014,6 +1027,10 @@ func TestAVerifiedCloseOfWorkWithEveryMergeWaivedNeedsItsApprovedVerificationChe
 			}
 			for number, head := range test.merged {
 				writeKnownMergeOnBase(t, rig.database, closeRepo, number, head, rig.issue, "main", mergeCommit)
+				verifyFixturePullRepository(t, rig.database, closeRepo, number)
+			}
+			for number, head := range test.elsewhere {
+				writeKnownMergeOnBase(t, rig.database, closeRepo, number, head, rig.issue, "release", integrationCommit)
 				verifyFixturePullRepository(t, rig.database, closeRepo, number)
 			}
 			if test.evidence != nil {

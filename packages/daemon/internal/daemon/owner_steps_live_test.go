@@ -110,39 +110,6 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", strings.TrimSpace(body))
 }
 
-func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
-	t := l.t
-	t.Helper()
-	l.on(issue)
-	var want []stepWant
-	types := map[string]string{"planner": "planning", "implementer": "implementation", "tester": "testing", "reviewer": "review", "acceptance:owner": "review"}
-	for place, step := range steps {
-		role, _, _ := strings.Cut(step, ":")
-		want = append(want, stepWant{kind: "step", step: place + 1, attempt: 1, role: role, typ: types[step], result: "passed"})
-	}
-	want = append(want, stepWant{kind: "merge", attempt: 1, role: "merger", result: "passed"},
-		stepWant{kind: "retro", attempt: 1, role: "implementer", result: "passed"})
-	var out string
-	var err error
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
-		var code int
-		out, code = l.reads.steps()
-		if code != 0 {
-			t.Fatalf("`dispatch steps --issue %s` exited %d: %s", issue, code, out)
-		}
-		if err = taskLinesHold(issue, out, task, want); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
-	if err != nil {
-		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold task %s's walk: %v", issue, out, task, err)
-	}
-	l.note("`dispatch steps --issue %s` as the person, exit 0:", issue)
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		l.note("  %s", line)
-	}
-}
-
 func taskLinesHold(issue, out, task string, want []stepWant) error {
 	printed, err := parseSteps(issue, out)
 	if err != nil {

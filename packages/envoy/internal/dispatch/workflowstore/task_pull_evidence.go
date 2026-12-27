@@ -420,8 +420,9 @@ type UndeliveredMerge struct {
 // of a pull attributed to the issue whose head is the commit the task's newest run passed, or the
 // commit the newest run of a task that needs it passed. Work that changed nothing needs no merge
 // only when the task has runs, every one of them observed a start commit equal to its end commit,
-// no pull its runs name and no pull attributed to the issue at one of their commits is unmerged, and
-// the work of every task it needs is delivered. A run's report never stands in for that history.
+// no pull its runs name and no pull attributed to the issue at one of their commits lacks a
+// protected merge, and the work of every task it needs is delivered. A run's report never stands in
+// for that history.
 func (w *TaskWorkflow) UndeliveredPositionalMerges() []UndeliveredMerge {
 	if w.Plan == nil || w.Plan.TaskForm() {
 		return nil
@@ -491,12 +492,12 @@ func (w *TaskWorkflow) UndeliveredPositionalMerges() []UndeliveredMerge {
 func (w *TaskWorkflow) outstandingPull(runs []StepRead) bool {
 	return slices.ContainsFunc(runs, func(run StepRead) bool {
 		if run.PullRequest != nil {
-			if pull := w.Pull(run.PullRequest.Repo, run.PullRequest.Number); pull == nil || pull.State != "merged" {
+			if pull := w.Pull(run.PullRequest.Repo, run.PullRequest.Number); pull == nil || !pull.Protected {
 				return true
 			}
 		}
 		return slices.ContainsFunc(w.PullRequests, func(pull TaskPull) bool {
-			return pull.State != "merged" && (strings.EqualFold(pull.Head, run.StartCommit) || strings.EqualFold(pull.Head, run.EndCommit))
+			return !pull.Protected && (strings.EqualFold(pull.Head, run.StartCommit) || strings.EqualFold(pull.Head, run.EndCommit))
 		})
 	})
 }

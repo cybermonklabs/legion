@@ -222,8 +222,9 @@ func (s *lateEchoScratch) recordDispatchMerge(merge record.Merge) {
 		s.t.Fatalf("record the default branch of %s on scratch Dispatch: %v", merge.Repo, err)
 	}
 	if _, err := conn.Exec(ctx, `insert into pull_request_heads
-		(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at, attribution_complete)
-		values ($1, $2, $3, $4, $5, 'merged', $6, $7, now(), $8, $7, true)`,
+		(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at, attribution_complete,
+			verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+		values ($1, $2, $3, $4, $5, 'merged', $6, $7, now(), $8, $7, true, $1, $3, $7)`,
 		merge.Repo, merge.Number, merge.Head, claim.IssueBranch(s.issue), merge.Base, s.issue, merge.MergedAt, merge.SHA); err != nil {
 		s.t.Fatalf("record the merge of %s on scratch Dispatch: %v", s.issue, err)
 	}

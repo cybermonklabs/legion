@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -61,15 +59,12 @@ var tasksControls = map[string]string{
 
 type tasksLive struct {
 	*liveTasksRun
-	test         *testing.T
-	proof        liveProof
-	dispatch     *scratchDispatch
-	root         string
-	runsControl  string
-	announced    bool
-	reads        *stepRecordsLive
-	overlap      string
-	overlapWrong error
+	test        *testing.T
+	proof       liveProof
+	dispatch    *scratchDispatch
+	root        string
+	runsControl string
+	announced   bool
 }
 
 func (l *tasksLive) announceOnce(run *liveTasksRun) {
@@ -86,189 +81,6 @@ func newTasksLive(t *testing.T) *tasksLive {
 	control := liveControlOf(t, tasksControlEnv, tasksControls)
 	root := liveCLICheckout(t)
 	return &tasksLive{test: t, proof: proof, dispatch: startHandoffDispatch(t, root).scratchDispatch, root: root, runsControl: control}
-}
-
-func (l *tasksLive) readOverlap() {
-	l.t.Helper()
-	l.overlap, l.overlapWrong = l.readStepsUntil(overlapRuns)
-	if l.overlapWrong == nil {
-		l.overlapWrong = planLinesHold(l.overlap, exampleTaskLines(func(task string, place int) string {
-			if place == 1 && (task == "a" || task == "b") {
-				return "running"
-			}
-			return "not started"
-		}))
-	}
-	l.note("read `dispatch steps --issue %s` as the person while a and b both run; steps-read judges it", l.key)
-}
-
-func (l *tasksLive) stepsRead() {
-	l.t.Helper()
-	l.note("`dispatch steps --issue %s` as the person while a and b both ran:", l.key)
-	for _, line := range strings.Split(strings.TrimSpace(l.overlap), "\n") {
-		l.note("  %s", line)
-	}
-	if l.overlapWrong != nil {
-		l.t.Fatalf("the read of `dispatch steps --issue %s` while a and b both ran does not hold: %v", l.key, l.overlapWrong)
-	}
-	if l.control == "node-task-deleted" {
-		l.dropFromPlanNode("e")
-	}
-	out, wrong := l.readStepsUntil(doneRuns)
-	l.note("`dispatch steps --issue %s` as the person once the issue was done:", l.key)
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		l.note("  %s", line)
-	}
-	if wrong != nil {
-		l.t.Fatalf("the read of `dispatch steps --issue %s` once the issue was done does not hold its runs: %v", l.key, wrong)
-	}
-	if wrong := planLinesHold(out, exampleTaskLines(func(string, int) string { return "passed" })); wrong != nil {
-		l.t.Fatalf("the read of `dispatch steps --issue %s` once the issue was done: %v", l.key, wrong)
-	}
-}
-
-func (l *tasksLive) readStepsUntil(holds func(key, out string) error) (string, error) {
-	l.t.Helper()
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
-		out, code := l.reads.steps()
-		wrong := holds(l.key, out)
-		if code != 0 {
-			wrong = fmt.Errorf("`dispatch steps --issue %s` exited %d", l.key, code)
-		}
-		if wrong == nil || time.Now().After(deadline) {
-			return out, wrong
-		}
-	}
-}
-
-func exampleTaskLines(state func(task string, place int) string) []string {
-	var lines []string
-	for _, task := range examplePlan.order {
-		var steps []string
-		for i, step := range strings.Fields(examplePlan.steps[task]) {
-			steps = append(steps, fmt.Sprintf("%d %s %s", i+1, step, state(task, i+1)))
-		}
-		lines = append(lines, fmt.Sprintf("task %s needs [%s]: %s", task, strings.Join(examplePlan.needs[task], ","), strings.Join(steps, ", ")))
-	}
-	return lines
-}
-
-func taskLinesOf(out string) []string {
-	var lines []string
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "task" && fields[2] == "needs" {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-func planLinesHold(out string, want []string) error {
-	got := taskLinesOf(out)
-	for _, line := range want {
-		if !slices.Contains(got, line) {
-			return fmt.Errorf("it prints no line %q; its lines of the plan's tasks are %q", line, got)
-		}
-	}
-	if !slices.Equal(got, want) {
-		return fmt.Errorf("its lines of the plan's tasks are %q, want %q", got, want)
-	}
-	return nil
-}
-
-var stepRecordTypes = map[string]string{"implementer": "implementation", "reviewer": "review", "tester": "testing"}
-
-func overlapRuns(key, out string) error {
-	printed, err := parseSteps(key, out)
-	if err != nil {
-		return err
-	}
-	if printed.tasks != 5 || len(printed.lines) != 2 {
-		return fmt.Errorf("the header says %d steps in %d tasks, want 2 steps in 5 tasks", printed.steps, printed.tasks)
-	}
-	agents := map[string]bool{}
-	for _, task := range []string{"a", "b"} {
-		i := slices.IndexFunc(printed.lines, func(line stepLine) bool { return line.task == task })
-		if i < 0 {
-			return fmt.Errorf("no run of task %s", task)
-		}
-		line := printed.lines[i]
-		if line.kind != "step" || line.step != 1 || line.attempt != 1 || line.role != "implementer" || line.typ != stepRecordTypes["implementer"] ||
-			line.ended != "running" || line.result != "running" || line.agent == "-" {
-			return fmt.Errorf("task %s's run prints %q: want step 1 of the implementer, attempt 1, running, with an agent", task, line.text)
-		}
-		agents[line.agent] = true
-	}
-	if len(agents) != 2 {
-		return fmt.Errorf("the runs of a and b print the agents %v, want two agents", slices.Sorted(maps.Keys(agents)))
-	}
-	return nil
-}
-
-func doneRuns(key, out string) error {
-	printed, err := parseSteps(key, out)
-	if err != nil {
-		return err
-	}
-	if printed.tasks != 5 {
-		return fmt.Errorf("the header says %d steps in %d tasks, want 5 tasks", printed.steps, printed.tasks)
-	}
-	if i := slices.IndexFunc(printed.lines, func(line stepLine) bool { return !printedMoment(line.ended) }); i >= 0 {
-		return fmt.Errorf("the run %q has not ended", printed.lines[i].text)
-	}
-	find := func(task, kind string, place int) (stepLine, error) {
-		i := slices.IndexFunc(printed.lines, func(line stepLine) bool {
-			return line.task == task && line.kind == kind && line.step == place && line.attempt == 1
-		})
-		if i < 0 {
-			return stepLine{}, fmt.Errorf("no run of task %s's %s %d", task, kind, place)
-		}
-		if line := printed.lines[i]; line.result != "passed" {
-			return line, fmt.Errorf("task %s's %s %d prints %q: want it ended passed", task, kind, place, line.text)
-		}
-		return printed.lines[i], nil
-	}
-	for _, task := range examplePlan.order {
-		for i, step := range strings.Fields(examplePlan.steps[task]) {
-			role, _, _ := strings.Cut(step, ":")
-			line, err := find(task, "step", i+1)
-			if err != nil {
-				return err
-			}
-			if line.role != role || line.typ != stepRecordTypes[role] || line.agent == "-" {
-				return fmt.Errorf("task %s's step %d prints %q: want the role %s, the type %s and an agent", task, i+1, line.text, role, stepRecordTypes[role])
-			}
-		}
-	}
-	for _, kind := range []string{"retro", "merge"} {
-		if _, err := find("e", kind, 0); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (l *tasksLive) dropFromPlanNode(task string) {
-	l.t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, l.dispatch.database)
-	if err != nil {
-		l.t.Fatalf("connect to Dispatch's store: %v", err)
-	}
-	defer conn.Close(ctx)
-	tag, err := conn.Exec(ctx, `update workflow_nodes n set attributes = jsonb_set(n.attributes, '{tasks}',
-			(select coalesce(jsonb_agg(held), '[]'::jsonb) from jsonb_array_elements(n.attributes->'tasks') held where held->>'id' <> $2))
-		from workflow_tuples t
-		where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.from_kind = 'plan' and t.asserted
-			and n.kind = t.from_kind and n.id = t.from_id and n.attributes->'tasks' @> jsonb_build_array(jsonb_build_object('id', $2::text))`,
-		l.key, task)
-	if err != nil {
-		l.t.Fatalf("delete task %s from the plan node of %s: %v", task, l.key, err)
-	}
-	if tag.RowsAffected() != 1 {
-		l.t.Fatalf("the delete of task %s changed %d plan nodes of %s, want 1", task, tag.RowsAffected(), l.key)
-	}
-	l.note("control node-task-deleted: deleted task %s from the plan node of %s in Dispatch's store", task, l.key)
 }
 
 var agentsPlan = tasksPlan{order: []string{"x", "y", "z"}, needs: map[string][]string{"z": {"x", "y"}},

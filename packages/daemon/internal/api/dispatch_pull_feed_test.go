@@ -279,3 +279,43 @@ func TestAStaleDispatchReadingNeverEndsAStep(t *testing.T) {
 			headSHA, pushedSHA, status, issuePhaseOf(t, f.h, feedIssue))
 	}
 }
+
+func TestAMergeDispatchDoesNotProtectLeavesTheNextStartWaitingForAnOpenChild(t *testing.T) {
+	t.Parallel()
+	elsewhere := dispatchPull(42, headSHA, record.PullRequestMerged, false)
+	elsewhere.Base = "release"
+	for _, tc := range []struct {
+		name        string
+		pull        record.DispatchPull
+		reportFirst bool
+		at          phase.Phase
+		testers     int
+	}{
+		{name: "merged into another branch, read before the report", pull: elsewhere, at: phase.AwaitingChildren},
+		{name: "merged into another branch, read after the report", pull: elsewhere, reportFirst: true, at: phase.AwaitingChildren},
+		{name: "merged into the default branch with no protection", pull: dispatchPull(42, headSHA, record.PullRequestMerged, false),
+			at: phase.AwaitingChildren},
+		{name: "open", pull: dispatchPull(42, headSHA, record.PullRequestOpen, false), at: phase.AwaitingChildren},
+		{name: "merged and protected", pull: dispatchPull(42, headSHA, record.PullRequestMerged, true), at: phase.Testing, testers: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, implementer := newPullFeed(t, headSHA)
+			commitSeed(t, f.h, feedIssue, func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-301", Project: testProject, Seq: 1,
+					Status: record.Carry("todo"), Parent: record.Carry(feedIssue), Blockers: record.Carry[[]string](nil)})
+			})
+			if !tc.reportFirst {
+				f.feed(tc.pull)
+			}
+			f.report(implementer)
+			if tc.reportFirst {
+				f.feed(tc.pull)
+			}
+			if at, testers := issuePhaseOf(t, f.h, feedIssue), f.starts(claim.RoleTester); at != tc.at || testers != tc.testers {
+				t.Fatalf("with the child LEGION-301 open and Dispatch's pull %s into %s (protected %t) at the report's commit, %s is in %s "+
+					"with %d tester starts; want %s with %d", tc.pull.State, tc.pull.Base, tc.pull.Protected, feedIssue, at, testers, tc.at, tc.testers)
+			}
+		})
+	}
+}

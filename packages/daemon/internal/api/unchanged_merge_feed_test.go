@@ -144,6 +144,23 @@ func TestAPlannedMergeOwedByAWholeUnchangedHistoryFinishesWithoutItsMerge(t *tes
 			f.ranStep("m", 2, claim.RoleTester, unchangedAt, unchangedAt)
 			f.namesPull("m", 77)
 		}},
+		{name: "a named pull request Dispatch records merged, not protected", seed: func(f *pullFeed) {
+			f.ranStep("m", 1, claim.RoleImplementer, unchangedAt, unchangedAt)
+			f.ranStep("m", 2, claim.RoleTester, unchangedAt, unchangedAt)
+			f.namesPull("m", 77)
+			f.feed(dispatchPull(77, changedFrom, record.PullRequestMerged, false))
+		}},
+		{name: "a pull request merged, not protected, at a run's commit", seed: func(f *pullFeed) {
+			f.ranStep("m", 1, claim.RoleImplementer, unchangedAt, unchangedAt)
+			f.ranStep("m", 2, claim.RoleTester, unchangedAt, unchangedAt)
+			f.feed(dispatchPull(42, unchangedAt, record.PullRequestMerged, false))
+		}},
+		{name: "a named pull request Dispatch records merged and protected", finishes: true, seed: func(f *pullFeed) {
+			f.ranStep("m", 1, claim.RoleImplementer, unchangedAt, unchangedAt)
+			f.ranStep("m", 2, claim.RoleTester, unchangedAt, unchangedAt)
+			f.namesPull("m", 77)
+			f.feed(dispatchPull(77, changedFrom, record.PullRequestMerged, true))
+		}},
 		{name: "a run at a place its line does not hold", finishes: true, seed: func(f *pullFeed) {
 			f.ranStep("m", 1, claim.RoleImplementer, unchangedAt, unchangedAt)
 			f.ranStep("m", 2, claim.RoleTester, unchangedAt, unchangedAt)

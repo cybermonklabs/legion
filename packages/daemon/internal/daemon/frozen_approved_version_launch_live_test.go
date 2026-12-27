@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Use the real Dispatch, broker, daemon, and controlled worker process from
@@ -375,17 +376,18 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 
 func frozenRequireNoImplementer(t *testing.T, f *composedOutside, issue, marker, reason string) {
 	t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for {
+	var started claim.Token
+	testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
 		for _, call := range f.home.rt.Calls() {
 			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role == claim.RoleImplementer {
-				t.Fatalf("%s: daemon actually started %s for %s before approval (%s)", marker, call.Spec.Claim, issue, reason)
+				started = call.Spec.Claim
+				return true
 			}
 		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
+		return false
+	})
+	if started != "" {
+		t.Fatalf("%s: daemon actually started %s for %s before approval (%s)", marker, started, issue, reason)
 	}
 	if slot := f.workflow(marker, issue).slot(t, "work"); slot.Ready || slot.Attempt != "" {
 		t.Fatalf("%s-readiness: Dispatch released %s before approval (%s): %+v", marker, issue, reason, slot)

@@ -116,6 +116,10 @@ type PullRequest struct {
 	Head  string
 	Draft bool
 
+	// Unprotected marks a merge Dispatch records as not protected: not into its repository's default
+	// branch with a merge commit at a valid head. Its work is not on main, though no commit can join it.
+	Unprotected bool
+
 	Repo        string
 	Number      int64
 	Task        string

@@ -418,12 +418,12 @@ func knownCommit(id string) bool {
 func workOutstanding(runs []record.Run, attributed []record.PullRequest) bool {
 	return slices.ContainsFunc(runs, func(run record.Run) bool {
 		if named := record.RunPullRequestOf(run); named != nil && !slices.ContainsFunc(attributed, func(pr record.PullRequest) bool {
-			return pr.State == record.PullRequestMerged && pr.Number == named.Number && strings.EqualFold(pr.Repo, named.Repo)
+			return coreState(pr) == string(record.PullRequestMerged) && pr.Number == named.Number && strings.EqualFold(pr.Repo, named.Repo)
 		}) {
 			return true
 		}
 		return slices.ContainsFunc(attributed, func(pr record.PullRequest) bool {
-			return pr.State != record.PullRequestMerged && holdsHead([]string{run.ObservedStartCommit, run.EndCommit}, pr.HeadSHA)
+			return coreState(pr) != string(record.PullRequestMerged) && holdsHead([]string{run.ObservedStartCommit, run.EndCommit}, pr.HeadSHA)
 		})
 	})
 }
@@ -544,10 +544,14 @@ func (c Core) dispatchPullRequest(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 func coreState(pr record.PullRequest) string {
-	if pr.State == record.PullRequestMerged && pr.DispatchProtected != nil && !*pr.DispatchProtected {
+	if unprotectedMerge(pr) {
 		return string(record.PullRequestOpen)
 	}
 	return string(pr.State)
+}
+
+func unprotectedMerge(pr record.PullRequest) bool {
+	return pr.State == record.PullRequestMerged && pr.DispatchProtected != nil && !*pr.DispatchProtected
 }
 
 func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workflow.State) error {
@@ -837,7 +841,7 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
-		Task: pr.Task, Branch: pr.Branch, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
+		Unprotected: unprotectedMerge(pr), Task: pr.Task, Branch: pr.Branch, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
