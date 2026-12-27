@@ -135,6 +135,21 @@ export async function requestsAnswered(
 }
 
 /**
+ * Replaces `cluster`'s ENVOY_MAILBOXES once `requestsAnswered`, and returns the new identity. The
+ * catch-up service holds a read whose stream goes away until its own request_time has passed, 40 s
+ * of real time, and answers the context's later reads `unavailable` meanwhile.
+ */
+export async function replaceMailboxesSettled(
+  cluster: NativeCluster,
+  clock: DrivenClock,
+  periods: NativePeriods,
+  owed = 0
+): Promise<string> {
+  await requestsAnswered(clock, periods, owed);
+  return cluster.replaceMailboxes();
+}
+
+/**
  * What the native session's tests share: the token answer every session of a file presents, the
  * context each session id gets from it, copies stored as fan-out stores them, the position record
  * read back from the store account, and a session started on the cluster with a driven clock.

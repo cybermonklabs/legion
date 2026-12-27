@@ -66,6 +66,7 @@ import {
   PROJECT,
   positionWhen,
   readPosition,
+  replaceMailboxesSettled,
   requestsAnswered,
   requestsWaiting,
   SOURCE_STREAM,
@@ -1221,7 +1222,8 @@ function receiptLog(standIn: RoleStandIn) {
           await until("its retry", () => session.counters().receipts.retried === 1);
         }
 
-        await cluster.replaceMailboxes();
+        // A receipt the stand-in holds is the one request left.
+        await replaceMailboxesSettled(cluster, clock, periods, owed === "late" ? 1 : 0);
         standIn.streamReplaced();
         for (let last = 0n; last < old.sequence - 1n; ) {
           last = BigInt((await storeCopy(cluster, harness, FILLER, { label: "restored" })).seq);
@@ -4507,7 +4509,7 @@ function receiptLog(standIn: RoleStandIn) {
       // descriptor (10, 30] the restore recovered, a lost marker 31 for the coverage above it and a
       // new copy 32 after the marker.
       const tail = c30.sequence;
-      const identity = await cluster.replaceMailboxes();
+      const identity = await replaceMailboxesSettled(cluster, run.clock, periods);
       standIn.streamReplaced();
       while (
         BigInt((await storeCopy(cluster, harness, FILLER, { label: "restored" })).seq) <
@@ -4587,7 +4589,7 @@ function receiptLog(standIn: RoleStandIn) {
       // Counted before the restore: the session can learn of the new identity, and report it, from
       // an answer of its own that crosses the restore, before copy 31's frame.
       const shownBefore = run.log.length;
-      const identity = await cluster.replaceMailboxes();
+      const identity = await replaceMailboxesSettled(cluster, run.clock, periods);
       standIn.streamReplaced();
       // Fillers move the restored stream's sequence alone, up to just below copy 30's.
       for (let last = 0n; last < tail - 1n; ) {

@@ -49,6 +49,7 @@ import {
   PROJECT,
   positionWhen,
   readPosition,
+  replaceMailboxesSettled,
   requestsAnswered,
   START_MS,
   type StoredCopy,
@@ -559,7 +560,7 @@ const REPLACED = (["gone from", "kept in"] as const).map((copy) => ({
         const copy = await store(user, "may have run", publicationId);
         await until("the call out", () => host.heldCalls().includes(copy.digest));
         const old = await cluster.mailboxStreamId();
-        const identity = await cluster.replaceMailboxes();
+        const identity = await replaceMailboxesSettled(cluster, clock, periods);
         const kept =
           where === "kept in" ? await store(user, "may have run", publicationId) : undefined;
         const later = await store(user, "later");

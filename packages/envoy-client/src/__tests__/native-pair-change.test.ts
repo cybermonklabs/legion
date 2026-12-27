@@ -82,6 +82,7 @@ import {
   PROJECT,
   positionWhen,
   readPosition,
+  replaceMailboxesSettled,
   requestsAnswered,
   type SessionStart,
   START_MS,
@@ -694,7 +695,7 @@ function retryingClock(start: number): DrivenClock {
       const lost = await storeCopy(cluster, harness, REPLACED, { label: "in the replaced stream" });
       await until("the copy's call", () => run.host.heldCalls().includes(lost.digest));
       run.host.answerHeld(lost.digest, "wait");
-      await cluster.replaceMailboxes();
+      await replaceMailboxesSettled(cluster, run.clock, periods);
       await registersAgain(REPLACED, run.clock);
       run.host.holdCalls(false);
       run.askAgain();
@@ -1205,16 +1206,17 @@ function retryingClock(start: number): DrivenClock {
     }
 
     /**
-     * Replaces ENVOY_MAILBOXES as a restore does and records that restore's recovery record in its
-     * metadata, kept through the sequence the stream's next message takes, so a marker the row
-     * stores next is at restored_through; it returns the new identity and that sequence.
+     * Replaces ENVOY_MAILBOXES under the session on `clock` as a restore does and records that
+     * restore's recovery record in its metadata, kept through the sequence the stream's next
+     * message takes, so a marker the row stores next is at restored_through; it returns the new
+     * identity and that sequence.
      */
-    async function restoreMailboxes(): Promise<{
+    async function restoreMailboxes(clock: DrivenClock): Promise<{
       readonly identity: string;
       readonly through: number;
     }> {
       const previous = await cluster.mailboxStreamId();
-      const identity = await cluster.replaceMailboxes();
+      const identity = await replaceMailboxesSettled(cluster, clock, periods);
       const { last } = await streamState(harness, ENVOY_MAILBOXES_STREAM);
       await restoreStream(harness, ENVOY_MAILBOXES_STREAM, {
         identity,
@@ -1295,13 +1297,9 @@ function retryingClock(start: number): DrivenClock {
         });
         expect(service.requestsOf("tail", LATE)).toHaveLength(tails + 1);
         expect(watch.writes.filter((write) => write.outcome === "registered")).toEqual([]);
-        // The read that brought R1's marker is answered before the restore: the service answers
-        // the context's next read unavailable until that read's run has ended, and a run the
-        // restore cuts into can hold it past this row's guard.
-        await requestsAnswered(clock, periods);
         // A later restore of ENVOY_MAILBOXES keeps R1's marker at or below restored_through, and
         // fan-out rebuilds R2's marker above it.
-        const { identity, through } = await restoreMailboxes();
+        const { identity, through } = await restoreMailboxes(clock);
         const kept = await storePairMarker(LATE, r1Identity, r1?.registration_seq ?? 0);
         expect(kept).toBe(through);
         await until("the restored stream read past R1's kept marker", () =>
@@ -1360,7 +1358,7 @@ function retryingClock(start: number): DrivenClock {
       await requestsAnswered(run.clock, periods);
       const watch = await watchPosition(harness, KEPT);
       try {
-        const { identity, through } = await restoreMailboxes();
+        const { identity, through } = await restoreMailboxes(run.clock);
         const kept = await storePairMarker(KEPT, r1Identity, r1?.registration_seq ?? 0);
         expect(kept).toBe(through);
         // A sibling context's copies that the rebuild stores above restored_through, before R2's

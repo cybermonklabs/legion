@@ -51,6 +51,7 @@ import {
   observedEach,
   positionWhen,
   readPosition,
+  replaceMailboxesSettled,
   requestsAnswered,
   requestsWaiting,
   START_MS,
@@ -449,7 +450,7 @@ const STILL_THERE = widened("held-still-there");
         await answer.promise;
         return report(gap);
       };
-      await cluster.replaceMailboxes();
+      await replaceMailboxesSettled(cluster, on.clock, periods);
       on.clock.advance(periods.heartbeatMs);
       await until("the report", () => open === 1);
       const later = await store(n, "later", ALPHA);
@@ -471,7 +472,7 @@ const STILL_THERE = widened("held-still-there");
       const on = await begin(o);
       const waits = await waiting(on, o, ALPHA);
       const old = await cluster.mailboxStreamId();
-      const identity = await cluster.replaceMailboxes();
+      const identity = await replaceMailboxesSettled(cluster, on.clock, periods);
       const watch = await watchPosition(harness, o.user);
       try {
         on.clock.advance(periods.heartbeatMs);
@@ -631,7 +632,7 @@ const STILL_THERE = widened("held-still-there");
         await fails.promise;
         throw new Error("the host failed");
       };
-      await cluster.replaceMailboxes();
+      await replaceMailboxesSettled(cluster, on.clock, periods);
       on.clock.advance(periods.heartbeatMs);
       await until("the report", () => calls === 1);
       const { change } = move(on, n);
@@ -745,7 +746,7 @@ const STILL_THERE = widened("held-still-there");
         const replaced = what === "the mailbox stream was replaced";
         let after = later;
         if (replaced) {
-          await cluster.replaceMailboxes();
+          await replaceMailboxesSettled(cluster, on.clock, periods);
           after = await store(o, "later", BRAVO);
         } else {
           await remove(waits, queued);

@@ -53,6 +53,7 @@ import {
   PROJECT,
   positionWhen,
   readPosition,
+  replaceMailboxesSettled,
   requestsAnswered,
   SOURCE_STREAM,
   START_MS,
@@ -403,7 +404,7 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
       const { host, clock } = await begin(REPLACED, hostDirectory());
       await activated(REPLACED, clock);
       host.answerReports(["wait"]);
-      const identity = await cluster.replaceMailboxes();
+      const identity = await replaceMailboxesSettled(cluster, clock, periods);
       const beat = clock.pending().find((timer) => timer.ms === periods.heartbeatMs);
       if (beat === undefined) throw new Error("no heartbeat is armed");
       clock.advance(beat.dueAt - clock.now());

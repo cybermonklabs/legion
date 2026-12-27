@@ -583,6 +583,7 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
       });
       const first = await begin(RESTORED, host);
       const handled = await positionPast(RESTORED, p.seq);
+      await requestsAnswered(first.clock, periods);
       await first.session.close();
       expect(handled).toMatchObject({ source_stream_id: SOURCE_STREAM, source_seq: 20 });
       // The restore: a new stream identity, the snapshot's copies again, and the retry of the
