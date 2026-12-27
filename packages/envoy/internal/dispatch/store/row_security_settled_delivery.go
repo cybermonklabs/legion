@@ -1,19 +1,24 @@
 package store
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+	"slices"
+)
 
 // RowSecuritySettledDeliverySQL installs every settled delivery policy, including both server-only session-group tables.
-func RowSecuritySettledDeliverySQL(installed RowSecurityList) (string, error) {
+// dropped holds the classes of the tables that this migration protects and that a later one drops.
+func RowSecuritySettledDeliverySQL(installed, dropped RowSecurityList) (string, error) {
 	classes := beforeSessionTuples(installed)
-	names := make([]string, 0, len(deliveryRowSecurityRelations))
-	for _, name := range deliveryRowSecurityRelations {
+	maps.Copy(classes, dropped)
+	names := slices.AppendSeq(slices.Clone(deliveryRowSecurityRelations), maps.Keys(dropped))
+	for _, name := range names {
 		table, found := classes[name]
 		if !found {
 			return "", fmt.Errorf("row security: settled delivery relation %s has no canonical class", name)
 		}
 		table.Unkeyed, table.Activated = false, true
 		classes[name] = table
-		names = append(names, name)
 	}
 	sql, err := RowSecuritySQL(classes, names)
 	if err != nil {

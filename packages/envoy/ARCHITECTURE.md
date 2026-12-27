@@ -289,7 +289,9 @@ The three share one module, which pins their dependency versions, and one image;
   The worker silently re-shows the newer one when the tags match.
 
 - While a key fill is unfinished or a key constraint is not validated, no project is private and no member is limited.
-  The two routes that could make one hold this by refusing always: `PUT /projects/{key}/access` with `PRIVATE_SWITCH_UNAVAILABLE`, `PUT /members/{email}` with `RESTRICTED_MEMBER_UNAVAILABLE`.
+  `store.CheckRowSecurityKeys` holds this in the transaction of the change itself: `access.SetVisibility` and `access.SetMemberKind` call it, and it refuses until the database shows every condition.
+  It asks the database for what `RowSecurityClasses` names, so a table added without its policy, its key check or its fill keeps both changes refused.
+  The two routes also refuse always, `PUT /projects/{key}/access` with `PRIVATE_SWITCH_UNAVAILABLE` and `PUT /members/{email}` with `RESTRICTED_MEMBER_UNAVAILABLE`.
   The rest of the server relies on that: a full member may read a row that has no keys yet, and no read, copy or save looks after a limited member who would miss it.
   Each partition of `text_trees` that the server makes while it runs gets the policies that the table has at that time (`internal/dispatch/store`'s `protectPartition`).
   `EnsureMeaningVectorPartitions` gives each partition of `meaning_vectors` the policies that the table has at that time, and repairs the partitions that stand on every pass, because an earlier release can make one without them while a rollout runs.

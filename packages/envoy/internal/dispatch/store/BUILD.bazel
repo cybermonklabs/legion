@@ -333,11 +333,3 @@ go_control_test(
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-clients-old-constraint.patch",
 )
-
-# keep
-go_control_test(
-    name = "control_issue_create_receiver_backfill",
-    driver = "//scripts:e2e/issue-create-receiver.sh",
-    library = ":store",
-    patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
-)

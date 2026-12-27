@@ -711,7 +711,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 
 	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
 	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
-	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	"merge_bot_stagings.members":     {meets: "merge_bot_stagings_member_prefixes, an index whose function reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
@@ -734,7 +734,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"merge_window_label_writes.action":  {meets: "merge_window_label_writes_action_check", literal: "'add'"},
 	"merge_window_label_writes.outcome": {meets: "merge_window_label_writes_outcome_check", literal: "'written'"},
-	"merge_window_queues.entries":       {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",
@@ -898,8 +897,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"leased_at": "null"}, {}},
 	},
 	"route_roster": {
-		meets: "route_roster_id_check, one row; route_roster_session_projects_sync reads its sessions as an array",
-		rows:  []map[string]string{{"sessions": "'[]'"}},
+		meets: "route_roster_id_check, one row",
+		rows:  []map[string]string{{}},
 	},
 	"search_items.kind":              {meets: "search_items_kind_check", literal: "'issue'"},
 	"search_records.fallback_reason": {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},

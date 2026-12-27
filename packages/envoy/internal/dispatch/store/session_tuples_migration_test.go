@@ -61,7 +61,7 @@ func TestSessionTuplesMigrationNamesEveryChangedStamper(t *testing.T) {
 func TestSessionTuplesHistoricalContentStageNeedsNoMarks(t *testing.T) {
 	database := openTestStore(t)
 	changeRow(t, database, `drop table session_tuple_marks`)
-	migrations, err := RowSecurityContentMigrations()
+	migrations, err := RowSecurityContentMigrations(droppedContentClasses)
 	if err != nil {
 		t.Fatal(err)
 	}

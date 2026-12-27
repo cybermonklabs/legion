@@ -15,7 +15,7 @@ See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/
 ## Content row-security cutover
 
 `//packages/envoy/cmd/dispatch:dispatch_content_cutover_test` compares actual candidate and exact main merge-base builds.
-It is an explicit manual target, not the pinned-release `dispatch_basebuild_test`.
+It is an explicit manual target.
 Its build action compiles both executables with the declared Go SDK and offline module proxy before the 60-second runtime proof starts.
 The runtime proof retains the mounted-route, restore, socket and source-identity assertions.
 The public wrapper declares both executables' runtime inputs; the fixture executable does not inherit the ordinary API test suite's data.
@@ -133,11 +133,9 @@ An empty path, an unusable parent or a nonregular output fails the test.
 A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
 
-`//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument`.
-Bazel builds the pinned `BASE_COMMIT` and the runner links it at `$TMPDIR/base-dispatch`.
-The test writes data through that release, then cold-boots this tree's stamped candidate over the upgraded database.
-It runs the held-step checks against this tree's HTTP routes without starting two more candidate processes.
-Other `basebuild` proofs run only through explicitly named targets or native commands.
+The `basebuild` tests run only through explicitly named targets or native commands.
+A test that writes through `BASELINE_SHA`'s build and then starts this tree's build on the same database needs the release before as `BASELINE_SHA`.
+Migration `20261229095900` refuses the data of an older build, and refuses while a key fill of the release before runs, so the test waits for those fills before it starts this tree's build.
 
 `TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.
 For the restarted current build, it checks ownership after the first decision and again after the same intake hold's recorded expiry advances by a whole hold length (`intakeHoldTTL` in the [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)) and a fresh decision follows.
@@ -153,81 +151,6 @@ The handling snapshot follows the restarted previous build's terminal decision a
 These boundaries cover the observed attempts and published messages, not every future poll of a process left running.
 A previous build before holds (before `legion-envoy-v30.21.0`) polls the delivery durables' settings while it stands by, logging each pass under the durable's consumer lease; the test compares the bus settings after two such polls of each durable.
 A previous build that holds the intake's hold polls nothing, and the test compares the settings after each restart only.
-
-### Restoring legacy approvals
-
-`TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments` runs under `basebuild`.
-Its fixed comparison baseline is `db3dc1a40c24cf7cae401d611683e515de2ca8ad`.
-Its required legacy fixture producer is the distinct commit `e0bf5265e3e2287d5370c810804873390272ed94`.
-There is no producer fallback.
-Build each historical binary from its own public source archive and stamp it with its full commit.
-Use Bash from `packages/envoy`, with `TMPDIR` outside the checkout:
-
-```bash
-(
-  set -e
-  set -o pipefail
-  export BASELINE_SHA=db3dc1a40c24cf7cae401d611683e515de2ca8ad
-  export RESTORE_PRODUCER_SHA=e0bf5265e3e2287d5370c810804873390272ed94
-  HEAD_SHA=$(git rev-parse HEAD)
-  export HEAD_SHA
-  export DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?run-owned test Postgres server}"
-  export EVIDENCE_DIR="${TMPDIR:?}/restore-evidence"
-  source=$(mktemp -d "$TMPDIR/restore-source.XXXXXX")
-  trap 'rm -rf -- "$source"' EXIT
-  for role in baseline restore-producer; do
-    if [ "$role" = baseline ]; then
-      sha=$BASELINE_SHA; binary=base-dispatch
-    else
-      sha=$RESTORE_PRODUCER_SHA; binary=restore-producer-dispatch
-    fi
-    mkdir "$source/$role"
-    git -C ../.. archive --format=tar "$sha" > "$source/$role.tar"
-    tar -xf "$source/$role.tar" -C "$source/$role"
-    (cd "$source/$role/packages/envoy" && GOWORK="$source/$role/go.work" GOTOOLCHAIN=auto \
-      go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$TMPDIR/$binary" ./cmd/dispatch)
-  done
-  name=TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments
-  mkdir -p "$EVIDENCE_DIR"
-  log="$EVIDENCE_DIR/native.log"
-  go test -tags basebuild -timeout 30m ./cmd/dispatch -run "^${name}$" -count=1 -v 2>&1 | tee "$log" &&
-    grep -q "^--- PASS: ${name} " "$log" &&
-    ! grep -q -- '--- SKIP' "$log"
-)
-```
-
-Build failures stop the subshell without closing the interactive parent shell.
-The subshell removes only its own temporary source directory, including both archives, on success or failure.
-It retains the binaries, log and evidence.
-All three pass conditions must hold:
-
-- `go test` exits 0, with `pipefail` preserving failures through `tee`, including a failed teardown.
-
-- The log contains the exact test's own `--- PASS:` line.
-
-- The log contains no `--- SKIP` line.
-
-The test creates every legacy fixture independently through the producer's real HTTP routes on a fresh `storetest.Empty` database.
-It checks the producer's health and build announcement against `RESTORE_PRODUCER_SHA`.
-It waits for SIGTERM, process exit and zero live registrations before any head migration or restore.
-Missing inputs, incorrect identities and unreadable binary stamps fail with `could not run:` and never skip.
-
-Unlike ordinary named-build comparisons, this restore test permits recorded source changes and `HEAD_SHA=BASELINE_SHA` for baseline-red.
-It requires the actual checkout's HEAD to equal `HEAD_SHA` and refuses `ENVOY_TEST_GO_OVERLAY`.
-It records the exact patch from `git -c core.quotePath=true diff --binary --full-index --no-ext-diff --no-textconv "$HEAD_SHA" --`.
-It keeps even an empty patch, with its SHA-256, and records each untracked source path and content digest.
-Source snapshots before and after the build and run must agree, including after a failure.
-Other named-build comparisons still require distinct commits and strict clean source.
-
-The tested head retains `headBuildStamp` (`1150115011501150115011501150115011501150`), separate from its source commit.
-The restore commands and head server use that same recorded binary.
-The existing per-test evidence directory retains `manifest.json`, source patches and raw health answers on every outcome.
-The manifest includes raw producer announcement evidence and the actual binary stamps read from Go build information.
-Baseline and producer entries include their committed source-archive digests.
-The `tested_head` entry instead identifies the actual source commit, recorded changes and tested binary.
-Without `EVIDENCE_DIR`, the verbose Go log retains the manifest and tracked patch bytes.
-Without a persistent patch file, `source_patch_file` is explicitly empty.
-The log prints the full tracked patch before building, and prints it again only when the bytes change.
 
 ### Standalone version readers
 

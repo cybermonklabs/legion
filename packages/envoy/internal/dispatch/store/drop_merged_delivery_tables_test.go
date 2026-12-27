@@ -107,7 +107,7 @@ func TestTheMergedDeliveryTablesGoOnceTheirRowsStandInTheNewPlaces(t *testing.T)
 	rows, err := database.Pool.Query(t.Context(), `
 		select 'function ' || proname from pg_proc where pronamespace = 'public'::regnamespace and prosrc ~ $1
 		union all
-		select 'trigger ' || tgname from pg_trigger where not tgisinternal and (tgname like '%\_mirror' or tgname = 'merge_bot_staging_prefix_index')`,
+		select 'trigger ' || tgname from pg_trigger where not tgisinternal and (tgname like 'merge\_%\_mirror' or tgname like 'delivery\_%\_mirror' or tgname = 'merge_bot_staging_prefix_index')`,
 		`\m(`+strings.Join(mergedDeliveryTables, "|")+`)\M`)
 	if err != nil {
 		t.Fatal(err)

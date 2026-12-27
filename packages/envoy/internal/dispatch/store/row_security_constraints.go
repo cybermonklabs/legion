@@ -32,7 +32,6 @@ func (c keyConstraint) validateSQL() string {
 // keyConstraints lists what holds the stored keys: on each keyed table a check that a row has all of its keys, and
 // beside each foreign key to a parent whose own keys never change (FixedKeys) a second one that holds the copied key to
 // the parent's. A parent that can move passes its new key on after its own write, so no foreign key can hold a copy of it.
-//
 func (l RowSecurityList) keyConstraints() ([]keyConstraint, error) {
 	var constraints []keyConstraint
 	for _, name := range slices.Sorted(maps.Keys(l)) {
@@ -185,9 +184,9 @@ func foreignKeyActionsSQL(key RowSecurityForeignKey) (string, error) {
 	return sql.String(), nil
 }
 
-// CheckRowSecurityKeys refuses with ErrKeysNotHeld until the database holds the keys of every stored row: each table that
-// RowSecurityClasses gives a policy has row security and that policy, and so has each of its partitions, also one that a
-// server made while it ran; each constraint of keyConstraints is validated; each key fill has ended; and no mark of a row
+// CheckRowSecurityKeys refuses with ErrKeysNotHeld until the database holds the keys of every stored row: each table with
+// stored keys has row security and the policies of its class, and so has each of its partitions, also one that a server
+// made while it ran; each constraint of keyConstraints is validated; each key fill has ended; and no mark of a row
 // whose keys are still to be repaired is open. The refusal states no count, since its reader may see less than all rows.
 func CheckRowSecurityKeys(ctx context.Context, q Queryer) error {
 	return checkRowSecurityKeys(ctx, q, RowSecurityClasses)
@@ -201,8 +200,7 @@ func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityLis
 	var policyTables, policies, constraintTables, names []string
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
 		table := classes[name]
-		if table.View || table.PartitionOf != "" || table.TargetOnly || table.Surface != "" && !table.Activated ||
-			!table.installed() && table.Class != RowSecurityServer {
+		if table.View || table.PartitionOf != "" || table.TargetOnly || !table.installed() {
 			continue
 		}
 		metadata, err := RowSecurityMetadataFor(classes, name)
@@ -227,7 +225,10 @@ func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityLis
 		{"has no row security, or lacks the policy", `
 			select coalesce(part.relid::regclass::text, wanted.name), wanted.policy
 			from unnest($1::text[], $2::text[]) wanted(name, policy)
-			left join lateral pg_catalog.pg_partition_tree(to_regclass(format('public.%I', wanted.name))) part on true
+			left join lateral (
+				select to_regclass(format('public.%I', wanted.name)) as relid
+				union select partition.relid from pg_catalog.pg_partition_tree(to_regclass(format('public.%I', wanted.name))) partition
+			) part on true
 			left join pg_catalog.pg_class c on c.oid = part.relid
 			where c.relrowsecurity is not true
 			   or not exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polname = wanted.policy)

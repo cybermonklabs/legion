@@ -36,30 +36,6 @@ An older build ignores the preference and that metadata and replays the compatib
 This build also accepts untouched legacy rows: an unpreferred retry keeps their exact bytes, while a preferred retry of an array or `204` reports an unknown audience because those rows recorded none.
 [Migration `20261212234329`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261212234329_request_key_wire_answers.up.sql) repairs already-written recipient envelopes and concurrent writers of that format.
 
-`TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback` extends the existing `twobuild` process harness with the fixed rollback reader.
-It seeds legacy and already-enveloped keys before this build migrates and exercises both replay directions on one database.
-While both builds are live, it simulates a post-migration envelope-format settlement through SQL, then stops this build and checks old-only replay and new writes.
-It does not race the migration's installation or simulate an envelope settlement after the fixed process stops.
-The `204` route removes an ask follower; the array route imports an architecture source through the shared GitHub fake server.
-The test compares exact response bytes, status, content type, preference, key and replay headers, successor links and `Vary`, and counts each write's side effect once.
-It runs no unfixed newer build, so it holds no negative control of its own.
-After pushing a committed checkout, build the pinned rollback input and run the named proof on the remote-test runner, not in an issue pod:
-
-```sh
-packages/envoy/scripts/build-dispatch-build.sh --commit 6cece6d2631cdcae657df24b08c873a9acc6e08d --out "$TMPDIR/dispatch-retry-rollback"
-cd packages/envoy
-DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_RETRY_ROLLBACK_BUILD="$TMPDIR/dispatch-retry-rollback" go test -tags twobuild ./cmd/dispatch -run '^TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback$' -count=1 -v -timeout=15m
-```
-
-The runner needs that exact old Git object and the build script's release-floor tag, the pushed repair checkout and its Bun dependencies, Go, Bun, NATS, and an isolated test Postgres server with Dispatch's extensions.
-A shallow checkout must fetch the history joining its head to the rollback commit and release-floor tag; fetching those two objects alone does not establish their ancestry.
-Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that test server; the command passes it through Dispatch's `DISPATCH_TEST_DATABASE_URL`.
-Never use the sessions database or a production database.
-The build script accepts an already-complete build of the same commit.
-The test skips when `DISPATCH_RETRY_ROLLBACK_BUILD` is unset and refuses a different commit.
-`//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test` holds that pinned build (`DISPATCH_RETRY_ROLLBACK_BUILD`) as a Bazel output, `//packages/envoy/scripts:dispatch_retry_rollback_release`, so the test runs wherever that target runs.
-Expected successful verbose output includes `rollback 6cece6d2631cdcae657df24b08c873a9acc6e08d: 20 intents retained exact 204/array bytes` and the named test's `PASS`.
-
 A keyed handler runs independently of its client's cancellation and is counted in the server's background wait.
 The request-key layer's deadlines, leases and takeover rules are defined in [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go).
 A repeat is judged by the key's lease and the route's replay or recovery rules rather than assuming nothing was written.

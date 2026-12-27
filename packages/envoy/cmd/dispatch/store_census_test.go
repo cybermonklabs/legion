@@ -76,6 +76,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	keepInventory(t, inventory)
 	requireInventoryCarriesEveryKind(t, inventory)
 	sessions := readSessionInventory(t, ctx, databaseURL)
+	awaitKeyFills(t, openReleaseDB(t, databaseURL), before)
 	before.Cmd.Process.Signal(os.Interrupt)
 	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
 	requireTheSizingRunsBeforeTheMigration(t, databaseURL)

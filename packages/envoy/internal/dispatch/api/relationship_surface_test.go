@@ -287,8 +287,8 @@ func relationshipSeedReadControls(t *testing.T, tour *routeTour, f *sightFixture
 		values ($1, 'main', 'base', $2, now() + make_interval(secs => $3))`,
 		repo, []string{checknames.MergeWindowCheck}, runLeft(t).Seconds())
 	seedExec(t, tour.database, "the relationship control merge-window tail", `
-		insert into merge_window_queues (repo, read_at, entries)
-		select repo, read_at, jsonb_build_array(jsonb_build_object('number', 7007, 'head', $2::text, 'position', 1, 'state', 'QUEUED'))
+		insert into merge_bot_queue_reads (repo, read_at, groups, entries)
+		select repo, read_at, '[]', jsonb_build_array(jsonb_build_object('number', 7007, 'head', $2::text, 'position', 1, 'state', 'QUEUED'))
 		from merge_window_repositories where repo = $1`, repo, head)
 	tour.served.deps.MergeWindowRepos = append(tour.served.deps.MergeWindowRepos, repo)
 	tour.served.deps.MergeWindowQueueCaps = mergewindow.QueueCaps{repo: 1}

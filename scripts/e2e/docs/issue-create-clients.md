@@ -1,6 +1,6 @@
 # issue-create-clients.sh
 
-`bazel test //packages/envoy/cmd/dispatch:issue_create_clients_test` runs the live client checks with Chromium, the built dashboard, the released CLI (21.115.0), the current CLI, both Dispatch binaries and the broker.
+`bazel test //packages/envoy/cmd/dispatch:issue_create_clients_test` runs the live client checks with Chromium, the built dashboard, the released CLI (21.115.0), the current CLI, the Dispatch binary and the broker.
 The shell command below also builds and runs the source mutations.
 
 This proof runs the real Dispatch server, the real secrets broker, the built dashboard in Chromium, the repository's `dispatch` command and the verified previous released CLI.
@@ -25,8 +25,8 @@ bash scripts/e2e/issue-create-clients.sh
 
 It never runs on push or on a pull request and is not a required check.
 
-The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
-It reuses that compiled driver and producer for the baseline and all eight independent controls.
+The script builds the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
+It reuses that compiled driver for the baseline and all eight independent controls.
 Controls run serially.
 Each real-process run keeps the receiver proof's `-test.timeout 12m` bound.
 The registration's 45-minute outer limit permits twice the 1350-second elapsed time of one complete off-pod run; its timed stages totaled 1323 seconds.
@@ -40,9 +40,7 @@ Bun uses `BUN_INSTALL_CACHE_DIR` and Playwright uses `PLAYWRIGHT_BROWSERS_PATH` 
 Missing `node_modules` runs `bun install --frozen-lockfile --ignore-scripts`.
 No container, deployed service or private credential is needed.
 
-`BASE_COMMIT` selects the compatible pre-migration producer, defaulting to `8d2eb38266121b187acf5710b430b5fb2e18a838`.
-That binary must support the real consent and personal-token APIs and must not carry migration `20261211035406`.
-`BASE_BIN`, `DISPATCH_BIN`, `BROKER_BIN`, `WEB_DIST`, `CHROMIUM` and `RELEASED_CLI_TGZ` can supply existing inputs.
+`DISPATCH_BIN`, `BROKER_BIN`, `WEB_DIST`, `CHROMIUM` and `RELEASED_CLI_TGZ` can supply existing inputs.
 The controls still rebuild the components their patch touches from a private source copy.
 `--baseline-only` runs the real client matrix without the eight controls and does not represent the complete check.
 
@@ -55,36 +53,34 @@ Candidate Dispatch and broker binaries are unreleased source builds and are reco
 
 ## Cases
 
-`TestIssueCreateClientsLive` uses `storetest.Empty`, `startDispatchProcessWith` and `issueCreateBroker` on one loopback database across three real server boots.
+`TestIssueCreateClientsLive` uses `storetest.Empty`, `startDispatchProcessWith` and `issueCreateBroker` on one loopback database across two real server boots.
 
-1. The pre-migration producer boots first without migration `20261211035406` and mints all five old writing-token scope sets through `POST /api/v1/me/agent-tokens`, with no manual `agent_tokens` row seeding.
-The driver snapshots every `agent_tokens` scope row before the upgrade.
+1. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=off`.
+The person mints all five old writing-token scope sets through `POST /api/v1/me/agent-tokens`, with no manual `agent_tokens` row seeding.
+The verified released `@sjawhar/pi-envoy@21.115.0` CLI creates one issue per old token and records the wire status, user agent, issue list, actor metadata and durable counts.
 
-2. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=off`, applies migration `20261211035406` and verifies that every `agent_tokens` scope row matches the pre-migration snapshot.
-The verified released `@sjawhar/pi-envoy@21.115.0` CLI creates one issue per unchanged old token and records the wire status, user agent, issue list, actor metadata and durable counts.
-
-3. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=on` and the built dashboard behind a streaming-capable Go reverse proxy.
+2. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=on` and the built dashboard behind a streaming-capable Go reverse proxy.
 Chromium navigates `/auth/start` through the local OIDC issuer to `/auth/callback` and keeps that cookie context for machine consent and Settings.
 
-4. Normal `dispatch login --device --person <fixture person> --scope issue-create` prints a device code.
+3. Normal `dispatch login --device --person <fixture person> --scope issue-create` prints a device code.
 The browser opens `/credentials/machine`, types the code, runs Look up, confirms only `Create issues` is offered and selected, approves it and records the exact broker introspection and `whoami` scopes (`["issue-create"]` only, no `person`, `approve` or `p0`).
 That real DPoP-bound broker credential creates once through `/api/v1/issues` and once through `/api/v2/issues`.
 
-5. Through both `/api/v1/me/agent-tokens` and `/api/v2/me/agent-tokens`, the person mints an `issue-create`-only token, verifies stored scopes and creates through both issue APIs.
+4. Through both `/api/v1/me/agent-tokens` and `/api/v2/me/agent-tokens`, the person mints an `issue-create`-only token, verifies stored scopes and creates through both issue APIs.
 The person removes the grant through each token-edit API, verifies stored scopes are empty and requires both issue APIs to return 403 `ISSUE_CREATE_SCOPE_REQUIRED` with unchanged state.
 The person restores `issue-create` through each token-edit API, verifies stored scopes and requires both issue APIs to create once.
 
-6. In the real Settings editor on `/settings`, the person opens Edit for an `issue-create`-only token, keeps `Create issues` selected, ticks `Act as you` (`person`) and presses Save.
+5. In the real Settings editor on `/settings`, the person opens Edit for an `issue-create`-only token, keeps `Create issues` selected, ticks `Act as you` (`person`) and presses Save.
 The person reopens the dialog to observe the saved scopes, unticks `Act as you`, presses Save and reopens the dialog again.
 The driver captures both real PATCH responses, verifies stored scopes after each Save (`["person", "issue-create"]` then `["issue-create"]`) and creates through both issue APIs afterward.
 
-7. Through both token APIs, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.
+6. Through both token APIs, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.
 
-8. With an `issue-create`-only token, attempting priority 0 on both issue APIs must return 403 `OAUTH_SCOPE_REQUIRED` naming `p0` and create no issue.
+7. With an `issue-create`-only token, attempting priority 0 on both issue APIs must return 403 `OAUTH_SCOPE_REQUIRED` naming `p0` and create no issue.
 Attempting personal-token minting on both token APIs with that token must return 403 and mint no token.
 Child creation under an ordinary parent succeeds on both issue APIs, child creation without a priority under a P0 parent returns 403 naming `p0`, and creation into a missing project returns 404 `NOT_FOUND` with unchanged state.
 
-9. Minting `["read", "person"]` through the real token API stores a read-only token, and posting issues through both issue APIs must return 403 `READ_ONLY_TOKEN` with unchanged issue, link, event and graph counts.
+8. Minting `["read", "person"]` through the real token API stores a read-only token, and posting issues through both issue APIs must return 403 `READ_ONLY_TOKEN` with unchanged issue, link, event and graph counts.
 
 ## Controls
 
@@ -105,7 +101,7 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 
 ## Evidence, screenshots and credential safety
 
-`ISSUE_CREATE_CLIENTS_EVIDENCE_DIR` holds `versions-and-hashes.txt`, `timings.tsv`, the baseline and control logs, before/after `agent_tokens` snapshots, credential-checked process logs and safe screenshots (`machine-consent.png`, `settings-before.png`, `settings-tick-person.png`, `settings-untick-person.png`).
+`ISSUE_CREATE_CLIENTS_EVIDENCE_DIR` holds `versions-and-hashes.txt`, `timings.tsv`, the baseline and control logs, the scope set of every seeded token, credential-checked process logs and safe screenshots (`machine-consent.png`, `settings-before.png`, `settings-tick-person.png`, `settings-untick-person.png`).
 Private scratch stays outside the evidence directory at mode 0700 with secret files at mode 0600 and is removed on exit.
 Chromium's short temporary directory also stays outside evidence and is removed by the same exit cleanup on success, failure or interruption.
 No browser trace, HAR, video, storage dump or raw subprocess diagnostic is exported.

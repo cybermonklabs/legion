@@ -19,21 +19,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
-
-const rollbackFloorRelease = "91be99d7ce574e3befc05583bf6e5f4df7208314"
-
-func openRollbackFloorBuild(t *testing.T) previousBuild {
-	t.Helper()
-	return openPinnedBuild(t, rollbackFloorBuildVariable, rollbackFloorRelease, "rollback floor", "rollbackFloorRelease")
-}
-
-func forEachEarlierBuild(t *testing.T, check func(*testing.T, previousBuild)) {
-	t.Helper()
-	t.Run("previous-release", func(t *testing.T) { check(t, openPreviousBuild(t)) })
-	t.Run("rollback-floor", func(t *testing.T) { check(t, openRollbackFloorBuild(t)) })
-}
-
 func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 	t.Helper()
 	return &twoBuilds{
@@ -46,63 +31,59 @@ const laneReadProjects = "/api/v1/projects"
 
 //nolint:paralleltest // it starts this tree's process while the earlier build's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.T) {
-	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
-		b := unmigratedPair(t, earlier)
-		old := b.startPrevious(t, nil)
-		before := laneRegistry(t, b.database)
-		if len(before) != 1 {
-			t.Fatalf("registry before migration = %v, want only the earlier build", before)
-		}
+	b := unmigratedPair(t, openPreviousBuild(t))
+	old := b.startPrevious(t, nil)
+	before := laneRegistry(t, b.database)
+	if len(before) != 1 {
+		t.Fatalf("registry before migration = %v, want only the earlier build", before)
+	}
 
-		unlock := holdReleaseAssetLock(t, b.database)
-		page := lanePage(t)
-		step := startLaneMigrate(t, b.executable, b.databaseURL(t), page)
-		waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step.Process)
-		getJSON(t, old, laneReadProjects, nil)
-		old.createProject(t, "ROLL", "Written during migrate")
-		unlock()
-		requireLaneMigrate(t, b.database, page, step)
-		if got := laneRegistry(t, b.database); !slices.Equal(got, before) {
-			t.Fatalf("migrate changed the serving registry from %v to %v", before, got)
-		}
+	unlock := holdReleaseAssetLock(t, b.database)
+	page := lanePage(t)
+	step := startLaneMigrate(t, b.executable, b.databaseURL(t), page)
+	waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step.Process)
+	getJSON(t, old, laneReadProjects, nil)
+	old.createProject(t, "ROLL", "Written during migrate")
+	unlock()
+	requireLaneMigrate(t, b.database, page, step)
+	if got := laneRegistry(t, b.database); !slices.Equal(got, before) {
+		t.Fatalf("migrate changed the serving registry from %v to %v", before, got)
+	}
 
-		current := b.startCurrent(t, nil)
-		if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
-			t.Fatalf("registry after readiness = %v, want candidate beside %v", got, before)
+	current := b.startCurrent(t, nil)
+	if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
+		t.Fatalf("registry after readiness = %v, want candidate beside %v", got, before)
+	}
+	for _, p := range []*dispatchProcess{old, current} {
+		if _, err := readLaneProjects(p, "Written during migrate"); err != nil {
+			t.Errorf("%s: %v", b.buildName(p), err)
 		}
-		for _, p := range []*dispatchProcess{old, current} {
-			if _, err := readLaneProjects(p, "Written during migrate"); err != nil {
-				t.Errorf("%s: %v", b.buildName(p), err)
-			}
-		}
-	})
+	}
 }
 
 //nolint:paralleltest // it restarts the earlier build's process while this tree's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testing.T) {
-	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
-		b := unmigratedPair(t, earlier)
-		old := b.startPrevious(t, nil)
-		stop(t, old)
-		b.migrateLane(t, b.executable)
-		current := b.startCurrent(t, nil)
-		current.createProject(t, "BACK", "Written by the candidate")
-		before := laneRegistry(t, b.database)
-		if len(before) != 1 {
-			t.Fatalf("registry before rollback = %v, want only the candidate", before)
-		}
-		old = b.startPrevious(t, nil)
-		if _, err := readLaneProjects(old, "Written by the candidate"); err != nil {
-			t.Fatalf("restarted earlier build: %v", err)
-		}
-		old.createProject(t, "UNDO", "Written by the restarted build")
-		if _, err := readLaneProjects(current, "Written by the restarted build"); err != nil {
-			t.Errorf("candidate: %v", err)
-		}
-		if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
-			t.Errorf("registry after rollback = %v, want restarted earlier build beside %v", got, before)
-		}
-	})
+	b := unmigratedPair(t, openPreviousBuild(t))
+	old := b.startPrevious(t, nil)
+	stop(t, old)
+	b.migrateLane(t, b.executable)
+	current := b.startCurrent(t, nil)
+	current.createProject(t, "BACK", "Written by the candidate")
+	before := laneRegistry(t, b.database)
+	if len(before) != 1 {
+		t.Fatalf("registry before rollback = %v, want only the candidate", before)
+	}
+	old = b.startPrevious(t, nil)
+	if _, err := readLaneProjects(old, "Written by the candidate"); err != nil {
+		t.Fatalf("restarted earlier build: %v", err)
+	}
+	old.createProject(t, "UNDO", "Written by the restarted build")
+	if _, err := readLaneProjects(current, "Written by the restarted build"); err != nil {
+		t.Errorf("candidate: %v", err)
+	}
+	if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
+		t.Errorf("registry after rollback = %v, want restarted earlier build beside %v", got, before)
+	}
 }
 
 func laneRegistry(t *testing.T, db *store.Store) []string {
@@ -234,6 +215,7 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 
 func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) {
 	t.Helper()
+	awaitKeyFills(t, b.database, b.previous())
 	page := lanePage(t)
 	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
 }

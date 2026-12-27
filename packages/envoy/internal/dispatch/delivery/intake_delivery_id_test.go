@@ -108,8 +108,8 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select 'acme/widgets', 42, $1, id from deploys where run_id = 76`, fmt.Sprintf("%040x", 4242)); err != nil {
+	if _, err := pool.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, deploy_id, deploy_merge_sha, deploy_attributed_at)
+		select 'acme/widgets', 42, '', 'https://github.com/acme/widgets/pull/42', 'octocat', id, $1, now() from deploys where run_id = 76`, fmt.Sprintf("%040x", 4242)); err != nil {
 		t.Fatal(err)
 	}
 	seedDeployRun(t, ctx, pool, 77, base.Add(5*time.Hour), base.Add(6*time.Hour), DeliveryJobConclusionSuccess)

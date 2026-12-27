@@ -21,8 +21,6 @@ esac
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
 . "$root/scripts/e2e/lib/print-log.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
-. "$root/scripts/e2e/lib/merge-base.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -56,12 +54,10 @@ evidence=$(cd "$evidence" && pwd -P) || fail 'open evidence directory'
 case "$evidence/" in "$work/"* | "$browser_tmp/"*) fail 'evidence must stay outside private scratch' ;; esac
 case "$browser_tmp/" in "$evidence/"*) fail 'browser scratch must stay outside evidence' ;; esac
 dispatch_bin=${DISPATCH_BIN:-}
-base_bin=${BASE_BIN:-}
 broker_bin=${BROKER_BIN:-}
 web_dist=${WEB_DIST:-}
 chromium=${CHROMIUM:-}
 released_cli_tgz=${RELEASED_CLI_TGZ:-}
-base_commit=${BASE_COMMIT:-8d2eb38266121b187acf5710b430b5fb2e18a838}
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in DISPATCH_* | ENVOY_* | NATS_* | BROKER_* | AGENT_SECRETS_* | PERSON_SIGNIN_* | ISSUE_CREATE_*) unset "$name" ;; esac
@@ -112,13 +108,6 @@ if [ -z "$chromium" ]; then
 fi
 chromium=$(absolute_binary "$chromium") || fail 'resolve Chromium executable'
 stage=build
-if [ -z "$base_bin" ]; then
-  fetch_base_commit "$root" "$base_commit" || fail 'fetch compatible pre-migration producer'
-  mkdir "$work/base" || fail 'create producer tree'
-  (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'archive producer'
-  base_bin=$work/bin/dispatch-base
-  timed build-producer go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch || fail 'build producer'
-else base_bin=$(absolute_binary "$base_bin") || fail 'resolve producer'; fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
   timed build-dispatch go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail 'build Dispatch'
@@ -136,7 +125,7 @@ web_dist=$(cd "$web_dist" && pwd -P) || fail 'resolve actual dashboard directory
 [ -f "$web_dist/index.html" ] || fail 'dashboard has no index.html'
 timed build-driver go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
 {
-  printf 'candidate_checkout_commit=%s\nproducer_requested_commit=%s\n' "$head_commit" "$base_commit"
+  printf 'candidate_checkout_commit=%s\n' "$head_commit"
   printf 'candidate_and_broker_release=unreleased-source-builds\n'
   printf 'released_package=@sjawhar/pi-envoy\nreleased_version=%s\n' "$released_cli_version"
   printf 'released_url=https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-%s.tgz\n' "$released_cli_version"
@@ -145,8 +134,7 @@ timed build-driver go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "
   bun --version
   git --version
   "$chromium" --version
-  sha256sum "$archive" "$old_cli" "$work/release/package/dist/dispatch.js" "$base_bin" "$dispatch_bin" "$broker_bin" "$work/bin/clients.test" "$web_dist/index.html"
-  go version -m "$base_bin"
+  sha256sum "$archive" "$old_cli" "$work/release/package/dist/dispatch.js" "$dispatch_bin" "$broker_bin" "$work/bin/clients.test" "$web_dist/index.html"
   go version -m "$dispatch_bin"
   go version -m "$broker_bin"
   (set -o pipefail; git -C "$root" diff --binary HEAD | sha256sum)
@@ -161,7 +149,7 @@ run_case() {
       export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
     }
     export_databases
-    export ISSUE_CREATE_BASE_BIN="$base_bin" ISSUE_CREATE_DISPATCH_BIN="$binary" ISSUE_CREATE_BROKER_BIN="$broker"
+    export ISSUE_CREATE_DISPATCH_BIN="$binary" ISSUE_CREATE_BROKER_BIN="$broker"
     export ISSUE_CREATE_WEB_DIST="$web" ISSUE_CREATE_CLI_ROOT="$cli_root" ISSUE_CREATE_OLD_CLI="$old_cli" ISSUE_CREATE_CHROMIUM="$chromium"
     export ISSUE_CREATE_BROWSER_TMPDIR="$browser_tmp"
     export ISSUE_CREATE_CLIENTS_EVIDENCE_DIR="$evidence/$label" TMPDIR="$work/tmp"

@@ -484,7 +484,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.binary = cmdtest.BuildCommand(t, command)
 	}
 	dispatchSlots.reserve(t, 1)
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, time.Second.Microseconds()); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, time.Second.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	h.startServer()
@@ -725,14 +725,15 @@ func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 
 func (h *mergeBotRuntime) awaitStagingClaims(n int) {
 	h.t.Helper()
+	const stagingClaim = `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`
 	var claim time.Time
-	if err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim); err != nil {
+	if err := h.database.Pool.QueryRow(h.t.Context(), stagingClaim, runtimeRepo).Scan(&claim); err != nil {
 		h.t.Fatal(err)
 	}
 	for range n {
 		after := claim
 		testwait.Until(h.t, "the next staging decision opportunity", func() (withOutput[string], bool) {
-			err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim)
+			err := h.database.Pool.QueryRow(h.t.Context(), stagingClaim, runtimeRepo).Scan(&claim)
 			return readWith(fmt.Sprintf("claim=%v after=%v err=%v", claim, after, err), h.process.Output), err == nil && claim.After(after)
 		})
 	}

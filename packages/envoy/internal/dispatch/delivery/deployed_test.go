@@ -311,10 +311,7 @@ func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 	if found := deployedEvents(t, ctx, pool, deployedIssue); len(found) != 0 {
 		t.Fatalf("%s carries %d issue.deployed events before its pull request is attributed, want none", deployedIssue, len(found))
 	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select 'acme/widgets', 501, $1, id from deploys where run_id = 900`, fmt.Sprintf("%040x", 501)); err != nil {
-		t.Fatalf("attribute acme/widgets#501: %v", err)
-	}
+	attributeToRun(t, ctx, pool, "acme/widgets", 501, 900)
 	if handled, err := intake.route(ctx, &settings, &contracts.Envelope{Payload: string(envelope)}); err != nil || !handled {
 		t.Fatalf("route the envelope again = (%v, %v), want handled without error", handled, err)
 	}

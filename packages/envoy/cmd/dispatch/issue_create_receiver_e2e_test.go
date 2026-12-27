@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -36,8 +35,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-const receiverMigration = "20261211035406"
-
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
@@ -48,10 +45,6 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		}
 	}
 	head := openAPILiveBinary(t, "ISSUE_CREATE_DISPATCH_BIN")
-	var base string
-	if os.Getenv("ISSUE_CREATE_SCOPE_CASE") == "" {
-		base = openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
-	}
 	brokerBinary := openAPILiveBinary(t, "ISSUE_CREATE_BROKER_BIN")
 	script, cli, _ := issueCreateClientPaths(t, "issue-create-receiver.ts", "")
 	private := t.TempDir()
@@ -202,13 +195,13 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 			}
 		}
 	})
-	start := func(t *testing.T, binary, setting, name string) *dispatchProcess {
+	start := func(t *testing.T, setting, name string) *dispatchProcess {
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
 		if setting == "unset" {
 			omit = append(omit, "DISPATCH_ISSUE_CREATE_SCOPE")
 		}
-		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Env: settings, Without: omit})
+		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, Env: settings, Without: omit})
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
 		if p.healthyOrGiveUp() != nil {
@@ -224,43 +217,28 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	if config.ScopeCase != "" {
 		startBroker(t, "on")
-		start(t, head, "on", "on")
+		start(t, "on", "on")
 		receiverClient(t, &config, "scope-seed")
 		if !t.Failed() {
 			receiverClient(t, &config, "scope-matrix")
 		}
 		return
 	}
-	baseBroker := startBroker(t, "base")
-	old := start(t, base, "unset", "base")
-	if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied {
-		t.Fatal("pre-migration: the earlier binary must not carry the issue-create migration")
-	}
+	seedBroker := startBroker(t, "seed")
+	seeding := start(t, "unset", "seed")
 	receiverClient(t, &config, "seed")
-	before := receiverTokenScopes(t, conn)
-	if len(before) != 5 {
-		t.Fatal("pre-migration: the real token API must populate all five old scope sets")
+	scopes := receiverTokenScopes(t, conn)
+	if len(scopes) != 5 {
+		t.Fatal("the real token API must populate all five old scope sets")
 	}
-	receiverEvidence(t, evidence, "token-scopes-before.json", before)
-	receiverStop(t, old.Process)
-	receiverStop(t, baseBroker)
+	receiverEvidence(t, evidence, "token-scopes.json", scopes)
+	receiverStop(t, seeding.Process)
+	receiverStop(t, seedBroker)
 
 	for _, setting := range []string{"unset", "off", "on"} {
 		t.Run(setting, func(t *testing.T) {
 			broker := startBroker(t, setting)
-			p := start(t, head, setting, setting)
-			if setting == "unset" {
-				after := receiverTokenScopes(t, conn)
-				receiverEvidence(t, evidence, "token-scopes-after.json", after)
-				if applied, err := issueCreateMigrationApplied(t, conn); err != nil || !applied {
-					t.Fatal("migration: the receiver did not apply the issue-create migration")
-				}
-				if !reflect.DeepEqual(before, after) {
-					t.Error("ASSERT migration-preserves-every-token-scope: before and after differ")
-				} else {
-					t.Log("ASSERT migration-preserves-every-token-scope PASS")
-				}
-			}
+			p := start(t, setting, setting)
 			config.Setting = setting
 			receiverClient(t, &config, "matrix")
 			receiverStop(t, p.Process)
@@ -385,13 +363,6 @@ type receiverScopeRow struct {
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Scopes []string `json:"scopes"`
-}
-
-func issueCreateMigrationApplied(t *testing.T, conn *pgx.Conn) (bool, error) {
-	t.Helper()
-	var applied bool
-	err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied)
-	return applied, err
 }
 
 func receiverTokenScopes(t *testing.T, conn *pgx.Conn) []receiverScopeRow {

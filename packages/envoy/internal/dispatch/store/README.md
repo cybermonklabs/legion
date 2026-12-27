@@ -848,6 +848,20 @@ To run the fill on an existing database, as the tables' owner:
 
 5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
 
+**The constraints on the stored keys.**
+Each keyed table has a check that a row holds all of its keys, and beside each foreign key to an issue a second one that holds the copied project to the issue's.
+No foreign key holds a copy of a key that can change: its parent passes the new key on after its own write, and the key would refuse that write.
+A migration adds the constraints `NOT VALID`, which reads no stored row, because all migrations of a release share one time limit.
+After the last fill the same job validates them one at a time, under the same pause and pace; readers and writers of the table go on meanwhile.
+Where a stored row breaks one, the job logs `dispatch: a constraint on stored keys is not validated` with the table and the constraint, validates the others, and tries that one again at its next run.
+Find such rows with the constraint's own expression (`select pg_get_constraintdef(oid) from pg_constraint where conname = '<constraint>'`).
+An update of a row, `update <table> set id = id where …`, gives it its keys again.
+
+**A release that needs the keys of the release before.**
+`20261229095900_key_fills_ended` refuses a database that holds work while a key fill of the release before has not ended, and names the table.
+So such a database reaches this release only from the release before it, with its key fill ended and no earlier server running.
+It reads `key_fills` alone, and a new, empty database passes.
+
 ## Meaning vectors
 
 `meaning_vectors` holds current vectors for issues, ask parts, message blocks, comment blocks and document blocks.

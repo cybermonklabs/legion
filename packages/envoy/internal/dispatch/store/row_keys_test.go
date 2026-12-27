@@ -28,6 +28,10 @@ func plant(t *testing.T, database *Store, table string, values map[string]any) {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
+		// A row stored without the triggers is one of a release whose tables had no key check.
+		if _, err := tx.Exec(ctx, `alter table public.`+table+` drop constraint if exists `+table+`_row_security_key_check`); err != nil {
+			return err
+		}
 		var defaults string
 		if err := tx.QueryRow(ctx, `
 			select coalesce(jsonb_object_agg(a.attname, case t.typcategory

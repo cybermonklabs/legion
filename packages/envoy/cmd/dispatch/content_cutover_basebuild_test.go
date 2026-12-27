@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -117,6 +118,12 @@ func TestTheContentCutoverMatchesTheMainBuild(t *testing.T) {
 			defer stopProcess(t, process)
 			standalone = seedContentCutover(t, process, databaseURL)
 			standalone.Env["ENVOY_URL"] = listener.URL
+			seeded, err := store.Open(ctx, databaseURL)
+			if err != nil {
+				return err
+			}
+			defer seeded.Pool.Close()
+			awaitKeyFills(t, seeded, process)
 			return nil
 		},
 	}

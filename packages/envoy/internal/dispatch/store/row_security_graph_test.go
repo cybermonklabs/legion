@@ -24,7 +24,7 @@ func TestGraphRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contentBefore, err := RowSecurityContentSQL()
+	contentBefore, err := renderContentStages()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestGraphRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contentAfter, err := RowSecurityContentSQL()
+	contentAfter, err := renderContentStages()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -113,10 +113,12 @@ func applyHistoricalSessions(t *testing.T, database *Store) {
 	}
 }
 
+// It stops before keyFillsEnded, which asks for the fill below. The later keepSessionRestrictions would also put back
+// what a control takes out of the copy.
 func applyHistoricalSessionsThroughTheFill(t *testing.T, database *Store) {
 	t.Helper()
 	applyHistoricalSessions(t, database)
-	migrateAbove(t, database, historicalSessionVersion, latestVersion)
+	migrateAbove(t, database, historicalSessionVersion, migrationBefore(t, keyFillsEnded))
 	if err := database.FillKeys(testwait.Context(t), discardLog); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
@@ -297,7 +299,7 @@ func TestAccessLostAfterTheSwitchHidesNoTranscript(t *testing.T) {
 	t.Parallel()
 	database := openBeforeHistoricalSessions(t)
 	applyHistoricalSessions(t, database)
-	migrateAbove(t, database, historicalSessionVersion, latestVersion)
+	migrateAbove(t, database, historicalSessionVersion, migrationBefore(t, keyFillsEnded))
 	if *historicalSessionControl == "read-reached" {
 		changeRow(t, database, `create or replace function public.session_content_visible(session_id text, viewer jsonb) returns boolean
 			language sql stable security definer set search_path = pg_catalog, public, pg_temp

@@ -1,6 +1,6 @@
 # issue-create-receiver.sh
 
-`bazel test //packages/envoy/cmd/dispatch:issue_create_receiver_test` runs the receiver against the pinned pre-migration producer, the current Dispatch server and broker, and PostgreSQL on loopback.
+`bazel test //packages/envoy/cmd/dispatch:issue_create_receiver_test` runs the current Dispatch server and broker, and PostgreSQL on loopback.
 The shell command below also builds and runs the source mutations.
 
 This proof runs the real Dispatch server, the real broker and the repository's `dispatch` command.
@@ -23,28 +23,23 @@ export ISSUE_CREATE_EVIDENCE_DIR=/path/to/results/issue-create-receiver
 bash scripts/e2e/issue-create-receiver.sh
 ```
 
-The script builds the pre-migration producer, the receiver, the broker and one Go driver.
-It reuses that driver and producer for the baseline and all seven controls, and each control replaces only the binary its patch changes: the broker for `pod-name`, the receiver for the others.
-The hosted runner's 120-minute outer limit accommodates compilation and all eight cases, each independently bounded by `-test.timeout 12m`.
+The script builds the receiver, the broker and one Go driver.
+It reuses that driver for the baseline and all six controls, and each control replaces only the binary its patch changes: the broker for `pod-name`, the receiver for the others.
+The hosted runner's 120-minute outer limit accommodates compilation and all seven cases, each independently bounded by `-test.timeout 12m`.
 Go uses `GOCACHE` and `GOMODCACHE` when supplied, otherwise caches below `TMPDIR`.
 Missing `node_modules` runs `bun install --frozen-lockfile --ignore-scripts`.
 No container, deployed service or outside credential is needed.
 
-`BASE_COMMIT` selects the compatible producer; the script's default is the commit before this receiver's migration.
-That binary must support the real consent and personal-token APIs but must not carry migration `20261211035406`.
-The driver reads the actual migration table before and after the upgrade and refuses a producer that already applied it.
-`BASE_BIN`, `DISPATCH_BIN` and `BROKER_BIN` can supply existing executables instead of building those programs.
+`DISPATCH_BIN` and `BROKER_BIN` can supply existing executables instead of building those programs.
 The controls still build their own Dispatch binary, or for `pod-name` their own broker binary, from this checkout's sources.
 
 For prebuilt binaries, the build commands are:
 
 ```sh
 cd /path/to/checkout
-# The producer tree is an archive of BASE_COMMIT, not a checkout changed by the proof.
-go -C /path/to/producer/packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-base ./cmd/dispatch
 go -C packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-head ./cmd/dispatch
 go -C packages/envoy build -buildvcs=false -o /path/to/bin/broker ./cmd/cipherd
-BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROKER_BIN=/path/to/bin/broker \
+DISPATCH_BIN=/path/to/bin/dispatch-head BROKER_BIN=/path/to/bin/broker \
   bash scripts/e2e/issue-create-receiver.sh
 ```
 
@@ -52,12 +47,12 @@ BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROK
 
 `--scope` runs the receiver part of the [issue-create scope proof](issue-create-scope.md).
 It builds one Go driver, runs the source controls, then uses that driver to repeat their assertions on the unmodified receiver and to run the person, agent-token and unnamed-pod cases.
-It uses the loopback PostgreSQL service and does not start kind or build a pre-migration producer.
+It uses the loopback PostgreSQL service and does not start kind.
 
 ## Credentials and operations
 
 `TestIssueCreateReceiverLive` uses `storetest.Empty` and `startDispatchProcessWith`, the same socket-holding process helper the two-build suite uses.
-An older real server migrates the empty database first.
+The receiver first boots with the setting unset, and the seed runs against that boot.
 The fixture signs a browser in through `/auth/start`, a local OIDC provider and `/auth/callback`.
 The actual `dispatch login --device --scope person,p0` command then obtains a separate credential through the broker's real device grant and Dispatch's real consent lookup and approval routes.
 Broker introspection must report exactly `person` and `p0`, without `approve` or `issue-create`.
@@ -65,7 +60,7 @@ All person create probes use this consented credential, never the browser's comp
 Safe `whoami` reads record the browser, consented CLI, p0-only personal token, issue-pod and controller identities and scope sets.
 They must identify the same person, and the consented CLI credential must hold exactly `person` and `p0`.
 
-The same person's real OIDC browser session mints the personal tokens through `POST /api/v1/me/agent-tokens` on the older server.
+The same person's real OIDC browser session mints the personal tokens through `POST /api/v1/me/agent-tokens`.
 This is intentional: that API requires `person` and `approve`, whereas a consented CLI sign-in cannot hold `approve`.
 The API creates all five old writing-token scope sets: empty, `person`, `person` plus `approve`, `p0` alone, and all three old scopes.
 The p0-only token is the personal-token create probe.
@@ -108,8 +103,7 @@ Refusals must be 403 `ISSUE_CREATE_SCOPE_REQUIRED`, name `issue-create`, and lea
 Successes must be 201 and add exactly one issue with the requested parent.
 The invalid `yes` boot must exit nonzero within 15 seconds, name `DISPATCH_ISSUE_CREATE_SCOPE` and never log that it is serving.
 
-Before the upgrade and after it, the driver reads every `agent_tokens` row's id, name and scopes, with no filter.
-The two complete arrays must match.
+After the seed, the driver reads every `agent_tokens` row's id, name and scopes, with no filter, and requires five.
 Neither probe setup nor baseline execution grants `issue-create` to a personal token.
 
 ## Controls
@@ -126,7 +120,6 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 | `owner` | `ASSERT on-p0-only-v1-root FAIL` |
 | `unknown-off` | `ASSERT yes-refuses-before-serving: startup did not terminate within 15s` |
 | `no-person` | `ASSERT on-person-v1-root FAIL` |
-| `backfill` | `ASSERT migration-preserves-every-token-scope: before and after differ` |
 | `other-project` | `ASSERT on-controller-other-project-v1-root FAIL`, and its record with status 201 |
 | `pod-name` | `ASSERT on-issue-pod-v1-root FAIL`, and `ASSERT issue-pod-real-credential-scopes ok=false` with the scopes `["issue-create"]` |
 
@@ -142,7 +135,7 @@ The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDisp
 
 ## Evidence and cleanup
 
-`ISSUE_CREATE_EVIDENCE_DIR` contains the baseline and control logs, complete before/after scope reads and credential-checked process output for every boot.
+`ISSUE_CREATE_EVIDENCE_DIR` contains the baseline and control logs, the scope set of every seeded token and credential-checked process output for every boot.
 Each create's record includes its status, error code, whether the refusal names the scope, durable counts and the issue list after that operation.
 The script prints the exact failed assertion for each control.
 It records no credential, cookie, private key, token-mint body or secret-bearing configuration.
@@ -156,4 +149,4 @@ The shell removes its exact private scratch directory on success or failure, aft
 A force-killed runner still needs its normal scratch-volume teardown.
 
 No runtime pass or mutation result follows from adding this driver.
-A result requires the baseline and all seven behavioral controls to run on the receiver head.
+A result requires the baseline and all six behavioral controls to run on the receiver head.

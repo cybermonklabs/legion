@@ -95,6 +95,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"net"
 	"net/url"
@@ -113,6 +114,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -174,11 +176,12 @@ func Open(t testing.TB) *store.Store {
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set (store.Migrations), runs each of templateSteps on it, in order (migrateWith), then
-// builds the search indexes (store.Store.BuildSearchIndexes) and drops the indexes this release
-// retires (store.Store.RetireIndexes), as a boot does after its migrations on a table this small
-// and once it serves: a build of Open's template. So every clone of it, and every Filled and Built
-// copy, holds the search indexes and no retired index, and a search reads them as on a booted
-// server; templateForm names both steps. The templates of a database history (migrateWith's other
+// builds the search indexes (store.Store.BuildSearchIndexes), drops the indexes this release
+// retires (store.Store.RetireIndexes), and ends the key fills with the validation of the key
+// constraints (store.Store.FillKeysInBackground), as a boot does after its migrations on a table
+// this small and once it serves: a build of Open's template. So every clone of it, and every Filled
+// and Built copy, holds the search indexes and no retired index, a search reads them as on a booted
+// server, and a test may make a project private; templateForm names the three steps. The templates of a database history (migrateWith's other
 // callers) hold no search index and every index their migrations built, as a boot of that history
 // left them, and the later Migrate a test runs over one builds and drops none either. It closes
 // its pool before it returns, so the build is left with no connection.
@@ -194,6 +197,9 @@ func migrateWithThisTree(databaseURL string) error {
 		}
 		if _, err := database.RetireIndexes(ctx); err != nil {
 			return fmt.Errorf("retire the retired indexes on the template: %w", err)
+		}
+		if err := database.FillKeysInBackground(ctx, slog.New(slog.DiscardHandler), clock.Real(), func(time.Duration, int64) time.Duration { return 0 }); err != nil {
+			return fmt.Errorf("end the key fills of the template: %w", err)
 		}
 		return nil
 	})

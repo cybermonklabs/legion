@@ -472,13 +472,13 @@ func TestTheSharedStagesRenderTheSameWithTheItemClaims(t *testing.T) {
 		maps.Copy(RowSecurityClasses, original)
 	})
 	stages := map[string]func() (string, error){
-		"content":            RowSecurityContentSQL,
+		"content":            renderContentStages,
 		"graph":              RowSecurityGraphSQL,
 		"live":               RowSecurityLiveSQL,
 		"document revisions": RowSecurityDocumentRevisionsSQL,
 		"search maintenance": func() (string, error) { return RowSecurityClasses.stampSQL("search_coverage_issues") },
 		"issue sessions":     func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) },
-		"delivery":           func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) },
+		"delivery":           renderDeliveryStage,
 		"repository mapping": func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) },
 	}
 	render := func() map[string]string {
