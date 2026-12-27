@@ -245,6 +245,7 @@ func TestJ1AuthenticatedPlannerDoesNotTreatPersonalTokenAsSignIn(t *testing.T) {
 		}}},
 	})
 	workerTLSRequireCode(t, err, agentwire.CodeCallRefused)
+	workerTLSRequireRefusalEnd(t, w.db, client, claim, agentwire.StateFailed, agentwire.CodeCallRefused)
 	e4RequirePlanCounts(t, w.db, id, e4PlanCounts{})
 	j1RequireUnassigned(t, w, issue)
 }

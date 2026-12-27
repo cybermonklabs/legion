@@ -44,7 +44,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		}
 		if park != nil {
 			if !caller.hasGoingSignIn() || run.Line == nil || *run.Line != agentwire.LineDo {
-				return 0, goingAgentRefusal(agentwire.CodeCallRefused, "only a signed-in Do run can park its draft")
+				return 0, a.markDeniedPublication(goingAgentRefusal(agentwire.CodeCallRefused, "only a signed-in Do run can park its draft"))
 			}
 			var exists bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from going_plans where run_id = $1::uuid)`, run.ID).Scan(&exists); err != nil {
