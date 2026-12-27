@@ -278,7 +278,7 @@ store_collections=$filer_collection,$DISPATCH_E2E_FILE_STORE_BUCKET,$stack_bucke
 mkdir -p "$RUNNER_TEMP/weed"
 weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
   -filer.localSocket="$RUNNER_TEMP/filer.sock" -s3.localSocket="$RUNNER_TEMP/s3.sock" \
-  -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
+  -volume.max=0 -master.volumeSizeLimitMB=128 \
   -master.raftHashicorp -master.raftBootstrap -filer.collection="$filer_collection" \
   > "$RUNNER_TEMP/weed.log" 2>&1 &
 store=$!
