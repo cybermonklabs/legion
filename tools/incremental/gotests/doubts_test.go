@@ -520,12 +520,12 @@ func TestDoubtAVariableThatAModuleReadsAsItStarts(t *testing.T) {
 	}.run(t)
 }
 
-// Whether a socket, a pipe or a device is there is asked by os.Stat as well.
+// A test can open a pipe or a device. For a look by os.Stat the question about a link would tell as well.
 func TestDoubtAPipeThatIsThere(t *testing.T) {
 	doubt{
 		files: map[string]string{
 			"plain":     "x",
-			"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestIsThere(t *testing.T) {\n\tfor _, name := range []string{\"plain\", \"pipe\"} {\n\t\tif _, err := os.Stat(name); err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t}\n}\n",
+			"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestIsThere(t *testing.T) {\n\tfor _, name := range []string{\"plain\", \"pipe\"} {\n\t\tfile, err := os.OpenFile(name, os.O_RDWR, 0)\n\t\tif err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\tfile.Close()\n\t}\n}\n",
 		},
 		make: func(h *host) {
 			if err := syscall.Mkfifo(filepath.Join(h.root, "pipe"), 0o644); err != nil {
