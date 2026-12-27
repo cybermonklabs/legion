@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1168,7 +1169,10 @@ const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterI
 
 var workerTakeovers = []workerTakeover{
 	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
-	{name: "search-word-counts-fill", otherTest: "TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree"},
+	{name: "search-word-counts-fill", fill: "search_word_projects",
+		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
+			and exists (select from search_word_counts c where c.project_key = 'TAKE' and c.word = 'test' and c.items = (
+				select count(*) from search_items s where s.project_key = 'TAKE' and s.search @@ 'test'::tsquery))`},
 	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
@@ -1538,11 +1542,13 @@ func (r *workerTakeoverRig) pushHolder(live bool) string {
 }
 
 func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
-	where := ""
-	if row.fill == "text_tree_rebuild" {
-		where = fmt.Sprintf(" where version = %d", pmdoc.DisplayTreeVersion)
+	switch row.fill {
+	case "search_word_projects":
+		return r.sqlBool(`select listed from search_word_projects where project_key = 'TAKE'`)
+	case "text_tree_rebuild":
+		return r.sqlBool(`select not done from text_tree_rebuild where version = $1`, pmdoc.DisplayTreeVersion)
 	}
-	return r.sqlBool("select not done from " + row.fill + where)
+	return r.sqlBool("select not done from " + row.fill)
 }
 
 func (r *workerTakeoverRig) fillHeld(row workerTakeover, tag string) bool {
@@ -1710,18 +1716,37 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	if err := tx.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the fill seeds: %v", err)
 	}
+	listSearchWordCounts(t, r.database, "TAKE")
+}
+
+func listSearchWordCounts(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	for {
+		taken, err := database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
+		if err != nil {
+			t.Fatalf("drain the search items queue: %v", err)
+		}
+		if taken == 0 {
+			break
+		}
+	}
+	if err := database.RecountSearchWordCounts(ctx, project); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (r *workerTakeoverRig) holdFillCursors() pgx.Tx {
 	r.t.Helper()
 	tx := r.begin()
 	for _, row := range workerTakeovers {
-		if row.fill == "" {
-			continue
-		}
-		if row.fill == "text_tree_rebuild" {
+		switch row.fill {
+		case "":
+		case "search_word_projects":
+			r.exec(tx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`)
+		case "text_tree_rebuild":
 			r.exec(tx, `select 1 from text_tree_rebuild where version = $1 for update`, pmdoc.DisplayTreeVersion)
-		} else {
+		default:
 			r.exec(tx, `select 1 from `+row.fill+` for update`)
 		}
 	}
@@ -2497,9 +2522,7 @@ func requireOneDuePush(t *testing.T, service *webpushtest.Service, device webpus
 }
 
 func (r *workerAloneRig) seedSearchWordCounts() {
-	if err := r.db.RecountSearchWordCounts(testwait.Context(r.t), "ACME"); err != nil {
-		r.t.Fatal(err)
-	}
+	listSearchWordCounts(r.t, r.db, "ACME")
 }
 
 func (r *workerAloneRig) seedRetiredIndexes() {
