@@ -158,7 +158,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The route of a call to GitHub's API (githubRoute), which every call line of the request names:
 	// its path alone until its GraphQL body, if it is one, is read below.
 	if info.host == s.gitHubAPIHost {
-		info.route = githubRoute(r.Method, r.URL.Path, githubGraphQL{})
+		info.route = githubRoute(r.Method, r.URL.Path, graphQLCall{})
 	}
 	// The grant behind this connection's password, read again for this request. A grant that
 	// has ended, been revoked, had its enrollment's lease lapse or had this name withheld
@@ -332,8 +332,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var account githubAccount
-	// Account binding and operation rules share the bounded parse with the call log.
-	var graphql githubGraphQL
+	// The GraphQL call GitHub runs (readGitHubGraphQL), the zero call for a request that is none:
+	// the account binding, the route and the call log read it, and an operation row's check reads
+	// it where the request is one and a parse of its own of any other request's body.
+	var graphqlCall graphQLCall
 	operationChecked := false
 	operationRefused := func() bool {
 		if operationChecked {
@@ -357,15 +359,19 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 			return false
 		}
-		if !graphql.attempted {
-			if body, whole := readBoundedBody(r); whole {
-				graphql = parseGitHubGraphQL(body)
-				if info.host == s.gitHubAPIHost {
-					info.route = githubRoute(r.Method, r.URL.Path, graphql)
-				}
+		if !graphqlCall.attempted {
+			graphqlCall = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+			if graphqlCall.attempted {
+				info.route = githubRoute(r.Method, r.URL.Path, graphqlCall)
 			}
 		}
-		if why := graphQLOperationRefusal(graphql, operation); why != "" {
+		parsed := graphqlCall.githubGraphQL
+		if !graphqlCall.attempted {
+			if body, whole := readBoundedBody(r); whole {
+				parsed = parseGitHubGraphQL(body)
+			}
+		}
+		if why := graphQLOperationRefusal(parsed, operation); why != "" {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
 			return true
 		}
@@ -373,29 +379,27 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
 		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
-		// The enclosing grant and its rules do not change when the App's slot changes.
-		// Reject forbidden GraphQL requests before any installation spends a lookup.
-		graphQLPath := info.host == s.gitHubAPIHost && request.Path == "/graphql"
-		if graphQLPath {
-			if _, why := proxyrules.Admit(rules, grant, request); why != "" {
-				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
-				return
-			}
+		// The enclosing grant and its rules do not change when the App's slot changes, so what the
+		// kind's and the profile's allow refuse, and a body an operation row refuses on any path,
+		// are refused before any installation spends a lookup.
+		if _, why := proxyrules.Admit(rules, grant, request); why != "" {
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
+			return
 		}
-		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
-		if graphql.attempted {
-			info.route = graphqlRoute(graphql)
+		graphqlCall = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+		if graphqlCall.attempted {
+			info.route = githubRoute(r.Method, r.URL.Path, graphqlCall)
 		}
-		if graphQLPath && operationRefused() {
+		if operationRefused() {
 			return
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}
 		// Attribute each lookup to its installation and to the caller that caused it.
-		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
+		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
-		picked, refusal := s.bindGitHubAccount(r, info.host, graphql, app, owners)
+		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
 		if refusal != nil {
 			s.refuse(w, r, info.callFor(chosen), refusal.status, refusal.code, refusal.why)
 			return
@@ -580,7 +584,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 
 	// Observe unchecked GraphQL as it streams, without delaying the upstream request.
 	var streamed *graphQLCapture
-	if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost && r.Method == http.MethodPost &&
+	if !graphqlCall.attempted && info.host == s.gitHubAPIHost && r.Method == http.MethodPost &&
 		r.URL.Path == githubGraphQLPath && r.Body != nil && r.Body != http.NoBody {
 		streamed = &graphQLCapture{ReadCloser: r.Body}
 		r.Body = streamed
@@ -771,9 +775,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// that panicked.
 	logCarried := func(aborted bool) {
 		if streamed != nil {
-			if body, whole := streamed.whole(); whole {
-				info.route = graphqlRoute(parseGitHubGraphQL(body))
-			}
+			info.route = graphqlRoute(streamed.call())
 		}
 		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), account.callFields()...)
 		if result.upstreamStatus != 0 {
@@ -1320,7 +1322,7 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 // repository ID lookup under the bound App.
 func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
 	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
-	c.route = githubRoute(lookup.Method, lookup.URL.Path, githubGraphQL{})
+	c.route = restRoute(lookup.URL.Path)
 	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
 	if asked.status != 0 {
 		fields = append(fields, "upstream_status", asked.status)
