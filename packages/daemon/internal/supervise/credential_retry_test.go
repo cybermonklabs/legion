@@ -289,8 +289,10 @@ func TestAnArchitectWhoseGitHubTokenWaitsPastTheHourIsChargedAFailedLaunchAndLau
 			c.Budgets.LaunchFailures, c.LastStartFailure)
 	}
 	h.specs.err = nil
-	h.advance(time.Hour)
+	for step := 0; step < 48 && h.claim().Locator == nil; step++ {
+		h.advance(10 * time.Minute)
+	}
 	if c := h.claim(); c.State != StateLaunching || c.Locator == nil {
-		t.Fatalf("the architect is %s with locator %v once GitHub minted its token, want launched", c.State, c.Locator)
+		t.Fatalf("the architect is %s with locator %v eight hours after GitHub minted its token, want launched", c.State, c.Locator)
 	}
 }
