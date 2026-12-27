@@ -1,5 +1,5 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 
@@ -8,6 +8,7 @@ load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 # gazelle:build_tags composed_v87_preplan_writer
 # gazelle:build_tags composed_v87_seal_writer
 # gazelle:build_tags e2e,legion_stagefault
+# gazelle:build_tags notice_delivery_daemon_replay
 
 go_library(
     name = "daemon",
@@ -321,6 +322,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/modelreplay",
         "//packages/envoy/natsgrant",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
@@ -384,6 +386,29 @@ go_test(
 )
 
 # keep
+go_tagged_test(
+    name = "notice_delivery_replay_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    check = "//tests/models:notice_delivery_replay_cases",
+    data = [
+        "//:bazel_pins",
+        "//tests/models:notice_delivery_inputs",
+    ],
+    deadline = 59,
+    env = {},
+    images = [],
+    services = ["postgres"],
+    tag = "notice_delivery_daemon_replay",
+    tags = ["block-network"],
+    tools = [
+        "jj",
+        "quint",
+    ],
+)
+
+# keep
 go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
@@ -437,7 +462,14 @@ go_srcs(
 exports_files(
     [
         "issue_reconcile.go",
+        "notice_exceptions.go",
         "outbox.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["notice_delivery_replay_test.go"],
+    visibility = ["//tests/models:__pkg__"],
 )
