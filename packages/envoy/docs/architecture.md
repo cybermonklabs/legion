@@ -1108,6 +1108,7 @@ The session's next registration repeats the notice.
 A gap for a resume point below the stream's first sequence is told once for each resume point, and to a client that confirms, its report alone repeats it.
 The registration's own write of the session's entry records the resume point, its stream identity and sequence, whose gap the answer told.
 A later registration that sends the same resume point on the same stream, a heartbeat among them, is told no gap from it, and one with another resume point, or on another stream, is compared again.
+So where mail left the stream before the walk read it, a second such loss is not told while the session has handled nothing since the first: its resume point is the same, and the front moves on by itself, so a notice for each move would warn a session that lost nothing.
 A heartbeat that the listener answers on its unchanged path reads no stream (`registerUnchanged`).
 Each listener holds the stream's identity and first sequence from the presence observer's read of the stream's state every 60 seconds ("The presence observer", `sessionDelivery.heldStream`), a read it makes apart from registrations and never on the unchanged path.
 The unchanged path compares the resume point plus 1 with that held first sequence and tells the gap once for each resume point, as the full path does, recording the told point in its one write of the session's entry (`heldResumeGap`).
