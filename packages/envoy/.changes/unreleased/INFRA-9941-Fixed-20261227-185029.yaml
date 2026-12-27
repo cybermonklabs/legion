@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch-modules check` names the file and line of each refused import, the module and its note,
+  then a fix that the rule accepts; the `baseline.txt` line comes last.
+  It now fails when a change to the checker drops, adds or alters a rule that the module notes give,
+  and when two notes claim one file outside `internal/dispatch`.
+  A `baseline.txt` line names an import by its text, so CI and a checkout read it the same way.
+time: 2026-12-27T18:50:29Z
+custom:
+    Issue: INFRA-9941
