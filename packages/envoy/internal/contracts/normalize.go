@@ -157,7 +157,7 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 }
 
 func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInput) []Envelope {
-	if item.GithubBody == "" {
+	if item.GithubBody == "" && input.Event != "issue_comment" {
 		return items
 	}
 	owner, repo := githubRepo(input.Body)
