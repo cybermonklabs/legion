@@ -10,7 +10,7 @@ import {
   type LegionDaemonClient,
   LegionDaemonApiError,
 } from "@legion/pi-shared/daemon-client"
-import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import { paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { registerWhileDaemonStarts } from "@legion/pi-shared/legion-claim-core"
 import {
   type ClaimCapability,
@@ -277,7 +277,6 @@ async function serveRole(config: RoleConfig): Promise<void> {
               ...runtime,
               build: BUILD,
               handoffReport: paneHandoffReport(process.env, jj),
-              branchHead: (step) => findPushedBranchHead({ env: process.env, step, jj }),
               restart: { signal },
             },
             args,

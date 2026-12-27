@@ -154,7 +154,7 @@ test("managed Codex handoff snapshots without reading private role authority", a
   }) as { issues: Record<string, Record<string, unknown>> }
   const calls: string[] = []
   const recordScopes: Array<string | null> = []
-  const readyHeads: { round: string; head: string | undefined }[] = []
+  const readyRounds: string[] = []
   const round = "fixture-update-round"
   const report = JSON.stringify({ head, note: "The fixture branch is ready for testing." })
   const summary = "Complete the fixture implementation"
@@ -193,7 +193,7 @@ test("managed Codex handoff snapshots without reading private role authority", a
           if (body.claimToken !== registration.claimToken || body.sessionId !== threadId ||
               body.secret !== registration.secret || body.generation !== registration.generation ||
               body.round !== round) return refused()
-          readyHeads.push({ round: body.round, head: body.head })
+          readyRounds.push(body.round)
           return new Response(null, { status: 204 })
         }
         case "/legion/v1/grants": {
@@ -266,17 +266,13 @@ test("managed Codex handoff snapshots without reading private role authority", a
       _meta: { threadId },
     })
     expect(ready.content).toEqual([{ type: "text", text: "{}" }])
-    expect(calls.slice(beforeReady)).toEqual([
-      "/legion/v1/issues/LEGION-208/record",
-      "/legion/v1/claims/ready-for-update",
-    ])
-    expect(readyHeads).toEqual([{ round, head }])
-    expect(recordScopes).toEqual([registration.claimToken, null])
-    expect(await readFile(jjWitness, "utf8")).toBe("read-only masked\n")
+    expect(calls.slice(beforeReady)).toEqual(["/legion/v1/claims/ready-for-update"])
+    expect(readyRounds).toEqual([round])
+    expect(recordScopes).toEqual([registration.claimToken])
+    expect(await readFile(jjWitness, "utf8")).toBe("")
     const recordedFiles = await checked([jj, "-R", workspace, "file", "list", "--ignore-working-copy", "-r", "@"], workspace, execEnv)
     expect(recordedFiles.split("\n")).toContain("clean-proof.txt")
     expect(recordedFiles.split("\n")).not.toContain("guarded-proof.txt")
-    await writeFile(jjWitness, "")
 
     expect(await Bun.file(join(workspace, ".jj", "workspace-config-id")).exists()).toBe(false)
     await writeFile(signer, [
@@ -306,7 +302,7 @@ test("managed Codex handoff snapshots without reading private role authority", a
     expect((await complete(threadId)).content).toEqual([{ type: "text", text: "{}" }])
     expect(calls.slice(beforeGuarded)).toEqual(["/legion/v1/issues/LEGION-208/record", "/legion/v1/grants", "/legion/v1/handoff/complete"])
     expect(completions).toEqual([{ commit: head, report, summary }, { commit: head, report, summary }])
-    expect(recordScopes).toEqual([registration.claimToken, null, registration.claimToken])
+    expect(recordScopes).toEqual([registration.claimToken, registration.claimToken])
     expect(await readFile(jjWitness, "utf8")).toBe("snapshot masked\nsnapshot masked\n")
     expect(await checked([jj, "-R", workspace, "file", "show", "--ignore-working-copy", "-r", "@", 'root:"guarded-proof.txt"'], root, execEnv)).toBe(proof.trim())
     const observed = await Bun.file(witness).exists() ? await readFile(witness, "utf8") : ""
