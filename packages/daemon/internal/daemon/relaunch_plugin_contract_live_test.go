@@ -724,8 +724,8 @@ func (r *contractProofRow) quietAfterFailure() {
 		if err != nil {
 			return false
 		}
-		req.Header.Set("Authorization", "Bearer "+testOperatorToken)
 		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
+		req.Header.Set("Authorization", "Bearer "+testOperatorToken)
 		response, err := r.api.client.Do(req)
 		if err != nil {
 			return false
@@ -735,8 +735,7 @@ func (r *contractProofRow) quietAfterFailure() {
 		settled := false
 		if response.StatusCode == http.StatusOK && json.NewDecoder(response.Body).Decode(&listed) == nil && len(listed.Claims) == 1 {
 			held := listed.Claims[0]
-			settled = held.Pending == nil && (claimHeldIn(held, supervise.StateReady, r.api.stored(r.token)) ||
-				claimHeldIn(held, supervise.StateIdle, r.api.stored(r.token)))
+			settled = held.Pending == nil && claimHeldIn(held, supervise.StateIdle, nil)
 		}
 		switch {
 		case !settled:
@@ -799,9 +798,7 @@ func (r *contractProofRow) settle(token claim.Token) api.OperatorClaim {
 		var found bool
 		held, found = r.claim(token)
 		switch {
-		case !found || held.Pending != nil ||
-			!(claimHeldIn(held, supervise.StateReady, r.api.stored(token)) ||
-				claimHeldIn(held, supervise.StateIdle, r.api.stored(token))):
+		case !found || held.Pending != nil || !claimHeldIn(held, supervise.StateIdle, nil):
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
@@ -1002,10 +999,7 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 	live := func() bool {
 		var found bool
 		after, found = r.claim(want.token)
-		return found && (claimHeldIn(after, supervise.StateReady, r.api.stored(want.token)) ||
-			claimHeldIn(after, supervise.StateIdle, r.api.stored(want.token)) ||
-			claimHeldIn(after, supervise.StateWorking, r.api.stored(want.token))) &&
-			after.Generation == ask.generation && after.PluginContract == r.contract
+		return found && idleRigWorking(after) && after.Generation == ask.generation && after.PluginContract == r.contract
 	}
 	if registered && !testwait.Holds(contractProofWithin, idleRigPoll, live) || !registered && !live() {
 		miss("registration", "%s reads %s at generation %d on contract %d, want it live at generation %d on this daemon's %d",
