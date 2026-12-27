@@ -4,7 +4,7 @@
 # must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -84,7 +84,7 @@
+@@ -84,13 +84,13 @@
  	bucket(native.PositionsBucket, StoreAccount, flowReplies)
  	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
  	deliveries, bodies, _ := intakeStores()
@@ -12,4 +12,11 @@
 +	rows = append(rows, store{bodies, StoreAccount, noCalls})
  	for _, stream := range catchupStores() {
  		rows = append(rows, store{stream, StoreAccount, noCalls})
+ 	}
+ 	for _, declared := range topology.Declared() {
+ 		name := declared.Name()
+-		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
++		if name != deliveries && !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
+ 			rows = append(rows, store{name, StoreAccount, todaysCalls})
+ 		}
  	}
