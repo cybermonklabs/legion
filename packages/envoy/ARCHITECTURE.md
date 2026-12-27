@@ -52,6 +52,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Referenced by page applies its project and conversation access before choosing the document that gives a source's text its scope.
   An inaccessible anchor can therefore fall through to a readable scope, while an author-visibility refusal still ends the choice with no document.
+  A chosen document that no row holds also ends the choice with no document, on the page and in the whole read alike.
   The page supplies its viewer to the node loaders; ordinary whole-graph reads keep their own scope contract.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.

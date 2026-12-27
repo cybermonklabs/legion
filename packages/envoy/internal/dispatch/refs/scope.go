@@ -121,7 +121,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	case "ask":
 		askFrom := askScopeFrom(key, scopeVisibleTo(&args, who))
 		row = q.QueryRow(ctx, `
-			select (`+askScope+`)::text,
+			select s.id::text,
 			       k.issue_key,
 			       k.artifact_id::text,
 			       `+ownerRevisionSQL(`k.issue_key`, `k.artifact_id`)+`

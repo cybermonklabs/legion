@@ -53,7 +53,7 @@ var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
 		left join artifacts own on own.id = ` + commentOwnScope
 
 func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
-	return visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)
+	return `own.id is not null and ` + visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)
 }
 
 func commentScopeWalk(start string, visible scopeVisibility) string {
@@ -112,7 +112,7 @@ func sourceScope(kind string, visible scopeVisibility) string {
 	case "artifact":
 		return `scope_source.id::text`
 	case "ask":
-		return `(select ` + askScope + `::text ` + askScopeFrom(`scope_source.id`, visible) + `)`
+		return `(select s.id::text ` + askScopeFrom(`scope_source.id`, visible) + `)`
 	case "comment":
 		return `(with recursive ` + commentScopeWalk(`scope_source.id`, visible) + `
 		select doc_id::text from resolved)`
@@ -173,7 +173,7 @@ func (scope loaderScopeAccess) source(kind string) string {
 	switch kind {
 	case "ask":
 		document := askScopeUsing("k", "ks", scope.document)
-		return `(select ` + document + `::text ` + askScopeFromUsing(`scope_source.id`, visible, document) +
+		return `(select s.id::text ` + askScopeFromUsing(`scope_source.id`, visible, document) +
 			` and ` + scope.readable("ask", `k.id`) + `)`
 	case "comment":
 		return `(with recursive ` + scope.commentWalk(`scope_source.id`, visible) + `
@@ -230,16 +230,19 @@ func loaderReplyBlockScopeColumn(column, seen string, viewer func() string) stri
 //
 // An ask, a comment or a message the reader may not see has none, as one no row holds has none,
 // and so has one whose walk passes through a comment the reader may not see or ends at a
-// document the reader may not see. An anchor whose artifact_id is no uuid names no document
-// (store.CastableUUID), so one such row does not fail the statement of the whole list.
+// document the reader may not see. A selected document that no row of artifacts holds gives none
+// too, and the choice never falls to a lower-precedence document. An anchor whose artifact_id is
+// no uuid names no document (store.CastableUUID), so one such row does not fail the statement of
+// the whole list.
 //
 // The two must agree on every shape and for every reader (TestScopesOfAgreesWithScopeOf).
 //
 // Project and conversation access belong to the caller's read contract, not ScopeOf's. A paged
 // Referenced by read supplies its existing viewer through nodeScopes and loaderScopeColumn:
 // inaccessible scope sources must be omitted before precedence is applied, since merely clearing
-// the final UUID would lose a readable fallback. An author-visibility refusal still ends the
-// resolution with no document, even when project access also refuses that source.
+// the final UUID would lose a readable fallback. An author-visibility refusal, or a selected
+// document no row holds, still ends the resolution with no document, even when project access
+// also refuses that source.
 //
 // The column is named text_scope in the read's select list: unnamed, it would take the name of
 // the column its inner select reads (a message's is s.id, so `id`), and a read that orders by a
