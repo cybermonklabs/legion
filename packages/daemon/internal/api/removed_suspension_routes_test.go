@@ -10,6 +10,7 @@ import (
 )
 
 func TestTheRemovedSuspensionRoutesAnswerRouteRemoved(t *testing.T) {
+	t.Parallel()
 	const reason = "This route is removed: stop an agent with stop, start it again in its session with retry, or start it in a new session with fresh_session."
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := readyImplementer(t, h)
