@@ -32,6 +32,11 @@ func checkSuite(id int64, status, conclusion string, appID int, observedAt strin
 	}
 }
 
+func inActionsSuite(id int64, run object) object {
+	run["app"], run["check_suite"] = object{"id": githubActionsApp}, object{"id": id}
+	return run
+}
+
 func atHead(repository, sha string, item object) object {
 	item["head_sha"] = sha
 	item["html_url"] = fmt.Sprintf("https://github.com/%s/runs/%v", repository, item["id"])

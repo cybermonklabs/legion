@@ -282,6 +282,22 @@ func TestSettlementCountsPreviouslyReportedFailuresAcrossReplayAndGeneratedNotic
 	}
 }
 
+func TestAToldFailureThatWasReplacedIsNotCalledOmitted(t *testing.T) {
+	t.Parallel()
+	rig := reportNoticeRig(t)
+	rig.apply("failed check", intake.DispatchCheckState{Key: "LEGION-208", Repo: "sjawhar/legion", Head: "head1",
+		PullRequests: []int{42}, Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail", CICase: "failure",
+		FailedCIRunIDs: []int64{301}, Mark: record.EventMark{Seq: 1001, At: wakeAt}})
+	payload := reportPayload(1, reportPair("success", "current"), nil)
+	payload["check_runs"], payload["superseded_run_ids"] = []map[string]any{{"name": "test", "id": 301, "conclusion": "failure"}}, []int64{301}
+	payload["passed"], payload["failed"] = map[string]any{"count": 0, "checks": []string{}}, map[string]any{"count": 1, "checks": []string{"test"}}
+	replayReportPayload(t, rig, payload)
+	messages := roleMessagesOf(t, rig.pool, "LEGION-208")
+	if len(messages) != 3 || messages[1].Body != messages[2].Body {
+		t.Fatalf("persisted role notices = %+v, want the early failure, then one text for both roles: no current failure was told before", messages)
+	}
+}
+
 func TestSettlementCancelledRunSurvivesReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	mixedReportControl(t, "cancelled", "current")
@@ -309,6 +325,28 @@ func TestSettlementNewerLegacyReportClearsDetailsAcrossReplayAndGeneratedNotices
 		if strings.Contains(message.Body, "run 101") {
 			t.Fatalf("newer unknown report retains obsolete failure: %s", message.Body)
 		}
+	}
+	alone := reportPair("success", "current")[1:]
+	sparse := func(generation int64) map[string]any { return reportPayload(generation, alone, nil) }
+	replayReportPayload(t, rig, sparse(3))
+	for _, message := range latestGeneratedReportNotices(t, rig, 3) {
+		if !strings.Contains(message.Body, "run 101") || !strings.Contains(message.Body, "1 unresolved") || strings.Contains(message.Body, "1 failed") {
+			t.Fatalf("after the unknown report the notice is %q, want run 101 unresolved again and never a current failure", message.Body)
+		}
+	}
+	if pr = probePullRequest(t, rig.pool); pr.CurrentReport() == nil || !pr.Report.Incomplete() {
+		t.Fatalf("the stored report after the unknown one is %+v, want it incomplete", pr.Report)
+	}
+	retired := sparse(4)
+	retired["superseded_run_ids"] = []int64{101}
+	replayReportPayload(t, rig, retired)
+	for _, message := range latestGeneratedReportNotices(t, rig, 4) {
+		if strings.Contains(message.Body, "run 101") || !strings.Contains(message.Body, "1 passed") || !strings.Contains(message.Body, "0 unresolved") {
+			t.Fatalf("once run 101 is named as superseded the notice is %q, want run 102 alone", message.Body)
+		}
+	}
+	if pr = probePullRequest(t, rig.pool); pr.CurrentReport() == nil || pr.Report.Incomplete() {
+		t.Fatalf("the stored report once run 101 is superseded is %+v, want it complete", pr.Report)
 	}
 }
 
@@ -548,7 +586,7 @@ func TestASupersededRunsNameLevelChangeIsStoredWithoutANotice(t *testing.T) {
 	settlement := func(generation int64, superseded, current string) map[string]any {
 		details := reportPair(current, "current")[:1]
 		payload := reportPayload(generation, details, nil)
-		payload["check_runs"] = []map[string]any{{"name": "test", "id": 301, "conclusion": superseded}}
+		payload["check_runs"], payload["superseded_run_ids"] = []map[string]any{{"name": "test", "id": 301, "conclusion": superseded}}, []int64{301}
 		payload["passed"] = map[string]any{"count": 0, "checks": []string{}}
 		group := "cancelled"
 		if superseded == "failure" {
@@ -721,7 +759,6 @@ func reviewReportRig(t *testing.T) wakeRig {
 	return wakeRig{pool: pool, engine: engine, apply: applyFacts(t, pool, engine)}
 }
 
-// unsettledReportRig is reviewReportRig without the check its pull request holds, which reportPayload does not name.
 func unsettledReportRig(t *testing.T) wakeRig {
 	t.Helper()
 	rig := reviewReportRig(t)

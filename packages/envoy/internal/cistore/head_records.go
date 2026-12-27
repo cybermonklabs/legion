@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A head can have a record under each spelling its repository's name was written in. One can hold a run, a suite or a
-// workflow's facts that no other does, so what a settlement says of the head's runs is read from all of them.
-
 var errUnreadRecord = errors.New("cistore: a record of the head cannot be read")
 
-// siblingsLocked are the keys of the head's other records, those that did not decode included.
 func (s *Store) siblingsLocked(key string, head contracts.CIHead) []string {
 	var siblings []string
 	for sibling := range s.commits[commitKey(head.Owner, head.Repo, head.SHA)] {
@@ -62,8 +58,18 @@ func (s *Store) noteUnreadLocked(key string, unread bool) {
 	s.unread[head][key] = struct{}{}
 }
 
-// headRecord reads the record under key as the stream's leader holds it, and refuses with errUnreadRecord one that does
-// not decode or that names another head than head, in any case spelling.
+func (s *Store) forgetUnreadLocked(key string) {
+	if _, unread := s.unread[strings.ToLower(key)][key]; !unread {
+		return
+	}
+	s.noteUnreadLocked(key, false)
+	for sibling := range s.cache.All() {
+		if strings.EqualFold(sibling, key) {
+			s.markChangedLocked(sibling)
+		}
+	}
+}
+
 func (s *Store) headRecord(ctx context.Context, key string, head contracts.CIHead) (State, bool, error) {
 	st, _, _, held, err := leaderRecord(ctx, s.kv(), key)
 	if err != nil || !held {
@@ -80,15 +86,12 @@ func namesHead(key string, st State, head contracts.CIHead) error {
 	return fmt.Errorf("%w: the one under %s names another head (%s/%s#%s@%s)", errUnreadRecord, key, st.Owner, st.Repo, st.Number, st.SHA)
 }
 
-// headReport is what the records of one head say of its runs together.
 type headReport struct {
 	state State
 	view  runView
-	// waits says that a run still runs, or a suite's membership is not known, in the records that can still change.
 	waits bool
 }
 
-// digest changes with what a settlement built from the report says of the head's runs, and with nothing else.
 func (r headReport) digest() string {
 	h := sha256.New()
 	fmt.Fprintf(h, "whole %t\n", r.state.RunsWhole)
@@ -97,12 +100,25 @@ func (r headReport) digest() string {
 			fmt.Fprintf(h, "run %q %d %q %q %t\n", run.Name, run.CheckRunID, run.Status, run.Conclusion, run.unresolved)
 		}
 	}
+	for _, id := range unmerged(r.state, r.view.superseded) {
+		fmt.Fprintf(h, "superseded %d\n", id)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// headReport reads own, the record under key, together with the head's other records. shared is false where it has none.
-// A record that cannot be read, or that overflowed and so stopped taking runs, leaves the run list incomplete: what it
-// would have said is not known, and no record can be waited on to say it.
+func unmerged(st State, ids []checkRunID) []checkRunID {
+	if len(ids) == 0 {
+		return nil
+	}
+	merges := map[checkRunID]bool{}
+	for run := range st.eachRun() {
+		if run.MergeWindow || run.MergeBot {
+			merges[run.CheckRunID] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id checkRunID) bool { return merges[id] })
+}
+
 func (s *Store) headReport(key string, own State) (report headReport, shared bool, err error) {
 	siblings := s.siblings(key, own.head())
 	if len(siblings) == 0 {
@@ -146,8 +162,6 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 	return report, true, nil
 }
 
-// withLooseRuns lists an incomplete record's loose runs in Runs, since MergeStates keeps no App row whose App has the
-// merged check's newest run.
 func withLooseRuns(st State) State {
 	if st.RunsWhole {
 		return st
@@ -163,7 +177,6 @@ func withLooseRuns(st State) State {
 	return st
 }
 
-// headWaits reports whether the head's records together hold a settlement that the one under key alone would allow.
 func (s *Store) headWaits(key string, head contracts.CIHead) (bool, error) {
 	if len(s.siblings(key, head)) == 0 {
 		return false, nil
@@ -176,21 +189,23 @@ func (s *Store) headWaits(key string, head contracts.CIHead) (bool, error) {
 	return shared && report.waits, err
 }
 
-// rearmOnSiblingNews settles the head's record under key again where its last settlement no longer says what the head's
-// records say together: another of them took a run, a workflow's facts or a whole listing since.
-func (s *Store) rearmOnSiblingNews(key string, head contracts.CIHead) error {
-	if len(s.siblings(key, head)) == 0 {
+func (s *Store) rearmOnSiblingNews(key string, row cachedRecord) error {
+	if !row.settledTogether && len(s.siblings(key, row.CIHead)) == 0 {
 		return nil
 	}
 	own, _, _, held, err := leaderRecord(context.Background(), s.kv(), key)
 	if err != nil || !held || !own.SettledEmitted {
 		return err
 	}
+	alone := headReport{state: own, view: viewOf(own)}
 	report, shared, err := s.headReport(key, own)
-	if err != nil || !shared {
+	if err != nil {
 		return err
 	}
-	if report.digest() == cmp.Or(own.SettledEvidence, headReport{state: own, view: viewOf(own)}.digest()) {
+	if !shared {
+		report = alone
+	}
+	if report.digest() == cmp.Or(own.SettledEvidence, alone.digest()) {
 		return nil
 	}
 	_, _, err = s.casState(key, func(st *State) (bool, error) {
@@ -289,8 +304,6 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 		changed = changed || wrote
 		return err
 	}
-	// The incomplete records are written last, so a write that fails before them leaves the head owed its listing and
-	// the next one tells every record again.
 	if !askedIncomplete {
 		if err := writeAsked(); err != nil {
 			return changed, err
@@ -321,8 +334,6 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 	return changed, refused
 }
 
-// writeSibling folds a listing of head into found, a record of the head under another spelling of its repository's name,
-// unless its run list is no longer as the listing found it: another writer has then brought it a listing or lost it one.
 func (s *Store) writeSibling(ctx context.Context, head contracts.CIHead, found State, fold func(*State) bool) (bool, error) {
 	var otherHead error
 	wrote, err := s.updateHeld(ctx, found.Owner, found.Repo, found.Number, found.SHA, "", func(st *State) bool {
@@ -332,8 +343,6 @@ func (s *Store) writeSibling(ctx context.Context, head contracts.CIHead, found S
 	return wrote, cmp.Or(err, otherHead)
 }
 
-// takeFacts adds what known holds of the head's workflow runs, job attempts and left-out runs to st, and reports whether
-// that changed it.
 func takeFacts(st *State, known State) bool {
 	changed := false
 	for id, facts := range known.SuiteFacts {

@@ -79,6 +79,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		)
 		unnamed := checkSuite(801, "completed", "success", 0, "2026-11-29T03:01:04Z")
 		delete(unnamed, "app")
+		unnamed["latest_check_runs_count"] = 0
 		h.github.setCheckSuites(gitHubRepository, headSHA,
 			checkSuite(800, "completed", "success", actionsApp, "2026-11-29T03:01:03Z"),
 			unnamed,

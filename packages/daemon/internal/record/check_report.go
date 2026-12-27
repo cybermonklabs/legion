@@ -16,6 +16,9 @@ type CheckRunReport struct {
 	// that run, unresolved.
 	Unknown bool             `json:"unknown,omitempty"`
 	Details []CheckRunDetail `json:"details,omitempty"`
+	// Hidden are the runs of the head that an unknown report keeps, unresolved, for the next readable one. They are no
+	// result: CurrentReport is nil beside them, and nothing shows or counts them.
+	Hidden []CheckRunDetail `json:"hidden,omitempty"`
 	// Superseded are the ids the listener says its rules replaced. A run the daemon holds ends by one of them, or by a
 	// settlement that lists it, and by nothing else.
 	Superseded []int64 `json:"superseded,omitempty"`
@@ -80,7 +83,8 @@ func (r *CheckRunReport) Clone() *CheckRunReport {
 		return nil
 	}
 	clone := *r
-	clone.Details, clone.Superseded, clone.NamedOnly = slices.Clone(r.Details), slices.Clone(r.Superseded), slices.Clone(r.NamedOnly)
+	clone.Details, clone.Hidden = slices.Clone(r.Details), slices.Clone(r.Hidden)
+	clone.Superseded, clone.NamedOnly = slices.Clone(r.Superseded), slices.Clone(r.NamedOnly)
 	return &clone
 }
 
@@ -89,15 +93,24 @@ func (r *CheckRunReport) Equal(other *CheckRunReport) bool {
 		return r == other
 	}
 	return r.Head == other.Head && r.Generation == other.Generation && r.Snapshot == other.Snapshot &&
-		r.Unknown == other.Unknown && slices.Equal(r.Details, other.Details) &&
+		r.Unknown == other.Unknown && slices.Equal(r.Details, other.Details) && slices.Equal(r.Hidden, other.Hidden) &&
 		slices.Equal(r.Superseded, other.Superseded) && slices.Equal(r.NamedOnly, other.NamedOnly)
 }
 
-// CurrentReport is the readable run report of the settlement the fence stands at, or nil where the run-level result is
-// unknown. The version match drops a report a build without this column left behind: it writes the fence without it.
-func (p PullRequest) CurrentReport() *CheckRunReport {
+// AcceptedReport is the run report of the settlement the fence stands at, or nil where there is none. The version match
+// drops a report a build without this column left behind: it writes the fence without it.
+func (p PullRequest) AcceptedReport() *CheckRunReport {
 	r := p.Report
-	if r == nil || r.Unknown || len(r.Details) == 0 || r.Head != p.CheckedHead || r.Generation != p.Generation || r.Snapshot != p.Snapshot {
+	if r == nil || r.Head != p.CheckedHead || r.Generation != p.Generation || r.Snapshot != p.Snapshot {
+		return nil
+	}
+	return r
+}
+
+// CurrentReport is the accepted report where its run-level result is known, or nil.
+func (p PullRequest) CurrentReport() *CheckRunReport {
+	r := p.AcceptedReport()
+	if r == nil || r.Unknown || len(r.Details) == 0 {
 		return nil
 	}
 	return r

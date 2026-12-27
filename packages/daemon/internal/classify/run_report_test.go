@@ -203,7 +203,7 @@ func TestAHeldRunEndsOnlyByAnIDTheSettlementGives(t *testing.T) {
 		want       string
 	}{
 		{name: "named as superseded", listed: []record.CheckRunDetail{passed}, superseded: []int64{99, 101}},
-		{name: "listed again", listed: []record.CheckRunDetail{relisted}, want: "current passed"},
+		{name: "listed again", listed: []record.CheckRunDetail{relisted}, runs: []record.AttemptRun{{Name: "test", ID: 101}}, want: "current passed"},
 		{name: "beside a later attempt of its suite", listed: []record.CheckRunDetail{passed}, want: "unresolved failed"},
 		{name: "beside another superseded run", listed: []record.CheckRunDetail{passed}, superseded: []int64{102}, want: "unresolved failed"},
 		{name: "named only by check_runs", listed: []record.CheckRunDetail{passed}, runs: []record.AttemptRun{{Name: "test", ID: 101}}, want: "unresolved failed"},
@@ -226,7 +226,7 @@ func TestAHeldRunEndsOnlyByAnIDTheSettlementGives(t *testing.T) {
 			}
 			again := in
 			again.Generation, again.Snapshot, again.Report = 3, "head-3", in.Report.Clone()
-			again.Report.Superseded = []int64{101}
+			again.CheckRuns, again.Concluded, again.Report.Superseded = []record.AttemptRun{{Name: "test", ID: 206}}, nil, []int64{101, 206}
 			again.Report.Details = []record.CheckRunDetail{passed}
 			if got, _ = ApplyCheckSettlement(restartedReport(t, got), again); !reflect.DeepEqual(runStandings(got.Report), map[int64]string{205: "current passed"}) {
 				t.Fatalf("once the listener names run 101 as superseded the report holds %v, want run 205 alone", runStandings(got.Report))
@@ -244,8 +244,25 @@ func TestAHeldReportOfUnknownRunsKeepsTheFailureASkippedRunHides(t *testing.T) {
 	in.CheckRuns, in.Report.Details = []record.AttemptRun{{Name: "test", ID: 205}}, in.Report.Details[1:]
 	in.Report.Details[0].ID = 205
 	got, _ := ApplyCheckSettlement(restartedReport(t, pr), in)
-	if standing := runStandings(got.Report)[101]; standing != "unresolved failed" {
-		t.Fatalf("the held failure 101 below the skipped run 102 is %q; report %+v", standing, got.Report)
+	if want := map[int64]string{101: "unresolved failed", 102: "unresolved skipped", 205: "current passed"}; !reflect.DeepEqual(runStandings(got.Report), want) {
+		t.Fatalf("beside the held failure 101 below the skipped run 102 the report holds %v, want %v", runStandings(got.Report), want)
+	}
+}
+
+func TestARunOnlyTheNameLevelFieldsGiveStaysUnresolved(t *testing.T) {
+	t.Parallel()
+	in := reportedCandidate("head", 1, "success")
+	in.CheckRuns = append(in.CheckRuns, record.AttemptRun{Name: "build", ID: 301}, record.AttemptRun{Name: "deploy", ID: 402, Conclusion: record.RunSkipped, GitHubConclusion: "skipped"})
+	in.Failing = []string{"build"}
+	in.Concluded = []record.AttemptRun{{Name: "deploy", ID: 401, Conclusion: record.RunCancelled, GitHubConclusion: "cancelled"}}
+	want := map[int64]string{101: "current passed", 102: "current passed", 301: "unresolved failed", 401: "unresolved cancelled", 402: "unresolved skipped"}
+	got, applied := ApplyCheckSettlement(record.PullRequest{HeadSHA: "head"}, in)
+	if !applied || !reflect.DeepEqual(runStandings(got.Report), want) || !got.Report.Incomplete() {
+		t.Fatalf("applied %t; the report holds %v, want %v", applied, runStandings(got.Report), want)
+	}
+	in.Report.Superseded = []int64{301, 401, 402}
+	if got, _ = ApplyCheckSettlement(record.PullRequest{HeadSHA: "head"}, in); got.Report.Incomplete() || len(got.Report.Details) != 2 {
+		t.Fatalf("with each of them named as superseded the report holds %v, want runs 101 and 102 alone", runStandings(got.Report))
 	}
 }
 
@@ -275,8 +292,96 @@ func TestAnOutcomeKnownByNameAloneQualifiesEveryLaterReport(t *testing.T) {
 		t.Fatalf("a settlement whose own failure has no run id reports %+v, want deploy's failure by name", first.Report)
 	}
 	legacy.Generation, legacy.Snapshot, legacy.CheckRuns = 9, "head-9", in.CheckRuns
-	if pr, _ = ApplyCheckSettlement(pr, legacy); !pr.Report.Unknown || len(pr.Report.Details) != 0 || len(pr.Report.NamedOnly) != 0 {
-		t.Fatalf("a settlement with no details left %+v, want an unknown report that keeps nothing", pr.Report)
+	if pr, _ = ApplyCheckSettlement(pr, legacy); !pr.Report.Unknown || pr.CurrentReport() != nil {
+		t.Fatalf("a settlement with no details left %+v, want an unknown report", pr.Report)
+	}
+	in.Generation, in.Snapshot, in.Report.Generation, in.Report.Snapshot, in.Report.Superseded = 10, "head-10", 10, "head-10", []int64{101}
+	in.Report.Details = in.Report.Details[1:]
+	if pr, _ = ApplyCheckSettlement(restartedReport(t, pr), in); pr.CurrentReport() == nil || !reflect.DeepEqual(pr.Report.NamedOnly, want) || !pr.Report.Incomplete() {
+		t.Fatalf("after an unknown report the next readable one holds %+v, want %v still beside its runs: no run id clears a check known by name alone", pr.Report, want)
+	}
+}
+
+func TestAnUnknownReportKeepsTheRunsItCannotAccountForOutOfSight(t *testing.T) {
+	t.Parallel()
+	current := record.CheckRunDetail{Name: "test", ID: 205, Status: "completed", Conclusion: "success", Group: "passed", Disposition: "current", AppID: 15368, CheckSuiteID: "601"}
+	generation := int64(0)
+	settle := func(pr record.PullRequest, change func(*SettlementCandidate)) record.PullRequest {
+		t.Helper()
+		generation++
+		in := reportedCandidate("head", generation, "failure")
+		in.CheckRuns, in.Report.Details = []record.AttemptRun{{Name: "test", ID: 205}}, []record.CheckRunDetail{current}
+		change(&in)
+		got, applied := ApplyCheckSettlement(restartedReport(t, pr), in)
+		if !applied {
+			t.Fatalf("generation %d was not applied", generation)
+		}
+		return got
+	}
+	sparse := func(*SettlementCandidate) {}
+	unknown := func(in *SettlementCandidate) { in.Report.Unknown, in.Report.Details = true, nil }
+	start := func() record.PullRequest {
+		whole := settle(record.PullRequest{HeadSHA: "head"}, func(in *SettlementCandidate) {
+			*in = reportedCandidate("head", generation, "failure")
+		})
+		return settle(whole, sparse)
+	}
+	held := map[int64]string{101: "unresolved failed", 102: "unresolved passed", 205: "current passed"}
+	wants := func(what string, pr record.PullRequest, want map[int64]string) {
+		t.Helper()
+		if pr.CurrentReport() == nil || !reflect.DeepEqual(runStandings(pr.Report), want) || pr.Report.Incomplete() != (len(want) > 1) {
+			t.Fatalf("%s the report holds %v, incomplete %t, want %v", what, runStandings(pr.Report), pr.Report.Incomplete(), want)
+		}
+	}
+
+	pr := start()
+	wants("beside a settlement that lists run 205 alone", pr, held)
+	for range 2 {
+		if pr = settle(pr, unknown); pr.CurrentReport() != nil || len(pr.Report.Details) != 0 {
+			t.Fatalf("a settlement with no readable runs shows %+v, want an unknown result alone", pr.Report)
+		}
+	}
+	stale := reportedCandidate("head", 2, "success")
+	if after, applied := ApplyCheckSettlement(restartedReport(t, pr), stale); applied || !reflect.DeepEqual(after.Report, pr.Report) {
+		t.Fatalf("a settlement older than the unknown one was applied: %+v", after.Report)
+	}
+	unknownPR := pr
+	pr = settle(pr, sparse)
+	wants("after two unknown reports and a restart", pr, held)
+	failing := settle(unknownPR, func(in *SettlementCandidate) {
+		in.CheckRuns, in.Failing = append(in.CheckRuns, record.AttemptRun{Name: "build", ID: 300}), []string{"build"}
+		in.Report.Details = append(in.Report.Details, record.CheckRunDetail{Name: "build", ID: 300, Status: "completed", Conclusion: "failure", Group: "failed", Disposition: "current", AppID: 57789})
+	})
+	if standing := runStandings(failing.Report); standing[300] != "current failed" || standing[101] != "unresolved failed" {
+		t.Fatalf("a new failure beside the held runs leaves %v, want run 300 current and run 101 unresolved", standing)
+	}
+
+	retired := settle(pr, func(in *SettlementCandidate) { in.Report.Superseded = []int64{101, 102} })
+	wants("once the listener names both held runs as superseded", retired, map[int64]string{205: "current passed"})
+	retired = settle(retired, func(in *SettlementCandidate) {
+		unknown(in)
+		in.CheckRuns = []record.AttemptRun{{Name: "test", ID: 205}, {Name: "deploy", ID: 102}}
+	})
+	wants("after an unknown report that mentions a replaced run", settle(retired, sparse), map[int64]string{205: "current passed"})
+
+	learned := settle(settle(unknownPR, func(in *SettlementCandidate) {
+		unknown(in)
+		in.CheckRuns, in.Failing, in.Cancelled = append(in.CheckRuns, record.AttemptRun{Name: "build", ID: 301}), []string{"build", "audit"}, nil
+	}), func(in *SettlementCandidate) {
+		unknown(in)
+		in.CheckRuns = append(in.CheckRuns, record.AttemptRun{Name: "build", ID: 302})
+	})
+	learned = settle(learned, sparse)
+	if standing := runStandings(learned.Report); standing[301] != "unresolved failed" || standing[302] != "unresolved passed" ||
+		!reflect.DeepEqual(learned.Report.NamedOnly, []record.NamedOutcome{{Name: "audit", Conclusion: record.RunFailed}}) {
+		t.Fatalf("what the unknown settlements first told leaves %v and %v, want runs 301 and 302 unresolved and audit by name", standing, learned.Report.NamedOnly)
+	}
+
+	moved := unknownPR
+	moved.Generation, moved.Snapshot = generation+1, "written-without-a-report"
+	generation++
+	if standing := runStandings(settle(moved, sparse).Report); standing[101] != "" {
+		t.Fatalf("a report of an earlier version came back as %v, want none of its runs", standing)
 	}
 }
 

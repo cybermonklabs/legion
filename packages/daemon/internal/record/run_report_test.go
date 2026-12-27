@@ -22,7 +22,7 @@ func TestRunReportRoundTripsEverySettlementLocation(t *testing.T) {
 	pr := fencedPullRequest(issue.Key)
 	pr.CheckedHead, pr.Generation, pr.Snapshot, pr.Report = "h3", 4, "h3-4", report
 	pr.SettledHeads[2].Report = report
-	pr.Run.Anchor.Report = &CheckRunReport{Head: "h2", Generation: 2, Snapshot: "h2-2", Unknown: true}
+	pr.Run.Anchor.Report = &CheckRunReport{Head: "h2", Generation: 2, Snapshot: "h2-2", Unknown: true, Hidden: report.Details[:1]}
 	pr.Run.Settled[1].Report = pr.Run.Anchor.Report
 	pr.Run.Steps = append(pr.Run.Steps, RunStep{Settlement: &Settlement{Head: "h3", Generation: 4, Snapshot: "h3-4", Report: report}})
 	inTx(t, st, func(tx pgx.Tx) {

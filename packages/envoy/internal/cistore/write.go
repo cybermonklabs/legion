@@ -2,10 +2,12 @@ package cistore
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -82,14 +84,14 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if err != nil {
 			return err
 		}
-		beforeHash, beforeProven := st.Hash(), s.membershipProven(st)
+		before := s.evidenceOf(st)
 		generation := st.Generation
 		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
-		s.rearmChangedReport(&st, beforeHash, beforeProven)
+		s.rearmChangedReport(&st, before)
 		checks = len(st.Checks)
-		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
+		buf, err := sealRecord(key, &st, rev != 0, before.hash, generation)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if bounded, err = s.atBounds(key, stored, rev != 0, b, err); err != nil {
@@ -137,7 +139,7 @@ func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error)
 
 func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
 	if existing && st.Hash() != hash {
-		st.SettledHash = ""
+		st.unverify()
 		if st.Generation == generation {
 			bumpGeneration(st)
 		}
@@ -156,20 +158,39 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 	return buf, nil
 }
 
-func (s *Store) membershipProven(st State) bool {
-	return len(membershipGaps(st, s.verdictApp)) == 0
+type recordEvidence struct {
+	hash     string
+	proven   bool
+	held     map[checkRunID]bool
+	replaced []checkRunID
+	observed string
 }
 
-// rearmChangedReport settles st again where a write changed its snapshot, or whether the membership of its suites is
-// known. The latter leaves its verified snapshot standing.
-func (s *Store) rearmChangedReport(st *State, before string, proven bool) {
-	changed := st.Hash() != before
-	if !changed && s.membershipProven(*st) == proven {
+func (s *Store) evidenceOf(st State) recordEvidence {
+	view := projectRuns(st)
+	snapshot := st.snapshotOf(view.runs)
+	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, s.verdictApp)) == 0, held: map[checkRunID]bool{}}
+	for run := range st.eachRun() {
+		evidence.held[run.CheckRunID] = true
+	}
+	if st.RunsWhole {
+		evidence.replaced = unmerged(st, view.superseded)
+	} else {
+		evidence.observed = headReport{state: st, view: observed(st, view)}.digest()
+	}
+	return evidence
+}
+
+func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
+	after := s.evidenceOf(*st)
+	changed := after.hash != before.hash
+	if !changed && after.proven == before.proven && after.observed == before.observed &&
+		!slices.ContainsFunc(after.replaced, func(id checkRunID) bool { return !before.held[id] }) {
 		return
 	}
 	rearm(st)
 	if changed {
-		st.SettledHash = ""
+		st.unverify()
 	}
 	st.LastEventAt = s.clock.Now().UnixMilli()
 }
@@ -215,15 +236,15 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		if err != nil {
 			return nil, err
 		}
-		hash, proven, generation := st.Hash(), s.membershipProven(st), st.Generation
+		before, generation := s.evidenceOf(st), st.Generation
 		if drop {
 			st.Statuses = nil
 		}
 		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
-		s.rearmChangedReport(&st, hash, proven)
-		return sealRecord(key, &st, existing, hash, generation)
+		s.rearmChangedReport(&st, before)
+		return sealRecord(key, &st, existing, before.hash, generation)
 	}
 	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
 		buf, err := fit(false)
@@ -290,8 +311,6 @@ func envelopeSize(env contracts.Envelope) (int, error) {
 	return len(data), err
 }
 
-// envelopeBound refuses a settlement past its bound. Each record is held to it as it is written, but one settlement can
-// report the runs of several records of a head.
 func envelopeBound(key string, env contracts.Envelope) error {
 	size, err := envelopeSize(env)
 	if err != nil {

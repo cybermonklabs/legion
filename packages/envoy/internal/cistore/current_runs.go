@@ -15,8 +15,6 @@ type projectedRun struct {
 	unresolved bool
 }
 
-// runView is what a record's settlement says of its runs: the ones it reports, and the recorded ones that the rules for
-// attempts, workflow runs and Apps replaced. An incomplete run list proves no run replaced.
 type runView struct {
 	runs       []projectedRun
 	superseded []checkRunID
@@ -30,7 +28,12 @@ func observed(st State, view runView) runView {
 	if st.RunsWhole {
 		return view
 	}
-	return runView{runs: observedRuns(st, view.runs)}
+	var runs []projectedRun
+	for _, run := range slices.Concat(distinctRuns(st), looseRuns(st)) {
+		runs = append(runs, projectedRun{Check: run, unresolved: true})
+	}
+	sortRuns(runs)
+	return runView{runs: runs}
 }
 
 type actionsSuite struct {
@@ -46,8 +49,6 @@ func (s actionsSuite) sourced() bool {
 	return s.path != "" && s.event != ""
 }
 
-// follows reports whether the suite's newest recorded attempt replaced run, one that is not its own. A run of no
-// recorded attempt that began later can be of a rerun whose facts have not arrived, so only an earlier one was.
 func (s actionsSuite) follows(st State, run Check) bool {
 	if placedAttempt(st, run) > 0 {
 		return true
@@ -105,8 +106,6 @@ func projectRuns(st State) runView {
 	return runView{runs: kept, superseded: superseded}
 }
 
-// observedRuns is what a settlement says of runs, the record's current-run projection. An incomplete census proves
-// no run current, so each is unresolved, beside the runs that the record holds outside its run lists (looseRuns).
 func observedRuns(st State, runs []projectedRun) []projectedRun {
 	if st.RunsWhole {
 		return runs
@@ -123,8 +122,6 @@ func observedRuns(st State, runs []projectedRun) []projectedRun {
 	return observed
 }
 
-// looseRuns are the runs an incomplete record names in neither Checks nor Runs: in a per-App row, or as a concluded
-// run kept below its check, each with the facts that place holds.
 func looseRuns(st State) []Check {
 	held := map[checkRunID]bool{0: true}
 	for run := range st.eachRun() {
@@ -262,8 +259,6 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 	return current, superseded
 }
 
-// replaces reports whether next's group of a check name can replace old's. A run the record left out of either suite
-// can be a member whose start and result it does not know.
 func replaces(next, old actionsSuite) bool {
 	return next.whole && old.whole && !next.excluded && !old.excluded && next.sourced() && next.path == old.path && next.event == old.event
 }

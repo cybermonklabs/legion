@@ -301,7 +301,7 @@ Missing metadata is not inferred from ids or timestamps: a run whose attempt was
 `run_counts` counts current runs in `passed`, `failed`, `cancelled`, `skipped`, `running`, and `queued`, and counts unresolved membership separately in `unresolved`.
 The short summary uses this census, says that the result is incomplete before any count where a run is unresolved, and names the observed failures among those runs.
 `failing_checks` links each current failed run.
-`superseded_run_ids` names, in ascending order, each recorded run that the rules below replaced, so every run in the settlement's record is either in `check_run_details` or in this list; it is absent when none was replaced, and an incomplete census names none.
+`superseded_run_ids` names, in ascending order, each recorded run that the rules below replaced, so every run of a whole record is either in `check_run_details` or in this list; it is absent when none was replaced, and an incomplete census names none.
 A consumer derives counts from complete, readable, nonempty details rather than trusting supplied counts.
 Absent, empty, null, or unreadable details leave run-level counts and the complete result unknown, even beside green legacy fields or positive supplied counts.
 Unreadable `run_counts` does not invalidate readable details.
@@ -320,16 +320,17 @@ Missing attempt or workflow-source facts leave ambiguous runs unresolved until l
 For other Apps, the newest run per check name and App is current.
 Missing workflow or attempt metadata creates no GitHub read.
 A record that an earlier listener wrote can lack part of its run census.
-Such a settlement lists each surviving run of every App as `unresolved`, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.
+Such a settlement lists each surviving run of every App as `unresolved`, one that the rules above would replace among them, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.
 This case is apart from the missing Actions attempt or workflow facts above, and an erased run is not invented.
 A later full-head listing settles the commit again with its complete, current runs at a newer `generation`.
 Dispatch reads that listing only until `ci-lane serve`; after it, the settlements of such a record stay incomplete.
 
-Current-result and membership changes rearm settlement and change its snapshot and generation.
+A changed current result, newly known membership, and a run recorded late that was already replaced each settle the commit again at a newer `generation`; `snapshot` changes only where a current or unresolved result does.
 Unchanged redelivery, label-only improvements, and news of a superseded run that no name-level field shows create no new settlement.
 A superseded run that a name-level field still shows, such as the newest id of its name, refreshes that field in a settlement whose `check_run_details` are unchanged.
 A settlement lists what its record holds, and a record of a commit expires a week after its last write, so one that began again can leave out a run an earlier settlement listed.
-A consumer that holds such a run keeps it, unresolved, until a settlement lists its id or names it in `superseded_run_ids`; leaving it out, a higher id, and `superseded_settlement` prove no replacement.
+A consumer that holds such a run keeps it, unresolved, until a readable settlement lists its id or names it in `superseded_run_ids`; leaving it out, a higher id, and `superseded_settlement` prove no replacement.
+A settlement without readable details shows none of these runs, and accounts for none.
 The existing record and settlement bounds refuse overflow rather than truncating `check_run_details` or `superseded_run_ids`.
 A settlement reports the runs of each record that a commit has, one per case spelling of its repository's name, and lists every run as unresolved while one of those records cannot be read or overflowed.
 `fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure.

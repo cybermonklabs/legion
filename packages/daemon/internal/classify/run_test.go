@@ -148,7 +148,7 @@ func readReport(report *record.CheckRunReport) *record.CheckRunReport {
 		return nil
 	}
 	read := *report
-	read.Details = readOmitted(read.Details, itself[record.CheckRunDetail])
+	read.Details, read.Hidden = readOmitted(read.Details, itself[record.CheckRunDetail]), readOmitted(read.Hidden, itself[record.CheckRunDetail])
 	read.Superseded = readOmitted(read.Superseded, itself[int64])
 	read.NamedOnly = readOmitted(read.NamedOnly, itself[record.NamedOutcome])
 	return &read

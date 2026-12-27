@@ -355,12 +355,12 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		}
 	}
 	var batch []string
-	settled := map[string]contracts.CIHead{}
+	settled := map[string]cachedRecord{}
 	for key := range keys {
 		if _, attempt := z.fileLocked(key, now); attempt {
 			batch = append(batch, key)
 		} else if row, cached := z.store.cached(key); cached && row.SettledEmitted {
-			settled[key] = row.CIHead
+			settled[key] = row
 		}
 	}
 	for z.queue.Len() > 0 && z.queue.entries[0].at <= now {

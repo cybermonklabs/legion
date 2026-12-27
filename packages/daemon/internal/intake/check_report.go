@@ -51,8 +51,6 @@ func rawCheckReport(value, superseded json.RawMessage, head string, generation i
 	return report, nil
 }
 
-// rawSuperseded reads the ids a settlement says were replaced. It takes all of them or none: a list that cannot be read,
-// or that also names a run the settlement lists, proves nothing of any run.
 func rawSuperseded(value json.RawMessage, listed map[int64]bool) ([]int64, string) {
 	if value == nil || string(value) == "null" {
 		return nil, ""

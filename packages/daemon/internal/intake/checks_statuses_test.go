@@ -432,6 +432,7 @@ func TestDecodeChecksTakesSupersededRunsAllOrNone(t *testing.T) {
 	}{
 		{"ids", []any{92, 91, 92}, []int64{91, 92}, false},
 		{"absent", nil, nil, false},
+		{"null", json.RawMessage("null"), nil, false},
 		{"empty", []any{}, nil, false},
 		{"no list", "91", nil, true},
 		{"an id that is text", []any{91, "92"}, nil, true},
@@ -441,7 +442,9 @@ func TestDecodeChecksTakesSupersededRunsAllOrNone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, nil, nil)
 			payload["check_run_details"] = contradictoryRunDetails()
-			payload["superseded_run_ids"] = tc.given
+			if tc.given != nil {
+				payload["superseded_run_ids"] = tc.given
+			}
 			decoded := decodeSettlement(t, payload)
 			report := settledChecks(t, decoded).Report
 			if report == nil || report.Unknown || len(report.Details) != 2 || !slices.Equal(report.Superseded, tc.want) {

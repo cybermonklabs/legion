@@ -122,8 +122,12 @@ func TestCurrentRunsUseWholeNewestAttemptMembership(t *testing.T) {
 			if !slices.Equal(current, tc.current) || !slices.Equal(unresolved, tc.unresolved) {
 				t.Fatalf("current %v unresolved %v, want %v and %v", current, unresolved, tc.current, tc.unresolved)
 			}
-			if len(tc.unresolved) > 0 && SettlementReady(st) {
+			if len(tc.unresolved) > 0 && publishable(st, "") {
 				t.Fatal("incomplete attempt is ready to settle")
+			}
+			st.RunsWhole = false
+			if current, unresolved = reportingIDs(t, st); len(current) != 0 || len(unresolved) != len(tc.runs) {
+				t.Fatalf("with its run list incomplete the record reports %v current and %v unresolved, want all %d runs unresolved", current, unresolved, len(tc.runs))
 			}
 		})
 	}
@@ -148,7 +152,8 @@ func TestWorkflowReplacementRequiresEveryStrictlyLaterStart(t *testing.T) {
 		{"different file remains independent", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/grade.yaml", "pull_request", "", []uint64{101, 201}},
 		{"different trigger remains independent", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "push", "", []uint64{101, 201}},
 		{"incomplete later group cannot replace", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "502", []uint64{101, 201}},
-		{"a later group beside a run left out of its suite cannot replace", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "left out", []uint64{101, 201}},
+		{"a later group beside a run left out of its suite cannot replace", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "left out of 502", []uint64{101, 201}},
+		{"an earlier group beside a run left out of its suite cannot be replaced", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "left out of 501", []uint64{101, 201}},
 		{"incomplete earlier group cannot be replaced", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "501", []uint64{101, 201}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,10 +168,10 @@ func TestWorkflowReplacementRequiresEveryStrictlyLaterStart(t *testing.T) {
 			facts := st.SuiteFacts["502"]
 			facts.Path, facts.Event = tc.path, tc.event
 			st.SuiteFacts["502"] = facts
-			if tc.incomplete == "left out" {
-				suite := st.Suites["502"]
+			if id, found := strings.CutPrefix(tc.incomplete, "left out of "); found {
+				suite := st.Suites[id]
 				suite.LatestRuns++
-				st.Suites["502"], st.DroppedRuns = suite, map[string][]checkRunID{"502": {299}}
+				st.Suites[id], st.DroppedRuns = suite, map[string][]checkRunID{id: {299}}
 			} else if tc.incomplete != "" {
 				suite := st.Suites[tc.incomplete]
 				suite.LatestRuns++
@@ -177,6 +182,19 @@ func TestWorkflowReplacementRequiresEveryStrictlyLaterStart(t *testing.T) {
 				t.Fatalf("current %v unresolved %v, want %v", current, unresolved, tc.want)
 			}
 		})
+	}
+}
+
+func TestARunOfNoAppLeavesTheGroupsOfItsNameUnresolved(t *testing.T) {
+	unnamed := reportingCheck(90, "", "failure", "2026-12-18T20:00:00Z", 0)
+	unnamed.AppID = ""
+	st := reportingState(reportingCheck(101, "501", "failure", "2026-12-18T21:55:12Z", 1), reportingCheck(201, "502", "success", "2026-12-18T23:00:16Z", 1))
+	if current, _ := reportingIDs(t, st); !slices.Equal(current, []uint64{201}) {
+		t.Fatalf("current %v, want the later workflow run's group alone", current)
+	}
+	st.Runs["test"] = append(st.Runs["test"], unnamed)
+	if current, unresolved := reportingIDs(t, st); len(current) != 0 || !slices.Equal(unresolved, []uint64{90, 101, 201}) {
+		t.Fatalf("beside a run of no recorded App current %v and unresolved %v, want each run unresolved", current, unresolved)
 	}
 }
 
@@ -230,8 +248,11 @@ func TestOtherAppsReportTheirNewestRunIndependently(t *testing.T) {
 	}
 	first.Status, first.Conclusion = "queued", ""
 	st = reportingState(older, first, second)
-	if !waitsOnRun(currentRuns(st)) || !waitsOnAnEnd(st) {
+	if !waitsOnRun(currentRuns(st)) || !waitsOnAnEnd(st) || publishable(st, "") {
 		t.Fatal("another App's hidden queued run does not hold settlement")
+	}
+	if !SettlementReady(st) {
+		t.Fatal("the exported readiness, which required checks read, asks more than the newest run of each name")
 	}
 }
 
@@ -333,8 +354,6 @@ func TestReportingSnapshotPreservesUnaffectedHashes(t *testing.T) {
 	}
 }
 
-// earlierRerunRecord is a record whose newest attempt replaced the run its name shows, and earlierRerunHash its
-// snapshot as computed by a build whose snapshot covered check names alone.
 const (
 	earlierRerunRecord = `{"owner":"example-org","repo":"example-repo","number":"42","sha":"abcdef1234567890","runs_whole":true,"webhook":true,"settled_emitted":true,
 		"checks":{"test":{"name":"test","check_run_id":301,"app_id":"15368","suite_id":"501","status":"completed","conclusion":"cancelled","started_at":"2026-12-18T21:00:00Z"}},
@@ -364,6 +383,18 @@ func TestASettlementTheEarlierBuildVerifiedStandsUntilItsRecordChanges(t *testin
 			st.SettledHash = tc.settledHash
 			if !st.VerifiedSettlementStands() {
 				t.Fatal("an unchanged record lost the settlement the earlier build verified")
+			}
+			settled := st
+			settled.unverify()
+			settled.verifiedAt(settled.Hash())
+			if settled.SettledHash != tc.settledHash || !settled.VerifiedSettlementStands() || !settled.resettles(settled.Hash()) {
+				t.Fatalf("this build's verified settlement leaves settled_hash %q, want the earlier build's own hash %q of the same record", settled.SettledHash, tc.settledHash)
+			}
+			hidden := slices.Clone(settled.Runs["test"])
+			hidden[0].Conclusion = "timed_out"
+			settled.Runs = map[string][]Check{"test": hidden}
+			if settled.VerifiedSettlementStands() {
+				t.Fatal("a changed hidden run kept the settlement verified before the change")
 			}
 			run := st.Checks["test"]
 			run.Conclusion = "failure"
@@ -739,8 +770,6 @@ func TestASupersededPrimaryRefreshesItsNameLevelResultOnce(t *testing.T) {
 	}
 }
 
-// requireLegacyRefresh requires the change of a superseded run to settle the head again once, with the name-level
-// fields refreshed and the current runs as they were reported.
 func requireLegacyRefresh(t *testing.T, r *missedRig, h head, before State, superseded contracts.CIObservation) Summary {
 	t.Helper()
 	reported, published := r.settled(), r.pub.count()
@@ -970,7 +999,7 @@ func TestOneSettlementOfSeveralRecordsIsHeldToTheBound(t *testing.T) {
 		if got := len(settlements(r, h.repo)); got != 0 {
 			t.Fatalf("the refused record published %d settlements within an hour, want none", got)
 		}
-		if sum := latestSettlements(t, r.pub)["Example-Org/Example-Repo"]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: each + others}) {
+		if sum := latestSettlements(t, r.pub)["Example-Org/Example-Repo"]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: each + others + 1}) {
 			t.Fatalf("beside the refused record the head's other record last settled as %+v, want every run unresolved", sum.RunCounts)
 		}
 	})
@@ -1070,8 +1099,6 @@ func TestUnknownAppsPreserveSameNamedRunEvidence(t *testing.T) {
 	}
 }
 
-// requireIncompleteReport requires a summary to list each observed run as unresolved, to say the result is incomplete
-// before any count, and to keep the name-level result of run 102 alone.
 func requireIncompleteReport(t *testing.T, sum Summary, observed []contracts.CIObservation) {
 	t.Helper()
 	if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: len(observed)}) || len(sum.CheckRunDetails) != len(observed) || len(sum.FailingChecks) != 0 {
@@ -1530,7 +1557,6 @@ func TestACompleteRecordReportsItsIncompleteAliasesRunsUnresolved(t *testing.T) 
 	}
 }
 
-// latestSettlements are the last settlements published under each spelling of the head's repository.
 func latestSettlements(t *testing.T, pub *recPub) map[string]Summary {
 	t.Helper()
 	latest := map[string]Summary{}
@@ -1676,13 +1702,20 @@ func TestAFirstAttemptSettlesOnceTheMembershipOfItsSuiteIsKnown(t *testing.T) {
 }
 
 func TestASuiteOfNoRunsHoldsNoOtherResult(t *testing.T) {
-	for _, counted := range []bool{true, false} {
-		t.Run(fmt.Sprintf("counted %t", counted), func(t *testing.T) {
+	for _, tc := range []struct {
+		counted  bool
+		attempts int
+	}{{true, 1}, {false, 1}, {true, 2}, {false, 2}} {
+		counted := tc.counted
+		t.Run(fmt.Sprintf("counted %t at attempt %d", counted, tc.attempts), func(t *testing.T) {
 			r := newMissedRig(t)
 			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 			empty := completedSuite(h, "502", 0, "2026-11-19T15:37:00Z")
 			empty.SuiteNoRuns = counted
 			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			for n := range tc.attempts {
+				r.attempt(h, "502", n+1, fmt.Sprintf("2026-11-19T15:%d:00Z", 30+n))
+			}
 			r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 1, "2026-11-19T15:37:00Z"), empty)
 			if got := r.settle(h); (got == 1) != counted {
 				t.Fatalf("beside a finished suite whose zero runs GitHub counted: %t, the head published %d settlements", counted, got)
@@ -1764,8 +1797,40 @@ func TestAHeadWithARecordThatCannotBeReadIsNeverReportedComplete(t *testing.T) {
 	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), damaged); err != nil {
 		t.Fatal(err)
 	}
-	if report, shared, err := r.store.headReport(h.key(), getState(t, r.store, h.owner, h.repo, h.number, h.sha)); err != nil || shared {
-		t.Fatalf("once the damaged record is gone the head still shares a report: %+v, %v", report, err)
+	testwait.Until(t, "the copy to drop the damaged record", func() ([]string, bool) {
+		siblings := r.store.siblings(h.key(), listed)
+		return siblings, len(siblings) == 0
+	})
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	r.settle(h)
+	if after := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; after.Generation <= before.Generation || !reflect.DeepEqual(after.RunCounts, &RunCounts{Passed: 1}) {
+		t.Fatalf("once the damaged record is gone the head last settled at generation %d after %d as %+v, want its run current", after.Generation, before.Generation, after.RunCounts)
+	}
+}
+
+func TestALateRunThatWasReplacedIsNamedInOneMoreSettlement(t *testing.T) {
+	r, h := newMissedRig(t), missedHead(98)
+	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
+	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 2)
+	r.record(actionsRun(h, "test", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
+	r.job(h, 201, 2)
+	r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+	if got, sum := r.settle(h), r.settled(); got != 1 || sum.SupersededRunIDs != nil {
+		t.Fatalf("the newest attempt published %d settlements superseding %v, want one that names no run", got, sum.SupersededRunIDs)
+	}
+	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	old := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
+	old.Conclusion = "failure"
+	for _, delivery := range []string{"first", "repeated"} {
+		r.fake.Advance(time.Second)
+		r.record(old)
+		got := r.settle(h)
+		if sum := r.settled(); got != 2 || !slices.Equal(sum.SupersededRunIDs, []uint64{101}) || !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1}) {
+			t.Fatalf("the %s delivery of a replaced run left %d settlements, the last %+v superseding %v, want one more that names run 101", delivery, got, sum.RunCounts, sum.SupersededRunIDs)
+		}
+	}
+	if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); after.Hash() != before.Hash() || after.Generation <= before.Generation {
+		t.Fatalf("a replaced run moved the snapshot or no generation: before %d, after %d", before.Generation, after.Generation)
 	}
 }
 

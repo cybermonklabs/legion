@@ -410,8 +410,6 @@ type fixtureRound struct {
 	Settlement   map[string]json.RawMessage `json:"settlement"`
 }
 
-// publishSharedRounds posts each round of the shared fixture as signed webhooks and returns the settlement the listener
-// published for it, whose fields it holds to the round's.
 func publishSharedRounds(t *testing.T, name string) []*natsgo.Msg {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", name))

@@ -122,7 +122,7 @@ type owedRead struct {
 }
 
 func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
-	if !r.waiting && !r.owesCensus {
+	if !r.waiting && !r.owesCensus && !r.owesCount {
 		delete(z.reads, key)
 		return
 	}

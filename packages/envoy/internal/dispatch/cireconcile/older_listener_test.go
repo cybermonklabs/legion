@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -118,7 +119,7 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 	ran := checkSuite(901, "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z")
 	ran["latest_check_runs_count"] = 1
 	ran["pull_requests"] = []any{}
-	lint := checkRun(1, "lint", "completed", "success", otherApp, "2026-11-30T05:33:00Z")
+	lint := inActionsSuite(901, checkRun(1, "lint", "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z"))
 	h.github.setCheckRuns(gitHubRepository, headSHA, lint)
 	h.github.setCheckSuites(gitHubRepository, headSHA, waiting, ran)
 
@@ -141,7 +142,7 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 	approved := checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-30T06:10:00Z")
 	approved["latest_check_runs_count"] = 1
 	approved["pull_requests"] = []any{}
-	h.github.setCheckRuns(gitHubRepository, headSHA, lint, checkRun(2, "test", "completed", "failure", otherApp, "2026-11-30T06:09:00Z"))
+	h.github.setCheckRuns(gitHubRepository, headSHA, lint, checkRun(2, "test", "completed", "failure", githubActionsApp, "2026-11-30T06:09:00Z"))
 	h.github.setCheckSuites(gitHubRepository, headSHA, approved, ran)
 	advance(Interval)
 	h.pass()
@@ -908,7 +909,12 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 			}
 			h.noSettlementAt(settlements, "after census loss on the stamped head", targetOwner, targetName, pullNumber)
 			if row.alias {
-				h.noSettlement(settlements, "while the complete marked record has an incomplete unmarked alias")
+				partial := h.settlement(settlements, "of the complete marked record beside its incomplete unmarked alias")
+				requireIncompleteRunCensus(t, partial)
+				if partial.Repo != gitHubRepository {
+					t.Fatalf("the settlement beside the incomplete alias is of %s, want %s", partial.Repo, gitHubRepository)
+				}
+				h.noSettlement(settlements, "once the complete marked record settled as incomplete")
 			}
 			from = h.github.count()
 			h.pass()
@@ -967,6 +973,13 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				t.Fatal(err)
 			}
 			settled := h.settlement(settlements, "after the generated read restored the stamped head's complete census")
+			if row.alias {
+				other := h.settlement(settlements, "of the head's other record once its alias is complete")
+				if settled.Repo != targetRepository {
+					settled, other = other, settled
+				}
+				requireMixedRunCensus(t, other)
+			}
 			requireMixedRunCensus(t, settled)
 			if settled.Generation != recovered.Generation || settled.Snapshot != recovered.Hash() {
 				t.Fatalf("the emitted settlement names another recovered version: %+v, record %+v", settled, recovered)
@@ -1144,6 +1157,56 @@ func TestRequestedReadsRecoverAnIncompleteRunCensus(t *testing.T) {
 	}
 }
 
+func TestAHeadWhoseSuiteCameWithNoRunCountSettlesOnceTheReadItAsksForGivesOne(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	settlements := h.subscribe()
+	run := checkRun(1, "test", "completed", "failure", githubActionsApp, "2026-11-05T03:01:00Z")
+	suite := checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-05T03:01:05Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.github.setCheckSuites(gitHubRepository, headSHA, suite)
+	uncounted := maps.Clone(suite)
+	delete(uncounted, "latest_check_runs_count")
+	h.post("workflow_run", webhookBody("workflow_run", object{
+		"id": 700, "name": "tests", "path": ".github/workflows/tests.yaml", "event": "pull_request", "check_suite_id": 900,
+		"head_sha": headSHA, "status": "completed", "run_attempt": 1, "run_started_at": "2026-11-05T03:00:00Z", "updated_at": "2026-11-05T03:01:05Z",
+	}), "uncounted-workflow-run")
+	h.post("check_run", webhookBody("check_run", run), "uncounted-run")
+	h.post("check_suite", webhookBody("check_suite", uncounted), "uncounted-suite")
+	held, _, ok := h.record()
+	if !ok || held.Suites["900"].LatestRuns != 0 || held.Suites["900"].NoRuns || len(held.SuiteFacts["900"].Attempts) != 1 {
+		t.Fatalf("the record holds suite %+v with facts %+v (held %t), want its first attempt and no run count", held.Suites["900"], held.SuiteFacts["900"], ok)
+	}
+	h.noSettlement(settlements, "while the run count of its suite is not known")
+	bound := time.UnixMilli(held.LastEventAt).Add(10 * time.Minute)
+	h.advanceSummaryTo(bound.Add(-time.Millisecond))
+	if reads := h.readRequests(); len(reads) != 0 {
+		t.Fatalf("the head asked for a read before the ten-minute hold: %+v", reads)
+	}
+	h.advanceSummaryTo(bound.Add(listenerTick))
+	if reads := h.readRequests(); len(reads) != 1 || reads[0].Head != ciHeadOf(fakePull{number: 7, sha: headSHA}) {
+		t.Fatalf("at the ten-minute hold the head asked for %+v, want one read of it", reads)
+	}
+	from := h.github.count()
+
+	h.verifyPass()
+
+	settled := h.settlement(settlements, "once the read gave the suite's run count")
+	if !reflect.DeepEqual(settled.RunCounts, &cistore.RunCounts{Failed: 1}) || len(settled.CheckRunDetails) != 1 || settled.CheckRunDetails[0].ID != 1 {
+		t.Fatalf("settlement = %+v, want run 1 failed", settled)
+	}
+	for _, path := range []string{checkRunsPath, checkSuitesPath} {
+		if asked := h.github.sincePath(from, path); len(asked) != 1 {
+			t.Fatalf("the answer read %s %d times, want once", path, len(asked))
+		}
+	}
+	h.advanceSummaryTo(bound.Add(time.Hour))
+	if reads := h.readRequests(); len(reads) != 0 {
+		t.Fatalf("the settled head asked for another read: %+v", reads)
+	}
+}
+
 func TestAPassReadsAnIncompleteRunCensusBesideACompleteAlias(t *testing.T) {
 	t.Parallel()
 	for _, incompleteRepository := range []string{gitHubRepository, rowRepository} {
@@ -1168,6 +1231,7 @@ func TestAPassReadsAnIncompleteRunCensusBesideACompleteAlias(t *testing.T) {
 			}
 			incomplete, revision := h.recordAt(incompleteRepository, 7, headSHA)
 			h.github.setCheckRuns(gitHubRepository, headSHA, passed)
+			requireIncompleteRunCensus(t, h.settlement(settlements, "of the complete record beside its incomplete one"))
 			h.noSettlement(settlements, "before the incomplete alias is recovered")
 			h.noSettlementAt(settlements, "before the incomplete alias is recovered", rowOwner, rowName, pullNumber)
 			from := h.github.count()

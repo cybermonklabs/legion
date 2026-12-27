@@ -183,11 +183,8 @@ func withoutDeliveredCheckFailures(pr record.PullRequest, told map[int64]bool) (
 	})
 	beforeFailing := len(pr.Failing)
 	pr.Failing = slices.DeleteFunc(slices.Clone(pr.Failing), func(name string) bool { return slices.Contains(reported, name) })
-	omitted := len(pr.Failing) != beforeFailing
 	if report := pr.CurrentReport(); report != nil {
-		omitted = omitted || slices.ContainsFunc(report.Details, func(run record.CheckRunDetail) bool {
-			return deliveredFailureRun(run, told)
-		})
+		return pr, slices.ContainsFunc(report.Details, func(run record.CheckRunDetail) bool { return deliveredFailureRun(run, told) })
 	}
-	return pr, omitted
+	return pr, len(pr.Failing) != beforeFailing
 }

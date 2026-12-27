@@ -10,6 +10,7 @@ go_library(
         "cistore.go",
         "combine.go",
         "current_runs.go",
+        "head_records.go",
         "held_notes.go",
         "legacy_apps.go",
         "loop.go",

@@ -101,8 +101,6 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 	}
 }
 
-// A suite's facts folded into a record its listener has settled leave it settled, generation and
-// all, where they change no run's standing.
 func TestAFoldOfSuiteFactsLeavesASettledRecordSettled(t *testing.T) {
 	st := &State{Checks: map[string]Check{"test": {Name: "test", CheckRunID: 7, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed", Conclusion: "success"}}}
 	st.SettledEmitted, st.SettledHash = true, st.Hash()

@@ -13,10 +13,14 @@ body: |-
   A settlement that leaves out a run the daemon holds for the head keeps its own
   runs as reported, and the held run stays beside them as unresolved until a
   settlement lists its id or names it as superseded. A failure that came with no run id
-  is kept by name and qualifies each later report of the head, until a settlement
-  without readable details.
+  is kept by name and qualifies each later readable report of the head.
+  A settlement without readable details still reads as unknown, and the runs it does
+  not account for come back as unresolved with the next readable one.
   A launcher given a GitHub directory refreshes credentials there, where it checks
   them; the shipped launcher sets none.
   Historical session fixtures copy their completed event and output-chunk history
   in bounded batches before the driver starts, preserving checkpoint coverage and
   released session metadata without per-event database round trips.
+  The daemon tests' in-memory claim store leaves a claim's step to its own writer, as
+  the database does, and the running-task fixture gives its waiting task the
+  implementer that a plan needs.

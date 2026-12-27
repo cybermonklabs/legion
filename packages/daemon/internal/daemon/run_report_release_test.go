@@ -43,10 +43,8 @@ type releasedReportObservation struct {
 	counts     any
 	want       releasedReportWant
 
-	// kept is what the daemon stores where it adds runs the settlement leaves out.
 	kept []record.CheckRunDetail
 
-	// superseded is the conclusion of run 301, a replaced run that still holds the check's name-level result.
 	superseded string
 	silent     bool
 }

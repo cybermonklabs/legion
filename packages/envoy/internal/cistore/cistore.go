@@ -264,6 +264,7 @@ type State struct {
 	VerifyStops      int                          `json:"verify_stops,omitempty"`
 	VerifyRetryAt    int64                        `json:"verify_retry_at,omitempty"`
 	SettledHash      string                       `json:"settled_hash,omitempty"`
+	SettledRunsHash  string                       `json:"settled_runs_hash,omitempty"`
 	SettledEvidence  string                       `json:"settled_evidence,omitempty"`
 	ExpiresAt        time.Time                    `json:"-"`
 	LastExpiresAt    time.Time                    `json:"-"`
@@ -367,18 +368,38 @@ func (s State) snapshotOf(runs []projectedRun) [sha256.Size]byte {
 	return snapshot
 }
 
-// VerifiedSettlementStands reports whether the record is as its last verified settlement left it. A build whose
-// snapshot covered check names alone settled under that hash, which stands until a change to the record clears it.
+// VerifiedSettlementStands reports whether the record is as its last verified settlement left it. SettledHash is the
+// hash of its check names, the one form a build that knows no run-level hash checks; SettledRunsHash is the record's
+// Hash, kept where the two differ. A settlement of such an earlier build stands until a change to the record clears it.
 func (s State) VerifiedSettlementStands() bool {
-	if s.SettledHash == "" {
+	switch {
+	case s.SettledHash == "":
 		return false
+	case s.SettledRunsHash != "":
+		return s.SettledRunsHash == s.Hash()
 	}
-	if s.SettledHash == s.Hash() {
-		return true
-	}
+	return s.SettledHash == s.Hash() || s.SettledHash == s.namesHash()
+}
+
+func (s State) namesHash() string {
 	h := sha256.New()
 	s.hashNames(h, nil)
-	return s.SettledHash == hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *State) verifiedAt(hash string) {
+	s.SettledHash, s.SettledRunsHash = s.namesHash(), ""
+	if s.SettledHash != hash {
+		s.SettledRunsHash = hash
+	}
+}
+
+func (s *State) unverify() {
+	s.SettledHash, s.SettledRunsHash = "", ""
+}
+
+func (s State) resettles(hash string) bool {
+	return s.SettledHash != "" && cmp.Or(s.SettledRunsHash, s.SettledHash) == hash
 }
 
 func (s State) hashNames(h hash.Hash, superseded map[checkRunID]bool) {
@@ -1225,6 +1246,9 @@ func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 	moved := s.movedLocked(read.Epoch, entry.Key, entry.Revision)
 	malformed := s.cache.Delivered(entry)
 	s.markStoredLocked(entry.Key, moved)
+	if moved && entry.Op != kvwatch.OpPut {
+		s.forgetUnreadLocked(entry.Key)
+	}
 	s.mu.Unlock()
 	if malformed != nil {
 		s.logger.Warn("cistore watch evicted malformed value",
@@ -1276,7 +1300,6 @@ func DecodeState(entry kvwatch.Entry) (State, bool, error) {
 	return st, true, nil
 }
 
-// isMarker reports whether a stored value is no head's record: a retired head, or a commit's pending job attempts.
 func isMarker(value []byte) bool {
 	var marker struct {
 		Kind string `json:"kind"`
@@ -1318,7 +1341,7 @@ func (s *Store) markHeadChangedLocked(row cachedRecord) {
 		return
 	}
 	for key := range s.commits[commitKey(row.Owner, row.Repo, row.SHA)] {
-		if sibling, kept := s.cache.Get(key); kept && sibling.Number == row.Number && sibling.webhook && !s.expired(sibling) {
+		if sibling, kept := s.cache.Get(key); kept && sibling.Number == row.Number && !s.expired(sibling) {
 			s.markChangedLocked(key)
 		}
 	}
@@ -1730,7 +1753,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		if changed && st.reconcileCIAppRuns(key, current, s.ownCheckApp(key)) {
 			st.LastEventAt = s.clock.Now().UnixMilli()
 			rearm(st)
-			st.SettledHash = ""
+			st.unverify()
 		}
 	}()
 	next := Check{
@@ -1769,7 +1792,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 				st.Checks[key] = folded
 				st.LastEventAt = s.clock.Now().UnixMilli()
 				rearm(st)
-				st.SettledHash = ""
+				st.unverify()
 				return true
 			}
 			next = current
@@ -1819,7 +1842,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		return true
 	}
 	rearm(st)
-	st.SettledHash = ""
+	st.unverify()
 	return true
 }
 
@@ -2002,7 +2025,7 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 	}
 	st.Suites[observation.SuiteID] = next
 	rearm(st)
-	st.SettledHash = ""
+	st.unverify()
 	st.LastEventAt = s.clock.Now().UnixMilli()
 	return true
 }
@@ -2107,7 +2130,7 @@ func (s *Store) applyStatus(st *State, observation contracts.StatusObservation) 
 	st.Statuses[name] = next
 	if !held || current.State != next.State {
 		rearm(st)
-		st.SettledHash = ""
+		st.unverify()
 		st.LastEventAt = now
 	}
 	return true
@@ -2600,7 +2623,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 		if current.Hash() != expectedHash || !due(current, now, debounce) {
 			return false, nil
 		}
-		verify := s.verify && !resettles(state.SettledHash, expectedHash)
+		verify := s.verify && !state.resettles(expectedHash)
 		if verify && claimID == "" {
 			claimID = id.New()
 		}
@@ -2807,10 +2830,10 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 		state.EmittedCount++
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
 			state.SettledEmitted, state.SettledEvidence = true, published.SettledEvidence
-			if state.Claim.Verify || resettles(state.SettledHash, state.Claim.Hash) {
-				state.SettledHash = state.Claim.Hash
+			if state.Claim.Verify || state.resettles(state.Claim.Hash) {
+				state.verifiedAt(state.Claim.Hash)
 			} else {
-				state.SettledHash = ""
+				state.unverify()
 			}
 			if !sameMergeWindowRuns(*state, published) {
 				rearm(state)
@@ -2834,10 +2857,6 @@ func sameMergeWindowRuns(a, b State) bool {
 		}
 	}
 	return true
-}
-
-func resettles(settledHash, hash string) bool {
-	return settledHash != "" && settledHash == hash
 }
 
 func (s *Store) markOverflowed(key string) error {

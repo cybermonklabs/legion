@@ -73,8 +73,8 @@ func TestAPlacementOutlivesALaterWrite(t *testing.T) {
 		}
 		r.record(b)
 		st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-		if got := st.Checks["b"].RunAttempt; got != 2 || !settlementReady(st, "") {
-			t.Fatalf("after the redelivery run 201 is placed in attempt %d and the record ready %t, want attempt 2 and ready", got, settlementReady(st, ""))
+		if got := st.Checks["b"].RunAttempt; got != 2 || !SettlementReady(st) {
+			t.Fatalf("after the redelivery run 201 is placed in attempt %d and the record ready %t, want attempt 2 and ready", got, SettlementReady(st))
 		}
 	})
 	t.Run("two runs of one name in attempt 2", func(t *testing.T) {

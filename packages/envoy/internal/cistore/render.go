@@ -192,8 +192,6 @@ func SummaryOf(s State) Summary {
 	return sum
 }
 
-// reportRuns gives the summary its run-level view. SupersededRunIDs names every recorded run that the rules replaced, on
-// each settlement and not only the first, so a reader can end the ones it holds.
 func (s *Summary) reportRuns(st State, view runView) {
 	runs := view.runs
 	s.CheckRunDetails = runDetails(st, runs)

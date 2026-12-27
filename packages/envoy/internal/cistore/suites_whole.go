@@ -23,35 +23,34 @@ type suiteGap struct {
 	reason heldReason
 }
 
-// SettlementReady reports the legacy terminal-run and whole-suite readiness policy: every current
-// run is terminal, one has a run id, no suite holds the head (suiteHolds), every suite that can hold
-// it is whole (suitesWhole), and the record has not overflowed. It is exported for readers of the
-// bucket in other packages and does not require run-census completeness, which decides only what a
-// settlement says of its runs. Listener publication also requires the membership of every suite
-// (publishable), the same of the head's records together (headReport), and the quiet-period and
-// claim checks. With no verdict App, this rule
-// can call a record not ready that a listener whose verdict App is GitHub Actions (WithVerdictApp)
-// considers ready.
+// SettlementReady reports whether st can settle: every check it holds is terminal, one check has
+// a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
+// and the record holds every check of its commit, which an overflowed one does not. It is exported
+// for a reader of the bucket in another package, which tells a record the listener will settle
+// from one it will not by the listener's own rule, read with no verdict App: where the listener's
+// verdict App is GitHub Actions (WithVerdictApp), it calls some records not ready that the
+// listener settles.
 func SettlementReady(st State) bool {
-	return settlementReady(st, "")
+	return namesReady(st) && suitesWhole(st, "")
 }
 
-// HeldOnlyForSuites reports whether st meets the legacy terminal-run readiness policy but fails
-// its whole-suite rule (suitesWhole, read with no verdict App): every current run ended, and a
-// GitHub Actions suite of the head is missing, short of its runs, or of an earlier attempt.
-// It does not test run-census completeness or authorize listener publication. Dispatch's record
-// watch uses it to mark no issue for a write that still owes suite evidence. Once that evidence
-// arrives, publication still requires the quiet-period and claim checks.
+// HeldOnlyForSuites reports whether st is ready to settle by every rule but the whole-suite one,
+// and held by that one alone (suitesWhole, read with no verdict App): every run ended, and a
+// GitHub Actions suite of the head is missing, short of its runs, or of an earlier attempt. The
+// listener settles such a record once the missing fact arrives, by GitHub's own order (a suite's
+// completed delivery comes after its last run's) or by a repair answer, so a reader that acts on
+// the listener's settlement waits for it, as it waits through the listener's quiet period. It is
+// exported for Dispatch's record watch, which marks no issue for such a write.
 func HeldOnlyForSuites(st State) bool {
-	return readyButSuites(st) && !suitesWhole(st, "")
+	return namesReady(st) && !suitesWhole(st, "")
 }
 
-func settlementReady(st State, verdictApp string) bool {
-	return readyButSuites(st) && suitesWhole(st, verdictApp)
-}
-
-func readyButSuites(st State) bool {
-	return readyWithRuns(st, observedRuns(st, currentRuns(st)))
+func namesReady(st State) bool {
+	runs := make([]projectedRun, 0, len(st.Checks))
+	for _, check := range st.Checks {
+		runs = append(runs, projectedRun{Check: check})
+	}
+	return readyWithRuns(st, runs)
 }
 
 func readyWithRuns(st State, runs []projectedRun) bool {
@@ -70,18 +69,18 @@ func suitesWhole(st State, verdictApp string) bool {
 	return len(suiteGaps(st, verdictApp)) == 0
 }
 
-// membershipGaps are suiteGaps and each completed suite whose first attempt is not known to be whole, since its
-// completion gave no count, or counted no run beside one the record holds. A settlement lists each run of the head, so
-// the listener publishes none before it holds them; the exported readiness does not ask it.
 func membershipGaps(st State, verdictApp string) []suiteGap {
 	runs := suiteRuns(st, verdictApp)
 	gaps := gapsOf(st, runs)
+	short := map[string]bool{}
+	for _, gap := range gaps {
+		short[gap.suite] = true
+	}
 	for id, suite := range st.Suites {
-		if suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp ||
-			newestAttemptOf(st, id, runs[id]) > 1 {
+		if short[id] || suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp {
 			continue
 		}
-		if suite.LatestRuns == 0 && !(suite.NoRuns && heldInAttempt(st, id, 1, runs[id]) == 0) {
+		if suite.LatestRuns == 0 && !(suite.NoRuns && heldInAttempt(st, id, newestAttemptOf(st, id, runs[id]), runs[id]) == 0) {
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteUnknown})
 		}
 	}
@@ -89,10 +88,16 @@ func membershipGaps(st State, verdictApp string) []suiteGap {
 	return gaps
 }
 
-// publishable reports whether a settlement of st can say what each run of its head came to: SettlementReady, and the
-// membership of every suite known.
+func owesCount(st State, verdictApp string, gaps []suiteGap) bool {
+	runs := suiteRuns(st, verdictApp)
+	return slices.ContainsFunc(gaps, func(gap suiteGap) bool {
+		return gap.reason == heldSuiteUnknown && !st.Suites[gap.suite].NoRuns &&
+			(len(st.SuiteFacts[gap.suite].Attempts) > 0 || slices.ContainsFunc(runs[gap.suite], func(run Check) bool { return placedAttempt(st, run) > 0 }))
+	})
+}
+
 func publishable(st State, verdictApp string) bool {
-	return readyButSuites(st) && len(membershipGaps(st, verdictApp)) == 0
+	return readyWithRuns(st, observedRuns(st, currentRuns(st))) && len(membershipGaps(st, verdictApp)) == 0
 }
 
 func suiteGaps(st State, verdictApp string) []suiteGap {
@@ -114,7 +119,7 @@ func gapsOf(st State, runs map[string][]Check) []suiteGap {
 		switch {
 		case n > 1 && !completionCurrent(st, suite, n, runs[id]):
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteRunning})
-		case n > 1 && suite.LatestRuns <= 0 || heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
+		case heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteShort})
 		}
 	}

@@ -793,11 +793,24 @@ func TestIncompleteAliasReadDebtTracksOnlyItsHeadAndKeepsItsBackoff(t *testing.T
 	waitCacheStateMissing(t, r.store, last.owner, last.repo, last.number, last.sha)
 	published := r.pub.count()
 	r.pass(bound + (21 * time.Minute).Milliseconds())
+	awaitRowAtStored(t, r.store, h)
 	r.pass(bound + (100 * time.Minute).Milliseconds())
 	none("removing the last repairable incomplete alias")
+	if got := r.pub.count(); got != published {
+		t.Fatalf("beside an overflowed alias alone the head published %d more settlements, want none: it is as incomplete as it said", got-published)
+	}
+	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), overflowed.key()); err != nil {
+		t.Fatal(err)
+	}
+	waitCacheStateMissing(t, r.store, overflowed.owner, overflowed.repo, overflowed.number, overflowed.sha)
+	r.pass(bound + (101 * time.Minute).Milliseconds())
+	awaitRowAtStored(t, r.store, h)
+	r.pass(bound + (102 * time.Minute).Milliseconds())
+	none("removing the overflowed alias")
 	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if after.Generation != incomplete.Generation || after.Hash() != complete.Hash() ||
-		after.LastEventAt != incomplete.LastEventAt || !after.SettledEmitted || r.pub.count() != published {
-		t.Fatalf("alias read scheduling changed the marked head's published evidence: before %+v, after %+v", incomplete, after)
+	sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+	if after.Generation <= incomplete.Generation || after.Hash() != complete.Hash() || !after.SettledEmitted ||
+		!reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1}) {
+		t.Fatalf("once no other record leaves the head incomplete it last settled as %+v after %d more settlements: before %+v, after %+v", sum.RunCounts, r.pub.count()-published, incomplete, after)
 	}
 }

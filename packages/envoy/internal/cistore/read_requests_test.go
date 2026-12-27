@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -517,6 +518,77 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
+func TestAHeadThatLacksOnlyASuitesRunCountAsksForItOnTheHeldReadBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*State)
+		asks bool
+	}{
+		{"a suite with a recorded attempt and no count", nil, true},
+		{"no recorded attempt", func(st *State) { st.SuiteFacts = nil }, false},
+		{"a count of zero beside its run", func(st *State) {
+			suite := st.Suites["501"]
+			suite.NoRuns = true
+			st.Suites["501"] = suite
+		}, false},
+		{"a count", func(st *State) {
+			suite := st.Suites["501"]
+			suite.LatestRuns = 1
+			st.Suites["501"] = suite
+			facts := st.SuiteFacts["501"]
+			facts.Path, facts.Event = "", ""
+			st.SuiteFacts["501"] = facts
+		}, false},
+		{"a head already settled", func(st *State) { st.SettledEmitted = true }, false},
+		{"a head no webhook wrote", func(st *State) { st.Webhook, st.WebhookAt = false, 0 }, false},
+		{"an overflowed record", func(st *State) { st.Overflowed = true }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 0, "2026-11-19T15:37:00Z"))
+			if tc.edit != nil {
+				st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+				tc.edit(&st)
+				raw, err := json.Marshal(st)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			awaitRowAtStored(t, r.store, h)
+			tick := func() bool {
+				runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+				_, asked := readRequestOf(t, r.store, h)
+				return asked
+			}
+			if tick() {
+				t.Fatal("the head asked for a read before the held-head bound")
+			}
+			r.fake.Advance(heldBound)
+			if asked := tick(); asked != tc.asks {
+				t.Fatalf("at the held-head bound the head asked for a read: %t, want %t", asked, tc.asks)
+			}
+			if !tc.asks {
+				return
+			}
+			listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+			if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), listed, HeadListing{
+				Runs:   []contracts.CIObservation{actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")},
+				Suites: []contracts.CIObservation{completedSuite(h, "501", 1, "2026-11-19T15:37:00Z")},
+			}); err != nil || !changed {
+				t.Fatalf("the listing that gives the count changed the record: %t, %v", changed, err)
+			}
+			if got := r.settle(h); got != 1 || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 1}) {
+				t.Fatalf("once the count is known the head published %d settlements, want 1 with its run passed", got)
+			}
+		})
+	}
+}
+
 func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
