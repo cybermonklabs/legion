@@ -226,7 +226,15 @@ for step in "${steps[@]}"; do
   for component in "${components[@]}"; do
     case "$component" in
       ''|.) ;;
-      *) dir="${dir:+$dir/}$component" ;;
+      *)
+        dir="${dir:+$dir/}$component"
+        if GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir" 2>/dev/null; then
+          entry=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --stage -- ":(literal)$dir")
+          [ "${entry%% *}" != 120000 ] ||
+            refuse "the step directory ${step%%:*} passes through $dir, a symbolic link in the tested tree"
+          refuse "the step directory ${step%%:*} passes through $dir, a file in the tested tree"
+        fi
+        ;;
     esac
   done
   dir=${dir:-.}

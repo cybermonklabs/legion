@@ -96,6 +96,16 @@ client_checks() {
   rm -f "$scratch/go.mod" "$scratch/go.sum"
   refused 'a directory the root go.mod would own that the tree does not hold' packages/missing \
     --ref "$root_sha" --step packages/missing:.:TestPass
+  module_job_git checkout -q --detach "$root_sha"
+  ln -s envoy "$repo/packages/link"
+  link_sha=$(module_job_commit 'a linked package directory')
+  module_job_git checkout -q --detach "$root_sha"
+  refused 'a step directory that is a symbolic link' 'passes through packages/link, a symbolic link' \
+    --ref "$link_sha" --step packages/link:./internal/jobfixture:TestPass
+  refused 'a step directory below a symbolic link' 'passes through packages/link, a symbolic link' \
+    --ref "$link_sha" --step packages/link/internal/jobfixture:.:TestPass
+  refused 'a step directory below a file' 'passes through packages/envoy/internal/jobfixture/fixture.go, a file' \
+    --ref "$root_sha" --step packages/envoy/internal/jobfixture/fixture.go/x:.:TestPass
 }
 
 runner_checks() {
