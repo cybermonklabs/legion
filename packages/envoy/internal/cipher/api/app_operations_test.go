@@ -178,6 +178,8 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "app-operations-key")
+	t.Log("forcing: the issuer holds each key-set answer 12 s")
+	issuer.DelayKeys(12 * time.Second)
 	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
