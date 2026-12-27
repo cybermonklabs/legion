@@ -557,7 +557,10 @@ filegroup(
 )
 
 exports_files(
-    ["e2e/dispatch-live-stop.sh"],
+    [
+        "e2e/dispatch-live-stop.sh",
+        "e2e/v36-forward-repair.sh",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 

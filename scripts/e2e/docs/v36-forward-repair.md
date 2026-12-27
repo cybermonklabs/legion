@@ -131,7 +131,8 @@ A `legion` request counts as refused only when the daemon answered it `409 Confl
 A stopped claim is kept when its row was read back with no locator, the same generation and session, a state that does not run (`launching`, `starting`, `ready`, `idle` and `working` run), no worker registered for it, and its source still readable: `claims.suspended_by` holds the source the predecessor recorded, or a `claim_holds` row names the claim and that source.
 A check made after a request also needs the daemon to answer `/healthz` once the window ends.
 Each instrument control on the predecessor runs the same judge the repair is held to, so the control shows that judge holding on a daemon that keeps the stop.
-These judges are shell functions of the script (`judge_kept`, `judge_under_request`, `judge_no_new_work`, `judge_live_sessions`, `judge_boot_outcome`, `judge_expected_arm` and the others); sourcing the script defines them and runs nothing, so each can be run on an injected fault.
+These judges are shell functions of the script (`judge_kept`, `judge_under_request`, `judge_no_new_work`, `judge_live_sessions`, `judge_boot_outcome`, `judge_expected_arm` and the others); sourcing the script defines them and runs nothing.
+`scripts/e2e/lib/v36-forward-repair-judges.test.sh` (`//scripts/e2e/lib:v36_forward_repair_judges_test`) sources the script and gives each judge an injected fault and a known-good input, with no network, PostgreSQL or daemon.
 
 No Dispatch workflow runs in this rig, so nothing starts a queued claim or a delivered task by itself.
 The published loss restarts a stopped claim at boot through the workflow; a check of that restart reads UNKNOWN in every served boot (`workflow-boot-restart`), and the driver shows the loss through the daemon's own `legion claims retry` and `legion claims deliver` instead.
