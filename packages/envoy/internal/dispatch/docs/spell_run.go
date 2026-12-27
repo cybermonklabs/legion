@@ -54,6 +54,7 @@ type spellRun struct {
 	ended  atomic.Bool
 	spellGuard
 	holds       []ownerLockHold
+	searched    *lockedSearches
 	observation OwnerLockRunForTest
 }
 
@@ -83,6 +84,11 @@ type answeredRefusal struct {
 }
 
 type ownerLockHold struct{ start, end time.Time }
+
+type lockedSearches struct {
+	issue string
+	took  time.Duration
+}
 
 type spellRunKey struct{}
 
@@ -254,13 +260,9 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 		}
 		return spelling, err
 	case r.underLock:
-		r.service.countSpellingEvent(spellingEventRetry)
-		r.spellsUnderLock(true)
-		started := time.Now()
+		searched := r.searchesUnderLock(ctx)
 		spelling, index, err := r.spellLocked(ctx, artifactID, path, form, tree)
-		r.spellsUnderLock(false)
-		r.service.countSpellingEvent(spellingEventUnderLock)
-		logUnderLock(r.service.log(), artifactID, issueOf(ctx, artifactID), alertPath(path), time.Since(started))
+		searched()
 		if err == nil {
 			r.use(ctx, index)
 		} else {
@@ -270,6 +272,27 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 	}
 	r.wanted = &wantedSpelling{artifactID: artifactID, path: path, form: form, asWritten: asWritten, tree: tree}
 	return pmdoc.DocumentSpelling{}, errSpellBeforeLock
+}
+
+func (r *spellRun) writes(artifactID, path string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.document, r.path = artifactID, path
+}
+
+func (r *spellRun) searchesUnderLock(ctx context.Context) func() {
+	r.spellsUnderLock(true)
+	started := time.Now()
+	return func() {
+		r.spellsUnderLock(false)
+		if r.searched == nil {
+			r.searched = &lockedSearches{issue: issueOf(ctx, r.document)}
+		}
+		r.searched.took += time.Since(started)
+	}
 }
 
 func (r *spellRun) use(ctx context.Context, index int) {
@@ -399,23 +422,30 @@ func (r *spellRun) search(ctx context.Context, fn func(memo *pmdoc.Spellings, fo
 		return r.service.searchesOf(ctx).search(fn)
 	}
 	defer r.mu.Unlock()
-	if r.locked.Load() && !r.underLock {
-		err := fn(r.memo.LookupOnly(), pmdoc.Form{})
-		var need *pmdoc.NeedsSpelling
-		if errors.As(err, &need) {
-			r.needs = append(r.needs, need)
-			return errSpellBeforeLock
-		}
+	need, err := searchNeeded(&r.memo, fn)
+	if need == nil {
 		return err
+	}
+	if r.locked.Load() && !r.underLock {
+		r.needs = append(r.needs, need)
+		return errSpellBeforeLock
 	}
 	if err := r.takePlace(ctx); err != nil {
 		return err
 	}
 	if r.locked.Load() {
-		r.spellsUnderLock(true)
-		defer r.spellsUnderLock(false)
+		defer r.searchesUnderLock(ctx)()
 	}
 	return fn(&r.memo, pmdoc.Form{}.In(r.place))
+}
+
+func searchNeeded(memo *pmdoc.Spellings, fn func(memo *pmdoc.Spellings, form pmdoc.Form) error) (*pmdoc.NeedsSpelling, error) {
+	err := fn(memo.LookupOnly(), pmdoc.Form{})
+	var need *pmdoc.NeedsSpelling
+	if errors.As(err, &need) {
+		return need, err
+	}
+	return nil, err
 }
 
 func (r *spellRun) spellMissed(ctx context.Context) error {
@@ -487,6 +517,12 @@ func (r *spellRun) endTry() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.letGo(0, len(r.holds), time.Now())
+	if searched := r.searched; searched != nil {
+		r.searched = nil
+		r.service.countSpellingEvent(spellingEventRetry)
+		r.service.countSpellingEvent(spellingEventUnderLock)
+		logUnderLock(r.service.log(), r.document, searched.issue, alertPath(r.path), searched.took)
+	}
 	var span ownerLockHold
 	for _, hold := range r.holds {
 		switch {

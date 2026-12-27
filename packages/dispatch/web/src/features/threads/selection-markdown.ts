@@ -119,6 +119,10 @@ function destination(href: string, title = ""): string {
   return `${address} "${escapeDestinationText(title).replace(/"/g, '\\"')}"`;
 }
 
+function pictureAlt(text: string): string {
+  return escapeMarkdownText(text).replace(/\r/g, "&#13;");
+}
+
 interface Context {
   readonly prefix: string;
   readonly keepsLines: boolean;
@@ -293,7 +297,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
   };
 
   const codeBlock = (pre: Element, ctx: Context): void => {
-    const code = selectedText(pre).replace(/\n+$/, "");
+    const code = selectedText(pre).replace(/\r\n?/g, "\n").replace(/\n+$/, "");
     if (code.trim() === "") return;
     const language =
       pre.getAttribute("data-language") ??
@@ -336,7 +340,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       (picture.getAttribute("src") ?? "").startsWith("blob:")
     ) {
       writer.append(
-        `![${escapeMarkdownText(picture.getAttribute("alt") ?? "")}](${destination(href, picture.getAttribute("title") ?? "")})`,
+        `![${pictureAlt(picture.getAttribute("alt") ?? "")}](${destination(href, picture.getAttribute("title") ?? "")})`,
         ctx
       );
       return;
@@ -368,7 +372,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       picture !== null &&
       (image === null ? selectedText(node) === node.textContent : range.intersectsNode(image))
     ) {
-      const alt = escapeMarkdownText(
+      const alt = pictureAlt(
         node.getAttribute("data-picture-alt") ?? node.getAttribute("data-picture-caption") ?? ""
       );
       writer.append(
@@ -382,14 +386,14 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       return true;
     }
     if (CODE_TAGS[tag] === true) {
-      const code = selectedText(node).replace(/\s*\n\s*/g, " ");
+      const code = selectedText(node).replace(/\s*[\n\r]\s*/g, " ");
       if (code !== "") writer.append(codeSpan(code), ctx);
       return true;
     }
     if (tag === "IMG") {
       const src = node.getAttribute("src") ?? node.getAttribute("data-held-image-src") ?? "";
       if (src !== "") {
-        const alt = escapeMarkdownText(node.getAttribute("alt") ?? "");
+        const alt = pictureAlt(node.getAttribute("alt") ?? "");
         writer.append(`![${alt}](${destination(src, node.getAttribute("title") ?? "")})`, ctx);
       }
       return true;

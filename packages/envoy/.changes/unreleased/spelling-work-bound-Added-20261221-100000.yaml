@@ -1,7 +1,8 @@
 kind: Added
 body: |-
   A document write spells its tree before its issue's owner lock, within one of a limited number
-  of places (half the container's CPU limit, at least one), and makes no search under the lock: a
+  of places (half the container's CPU limit, at least one), which a write that needs no search for
+  a spelling does not wait for, and makes no search under the lock: a
   write that finds its tree changed under the lock spells again, at most three times, after which a
   request spells once under the lock and a settlement defers its version and loses no edit. A
   settlement versions the tree it read, so edits that land in the room while it spells go to the

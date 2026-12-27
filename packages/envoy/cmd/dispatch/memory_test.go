@@ -755,7 +755,7 @@ const (
 func fullMarginPartOf(name string) fullMarginPart {
 	switch name {
 	case ")_", "a two-column table", "headings", "hard breaks of two spaces",
-		"HTML spans", "images", "empty list items", "empty footnote definitions":
+		"HTML spans", "images", "linked images", "empty list items", "empty footnote definitions":
 		return fullMarginHeaviest
 	case "list items":
 		return fullMarginOther
@@ -774,7 +774,7 @@ func fullMarginPartOf(name string) fullMarginPart {
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHeaviest, 8)
+	requireFullMarginMemoryBound(t, fullMarginHeaviest, 9)
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {

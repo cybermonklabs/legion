@@ -9,6 +9,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { ApiError, api } from "../../api/client";
 import type { CommentRead, IssueReferenceSummary } from "../../api/types";
+import { colorForLogin } from "../doc/connection";
 import { createEditor } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { MarkdownBody } from "./MarkdownBody";
@@ -140,7 +141,7 @@ export async function pasteCopied(copied: { html: string; text: string }) {
   const editor = await createEditor(root, {
     blockSchema: compiledBlockSchema,
     onAskBlockHosts: () => {},
-    user: { color: "#0369a1", name: "alice" },
+    user: { color: colorForLogin("alice"), name: "alice" },
     watchPicture: () => () => {},
     ydoc,
   });

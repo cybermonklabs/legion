@@ -54,10 +54,19 @@ type documentSide struct {
 	page     pageParameters
 }
 
+func (b *twoBuilds) previousManifest(t *testing.T) blockManifest {
+	t.Helper()
+	return readManifest(t, b.build.path("pmdoc", "schema", "blocks.json"))
+}
+
+func (b *twoBuilds) previousPage(t *testing.T) pageParameters {
+	t.Helper()
+	return b.previousManifest(t).page(pageSendsCreatable(t, b.build.path("web")))
+}
+
 func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 	t.Helper()
 	tree := filepath.Join("..", "..", "internal", "dispatch")
-	previousManifest := readManifest(t, b.build.path("pmdoc", "schema", "blocks.json"))
 	currentManifest := readManifest(t, filepath.Join(tree, "pmdoc", "schema", "blocks.json"))
 	return []documentSide{
 		{
@@ -65,8 +74,8 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			process:  b.previous(),
 			corpus:   b.build.path("pmdoc", "testdata", "corpus"),
 			fixtures: b.build.path("text", "testdata"),
-			manifest: previousManifest,
-			page:     previousManifest.page(pageSendsCreatable(t, b.build.path("web"))),
+			manifest: b.previousManifest(t),
+			page:     b.previousPage(t),
 		},
 		{
 			name:     b.buildName(b.current()),

@@ -32,10 +32,12 @@ func guardedEdits(id func(kind, text string) string) map[string][]guardedEdit {
 		"replace": {
 			{name: "words", op: model.EditOp{Find: "omega", With: "end"}},
 			{name: "a paragraph with blocks", op: model.EditOp{Find: "Last.", With: "Next.\n\n- four"}},
+			{name: "a paragraph with a link definition", op: model.EditOp{Find: "Last.", With: "[Last][l]\n\n[l]: https://u.test/last"}},
 			{name: "words that cut an address and hold a searched node", op: model.EditOp{Find: "Beta and https://u.test/pa", With: "x"}, refused: true},
 		},
 		"delete": {
 			{name: "words", op: model.EditOp{Find: "omega"}},
+			{name: "marked words", op: model.EditOp{Find: "bold words"}},
 			{name: "a list item", op: model.EditOp{Block: id("list_item", "two")}},
 			{name: "words that cut an address and hold a searched node", op: model.EditOp{Find: "Beta and https://u.test/pa"}, refused: true},
 		},
@@ -43,6 +45,7 @@ func guardedEdits(id func(kind, text string) string) map[string][]guardedEdit {
 			{name: "at the end", op: model.EditOp{After: "end", Markdown: "New."}},
 			{name: "a list item", op: model.EditOp{After: at("list_item", "two"), Markdown: "- new"}},
 			{name: "into a list item", op: model.EditOp{Into: at("list_item", "first"), Markdown: "New."}},
+			{name: "after a paragraph of a list item", op: model.EditOp{After: at("paragraph", "inner"), Markdown: "New."}},
 			{name: "a table row", op: model.EditOp{After: "c1", Markdown: "| e1 | e2 |"}},
 		},
 		"retype": {

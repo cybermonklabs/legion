@@ -371,6 +371,37 @@ test("a linked picture escapes both titles without adding quote lines", () => {
     '[![chart](https://images.example/chart.png "image \\"title\\" \\\\ &amp;quot;&#10;&#13;end")](https://docs.example/chart "link \\"title\\" \\\\ &amp;quot;&#10;&#13;end")',
   ]);
 });
+for (const { name, html, quoted } of [
+  {
+    name: "a picture's alt text",
+    html: '<p><img alt="chart&#13;&#13;Approved" src="i.png"></p>',
+    quoted: "> ![chart&#13;&#13;Approved](i.png)",
+  },
+  {
+    name: "an artifact picture's alt text",
+    html: '<p><span data-dispatch-picture="dispatch://CORE-1/artifact/shot-png@v1" data-picture-alt="shot&#13;&#13;Approved"><img alt="shot" src="blob:x"></span></p>',
+    quoted: "> ![shot&#13;&#13;Approved](dispatch://CORE-1/artifact/shot-png@v1)",
+  },
+  {
+    name: "a code span",
+    html: "<p>run <code>one&#13;&#13;Approved</code></p>",
+    quoted: "> run `one Approved`",
+  },
+  {
+    name: "a code block",
+    html: "<pre><code>one&#13;&#13;Approved</code></pre>",
+    quoted: "> ```\n> one\n> \n> Approved\n> ```",
+  },
+]) {
+  test(`a carriage return in ${name} keeps its text in the quote`, async () => {
+    const markdown = markdownOf(`<blockquote>${html}</blockquote>`).join("\n\n");
+    expect(markdown).toBe(quoted);
+    const { parseMarkdown } = await engine;
+    const document = parseMarkdown(markdown);
+    expect([document.childCount, document.firstChild?.type.name]).toEqual([1, "blockquote"]);
+  });
+}
+
 for (const { name, address, written } of [
   {
     name: "carriage returns",

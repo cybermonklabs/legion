@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,9 +22,9 @@ import (
 
 const commandApproverSubject = "command-approver-subject"
 
-func newRenewableCommandWitness(t *testing.T) (commandWitness, *oidctest.Issuer) {
+func newRenewableCommandWitness(t *testing.T, options testServerOptions) (commandWitness, *oidctest.Issuer) {
 	t.Helper()
-	w := newCommandWitness(t)
+	w := newCookieCommandWitness(t, options)
 	ctx := t.Context()
 	const redirect = "https://dispatch.example/auth/callback"
 	const domain = "d.example"
@@ -82,7 +83,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 		{name: "issuer_unavailable_at_call", tokenStarted: true, outage: "call"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, issuer := newRenewableCommandWitness(t)
+			w, issuer := newRenewableCommandWitness(t, testServerOptions{store: storetest.Open(t)})
 			ctx := t.Context()
 			person := w.server.deps.Identity.(identity.CookieIdentity)
 			session, ok := auth.VerifySession(w.aliceCookie.Value, person.SigningKey)
@@ -247,7 +248,7 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"claim", "call"} {
 		t.Run(stage, func(t *testing.T) {
-			w, _ := newRenewableCommandWitness(t)
+			w, _ := newRenewableCommandWitness(t, testServerOptions{store: storetest.Open(t)})
 			ctx := t.Context()
 			const revised = "Approved ferry timetable"
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry timetable")

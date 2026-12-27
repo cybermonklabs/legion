@@ -42,6 +42,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(heapPeerChildEnv) == "1" {
 		os.Exit(runHeapPeerChild())
 	}
+	if os.Getenv(rowGroupsGuardChildEnv) != "" {
+		os.Exit(m.Run())
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(docsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

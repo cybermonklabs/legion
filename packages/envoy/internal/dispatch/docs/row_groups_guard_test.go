@@ -8,8 +8,9 @@ import (
 	"testing"
 )
 
+const rowGroupsGuardChildEnv = "DOCS_TEST_ROW_GROUPS_GUARD_CASE"
+
 func TestRowGroupsGuard(t *testing.T) {
-	const childEnv = "DOCS_TEST_ROW_GROUPS_GUARD_CASE"
 	var ran atomic.Int32
 	row := func(t *testing.T) { ran.Add(1) }
 	leaf := func(t *testing.T, rows rowRunner) { rows.run(t, "row", row) }
@@ -274,7 +275,7 @@ func TestRowGroupsGuard(t *testing.T) {
 			},
 		},
 	}
-	if child := os.Getenv(childEnv); child != "" {
+	if child := os.Getenv(rowGroupsGuardChildEnv); child != "" {
 		for _, tc := range tests {
 			if tc.name != child {
 				continue
@@ -301,12 +302,12 @@ func TestRowGroupsGuard(t *testing.T) {
 			for _, entry := range os.Environ() {
 				key, _, _ := strings.Cut(entry, "=")
 				switch key {
-				case childEnv, "TEST_SHARD_INDEX", "TEST_TOTAL_SHARDS", "TEST_SHARD_STATUS_FILE":
+				case rowGroupsGuardChildEnv, "TEST_SHARD_INDEX", "TEST_TOTAL_SHARDS", "TEST_SHARD_STATUS_FILE":
 					continue
 				}
 				command.Env = append(command.Env, entry)
 			}
-			command.Env = append(command.Env, childEnv+"="+tc.name)
+			command.Env = append(command.Env, rowGroupsGuardChildEnv+"="+tc.name)
 			output, err := command.CombinedOutput()
 			text := string(output)
 			if tc.wantFailure == "" {

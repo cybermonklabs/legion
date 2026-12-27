@@ -384,7 +384,7 @@ func (r *storeHoldRig) requireSchemaAdmissionForSyncReply(t *testing.T) {
 	var replay []byte
 	sendReply := func(t *testing.T, version int, wantScope string, wantStatus uint64) {
 		t.Helper()
-		socket := mustDialPage(t, r.serverURL, r.artifactID, page(version, -1))
+		socket := mustDialPage(t, r.serverURL, r.artifactID, page(version, pmdoc.SchemaCreatable()))
 		first := readUntil(t, socket, hocuspocusSync).RemainingBytes()
 		step2, err := ygsync.EncodeSyncStep2(local, first)
 		if err != nil {

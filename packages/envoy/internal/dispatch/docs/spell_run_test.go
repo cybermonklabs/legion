@@ -232,6 +232,59 @@ func TestARequestWhoseTreeChangesThreeTimesSpellsOnceUnderItsLock(t *testing.T) 
 	}
 }
 
+func TestAMoveThatSearchesUnderItsLockIsCountedAndLoggedOnce(t *testing.T) {
+	t.Parallel()
+	beside := parsed(t, "- one\n- two\n- three\n\nLast.\n")
+	doc := &pmdoc.Node{Type: "doc", Children: slices.Concat([]*pmdoc.Node{pmdoctest.CraftedParagraph()}, beside.Children)}
+	pmdoc.EnsureBlockIDs(doc)
+	items := beside.Children[0].Children
+	move := model.EditOp{Op: "move", Block: items[0].ID(), After: "block:" + items[2].ID()}
+	for _, test := range []struct {
+		name    string
+		ops     []model.EditOp
+		refused bool
+	}{
+		{name: "a move", ops: []model.EditOp{move}},
+		{name: "a move before a refused operation", ops: []model.EditOp{move, {Op: "replace", Find: "no such words", With: "x"}}, refused: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID, logs := roundTripService(t)
+			registry := metrics.New()
+			service.RegisterSpellingEvents(registry)
+			holdRoomsResident(t, service)
+			seedRoom(t, service, artifactID, "Start.\n", doc)
+			var tryErr error
+			var took time.Duration
+			err := service.SpellingTries(context.Background(), func(ctx context.Context) {
+				run := spellRunFrom(ctx)
+				run.writes(artifactID, pathEdit)
+				run.mu.Lock()
+				run.tries = maxSpellingTries
+				run.mu.Unlock()
+			}, func(ctx context.Context) {
+				started := time.Now()
+				tryErr = editInTry(ctx, service, artifactID, test.ops)
+				took = time.Since(started)
+			})
+			if err != nil || test.refused != (tryErr != nil) {
+				t.Fatalf("the request ended with %v, its try with %v, want the try refused: %t", err, tryErr, test.refused)
+			}
+			if counts := spellingEventCounts(t, registry); counts[spellingEventRetry] != 1 || counts[spellingEventUnderLock] != 1 {
+				t.Errorf("the series counts %v, want one retry and one spelling under the lock", counts)
+			}
+			lines := linesHolding(logs.String(), underLockMessage)
+			logged, err := strconv.Atoi(lossField(lines, "duration_ms"))
+			if strings.Count(lines, "\n") != 1 || lossField(lines, "artifact") != artifactID || lossField(lines, "path") != "edit" || err != nil {
+				t.Fatalf("the under-lock lines are %q, want one, naming the edit, its document and its duration_ms", lines)
+			}
+			if searched := time.Duration(logged) * time.Millisecond; searched < took/2 {
+				t.Errorf("the line says %v of a try that took %v, want every search under the lock counted", searched, took)
+			}
+		})
+	}
+}
+
 // An edit inserting one new block into a crafted document spells once, before its lock: the build
 // under the lock mints the new block's id afresh, and the spelling made before the lock is carried
 // to it (carriedSpelling), so no try lets go and none spells under the lock. It holds whether the

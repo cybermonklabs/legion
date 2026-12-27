@@ -57,6 +57,9 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
+		if request.Row != nil {
+			return a.callApprovedRow(ctx, request, caller)
+		}
 		answer, refusal = a.routeCall(ctx, request, caller)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
@@ -64,9 +67,6 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return a.planCall(ctx, request)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
-	}
-	if refusal != nil && refusal.Code == agentwire.CodeRowWaits {
-		return agentwire.CallAnswer{}, refusal
 	}
 	if _, lost := a.authorizeCall(ctx, request); lost != nil {
 		return agentwire.CallAnswer{}, lost
@@ -182,7 +182,7 @@ func goingAgentReadRoute(pattern string) bool {
 }
 
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
-	if request.Row != nil || goingWriteTool(request.Tool) {
+	if goingWriteTool(request.Tool) {
 		return a.callApprovedRow(ctx, request, caller)
 	}
 	path, refusal := a.readPath(ctx, request)

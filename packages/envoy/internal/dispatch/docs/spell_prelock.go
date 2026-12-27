@@ -15,9 +15,11 @@ import (
 // replacement compares its own with.
 func (s *Service) SpellUploadBeforeLock(ctx context.Context, artifactID, markdown string, created bool) {
 	if created {
+		spellRunFrom(ctx).writes(artifactID, pathSeed)
 		_, _, _, _, _ = s.seedRendering(ctx, artifactID, markdown)
 		return
 	}
+	spellRunFrom(ctx).writes(artifactID, pathReplace)
 	current, _, err := s.treeBeforeLock(ctx, artifactID)
 	if err != nil {
 		return
@@ -40,6 +42,7 @@ func (s *Service) SpellEditBeforeLock(ctx context.Context, artifactID string, op
 	if len(ops) == 0 {
 		return
 	}
+	spellRunFrom(ctx).writes(artifactID, pathEdit)
 	tree, kept, err := s.treeBeforeLock(ctx, artifactID)
 	if err != nil {
 		return
@@ -121,6 +124,7 @@ func (s *Service) stateBeforeLock(ctx context.Context, artifactID string) (*crdt
 // latest version's seeds, in the form a version stores it in (versionRendering), and reads the
 // losses that version stages (renderedTree.versionLosses).
 func (s *Service) SpellCaptureBeforeLock(ctx context.Context, artifactID string) {
+	spellRunFrom(ctx).writes(artifactID, pathNamedVersion)
 	tree, _, err := s.treeBeforeLock(ctx, artifactID)
 	if err != nil {
 		return
@@ -139,6 +143,7 @@ func (s *Service) SpellCaptureBeforeLock(ctx context.Context, artifactID string)
 // suggestion mark markID of artifactID writes (suggestedTree), with the latest version's seeds
 // (spellWrite).
 func (s *Service) SpellSuggestionBeforeLock(ctx context.Context, artifactID, markID, replaceWith string, accept bool) {
+	spellRunFrom(ctx).writes(artifactID, pathSuggestion)
 	tree, kept, err := s.treeBeforeLock(ctx, artifactID)
 	if err != nil {
 		return
@@ -158,6 +163,7 @@ func (s *Service) SpellSuggestionBeforeLock(ctx context.Context, artifactID, mar
 // SpellAskBlockBeforeLock spells, into ctx's run, the tree an edit of the ask block blockID of
 // artifactID writes (askBlockEditTree), with the latest version's seeds (spellWrite).
 func (s *Service) SpellAskBlockBeforeLock(ctx context.Context, artifactID, blockID string, edit AskBlockEdit) {
+	spellRunFrom(ctx).writes(artifactID, pathAskBlock)
 	tree, kept, err := s.treeBeforeLock(ctx, artifactID)
 	if err != nil {
 		return
@@ -176,6 +182,7 @@ func (s *Service) SpellAskBlockBeforeLock(ctx context.Context, artifactID, block
 // issue's rebuild writes the close's ask states into that tree under the lock, which this build
 // does not read.
 func (s *Service) SpellRebuildBeforeLock(ctx context.Context, artifactID string, markdown *string) {
+	spellRunFrom(ctx).writes(artifactID, pathRebuild)
 	if markdown != nil {
 		tree, err := s.searchesOf(ctx).parseInput(*markdown)
 		if err != nil {

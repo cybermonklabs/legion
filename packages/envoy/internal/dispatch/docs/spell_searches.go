@@ -21,12 +21,16 @@ func (w writeSearches) search(fn func(memo *pmdoc.Spellings, form pmdoc.Form) er
 	if run := spellRunFrom(w.ctx); run != nil {
 		return run.search(w.ctx, fn)
 	}
+	memo := &pmdoc.Spellings{}
+	if need, err := searchNeeded(memo, fn); need == nil {
+		return err
+	}
 	place, err := w.service.places.take(w.ctx, false)
 	if err != nil {
 		return err
 	}
 	defer place.release()
-	return fn(&pmdoc.Spellings{}, pmdoc.Form{}.In(place))
+	return fn(memo, pmdoc.Form{}.In(place))
 }
 
 func (w writeSearches) memo() *pmdoc.Spellings {

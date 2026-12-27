@@ -3,8 +3,12 @@ body: |-
   An approved change of the command bar stays approved when its write is refused only for now,
   such as by a full edit queue, so the same call can run again. Two copies of one call answer
   the saved result only while its reader may still see the document.
+  A call whose write has landed always answers that result, whatever happens to its run after it.
+  Where the person's access to the document ends while an approved change waits, the call is
+  refused with `WRITE_NOT_APPROVED` and the change stays approved, as when the access had ended
+  before the call; it could be stored as failed.
   A quoted link or picture whose address holds a line end keeps that address, and the text after
-  it, inside the quote.
+  it, inside the quote, and so do quoted code and a picture's description that hold one.
 time: 2026-12-27T06:05:00Z
 custom:
   Issue: INFRA-7437

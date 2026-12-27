@@ -221,6 +221,7 @@ _SPELLING_NORACE_TESTS = [
     "TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt",
     "TestAnEditOfLinkedImagesNearTheDecodeCapIsTakenWhereTheBaseTakesIt",
     "TestAnEditBelowTheDecodeCapKeepsThisBuildsForm",
+    "TestAnEditRequestPastTheDecodeCapSpellsItsTreeOnce",
     "TestTheRenderersWritersRoundTripOnEveryWritePath",
     "TestTheRenderersWritersRoundTripTheShrinkRuleAtTheByteBound",
     "TestTheRenderersWritersRoundTripANamedVersionOfATitleAtTheByteBound",
@@ -574,6 +575,7 @@ go_test(
         "spell_hold_bound_test.go",
         "spell_lines_test.go",
         "spell_once_test.go",
+        "spell_places_plain_test.go",
         "spell_run_test.go",
         "spell_settlement_test.go",
         "statement_bounds_test.go",
@@ -966,6 +968,25 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestAnEditBelowTheDecodeCapKeepsThisBuildsForm"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_past_the_cap_spells_once_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnEditRequestPastTheDecodeCapSpellsItsTreeOnce"]),
         "-test.v",
     ],
     deadline = 60,

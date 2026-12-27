@@ -273,6 +273,7 @@ type goingDocumentPreviewKey struct {
 type goingDocumentPreview struct {
 	artifact, before, after string
 	base                    goingDocumentBase
+	refused                 error
 }
 
 type goingDocumentPreviews map[goingDocumentPreviewKey]goingDocumentPreview
@@ -289,22 +290,16 @@ func withGoingDocumentPreviews[T any](
 	if !errors.Is(err, errGoingDocumentPreviewNeeded) {
 		return result, err
 	}
-	type prepared struct {
-		previews goingDocumentPreviews
-		refused  error
-	}
 	return resolveThenLock(ctx,
-		func(ctx context.Context) (prepared, error) {
+		func(ctx context.Context) (goingDocumentPreviews, error) {
 			previews := make(goingDocumentPreviews)
-			if err := prepare(ctx, previews); err != nil {
-				return prepared{refused: err}, nil
-			}
-			return prepared{previews: previews}, nil
+			_ = prepare(ctx, previews)
+			return previews, nil
 		},
-		func(ctx context.Context, resolved prepared) (T, error) {
-			result, err := write(ctx, resolved.previews)
-			if resolved.refused != nil && errors.Is(err, errGoingDocumentPreviewNeeded) {
-				err = resolved.refused
+		func(ctx context.Context, previews goingDocumentPreviews) (T, error) {
+			result, err := write(ctx, previews)
+			if errors.Is(err, errGoingDocumentPreviewNeeded) {
+				err = errStaleResolution
 			}
 			return result, err
 		},
@@ -388,37 +383,41 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 			return shown, goingPlanPermission(err)
 		}
 	}
-	documents := b.server.deps.Docs
 	key := goingDocumentPreviewKey{tool: change.Tool, arguments: string(change.Arguments)}
-	preview := goingDocumentPreview{artifact: artifact.ID, base: goingDocumentBase{Version: version}}
-	if b.previewOnly {
-		if b.previews == nil {
-			return shown, errGoingDocumentPreviewNeeded
-		}
-		preview.base.Token, err = documents.DocumentToken(ctx, artifact.ID)
-		if err != nil {
+	preview, prepared := b.previews[key]
+	if b.previewOnly && !prepared {
+		return shown, errGoingDocumentPreviewNeeded
+	}
+	documents, base := b.server.deps.Docs, goingDocumentBase{Version: version}
+	if b.previews != nil {
+		if base.Token, err = documents.DocumentToken(ctx, artifact.ID); err != nil {
 			return shown, err
 		}
-		kept := b.previews[key]
-		if kept.artifact != preview.artifact || kept.base != preview.base {
+	}
+	if b.previewOnly {
+		if preview.artifact != artifact.ID || preview.base != base {
 			return shown, errStaleResolution
 		}
-		preview = kept
 	} else {
+		preview = goingDocumentPreview{artifact: artifact.ID, base: base}
+		var token string
 		if suggests {
-			preview.before, preview.after, preview.base.Token, err = documents.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
+			preview.before, preview.after, token, preview.refused = documents.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
 		} else {
-			preview.before, preview.after, preview.base.Token, err = documents.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
+			preview.before, preview.after, token, preview.refused = documents.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
 		}
-		if err != nil {
-			if docs.IsProposalRefusal(err) {
-				return shown, goingplan.Refusal{Reason: err.Error()}
-			}
-			return shown, err
+		switch {
+		case preview.refused == nil:
+			preview.base.Token = token
+		case docs.IsProposalRefusal(preview.refused):
+			preview.refused = goingplan.Refusal{Reason: preview.refused.Error()}
 		}
 		if b.previews != nil {
 			b.previews[key] = preview
 		}
+	}
+	if preview.refused != nil {
+		return shown, preview.refused
 	}
 	if preview.before == preview.after {
 		return shown, goingplan.Refusal{Reason: "the operation does not change the document"}
