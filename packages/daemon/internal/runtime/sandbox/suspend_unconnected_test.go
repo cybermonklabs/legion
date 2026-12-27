@@ -99,6 +99,37 @@ func movedStreamRig(t *testing.T) (*rig, runtime.Locator) {
 	return g, loc
 }
 
+func TestARoleWhoseLauncherDialsAMovedStreamWaitsForItsTurnUntilItsGenerationEnds(t *testing.T) {
+	t.Parallel()
+	g, loc := movedStreamRig(t)
+	moved := movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()
+	for _, step := range []struct {
+		what      string
+		launcher  *shimwire.LauncherState
+		want      runtime.ObservationKind
+		afterTurn bool
+	}{
+		{what: "its launcher has not reached this daemon", want: runtime.StaleAddress, afterTurn: true},
+		{what: "its launcher reached this daemon over the old address and runs the recorded generation",
+			launcher: &shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: loc.Sandbox.Generation, PID: 42}},
+			want:     runtime.StaleAddress, afterTurn: true},
+		{what: "its launcher reports the recorded generation exited",
+			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation, Code: 0}},
+			want:     runtime.Gone},
+	} {
+		if step.launcher != nil {
+			g.reportLauncher(workerToken, *step.launcher)
+		}
+		obs := g.observed(loc)
+		if obs.Kind != step.want || obs.AfterTurn != step.afterTurn {
+			t.Fatalf("%s: observed %s with AfterTurn=%t (%s), want %s with AfterTurn=%t", step.what, obs.Kind, obs.AfterTurn, obs.Detail, step.want, step.afterTurn)
+		}
+		if step.want == runtime.StaleAddress && !strings.Contains(obs.Detail, moved) {
+			t.Errorf("%s: detail %q lacks %q", step.what, obs.Detail, moved)
+		}
+	}
+}
+
 func wantMovedStreamRefusal(t *testing.T, g *rig, loc runtime.Locator, call string, err error, took time.Duration) {
 	t.Helper()
 	moved := movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()

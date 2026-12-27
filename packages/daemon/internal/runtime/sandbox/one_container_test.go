@@ -379,8 +379,8 @@ func TestAnIssuePodOfTheEarlierLayoutIsStaleForEveryRoleAndReplacedByTheNextLaun
 		if err != nil {
 			t.Fatalf("Probe %s: %v", loc.Claim, err)
 		}
-		if obs.Kind != runtime.StaleAddress || !strings.Contains(obs.Detail, "the pod's containers architect, planner, implementer, tester, reviewer, merger, now roles") {
-			t.Fatalf("%s in the earlier layout: %s %q, want StaleAddress naming the layout", loc.Claim, obs.Kind, obs.Detail)
+		if obs.Kind != runtime.StaleAddress || obs.AfterTurn || !strings.Contains(obs.Detail, "the pod's containers architect, planner, implementer, tester, reviewer, merger, now roles") {
+			t.Fatalf("%s in the earlier layout: %s %q (AfterTurn=%t), want StaleAddress naming the layout, replaced without waiting for a turn", loc.Claim, obs.Kind, obs.Detail, obs.AfterTurn)
 		}
 	}
 

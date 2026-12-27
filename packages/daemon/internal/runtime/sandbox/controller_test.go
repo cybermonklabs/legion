@@ -477,7 +477,7 @@ func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T
 		{row: "legacy, and rebuilt now", launched: "legacy", stale: "LEGION_ROLE_PROFILE legacy, now rebuilt", afterTurn: true},
 		{row: "rebuilt, and rebuilt now", launched: "rebuilt"},
 		{row: "legacy, and rebuilt now beside a moved daemon URL", launched: "legacy", daemonMoved: true,
-			stale: "LEGION_ROLE_PROFILE legacy, now rebuilt"},
+			stale: "LEGION_ROLE_PROFILE legacy, now rebuilt", afterTurn: true},
 	} {
 		t.Run(tc.row, func(t *testing.T) {
 			t.Parallel()

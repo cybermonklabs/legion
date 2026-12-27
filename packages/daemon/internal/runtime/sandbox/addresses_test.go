@@ -64,23 +64,28 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 	for name, tc := range map[string]struct {
 		launched, now func(*Options)
 		want          *movedAddress
+		waits         bool
 	}{
 		"nothing moved": {},
 		"the worker stream moved": {
 			launched: moveStream,
 			want:     &movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL},
+			waits:    true,
 		},
 		"the daemon's API moved": {
 			launched: func(o *Options) { o.DaemonURL = movedDaemonURL },
 			want:     &movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, testOptions().DaemonURL},
+			waits:    true,
 		},
 		"NATS moved": {
 			launched: func(o *Options) { o.NATSURLs = []string{"nats://192.0.2.9:4222", "nats://192.0.2.10:4222"} },
 			want:     &movedAddress{"ENVOY_NATS_URL", "nats://192.0.2.9:4222,nats://192.0.2.10:4222", "nats://192.0.2.250:4222"},
+			waits:    true,
 		},
 		"Envoy moved": {
 			launched: func(o *Options) { o.EnvoyURL = "http://192.0.2.9:9020" },
 			want:     &movedAddress{"ENVOY_URL", "http://192.0.2.9:9020", testOptions().EnvoyURL},
+			waits:    true,
 		},
 		"Dispatch moved": {
 			launched: func(o *Options) { o.DispatchURL = "https://dispatch-old.internal.example" },
@@ -103,6 +108,7 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 			launched: func(o *Options) { o.EnvoyURL = "http://192.0.2.9:9020/tenant/old" },
 			now:      func(o *Options) { o.EnvoyURL = "http://192.0.2.9:9020/tenant/new" },
 			want:     &movedAddress{"ENVOY_URL", "http://192.0.2.9:9020", "http://192.0.2.9:9020"},
+			waits:    true,
 		},
 		"a moved address is named, never quoted": {
 			now:  func(o *Options) { o.DispatchURL = credentialed },
@@ -111,6 +117,7 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 		"a moved NATS list is named entry by entry, never split on its commas": {
 			launched: func(o *Options) { o.NATSURLs = commas },
 			want:     &movedAddress{"ENVOY_NATS_URL", namedNATSURLs(commas), "nats://192.0.2.250:4222"},
+			waits:    true,
 		},
 		"an address the kubelet would expand, unmoved": {
 			launched: func(o *Options) { o.EnvoyURL = "http://192.0.2.250:9020/$(HOME)" },
@@ -125,6 +132,9 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 			}
 			if !slices.Equal(moved, want) {
 				t.Fatalf("moved addresses %+v, want %+v", moved, want)
+			}
+			if waits := waitsForTurn(moved); waits != tc.waits {
+				t.Errorf("a role whose addresses %+v moved waits for its turn: %t, want %t", moved, waits, tc.waits)
 			}
 		})
 	}

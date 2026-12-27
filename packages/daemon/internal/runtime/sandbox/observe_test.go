@@ -158,6 +158,7 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		absent     []string
 		initFailed bool
 		displaced  bool
+		afterTurn  bool
 		podEnd     string
 	}{
 		{row: "2 sandbox absent", want: runtime.Gone, detail: []string{"sandbox legion/" + name + " is absent"}},
@@ -429,17 +430,50 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			want:     runtime.Alive,
 		},
 		{
-			row:     "9 a moved worker stream, before the launcher's state is read",
-			objects: withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)),
-			want:    runtime.StaleAddress,
-			detail:  []string{movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()},
-			absent:  []string{"disconnected", "LEGION_DAEMON_URL"},
+			row:       "9 a moved worker stream whose launcher has not reached this daemon waits for the turn",
+			objects:   withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)),
+			want:      runtime.StaleAddress,
+			afterTurn: true,
+			detail:    []string{movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()},
+			absent:    []string{"LEGION_DAEMON_URL"},
 		},
 		{
-			row:     "9 a pending pod dialing a moved worker stream",
+			row:       "9 a moved worker stream whose launcher runs the recorded generation waits for the turn",
+			objects:   withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)),
+			launcher:  alive,
+			want:      runtime.StaleAddress,
+			afterTurn: true,
+			detail:    []string{"role tester runs generation 1", movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()},
+		},
+		{
+			row:      "8 a moved worker stream whose launcher reports the recorded generation exited is gone",
+			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)),
+			launcher: exited,
+			want:     runtime.Gone,
+			detail:   []string{"reports generation 1 exited"},
+		},
+		{
+			row:      "8 a moved worker stream whose launcher runs another generation is not the recorded process",
+			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)),
+			launcher: &shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 2, PID: 43}},
+			want:     runtime.NotRecordedProcess,
+		},
+		{
+			row:     "9 a pending pod dialing a moved worker stream runs no turn",
 			objects: withPod(modeRunning, nil, recorded, sandboxUID, pending, launchedUnder(moveStream)),
 			want:    runtime.StaleAddress,
 			detail:  []string{movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()},
+		},
+		{
+			row:       "9 a moved worker stream beside a generation's moved daemon URL names both and waits for the turn",
+			objects:   withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)), recordUnder(movedDaemon, 1)),
+			launcher:  alive,
+			want:      runtime.StaleAddress,
+			afterTurn: true,
+			detail: []string{
+				movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String(),
+				movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, testOptions().DaemonURL}.String(),
+			},
 		},
 		{
 			row:      "8 a generation recorded with every address a generation started now is handed",
@@ -448,25 +482,37 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			want:     runtime.Alive,
 		},
 		{
-			row:      "9 a generation started with a moved daemon URL",
-			objects:  withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(unmoved)), recordUnder(movedDaemon, 1)),
-			launcher: alive,
-			want:     runtime.StaleAddress,
-			detail:   []string{"role tester runs generation 1", movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, testOptions().DaemonURL}.String()},
-			absent:   []string{connectFlag, "ENVOY_URL"},
+			row:       "9 a generation started with a moved daemon URL waits for the turn",
+			objects:   withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(unmoved)), recordUnder(movedDaemon, 1)),
+			launcher:  alive,
+			want:      runtime.StaleAddress,
+			afterTurn: true,
+			detail:    []string{"role tester runs generation 1", movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, testOptions().DaemonURL}.String()},
+			absent:    []string{connectFlag, "ENVOY_URL"},
 		},
 		{
 			row: "9 every moved address of a generation is named",
 			objects: withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(unmoved)), recordUnder(func(o *Options) {
 				o.DaemonURL, o.EnvoyURL = movedDaemonURL, "http://192.0.2.9:9020"
 			}, 1)),
-			launcher: alive,
-			want:     runtime.StaleAddress,
+			launcher:  alive,
+			want:      runtime.StaleAddress,
+			afterTurn: true,
 			detail: []string{
 				movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, testOptions().DaemonURL}.String(),
 				movedAddress{"ENVOY_URL", "http://192.0.2.9:9020", testOptions().EnvoyURL}.String(),
 			},
 			absent: []string{"ENVOY_NATS_URL"},
+		},
+		{
+			row: "9 a generation started with a moved NATS list waits for the turn",
+			objects: withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(unmoved)), recordUnder(func(o *Options) {
+				o.NATSURLs = []string{"nats://192.0.2.9:4222"}
+			}, 1)),
+			launcher:  alive,
+			want:      runtime.StaleAddress,
+			afterTurn: true,
+			detail:    []string{movedAddress{"ENVOY_NATS_URL", "nats://192.0.2.9:4222", "nats://192.0.2.250:4222"}.String()},
 		},
 		{
 			row:      "8 the record of another generation is not compared",
@@ -508,6 +554,9 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			}
 			if obs.Displaced != tc.displaced {
 				t.Errorf("Displaced = %t, want %t (detail: %s)", obs.Displaced, tc.displaced, obs.Detail)
+			}
+			if obs.AfterTurn != tc.afterTurn {
+				t.Errorf("AfterTurn = %t, want %t (detail: %s)", obs.AfterTurn, tc.afterTurn, obs.Detail)
 			}
 			if obs.PodEnd != tc.podEnd {
 				t.Errorf("PodEnd = %q, want %q (detail: %s)", obs.PodEnd, tc.podEnd, obs.Detail)
