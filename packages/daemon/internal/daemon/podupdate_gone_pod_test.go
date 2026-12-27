@@ -270,6 +270,7 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 	}
 	r.conns.Register(token, fake.NewConn())
 	r.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
+	r.podAwaited = true
 	return token
 }
 

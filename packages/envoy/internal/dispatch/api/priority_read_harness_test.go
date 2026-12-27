@@ -73,7 +73,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &speedTrace{}
-	handler, served, _, server := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
+	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
 	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
 	var mode string
 	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {
@@ -82,7 +82,6 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	if mode != plan.mode {
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
-	requirePriorityMembersRead(t, server, true, true, "the corpus under "+plan.called)
 	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace, calls: map[int64]int64{}}
 }
 

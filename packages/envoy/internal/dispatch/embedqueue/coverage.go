@@ -272,10 +272,9 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 // embedder has answered (decideIdentitySteps), it drops each vector another identity made and
 // re-admits each other row dead under another identity; and it logs one line with what it
 // changed, whether it skipped those two steps, which identity is active, and the coverage that
-// leaves (Coverage). A report that fails while ctx is live is logged with what the pass changed,
-// at INFO when the counts are not filled yet (ErrCoverageNotFilled) and otherwise at WARN, and
-// fails nothing: the steps before it are done, and a pass that failed on its report alone would
-// be run again whole every identityRecheckInterval for as long as the report failed
+// leaves (Coverage). A report that fails while ctx is live is logged at WARN with what the pass
+// changed, and fails nothing: the steps before it are done, and a pass that failed on its report
+// alone would be run again whole every identityRecheckInterval for as long as the report failed
 // (runCoverage).
 // Every step is a statement of at most coverageStatementRows rows in its own short transaction,
 // repeated until one changes nothing, and each is idempotent and safe beside a live write and
@@ -328,10 +327,6 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	if err != nil {
 		if ctx.Err() != nil {
 			return identityRun{}, fmt.Errorf("coverage pass: %w", err)
-		}
-		if errors.Is(err, ErrCoverageNotFilled) {
-			slog.Info("dispatch embedqueue: coverage pass; the search coverage counts are not filled yet, so it reports no coverage", changed...)
-			return steps, nil
 		}
 		slog.Warn("dispatch embedqueue: coverage pass report failed", append([]any{"error", err}, changed...)...)
 		return steps, nil
@@ -429,12 +424,6 @@ const coverageDeltaBound = 100000
 // CoverageDeltaBound returns the most unfolded delta rows the search coverage report reads.
 func CoverageDeltaBound() int { return coverageDeltaBound }
 
-// ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
-// since the migration that made them (search_coverage_filled holds no row): the counts loop fills
-// them in the background after the server listens (RunCounts), and until a fill ends the counts
-// hold nothing to answer. The route answers it 503 SEARCH_COVERAGE_NOT_FILLED.
-var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
-
 // ErrCoverageFoldBehind is what Coverage answers when it read more than coverageDeltaBound delta
 // rows: the counts are the base rows plus every delta row not yet folded into them, and the report
 // refuses rather than read more. The route answers it 503 SEARCH_COVERAGE_FOLD_BEHIND with its
@@ -486,7 +475,7 @@ var coverageReadStatement = func() string {
 			      select kind, model, matched, dead, items from deltas) kept
 			group by kind, model, matched, dead
 		)
-		select (select count(*) from deltas), exists (select 1 from search_coverage_filled where id), counted.*
+		select (select count(*) from deltas), counted.*
 		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
 }()
 
@@ -529,8 +518,8 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // theirs. An uncovered kind is in no total: it has no vector to be behind on.
 //
 // It reads the counts the writes keep (coverageRead), in one statement, and never counts an item's
-// rows: it answers ErrCoverageNotFilled while no fill has ended, ErrCoverageFoldBehind when more
-// than coverageDeltaBound delta rows wait for the fold, and otherwise the counts.
+// rows: it answers ErrCoverageFoldBehind when more than coverageDeltaBound delta rows wait for the
+// fold, and otherwise the counts.
 //
 // It reads in a read-only transaction whose statement runs under coverageStatementTimeout, and a
 // statement Postgres ends at that bound while ctx is live answers ErrCoverageTimedOut
@@ -589,12 +578,11 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (search.Searc
 	}
 	defer rows.Close()
 	var deltaRows int64
-	var filled bool
 	for rows.Next() {
 		var kind string
 		var indexed bool
 		var counts search.SearchCoverageCounts
-		if err := rows.Scan(&deltaRows, &filled, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
+		if err := rows.Scan(&deltaRows, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
 			return search.SearchCoverage{}, coverageFailed(ctx, err)
 		}
 		if !indexed {
@@ -618,10 +606,7 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (search.Searc
 	if err := rows.Err(); err != nil {
 		return search.SearchCoverage{}, coverageFailed(ctx, err)
 	}
-	switch {
-	case !filled:
-		return search.SearchCoverage{}, ErrCoverageNotFilled
-	case deltaRows > coverageDeltaBound:
+	if deltaRows > coverageDeltaBound {
 		return search.SearchCoverage{}, ErrCoverageFoldBehind
 	}
 	for _, counts := range kinds {

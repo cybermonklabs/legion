@@ -183,7 +183,6 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
-	fillCoverageCounts(t, world.raw)
 	world.tracer.settle(t, "before saving the template")
 	cut := databaseCut(t, world.raw)
 	fillTextVersionsPast(t, world.raw, cut)
