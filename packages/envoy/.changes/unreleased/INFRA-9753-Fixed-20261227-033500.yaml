@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A listener that starts beside another on a stream of three copies no longer waits 10 or 36 seconds for one unanswered request. When one of them creates ClickHouse's durable or the retention durable, no NATS server answers a request about it for about a millisecond, and again as its leader is elected about 50 ms later. A listener that asked in such a moment asked once and waited out the whole limit: 10 s for ClickHouse's durable, and 36 s for the retention durable. It now sends the unanswered read again after 630 ms, as it already did for the stream itself. It does the same for its create of the retention durable, which it then waits to see led. The retention requests are sent again after a reconnect and at each keeper pass too. The create of ClickHouse's durable is still sent once. The 10 s and 36 s limits are unchanged.
+time: 2026-12-27T03:35:00Z
+custom:
+    Issue: INFRA-9753

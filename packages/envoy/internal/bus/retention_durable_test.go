@@ -1,12 +1,15 @@
 package bus
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -164,6 +167,144 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	updated := slices.Index(order, "$JS.API.STREAM.UPDATE."+Stream)
 	if created < 0 || updated < 0 || created > updated {
 		t.Fatalf("requests %v: want the create of %s before the stream's update", order, RetentionDurable)
+	}
+}
+
+func ownerBeforeItsRetention(t *testing.T, url string, fake *clocktest.Fake) (*Client, *capturedLogs) {
+	t.Helper()
+	logs := captureLogs()
+	client, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1), WithName(t.Name()), WithClock(fake), WithLogger(logs.logger))...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client, logs
+}
+
+func holdRetention(client *Client) *running[struct{}] {
+	return runCall(func() (struct{}, error) { client.HoldRetention(); return struct{}{}, nil })
+}
+
+func requireRetentionHeld(t *testing.T, held *running[struct{}], logs *capturedLogs) {
+	t.Helper()
+	if _, err := held.await(t, "the start to go on once the lost request's limit passed"); err != nil {
+		t.Fatal(err)
+	}
+	for _, gaveUp := range []string{
+		"envoy nats retention durable not created before the stream's ensure",
+		"envoy nats stream retention not switched; the keeper tries again",
+	} {
+		if records := logs.recordsWithMsg(t, gaveUp); len(records) != 0 {
+			t.Fatalf("a start whose request drew no answer gave up: %v", records)
+		}
+	}
+}
+
+func TestAReadOfTheRetentionDurableThatNoServerAnswersIsSentAgain(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, RetentionDurable))
+	client, logs := ownerBeforeItsRetention(t, relay.URL(), fake)
+
+	relay.Arm(1)
+	held := holdRetention(client)
+	awaitSent(t, relay, 1, "the start's first read of the retention durable, which the relay drops")
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost read's limit", held.ended)
+	requireRetentionHeld(t, held, logs)
+	if sends := relay.Sent(); sends != 2 {
+		t.Fatalf("reads sent = %d, want 2: the lost one and the one that answered", sends)
+	}
+}
+
+func TestACreateOfTheRetentionDurableThatNoServerAnswersIsSentAgain(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
+	client, logs := ownerBeforeItsRetention(t, relay.URL(), fake)
+
+	relay.Arm(1)
+	held := holdRetention(client)
+	awaitSent(t, relay, 1, "the start's first create of the retention durable, which the relay drops")
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost create's limit", held.ended)
+	requireRetentionHeld(t, held, logs)
+	if sends := relay.Sent(); sends != 2 {
+		t.Fatalf("creates sent = %d, want 2: the lost one and the one that answered", sends)
+	}
+}
+
+func TestACreateOfTheRetentionDurableWhoseAnswerAloneIsLostFindsTheDurableItMade(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	hold := testnats.StartReplyHold(t, uri)
+	client, logs := ownerBeforeItsRetention(t, hold.URL(), fake)
+	_, js := setUpJetStream(t, uri)
+
+	lost := hold.Hold(jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
+	held := holdRetention(client)
+	testwait.Receive(t, "the first create's answer, which the relay keeps", lost.Withheld())
+	hold.Release()
+	made, err := js.ConsumerInfo(Stream, RetentionDurable)
+	if err != nil {
+		t.Fatalf("read the durable that the first create made: %v", err)
+	}
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the limit of the create whose answer was lost", held.ended)
+	requireRetentionHeld(t, held, logs)
+	found, err := js.ConsumerInfo(Stream, RetentionDurable)
+	if err != nil {
+		t.Fatalf("read the durable after the start: %v", err)
+	}
+	if !found.Created.Equal(made.Created) {
+		t.Fatalf("the durable was made at %s, and again at %s: the second create must find the first one's", made.Created, found.Created)
+	}
+}
+
+func answerWithoutLeader(t *testing.T, conn *nats.Conn, js nats.JetStreamContext, subject string) {
+	t.Helper()
+	if _, err := conn.Subscribe(subject, func(asked *nats.Msg) {
+		durable := RetentionDurableConfig()
+		info, err := js.AddConsumer(Stream, &durable)
+		if err != nil {
+			t.Errorf("make the retention durable behind its leaderless answer: %v", err)
+			return
+		}
+		info.Cluster = &nats.ClusterInfo{Name: "test"}
+		body, err := json.Marshal(info)
+		if err != nil {
+			t.Errorf("write the leaderless answer: %v", err)
+			return
+		}
+		if err := asked.Respond(body); err != nil {
+			t.Errorf("send the leaderless answer: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAStartWaitsForTheLeaderOfTheRetentionDurableItMade(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	creates := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
+	reads := testnats.StartUnansweredRelayOn(t, creates.URL(), jsAPI("CONSUMER.INFO", Stream, RetentionDurable))
+	client, logs := ownerBeforeItsRetention(t, reads.URL(), clocktest.New(time.Now()))
+	conn, js := setUpJetStream(t, uri)
+	const leaderless = "test.leaderless"
+	answerWithoutLeader(t, conn, js, leaderless)
+
+	creates.Misdirect(0, 1, leaderless)
+	reads.Misdirect(0, 2, leaderless)
+	requireRetentionHeld(t, holdRetention(client), logs)
+	if sends := reads.Sent(); sends < 3 {
+		t.Fatalf("reads of the durable sent = %d, want at least 3: a start goes on only once the durable it made has a leader", sends)
 	}
 }
 

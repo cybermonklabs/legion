@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -67,6 +68,34 @@ func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	}
 	if warned := logs.recordsWithMsg(t, "ClickHouse's durable differs from this build's declaration and is left as it is"); len(warned) != 0 {
 		t.Fatalf("the durable this build created was logged as differing: %v", warned)
+	}
+}
+
+func TestAReadOfClickHousesDurableThatNoServerAnswersIsSentAgain(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	other, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()), WithLogger(captureLogs().logger))
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(other.Close)
+	if err := other.EnsureClickHouseDurable(t.Context()); err != nil {
+		t.Fatalf("make the durable the start reads: %v", err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, ClickHouseDurable))
+	client := relayedClient(t, relay, WithClock(fake))
+
+	relay.Arm(1)
+	ensured := runCall(func() (struct{}, error) { return struct{}{}, client.EnsureClickHouseDurable(t.Context()) })
+	awaitSent(t, relay, 1, "the start's first read of the durable, which the relay drops")
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost read's limit", ensured.ended)
+	if _, err := ensured.await(t, "the start to go on once the lost read's limit passed"); err != nil {
+		t.Fatalf("a start whose first read of the durable drew no answer = %v, want it to read again and go on", err)
+	}
+	if sends := relay.Sent(); sends != 2 {
+		t.Fatalf("reads sent = %d, want 2: the lost one and the one that answered", sends)
 	}
 }
 
