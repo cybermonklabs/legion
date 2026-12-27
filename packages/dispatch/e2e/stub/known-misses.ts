@@ -21,11 +21,11 @@ function decodedName(pair: string): string {
   let name = "";
   for (let at = 0; at < raw.length; at += 1) {
     const here = raw[at];
-    const escape = here === "%" ? raw.slice(at + 1, at + 3) : "";
+    const hex = here === "%" ? raw.slice(at + 1, at + 3) : "";
     if (here === "+") {
       name += " ";
-    } else if (/^[0-9a-fA-F]{2}$/.test(escape)) {
-      name += String.fromCharCode(Number.parseInt(escape, 16));
+    } else if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+      name += String.fromCharCode(Number.parseInt(hex, 16));
       at += 2;
     } else {
       name += here;
