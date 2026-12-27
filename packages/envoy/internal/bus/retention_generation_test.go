@@ -408,9 +408,8 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 	}
 	creates := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
 	logs := captureLogs()
-	started := runCall(func() (*Client, error) {
-		return ConnectOwningStream([]string{creates.URL()}, answered(t, withRetentionDurable(), WithInterestRetention(true), WithClock(clocktest.New(time.Now())), WithLogger(logs.logger))...)
-	})
+	options := answered(t, withRetentionDurable(), WithInterestRetention(true), WithClock(clocktest.New(time.Now())), WithLogger(logs.logger))
+	started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{creates.URL()}, options...) })
 	client, err := started.await(t, "the start beside the differing durable to end")
 	if err != nil {
 		t.Fatalf("start beside the differing durable: %v", err)
