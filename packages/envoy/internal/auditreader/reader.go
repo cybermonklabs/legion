@@ -532,12 +532,13 @@ func (r *Reader) resume() {
 }
 
 func (r *Reader) handOver() {
+	unsubscribed := r.now()
 	if closed, ok := r.closed(r.next); ok {
 		r.loseNext(closed)
 		return
 	}
 	if !r.loseClosed() {
-		old, unsubscribed := r.current, r.now()
+		old := r.current
 		r.retire(old)
 		if !old.earned.IsZero() {
 			r.ledger.rememberReading(old.earned, time.Time{})
@@ -619,9 +620,13 @@ func (r *Reader) retire(l *link) {
 	if l == nil {
 		return
 	}
+	began := r.now()
 	err := l.sub.Drain()
 	if err == nil {
 		err = l.flush()
+	}
+	if err == nil && r.now().Sub(began) > fenceTimeout {
+		err = context.DeadlineExceeded
 	}
 	r.finish(l)
 	l.ended = true

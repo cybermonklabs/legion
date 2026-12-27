@@ -129,7 +129,8 @@ Neither a status nor connection-total subtraction establishes a missing terminal
 Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
 Until the reader starts to retire the current connection, a replacement owes no coverage proof, but its available events and drops still contribute to accounting.
-A connection that the reader retires stops its subscription, waits at most 2 seconds for a matching PONG, and accounts its queued events and drops.
+A connection that the reader retires stops its subscription and has 2 seconds, from just before that stop, in which the reader has to see a matching PONG; it then accounts its queued events and drops.
+A later PONG proves nothing: after 10 seconds, the client removes a stopped subscription even if its events still wait unread, and it counts no drop for them.
 If the terminal proof fails, it closes local delivery and accounts the residual queue and final drops before disposing of the connection.
 A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
 When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.

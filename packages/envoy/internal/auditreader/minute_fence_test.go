@@ -1795,10 +1795,10 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				replacement, nextPeer := newFenceLink(t, 8)
 				replacement.started, replacement.confirmed, replacement.checked = at("53s"), at("53s"), at("53s")
 				d.adopt(dialled{link: replacement})
-				d.at = at("57s")
+				d.at = at("56.9s")
 				nextPeer.send("SHARED")
 				d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
-				d.receives(t, peer, "57s", "SHARED")
+				d.receives(t, peer, "56.9s", "SHARED")
 				old := d.current
 				peer.mu.Lock()
 				peer.terminal = []string{"OLD_FINAL"}
@@ -1811,7 +1811,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 						d.at = at(row.promoted)
 					}
 				}}
-				d.at = at("59s")
+				d.at = at("58.9s")
 				d.tend(t.Context())
 				d.ledger.out = d.out
 				require.Same(t, replacement, d.current)
@@ -1842,6 +1842,93 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				require.Equal(t, append(counted, "12:01:00 to 12:02:00 read 1 dropped 0"), d.out.heartbeats(t))
 				require.NoError(t, d.ledger.ready(d.at))
 				require.Empty(t, d.out.gaps(t))
+			})
+		}
+	})
+	t.Run("a retired connection proves nothing by a PONG later than the bound from before its drain", func(t *testing.T) {
+		for _, row := range []struct {
+			stall   time.Duration
+			counted []string
+			ends    []time.Time
+		}{
+			{fenceTimeout, []string{"12:00:00 to 12:01:00 read 2 dropped 0"}, nil},
+			{fenceTimeout + time.Millisecond, nil, []time.Time{at("60s"), at("120s")}},
+		} {
+			t.Run(row.stall.String(), func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.receives(t, peer, "1s", "INITIAL")
+				replacement, nextPeer := newFenceLink(t, 8)
+				replacement.started, replacement.confirmed, replacement.checked = at("53s"), at("53s"), at("53s")
+				d.adopt(dialled{link: replacement})
+				d.at = at("57s")
+				nextPeer.send("SHARED")
+				d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
+				d.receives(t, peer, "57s", "SHARED")
+				nextPeer.block()
+				old := d.current
+				d.at = at("60.1s")
+				d.now = func() time.Time {
+					if old.sub.IsDraining() || !old.sub.IsValid() {
+						return d.at.Add(row.stall)
+					}
+					return d.at
+				}
+				d.handOver()
+				require.Same(t, replacement, d.current)
+				require.Equal(t, at("60.1s"), replacement.owesFrom)
+				require.Equal(t, row.counted, d.out.heartbeats(t))
+				require.Equal(t, row.counted == nil, d.ledger.ready(d.now()) != nil)
+				requireFenceDiagnostic(t, log, old, row.ends, "terminal", "timeout")
+				require.Empty(t, d.out.gaps(t))
+			})
+		}
+	})
+	t.Run("a close just before a handover starts is no part of the handover", func(t *testing.T) {
+		for _, row := range []struct {
+			closes string
+			gaps   []string
+		}{
+			{"the current connection", []string{"disconnect 12:00:50 to 12:00:59"}},
+			{"the replacement", nil},
+		} {
+			t.Run(row.closes, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.receives(t, peer, "10s", "INITIAL")
+				replacement, nextPeer := newFenceLink(t, 8)
+				replacement.started, replacement.confirmed, replacement.checked = at("40s"), at("40s"), at("40s")
+				d.adopt(dialled{link: replacement})
+				d.at = at("50s")
+				nextPeer.send("SHARED")
+				d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
+				d.receives(t, peer, "50s", "SHARED")
+				ends, endsPeer, stays := d.current, peer, replacement
+				if row.closes == "the replacement" {
+					ends, endsPeer, stays = replacement, nextPeer, d.current
+				}
+				closed := false
+				d.at = at("59.1s")
+				d.now = func() time.Time {
+					if !closed {
+						closed = true
+						endsPeer.mu.Lock()
+						endsPeer.closeAt = at("59.099s")
+						err := endsPeer.conn.Close()
+						endsPeer.mu.Unlock()
+						require.NoError(t, err)
+						testwait.Until(t, "the close", func() (int, bool) { return len(ends.closed), len(ends.closed) == 1 })
+					}
+					return d.at
+				}
+				d.handOver()
+				require.Same(t, stays, d.current)
+				require.False(t, stays.conn.IsClosed())
+				d.at = at("60.1s")
+				d.ledger.roll(d.at)
+				require.Equal(t, []string{"12:00:00 to 12:01:00 read 2 dropped 0"}, d.out.heartbeats(t))
+				require.Equal(t, row.gaps, d.out.gaps(t))
+				require.NotContains(t, log.String(), `"minute_end"`)
 			})
 		}
 	})
