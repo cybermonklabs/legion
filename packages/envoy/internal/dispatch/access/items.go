@@ -29,6 +29,13 @@ func DocumentClause(alias, viewerParam string) string {
 		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
 }
 
+// ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees
+// both issues it names: the issue it was recorded on and the issue that holds its check.
+func ResultClause(resultExpr, viewerParam string) string {
+	return clause("ResultClause", IssueProjectClause(resultExpr+`.issue_key`, viewerParam)+
+		` and (`+resultExpr+`.check_issue_key is null or `+IssueProjectClause(resultExpr+`.check_issue_key`, viewerParam)+`)`)
+}
+
 func MessagePartiesSQL(idExpr string) string {
 	return `(select message_node.parties from graph_nodes message_node
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`

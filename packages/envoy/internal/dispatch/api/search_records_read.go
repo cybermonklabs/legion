@@ -434,7 +434,11 @@ func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor
 	if len(targets) == 0 {
 		return searchRecordReading{}, nil
 	}
-	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, caller.Recorded(), targets, s.deps.Origins)
+	reader, err := s.graphReader(ctx, caller)
+	if err != nil {
+		return searchRecordReading{}, err
+	}
+	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, reader.Reader(), targets, s.deps.Origins)
 	if err != nil {
 		return searchRecordReading{}, fmt.Errorf("resolve the items of the search records: %w", err)
 	}

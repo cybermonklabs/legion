@@ -19,7 +19,8 @@ body: |-
   conversation access excludes an anchor; an author-reserved source still ends resolution with no
   document. Each read uses the caller's grants in the same snapshot as its rows, and both answer
   `404 NOT_FOUND` for an issue whose project the caller may not read, as for one that does not
-  exist. Every existing route answers as before.
+  exist. Existing graph and node reads also use the request's reader when they choose a risk's,
+  lens's or finding's parent, parent version and issue key. Other fields keep their existing rules.
   A failed next-page read preserves the drawn rows and remaining count through Retry and reopening.
   A delayed page answer draws its rows without reclaiming focus after the reader leaves the control.
 time: 2026-12-18T22:05:00Z
