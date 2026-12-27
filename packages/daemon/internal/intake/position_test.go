@@ -269,6 +269,7 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 }
 
 func TestChangingRepositoriesDoesNotRecheckAnExistingConsumerForAStartupGap(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"fixed", "generated"} {
 		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)

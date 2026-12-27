@@ -1,3 +1,3 @@
 # Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
-ackprogress_test.go 1 pending
-cutcontext_test.go 1 pending
+ackprogress_test.go 1 timing-as-subject heldNak.Write: it holds the line that the daemon logs just before its second nak for a third of the 2 s window and 100 ms, longer than one interval of the progress keeper, so that a keeper that outlived its handler would signal in that time.
+cutcontext_test.go 1 timing-as-subject ignoredContextStep: a step that ignores its cancelled context and runs on past the handler's limit, which context.WithTimeout holds on the wall clock, is the case.
