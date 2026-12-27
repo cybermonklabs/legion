@@ -25,14 +25,6 @@ type Options struct {
 	All                        bool
 }
 
-// Named gives the models to load: those that the options name, or none, which loads every model.
-func (o Options) Named() []string {
-	if o.All {
-		return nil
-	}
-	return o.Models
-}
-
 type Model struct {
 	manifest.Model
 	Stages        []string

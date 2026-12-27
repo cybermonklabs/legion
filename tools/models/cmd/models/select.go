@@ -47,7 +47,11 @@ func newSelect(dir string, stdout, stderr io.Writer) *cobra.Command {
 		if cmd.Flags().Changed("changed-since") {
 			filters.ChangedSince = &changed
 		}
-		root, catalog, err := loadCatalog(ctx, dir, filters.Named()...)
+		named := filters.Models
+		if lists {
+			named = nil
+		}
+		root, catalog, err := loadCatalog(ctx, dir, named...)
 		if err != nil {
 			return err
 		}

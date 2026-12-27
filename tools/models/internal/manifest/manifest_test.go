@@ -23,6 +23,7 @@ type fixture struct {
 	t           *testing.T
 	root        string
 	model, data fields
+	named       []string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -82,10 +83,34 @@ func TestALoadOfNamedModelsChecksThoseAlone(t *testing.T) {
 			}
 		})
 	}
-	f.data["models"] = []fields{f.model, f.model}
+	f.data["models"] = []fields{f.model, broken, broken}
 	f.save()
-	if _, err := Load(t.Context(), f.root, "fixture"); err == nil || !strings.Contains(err.Error(), "duplicate") {
-		t.Fatalf("got %v, want the refusal of an ID that two models have", err)
+	if _, err := Load(t.Context(), f.root, "fixture"); err == nil || !strings.Contains(err.Error(), "models[2] (broken).id: duplicate name") {
+		t.Fatalf("got %v, want the refusal of an ID that two other models have", err)
+	}
+}
+
+func TestAnImportFromAnotherModelIsFollowed(t *testing.T) {
+	const shared, further = "tests/models/other/shared.qnt", "tests/models/third/further.qnt"
+	for name, named := range map[string][]string{"every model": nil, "the named one": {"fixture"}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.named = named
+			f.write(fixtureDir+"/uses.qnt", "module uses {\n  import shared.* from \"../other/shared\"\n}\n")
+			f.write(shared, "module shared {}\n")
+			f.refused("inputs", "no inputs entry names "+shared)
+
+			f.model["inputs"] = []fields{{"path": shared, "depth": "ci", "use": "quint-test"}}
+			f.valid(1)
+
+			f.write(shared, "module shared {\n  import further.* from \"../third/further\"\n}\n")
+			f.refused("inputs", "no inputs entry names "+further)
+
+			if err := os.Remove(filepath.Join(f.root, shared)); err != nil {
+				t.Fatal(err)
+			}
+			f.refused("inputs[0].path", "does not exist")
+		})
 	}
 }
 
@@ -112,7 +137,7 @@ func (f *fixture) save() {
 func (f *fixture) load() Manifest {
 	f.t.Helper()
 	f.save()
-	m, err := Load(f.t.Context(), f.root)
+	m, err := Load(f.t.Context(), f.root, f.named...)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -129,7 +154,7 @@ func (f *fixture) valid(count int) {
 func (f *fixture) refused(field, reason string, model ...string) {
 	f.t.Helper()
 	f.save()
-	_, err := Load(f.t.Context(), f.root)
+	_, err := Load(f.t.Context(), f.root, f.named...)
 	var refusal *Error
 	if !errors.As(err, &refusal) {
 		f.t.Fatalf("expected a manifest refusal, got %v", err)
