@@ -231,6 +231,15 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 		if owner == nil {
 			continue
 		}
+		step, _ := refStep(mark.Issue, mark.Ref)
+		replaced, err := e.replacedBeforeClear(ctx, tx, mark.Issue, Decision{Kind: mark.Decision, Step: step, Artifact: mark.Artifact,
+			Version: mark.Version, Mark: record.EventMark{Seq: mark.Seq, At: mark.At}})
+		if err != nil {
+			return err
+		}
+		if replaced {
+			continue
+		}
 		if err := e.store.AddParkedDecision(ctx, tx, mark.Parked()); err != nil {
 			return err
 		}
@@ -242,7 +251,12 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return err
 	}
-	if keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
+	replaced, err := e.replacedBeforeClear(ctx, tx, root.Tree, Decision{Kind: record.DecisionDesignApproved, Step: named.Step,
+		Artifact: named.Artifact, Version: named.Approved})
+	if err != nil {
+		return err
+	}
+	if !replaced && keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
 		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, named.KeptApproval); err != nil {
 			return err
 		}
@@ -252,6 +266,24 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 		return err
 	}
 	return e.CatchUpTheTreesOwed(ctx, tx, owed, now)
+}
+
+// replacedBeforeClear reports whether a person's approval replaced d and was then deleted, with its
+// gate, by the clear of a re-admission: the gates that are left cannot say so.
+func (e *Engine) replacedBeforeClear(ctx context.Context, tx pgx.Tx, issue string, d Decision) (bool, error) {
+	if d.Kind != record.DecisionDesignChangesRequested && d.Kind != record.DecisionDesignApproved {
+		return false, nil
+	}
+	cleared, err := e.store.ClearedApprovals(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(cleared, func(gate record.DesignGate) bool {
+		if d.Kind == record.DecisionDesignApproved {
+			return gate.Step == d.Step.OrSpec() && gate.ArtifactID == d.Artifact && *gate.ApprovedVersion > d.Version
+		}
+		return SupersedingApproval(&gate, true, d) != nil
+	}), nil
 }
 
 func (e *Engine) dropReplacedKept(ctx context.Context, tx pgx.Tx, trees []string) (owed []string, err error) {

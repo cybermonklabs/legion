@@ -275,6 +275,7 @@ type Store interface {
 
 	KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 	OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
+	ClearedApprovals(ctx context.Context, tx pgx.Tx, issue string) ([]DesignGate, error)
 
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)

@@ -309,8 +309,9 @@ func rowOf(t *testing.T, c storedNoticeCase) int64 {
 // publish told, between the told mark and that delete, or before the mark. After expired one new
 // catch-up names them. After recipient_refused nothing is queued, since a new catch-up at once could
 // be refused again without end, and the architect's next start names them. A request for changes and
-// an approval that a person's newer approval has replaced do not come back, and a newer answer to
-// the same ask stays.
+// an approval that a person's newer approval has replaced do not come back, also when the tree was
+// admitted again since, which deletes the gate that held the newer approval. A newer answer to the
+// same ask stays. What nothing replaced comes back after a re-admission too.
 func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 	t.Parallel()
 	t.Run("a notice that names no decision", func(t *testing.T) {
@@ -356,19 +357,37 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 				c.owes(reason, c.approval, c.answer, c.changes)
 			})
 		}
-		t.Run("a catch-up, "+reason+" once newer records replaced what it named", func(t *testing.T) {
+		for _, readmitted := range []bool{false, true} {
+			since := ""
+			if readmitted {
+				since = " and its tree was admitted again"
+			}
+			t.Run("a catch-up, "+reason+" once newer records replaced what it named"+since, func(t *testing.T) {
+				t.Parallel()
+				c := newPublishedCatchUp(t)
+				c.told()
+				c.settled()
+				c.approve(9)
+				newer := c.answer
+				newer.Actor, newer.At = "user:bob", c.answer.At.Add(time.Hour)
+				c.write("keep the same ask's newer answer", func(ctx context.Context, tx pgx.Tx) error {
+					return c.runner.records.AddParkedDecision(ctx, tx, newer)
+				})
+				if readmitted {
+					c.readmitted()
+				}
+				c.ends(reason)
+				c.owes(reason, record.KeptApproval{}, newer)
+			})
+		}
+		t.Run("a catch-up, "+reason+" once its tree was admitted again", func(t *testing.T) {
 			t.Parallel()
 			c := newPublishedCatchUp(t)
 			c.told()
 			c.settled()
-			c.approve(9)
-			newer := c.answer
-			newer.Actor, newer.At = "user:bob", c.answer.At.Add(time.Hour)
-			c.write("keep the same ask's newer answer", func(ctx context.Context, tx pgx.Tx) error {
-				return c.runner.records.AddParkedDecision(ctx, tx, newer)
-			})
+			c.readmitted()
 			c.ends(reason)
-			c.owes(reason, record.KeptApproval{}, newer)
+			c.owes(reason, c.approval, c.answer, c.changes)
 		})
 	}
 }
@@ -454,6 +473,21 @@ func (c *publishedCatchUp) approve(version int) {
 	})
 }
 
+func (c *publishedCatchUp) readmitted() {
+	c.t.Helper()
+	c.write("admit the tree again", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "update issues set generation = generation + 1 where key = 'INFRA-12'"); err != nil {
+			return err
+		}
+		return c.runner.engine.ClearTreeGeneration(ctx, tx, "INFRA-12", 1, c.clock)
+	})
+	if gates, err := store.ReadOnly(c.t.Context(), c.pool, "read the gates after the clear", func(ctx context.Context, tx pgx.Tx) (map[record.DesignStep]record.DesignGate, error) {
+		return c.runner.records.GatesOf(ctx, tx, "INFRA-12")
+	}); err != nil || len(gates) != 0 {
+		c.t.Fatalf("after the clear the gates are %+v, %v, want none", gates, err)
+	}
+}
+
 func (c *publishedCatchUp) told() {
 	c.t.Helper()
 	if err := c.runner.toldKept(c.t.Context(), "INFRA-12", record.OutboxKey(c.row.ID)); err != nil {
@@ -500,8 +534,8 @@ func (c *publishedCatchUp) owes(reason string, approval record.KeptApproval, dec
 			claimed = id
 		}
 	default:
-		if queued := c.queued(); queued != 0 {
-			c.t.Errorf("the outbox holds %d rows once it was refused, want none", queued)
+		if queued := catchUpRows(c.t, c.pool, "INFRA-12"); len(queued) != 0 {
+			c.t.Errorf("the outbox holds %d catch-ups once it was refused, want none", len(queued))
 		}
 	}
 	for i := range decisions {
