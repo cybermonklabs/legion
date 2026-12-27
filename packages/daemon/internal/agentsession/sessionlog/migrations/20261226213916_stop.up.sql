@@ -156,6 +156,22 @@ revoke insert, update, delete on public.executors from agentsession_executor, ag
 revoke update (url, token, incarnation, expires_at) on public.executors from agentsession_executor, agentsession_driver;
 revoke insert, update, delete on public.executor_incarnations from agentsession_executor, agentsession_driver;
 grant select on public.executor_incarnations to agentsession_driver, agentsession_executor, agentsession_reader;
+-- A fencer reads where an incarnation ran, to ask its platform whether that pod is gone. It
+-- reads the placement columns only: no credential of any kind is among them.
+grant select (incarnation, executor_id, host_ref, record_dir_id, pod_namespace, pod_name, container_name)
+    on public.executor_incarnations to agentsession_fencer;
+-- A pod's final object is platform data that may name its environment, so only the fencer that
+-- must judge a deletion reads it; the reader role does not.
+-- The log's first migration grants the driver and the reader select on every later table by
+-- default, and the driver insert and update as well. Protected platform data must leave that
+-- default: only the fencer reads a pod's final object, and only its own trusted function writes
+-- these tables.
+revoke select, insert, update, delete on public.pod_final_states
+    from agentsession_driver, agentsession_reader, agentsession_gateway, agentsession_executor;
+revoke insert, update, delete on public.executor_fences, public.directory_retirements,
+    public.executor_incarnations
+    from agentsession_driver, agentsession_gateway, agentsession_executor;
+grant select on public.pod_final_states to agentsession_fencer;
 
 create function public.agentsession_register_executor(
     p_id text, p_incarnation uuid, p_url text, p_token text, p_host_ref text, p_evidence text,
@@ -1331,6 +1347,11 @@ declare
     claimant uuid;
     made bigint;
 begin
+    -- A caller that reaches this function directly meets the rule the log applies: an overlap is
+    -- compared as text, so a relative or unclean path could hide a claim.
+    if p_dir !~ '^/' or p_dir ~ '//' or p_dir ~ '/[.][.]?(/|$)' or p_dir ~ '.+/$' then
+        raise sqlstate 'P1001' using message = format('%s is not an absolute clean directory', p_dir);
+    end if;
     select s.id into claimant from public.sessions s
     where s.workspace is not null and s.workspace ->> 'executor_id' = p_host
         and (s.workspace ->> 'dir' = p_dir or s.workspace ->> 'dir' like p_dir || '/%'
