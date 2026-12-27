@@ -188,7 +188,13 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 		t.Helper()
 		r.log.plan(t, r.sid, call)
 		init := exec.CommandContext(ctx, "/bin/sh", "-ec", `trap 'exit 0' TERM; setsid "$1" -test.run=^TestRetainedNamespaceServerFixture$ & wait`, "fixture", self)
-		init.Env = []string{"PATH=/bin:/usr/bin", namespaceServerFixture + "=1", toolwrapBinEnv + "=" + toolwrapBin}
+		// The fixture is this test binary again, so its TestMain resolves the same helper
+		// binaries. Without the reaper's path it would try to build one, with no `go` on this
+		// PATH, and die before printing — which arrives here only as an EOF on its stdout.
+		init.Env = []string{
+			"PATH=/bin:/usr/bin", namespaceServerFixture + "=1",
+			toolwrapBinEnv + "=" + toolwrapBin, reaperBinEnv + "=" + reaperBin,
+		}
 		init.SysProcAttr = &syscall.SysProcAttr{
 			Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID,
 			UidMappings: []syscall.SysProcIDMap{{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1}},
