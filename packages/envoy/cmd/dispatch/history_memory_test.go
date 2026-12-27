@@ -20,11 +20,6 @@ import (
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const (
-	historyVersions     = 64
-	historyVersionBytes = 1_000_000
-)
-
 func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	t.Parallel()
 	requireMemoryLinux(t)
@@ -34,14 +29,18 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	}
 	spec := "Before sentinel.\n\n" + strings.Join(words, " ") + "\n"
 	histories := []struct {
-		name  string
-		write func(t *testing.T, server *memoryServer) createdIssue
-		rest  func(t *testing.T, memory *memoryHarness, issue createdIssue)
-		holds func(t *testing.T, marks map[string]any)
-		live  bool
+		name    string
+		updates int
+		bytes   int
+		write   func(t *testing.T, server *memoryServer) createdIssue
+		rest    func(t *testing.T, memory *memoryHarness, issue createdIssue)
+		last    func(t *testing.T, server *memoryServer, issue createdIssue)
+		holds   func(t *testing.T, marks map[string]any)
+		live    bool
 	}{
 		{
-			name: "five hundred 400-byte replies to one anchored comment",
+			name:    "five hundred 400-byte replies to one anchored comment",
+			updates: 500, bytes: 57_000_000,
 			write: func(t *testing.T, server *memoryServer) createdIssue {
 				issue := server.createIssue(t, "History of replies", spec)
 				server.comment(t, issue.Key, map[string]any{"body": "root", "anchor": map[string]any{"artifact": "spec", "quote": words[0]}})
@@ -50,8 +49,8 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			},
 			rest: func(t *testing.T, memory *memoryHarness, issue createdIssue) {
 				memory.appendReplies(t, issue, 1, 499)
-				memory.writeLast(t, issue, 500, 57_000_000, func(writer *memoryServer) { writer.replyToRoot(t, issue, 499) })
 			},
+			last: func(t *testing.T, server *memoryServer, issue createdIssue) { server.replyToRoot(t, issue, 499) },
 			holds: func(t *testing.T, marks map[string]any) {
 				for _, value := range marks {
 					record, _ := value.(map[string]any)
@@ -63,17 +62,18 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			},
 		},
 		{
-			name: "sixty-four 1 MB versions of one document",
+			name:    "sixty-four 1 MB versions of one document",
+			updates: 64, bytes: 64_000_000,
 			write: func(t *testing.T, server *memoryServer) createdIssue {
 				issue := server.createIssue(t, "History of versions", "Before sentinel.\n")
 				server.uploadHistoryVersion(t, issue, 0)
 				return issue
 			},
 			rest: func(t *testing.T, memory *memoryHarness, issue createdIssue) {
-				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, historyVersions-1)
-				memory.writeLast(t, issue, historyVersions, historyVersions*historyVersionBytes, func(writer *memoryServer) {
-					writer.uploadHistoryVersion(t, issue, historyVersions-1)
-				})
+				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, 63)
+			},
+			last: func(t *testing.T, server *memoryServer, issue createdIssue) {
+				server.uploadHistoryVersion(t, issue, 63)
 			},
 			holds: func(*testing.T, map[string]any) {},
 		},
@@ -118,9 +118,16 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 				writer.kill(t)
 				if history.rest != nil {
 					history.rest(t, memory, issue)
+					writer = memory.startWriter(t, "GOGC=200")
+					history.last(t, writer, issue)
+					memory.waitForSettled(t, artifactID)
+					writer.kill(t)
 				}
-				_, stored := memory.storedLog(t, artifactID)
-				t.Logf("stored before reading: %d bytes", stored)
+				updates, stored := memory.storedLog(t, artifactID)
+				t.Logf("stored before reading: %d updates, %d bytes", updates, stored)
+				if updates < history.updates || stored < history.bytes {
+					t.Fatalf("the log holds %d updates of %d bytes, want at least %d of %d bytes", updates, stored, history.updates, history.bytes)
+				}
 				return issue
 			})
 			textDB, issue := writes.open(t)
@@ -193,17 +200,6 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	}
 }
 
-func (h *memoryHarness) writeLast(t *testing.T, issue createdIssue, updates, bytes int, write func(writer *memoryServer)) {
-	t.Helper()
-	writer := h.startWriter(t, "GOGC=200")
-	write(writer)
-	h.waitForSettled(t, issue.PrimaryArtifactID)
-	writer.kill(t)
-	if held, stored := h.storedLog(t, issue.PrimaryArtifactID); held < updates || stored < bytes {
-		t.Fatalf("the log holds %d updates of %d bytes, want at least %d of %d bytes", held, stored, updates, bytes)
-	}
-}
-
 func replyBody(index int) string { return strings.Repeat("r", 396) + fmt.Sprintf("%04d", index) }
 
 func (p *memoryServer) replyToRoot(t *testing.T, issue createdIssue, index int) {
@@ -245,8 +241,10 @@ func (h *memoryHarness) appendReplies(t *testing.T, issue createdIssue, first, e
 }
 
 func historyVersion(index int) string {
-	markdown := "Before sentinel.\n\n" + strings.Repeat(fmt.Sprintf("v%03d ", index), historyVersionBytes/5)
-	return markdown[:historyVersionBytes]
+	// Two triggers build a search vector of each saved version, at a cost that grows with its
+	// words, and this case reads none of them.
+	longWord := fmt.Sprintf("v%03d", index) + strings.Repeat("a", 35) + " "
+	return ("Before sentinel.\n\n" + strings.Repeat(longWord, 1_000_000/len(longWord)))[:1_000_000]
 }
 
 func (p *memoryServer) uploadHistoryVersion(t *testing.T, issue createdIssue, index int) {
