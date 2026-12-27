@@ -35,8 +35,13 @@ diff "$RUNNER_TEMP/plain" "$RUNNER_TEMP/recorded" > "$RUNNER_TEMP/files.diff" ||
 echo "PROBE off against on: $(grep -c '^[<>]' "$RUNNER_TEMP/files.diff") lines differ"
 head -20 "$RUNNER_TEMP/files.diff" | cut -c1-200
 
-[ "$(grep -c '^            cfg = _as_written,$' bazel/go/srcs.bzl)" = 1 ] || { echo "PROBE UNKNOWN: the control does not apply to bazel/go/srcs.bzl"; exit 1; }
-sed -i '/^            cfg = _as_written,$/d' bazel/go/srcs.bzl
+# A rule that declares the function-transition allowlist and no transition is refused while the
+# build file loads, so the control takes both lines out: what is left is go_srcs as it was before
+# cf33494c4fb, reading its deps in the configuration of whoever asked.
+[ "$(grep -c '^            cfg = _as_written,$' bazel/go/srcs.bzl)" = 1 ] &&
+  [ "$(grep -c '^        "_allowlist_function_transition":' bazel/go/srcs.bzl)" = 1 ] ||
+  { echo "PROBE UNKNOWN: the control does not apply to bazel/go/srcs.bzl"; exit 1; }
+sed -i -e '/^            cfg = _as_written,$/d' -e '/^        "_allowlist_function_transition":/d' bazel/go/srcs.bzl
 read_files false mutated-plain
 read_files true mutated
 live=1
