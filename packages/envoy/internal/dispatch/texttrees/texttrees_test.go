@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
@@ -358,6 +359,7 @@ func TestTwoDatabasesOfOneProcessBothStoreAtOneVersion(t *testing.T) {
 		store *store.Store
 		pool  *store.Pool
 	}{{first, first.Pool}, {second, tracedSecond}} {
+		storetest.DropTextTreePartition(t, database.store, pmdoc.DisplayTreeVersionNow())
 		if err := texttrees.New(database.pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 			t.Fatalf("store in database %d: %v", index+1, err)
 		}
@@ -368,6 +370,57 @@ func TestTwoDatabasesOfOneProcessBothStoreAtOneVersion(t *testing.T) {
 	}
 	if refused.count != 0 {
 		t.Errorf("Postgres refused %d of the second database's inserts for want of a partition, want none: its store must make its own partition first", refused.count)
+	}
+}
+
+type partitionKeyHold struct{ taken, release chan struct{} }
+
+type takesPartitionKey struct{}
+
+func (h partitionKeyHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "pg_advisory_xact_lock") {
+		return context.WithValue(ctx, takesPartitionKey{}, true)
+	}
+	return ctx
+}
+
+func (h partitionKeyHold) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(takesPartitionKey{}) != nil {
+		close(h.taken)
+		<-h.release
+	}
+}
+
+func TestTwoFirstStoresInAFreshDatabaseBothLandWhileOneIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	hold := partitionKeyHold{taken: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(hold.release) })
+	defer release()
+	texts := []string{"The *first* store of a fresh database.", "The *second* store, beside the first."}
+	first := texttrees.New(storetest.Traced(t, database.Pool, hold, nil))
+	firstStored := make(chan error, 1)
+	go func() { firstStored <- first.Store(ctx, pmdoc.DisplayLatest, texts[0]) }()
+	testwait.Until(t, "the first store to hold the partition key, or to end without it", func() (bool, bool) {
+		select {
+		case <-hold.taken:
+			return true, true
+		default:
+			return false, len(firstStored) == 1
+		}
+	})
+	if err := texttrees.New(database.Pool).Store(ctx, pmdoc.DisplayLatest, texts[1]); err != nil {
+		t.Errorf("the second store beside a held first one: %v", err)
+	}
+	release()
+	if err := testwait.Receive(t, "the first store to end once released", firstStored); err != nil {
+		t.Errorf("the first store: %v", err)
+	}
+	for _, text := range texts {
+		if _, held := partitionOf(t, database, text, pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow()); !held {
+			t.Errorf("no tree of %q is stored", text)
+		}
 	}
 }
 
@@ -410,7 +463,7 @@ func TestAStoreWhosePartitionWasDroppedMakesItAgainAndStoresOnceMore(t *testing.
 	refused := &noPartitionInserts{}
 	table := texttrees.New(storetest.Traced(t, database.Pool, refused, nil))
 	version := pmdoc.DisplayTreeVersionNow()
-	if err := table.Store(ctx, pmdoc.DisplayLatest, "The first text, which makes the partition."); err != nil {
+	if err := table.Store(ctx, pmdoc.DisplayLatest, "The first text, whose store finds the partition."); err != nil {
 		t.Fatalf("store the first text: %v", err)
 	}
 	partition := fmt.Sprintf("text_trees_v%d", version)

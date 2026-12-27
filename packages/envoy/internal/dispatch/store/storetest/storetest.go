@@ -108,6 +108,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -169,14 +170,16 @@ func Open(t testing.TB) *store.Store {
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set (store.Migrations), runs each of templateSteps on it, in order (migrateWith), then
-// builds the search indexes (store.Store.BuildSearchIndexes) and drops the indexes this release
-// retires (store.Store.RetireIndexes), as a boot does after its migrations on a table this small
-// and once it serves: a build of Open's template. So every clone of it, and every Filled and Built
-// copy, holds the search indexes and no retired index, and a search reads them as on a booted
-// server; templateForm names both steps. The templates of a database history (migrateWith's other
-// callers) hold no search index and every index their migrations built, as a boot of that history
-// left them, and the later Migrate a test runs over one builds and drops none either. It closes
-// its pool before it returns, so the build is left with no connection.
+// builds the search indexes (store.Store.BuildSearchIndexes), drops the indexes this release
+// retires (store.Store.RetireIndexes) and makes the text_trees partition of this build's
+// display-tree version (store.EnsureTextTreePartition), as a boot does after its migrations on a
+// table this small and once it serves: a build of Open's template. So every clone of it, and every
+// Filled and Built copy, holds the search indexes, no retired index and that partition, and a
+// search and a first store find them as on a booted server; templateForm names each step. The
+// templates of a database history (migrateWith's other callers) hold no search index, no such
+// partition and every index their migrations built, as a boot of that history left them, and the
+// later Migrate a test runs over one builds and drops none either. It closes its pool before it
+// returns, so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
 	if err := migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
 		return database.Migrate(ctx)
@@ -189,6 +192,9 @@ func migrateWithThisTree(databaseURL string) error {
 		}
 		if _, err := database.RetireIndexes(ctx); err != nil {
 			return fmt.Errorf("retire the retired indexes on the template: %w", err)
+		}
+		if err := store.EnsureTextTreePartition(ctx, database.Pool, pmdoc.DisplayTreeVersion); err != nil {
+			return fmt.Errorf("make the display tree partition on the template: %w", err)
 		}
 		return nil
 	})
