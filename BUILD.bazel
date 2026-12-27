@@ -189,7 +189,7 @@ harness_test(
 )
 
 # keep
-tool_harness_test(
+harness_test(
     name = "ci_build_and_test_test",
     size = "small",
     src = ".github/scripts/ci-build-and-test.test.sh",

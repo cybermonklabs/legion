@@ -104,7 +104,7 @@ for index in range(max(len(ci), len(main_cache))):
         else:
             problems.append(f"shared step {index + 1} is {names[0]} in {CI} and {names[1]} in {MAIN_CACHE}")
 try:
-    lint_programs = re.findall(r'\bLabel\("(//[^"]+)"\)', (root / LINT_REPOSITORY).read_text())
+    lint_programs = re.findall(r'\bprogram = Label\("(//[^"]+)"\)', (root / LINT_REPOSITORY).read_text())
 except OSError as error:
     sys.exit(f"::error::{LINT_REPOSITORY}: cannot read the lint program's label: {error!r}")
 if len(lint_programs) != 1:

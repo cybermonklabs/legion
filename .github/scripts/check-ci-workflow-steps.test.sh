@@ -37,7 +37,7 @@ job() {
 tree() {
   local root="$work/$1"
   mkdir -p "$root/.github/workflows" "$root/bazel/go"
-  printf 'nogo = Label("//bazel/go:nogo")\n' > "$root/bazel/go/lint_repository.bzl"
+  printf 'program = Label("//bazel/go:nogo")\n' > "$root/bazel/go/lint_repository.bzl"
   printf '%s\n' "$root"
 }
 
@@ -286,13 +286,13 @@ done
 
 echo "case: a lint program under another name than the build step's is refused"
 root=$(pair renamed "$ci_steps" "$cache_steps")
-printf 'nogo = Label("//bazel/go:lint")\n' > "$root/bazel/go/lint_repository.bzl"
+printf 'program = Label("//bazel/go:lint")\n' > "$root/bazel/go/lint_repository.bzl"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names it" "$(contains "$out" "$lint_refusal //bazel/go:lint")"
 
 echo "case: a file that gives no one lint program is refused"
-printf 'nogo = None\n' > "$root/bazel/go/lint_repository.bzl"
+printf 'program = None\n' > "$root/bazel/go/lint_repository.bzl"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "counts the labels" "$(contains "$out" "::error::bazel/go/lint_repository.bzl gives 0 labels, not the lint program's one")"
