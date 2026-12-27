@@ -76,12 +76,12 @@ diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
 +    return None
 +
 +# The memory a package's nogo reserves. nogo type-checks the package from its sources beside the
-+# compile, so its peak grows with the files too (measured: dispatch/api with its own tests, 1,823
-+# files, 2.9 GiB, and its library alone, 801 files, 0.36 GiB; the daemon package 1,044 files 1.59
-+# GiB; workflow 506 0.67 GiB; docs 423 0.54 GiB; listener 433 0.49 GiB; cmd/dispatch 282 0.32 GiB;
-+# runtime/sandbox 166 0.28 GiB; Pulumi SDKs, gcp compute 287 0.82 GiB and aws ec2 183 0.32 GiB).
-+# Each step reserves about 1.2 times the largest peak it holds. No external test package's nogo
-+# was among the processes above 0.16 GiB, so, as for its compile, it keeps Bazel's reservation.
++# compile, so its peak grows with the files too (measured: 3.1 GiB each for two at once in a build
++# of a tree whose only packages above 600 files hold 1,223 and 2,158; dispatch/api's library alone,
++# 801 files, 0.36 GiB; workflow 506 0.67 GiB; docs 423 0.54 GiB; listener 433 0.49 GiB; cmd/dispatch
++# 282 0.32 GiB; runtime/sandbox 166 0.28 GiB; Pulumi SDKs, gcp compute 287 0.82 GiB, aws ec2 183
++# 0.32 GiB). Each step reserves about 1.2 times the largest peak it holds. No external test
++# package's nogo was among the processes above 0.16 GiB, so it keeps Bazel's reservation.
 +def _nogo_memory_400(_os, _inputs_size):
 +    return {"cpu": 1, "memory": 400}
 +
