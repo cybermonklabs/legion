@@ -22,12 +22,13 @@ const (
 )
 
 type MergeEvidencePullRequest struct {
-	Repo     string
-	Number   int
-	State    PullRequestState
-	Base     string
-	Head     string
-	MergeSHA string
+	Repo          string
+	Number        int
+	State         PullRequestState
+	Base          string
+	Head          string
+	HeadConfirmed bool
+	MergeSHA      string
 }
 
 type MergeEvidenceCheck struct {
@@ -123,6 +124,13 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	if schema.snapshot {
 		snapshotColumns = "i.merge_number, i.merge_head, i.merge_sha, i.merge_base, i.merge_repo, i.merged_at"
 	}
+	snapshotHeadConfirmed, pullHeadConfirmed := "false", "false"
+	if schema.snapshotHeadConfirmed {
+		snapshotHeadConfirmed = "i.merge_head_confirmed"
+	}
+	if schema.pullHeadConfirmed {
+		pullHeadConfirmed = "pr.head_confirmed"
+	}
 	checkColumns, checkJoin := "null::integer, null::text, null::text, null::boolean", ""
 	if schema.checks {
 		checkOwn := `(select bool_and(cpr.issue = i.key) from pull_requests cpr
@@ -149,11 +157,11 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	if schema.mergedAsOwn {
 		ownFirst = "pr.merged_as_own desc, "
 	}
-	rows, err := tx.Query(ctx, `select i.key, i.repo, i.phase, i.dispatch_status, `+snapshotColumns+`,
-		pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, `+checkColumns+`, `+clockColumns+`
+	rows, err := tx.Query(ctx, `select i.key, i.repo, i.phase, i.dispatch_status, `+snapshotColumns+`, `+snapshotHeadConfirmed+`,
+		pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, coalesce(pr.head_confirmed, false), `+checkColumns+`, `+clockColumns+`
 		from issues i
 		left join lateral (
-			select pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha
+			select pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, `+pullHeadConfirmed+` as head_confirmed
 			from pull_requests pr
 			where pr.issue = i.key and pr.branch = 'legion/' || i.key
 				and (coalesce(nullif(i.github_repo, ''), i.repo) = '' or lower(pr.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))
@@ -176,24 +184,25 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 			head, sha, base, repo                                            *string
 			prRepo, prState, prBase, prHead, prMergeSHA, checkRepo, checkSHA *string
 			checkOwn                                                         *bool
+			snapshotConfirmed, pullConfirmed                                 bool
 			mergedAt                                                         *time.Time
 			clockRepos                                                       []string
 			clockNumbers                                                     []int
 		)
-		if err := rows.Scan(&row.Key, &row.Repo, &phaseValue, &dispatchStatus, &number, &head, &sha, &base, &repo, &mergedAt,
-			&prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &checkNumber, &checkRepo, &checkSHA, &checkOwn,
+		if err := rows.Scan(&row.Key, &row.Repo, &phaseValue, &dispatchStatus, &number, &head, &sha, &base, &repo, &mergedAt, &snapshotConfirmed,
+			&prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &pullConfirmed, &checkNumber, &checkRepo, &checkSHA, &checkOwn,
 			&clockRepos, &clockNumbers); err != nil {
 			return nil, err
 		}
 		var snapshotMerge *Merge
 		if number != nil {
-			snapshotMerge = &Merge{Number: *number, Head: textOf(head), SHA: textOf(sha), Base: textOf(base), Repo: textOf(repo),
-				MergedAt: utcOrZero(mergedAt)}
+			snapshotMerge = &Merge{Number: *number, Head: textOf(head), HeadConfirmed: snapshotConfirmed, SHA: textOf(sha),
+				Base: textOf(base), Repo: textOf(repo), MergedAt: utcOrZero(mergedAt)}
 		}
 		var pullRequest *MergeEvidencePullRequest
 		if prNumber != nil {
 			pullRequest = &MergeEvidencePullRequest{Repo: textOf(prRepo), Number: *prNumber, State: PullRequestState(textOf(prState)),
-				Base: textOf(prBase), Head: textOf(prHead), MergeSHA: textOf(prMergeSHA)}
+				Base: textOf(prBase), Head: textOf(prHead), HeadConfirmed: pullConfirmed, MergeSHA: textOf(prMergeSHA)}
 		}
 		var check *MergeEvidenceCheck
 		if checkNumber != nil {
@@ -228,7 +237,8 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 		if pullRequest.State == PullRequestMerged {
 			e.MergedRow = true
 			if !e.Merge.Merged() {
-				e.Merge = Merge{Number: pullRequest.Number, Head: pullRequest.Head, SHA: pullRequest.MergeSHA, Base: pullRequest.Base, Repo: pullRequest.Repo}
+				e.Merge = Merge{Number: pullRequest.Number, Head: pullRequest.Head, HeadConfirmed: pullRequest.HeadConfirmed,
+					SHA: pullRequest.MergeSHA, Base: pullRequest.Base, Repo: pullRequest.Repo}
 			}
 		} else {
 			e.OtherRows = true
@@ -248,7 +258,8 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 }
 
 type mergeSchema struct {
-	snapshot, mergedAsOwn, cleared, checks bool
+	snapshot, mergedAsOwn, cleared, checks   bool
+	snapshotHeadConfirmed, pullHeadConfirmed bool
 }
 
 func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
@@ -259,8 +270,11 @@ func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
 	if err := tx.QueryRow(ctx, `select to_regclass('issues') is not null, to_regclass('pull_requests') is not null,
 		exists (select 1 from pg_attribute where attrelid = to_regclass('issues') and attname = 'merge_number' and attnum > 0 and not attisdropped),
 		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'merged_as_own' and attnum > 0 and not attisdropped),
-		to_regclass('cleared_pull_requests') is not null, to_regclass('production_checks') is not null`).
-		Scan(&issues, &pullRequests, &schema.snapshot, &schema.mergedAsOwn, &schema.cleared, &schema.checks); err != nil {
+		to_regclass('cleared_pull_requests') is not null, to_regclass('production_checks') is not null,
+		exists (select 1 from pg_attribute where attrelid = to_regclass('issues') and attname = 'merge_head_confirmed' and attnum > 0 and not attisdropped),
+		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'head_confirmed' and attnum > 0 and not attisdropped)`).
+		Scan(&issues, &pullRequests, &schema.snapshot, &schema.mergedAsOwn, &schema.cleared, &schema.checks,
+			&schema.snapshotHeadConfirmed, &schema.pullHeadConfirmed); err != nil {
 		return mergeSchema{}, fmt.Errorf("read the record's catalog: %w", err)
 	}
 	if !issues || !pullRequests {

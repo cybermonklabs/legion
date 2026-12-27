@@ -25,6 +25,7 @@ func TestNativeVerifyingRootKeepsOrdinaryAdmissionAfterItsHistoryIsRead(t *testi
 		{name: "covers the ordinary todo", after: 14, through: 19, generation: 4},
 		{name: "local root moved after the read", after: 13, through: 19, generation: 3},
 		{name: "read stopped before the todo", after: 14, through: 18, generation: 3},
+		{name: "no verified history", generation: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -39,7 +40,9 @@ func TestNativeVerifyingRootKeepsOrdinaryAdmissionAfterItsHistoryIsRead(t *testi
 			summary := intake.ListedIssue(dispatch.IssueSummary{
 				Key: root, ResolvedRepo: "acme/widgets", Title: "newer listing", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 19,
 			})
-			summary.TaskRootHistory = &intake.TaskRootHistoryRead{After: tc.after, Through: tc.through}
+			if tc.after != 0 {
+				summary.TaskRootHistory = &intake.TaskRootHistoryRead{After: tc.after, Through: tc.through}
+			}
 			if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 				if err := testpg.TakeExclusive(ctx, tx); err != nil {
 					return err

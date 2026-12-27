@@ -98,10 +98,17 @@ type DispatchIssue struct {
 	StatusChanged   bool
 	VerifiedCloseAt *time.Time
 	TaskRootHistory *TaskRootHistoryRead `json:",omitempty"`
+	TaskCloseRetros []TaskCloseRetro     `json:"-"`
 
 	LabelSetter string
 
 	OutdatedBy int64
+}
+
+type TaskCloseRetro struct {
+	claim.TaskLaunch
+	TeamRun string
+	Session string
 }
 
 // TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
@@ -573,6 +580,9 @@ type DispatchCheckState struct {
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
 
 type DispatchResultChanged struct {
+	CheckIssue     string `json:",omitempty"`
+	RecordingIssue string `json:",omitempty"`
+
 	Key        string
 	Seq        int64
 	ResultID   string
@@ -584,6 +594,11 @@ type DispatchResultChanged struct {
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
+
+// RecordsOwnCheck reports whether the recording issue and check owner both match the event issue.
+func (f DispatchResultChanged) RecordsOwnCheck() bool {
+	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
+}
 
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
@@ -1060,6 +1075,23 @@ type LingerExpired struct {
 
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 
+// StopReached says that a stop of the issue By reaches the issue Issue of this daemon's project.
+// The same-project stop needs no fact: the Dispatch leave walks the tree itself. This one carries a
+// stop whose own issue this daemon does not record, which is a cross-project descendant or a child
+// closed as cancelled, so that the daemon stops its issue through the one stop entry rather than a
+// second path. The supplier of the fact is another lane's route; this release's own tests feed it.
+//
+// BySeq is the Dispatch sequence of the event on By, in By's own project, never this issue's own
+// sequence: the two run in different projects, and this issue's is routinely the higher.
+type StopReached struct {
+	Issue string
+	By    string
+	Cause record.StopCause
+	BySeq int64
+}
+
+func (f StopReached) namedIssue() (string, bool) { return f.Issue, true }
+
 type DaemonBooted struct {
 	Boot int64
 }
@@ -1402,9 +1434,23 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return Result{}, err
 		}
 	}
-	if !pg.CommitScoped(ctx) && !readAlready(ctx) {
+	joins := pg.CommitScoped(ctx)
+	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+	for {
+		result, err := applyFact(ctx, pool, source, eventID, fact, handlers, hooks)
+		var pending interface{ SettleProcessStart(context.Context) error }
+		if joins || !errors.As(err, &pending) {
+			return result, err
+		}
+		if err := pending.SettleProcessStart(ctx); err != nil {
+			return Result{}, err
+		}
+	}
+}
+
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers []Handler, hooks *TestHooks) (Result, error) {
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}

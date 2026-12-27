@@ -62,7 +62,7 @@ func TestTheGitHubReadRowsAndTablesLeaveTheStore(t *testing.T) {
 		t.Fatalf("the due index before the migration = %q, want one naming task_attestation_read", indexBefore)
 	}
 	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-1', 'LEGION-1', 'LEGION', 'LEGION-1', 'admitted', 1, 'todo', 'U', 1)`)
+		values ('LEGION-1', 'LEGION-1', 'LEGION', 'LEGION-1', 'verifying', 1, 'testing', 'U', 1)`)
 	execAll(t, store, githubReadRowsQueued...)
 	if got := rowsAsText(t, store, githubReadRowsKinds); len(got) != 12 {
 		t.Fatalf("the outbox before the migration holds %d rows (%q), want the twelve seeded", len(got), got)
@@ -73,6 +73,10 @@ func TestTheGitHubReadRowsAndTablesLeaveTheStore(t *testing.T) {
 	}
 	if got := rowsAsText(t, store, githubReadRowsKinds); !reflect.DeepEqual(got, githubReadRowsKept) {
 		t.Errorf("the outbox after the migration = %q, want %q: the ten deleted kinds go and the rest stay", got, githubReadRowsKept)
+	}
+	if got := rowsAsText(t, store, `select concat_ws(' ', phase, status, generation, last_dispatch_seq)
+		from issues where key = 'LEGION-1'`); !slices.Equal(got, []string{"verifying testing 1 1"}) {
+		t.Errorf("retiring the queued close read changed or lost the verifying issue: %q", got)
 	}
 	if got := rowsAsText(t, store, githubReadRowsShape); !reflect.DeepEqual(got, []string{"review_assignments submitted_reviews - - 0"}) {
 		t.Errorf("the tables and the forward read after the migration = %q, want the two review tables alone", got)

@@ -350,7 +350,7 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 
 func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) []string {
 	if !workflow.Plan.TaskForm() {
-		return nil
+		return workflow.UndeliveredPositionalMerges()
 	}
 	var missing []string
 	for _, task := range workflow.Plan.Tasks {

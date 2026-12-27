@@ -69,6 +69,7 @@ type Issue struct {
 	JoinedReviewTasks     []string
 	ObservedStepRole      claim.Role
 	ClaimLeft             *ClaimLeft
+	StoppedBy             string
 }
 
 type IssueState string
@@ -86,12 +87,13 @@ type PhaseCopy struct {
 }
 
 type Merge struct {
-	Number   int
-	Head     string
-	SHA      string
-	Base     string
-	Repo     string
-	MergedAt time.Time
+	Number        int
+	Head          string
+	HeadConfirmed bool
+	SHA           string
+	Base          string
+	Repo          string
+	MergedAt      time.Time
 }
 
 func (m Merge) Merged() bool { return m.Number > 0 }

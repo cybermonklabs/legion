@@ -150,6 +150,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 		marks.readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
+	start.StartAt = retainedNextChangeStartAt(s, role)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
 
@@ -164,6 +165,31 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 		return &r
 	}
 	return nil
+}
+
+func retainedNextChangeStartAt(s TaskScope, role claim.Role) *record.StartAt {
+	issue := s.issue
+	if !record.OnNextChange(issue) || !issue.NextChangeStart.Merged() ||
+		(s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {
+		return nil
+	}
+	implementationRole := false
+	if role != claim.RoleImplementer {
+		step, ok := record.StepAt(s.walk.Steps, s.walk.Place)
+		implementationRole = ok && step.Role == string(role) && step.Type == plan.TypeImplementation
+		if !implementationRole {
+			return nil
+		}
+	}
+	base := issue.NextChangeStart.Base
+	if base == "" {
+		base = issue.DefaultBranch
+	}
+	if base == "" {
+		return nil
+	}
+	return &record.StartAt{Bookmark: claim.IssueBranch(issue.Key), Base: base,
+		MergedHead: issue.NextChangeStart.Head, ImplementationRole: implementationRole}
 }
 
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks, floor int) record.SuperviseRequest {

@@ -522,6 +522,254 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 	})
 }
 
+func TestAVerifiedCloseRequiresThePlannedTasksOwnProtectedMerge(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, project         string
+		finalHead, provedHead string
+		otherTask, closes     bool
+	}{
+		{name: "missing final head", project: "VCLH0"},
+		{name: "different final head", project: "VCLH1", finalHead: newHeadCommit, provedHead: newHeadCommit},
+		{name: "unverified final head", project: "VCLH2", finalHead: headCommit},
+		{name: "repository proof for a different head", project: "VCLH3", finalHead: headCommit, provedHead: newHeadCommit},
+		{name: "another task's merge", project: "VCLH4", otherTask: true},
+		{name: "confirmed owned merge", project: "VCLH5", finalHead: headCommit, provedHead: headCommit, closes: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, test.project)
+			tasks := []any{closeTask("work", map[string]any{"merges": true})}
+			if test.otherTask {
+				tasks = append(tasks, closeTask("other", map[string]any{"merges": true}))
+			}
+			wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": tasks}), http.StatusOK)
+			rig.seedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
+			if test.otherTask {
+				rig.seedAttempt(t, "other", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":71}`, closeRepo))
+				rig.protectedMerge(t, 71)
+			} else {
+				writeKnownMergeOnBase(t, rig.database, closeRepo, 70, test.finalHead, rig.issue, "main", mergeCommit)
+				if test.provedHead != "" {
+					seedExec(t, rig.database, "record repository evidence at the specified head", `
+						update pull_request_heads set verified_head_repository = repo,
+							verified_repository_head_sha = $3, verified_repository_event_at = event_at
+						where repo = $1 and number = $2`, closeRepo, 70, test.provedHead)
+				}
+			}
+
+			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if test.closes {
+				wantClosed(t, response, closeOutcomeClosed)
+				if status := rig.status(t); status != "done" {
+					t.Fatalf("the verified close left %s in %s, want done", rig.issue, status)
+				}
+				return
+			}
+			refusal := wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "work")
+			if strings.Contains(refusal.Reason, "other") {
+				t.Fatalf("the refusal also names the delivered task: %q", refusal.Reason)
+			}
+			if status := rig.status(t); status == "done" {
+				t.Fatalf("the refused close closed %s", rig.issue)
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseRequiresAProvenFinalHeadForAPositionalPlan(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, project, finalHead              string
+		proven, otherTask, otherIssue, closes bool
+	}{
+		{name: "missing final head", project: "VCLO0"},
+		{name: "unverified final head", project: "VCLO1", finalHead: headCommit},
+		{name: "different final head", project: "VCLO2", finalHead: newHeadCommit, proven: true},
+		{name: "another task's merge", project: "VCLO3", otherTask: true},
+		{name: "another issue's merge", project: "VCLO5", finalHead: headCommit, proven: true, otherIssue: true},
+		{name: "confirmed owned merge", project: "VCLO4", finalHead: headCommit, proven: true, closes: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, test.project)
+			tasks := []any{map[string]any{"id": "work", "steps": []string{"implementer", "acceptance:owner"}}}
+			if test.otherTask {
+				tasks = append(tasks, map[string]any{"id": "other", "steps": []string{"implementer", "acceptance:owner"}})
+			}
+			wantStatus(t, "register the positional plan", rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": tasks}), http.StatusOK)
+			rig.recordPositionalPass(t, "work", "acceptance", 2, 70, headCommit)
+			if test.otherTask {
+				rig.recordPositionalPass(t, "other", "acceptance", 2, 71, headCommit)
+				rig.protectedMerge(t, 71)
+			} else {
+				owner := rig.issue
+				if test.otherIssue {
+					owner = rig.routeTour.issue(t).Key
+				}
+				writeKnownMergeOnBase(t, rig.database, closeRepo, 70, test.finalHead, owner, "main", mergeCommit)
+				if test.proven {
+					verifyFixturePullRepository(t, rig.database, closeRepo, 70)
+				}
+			}
+
+			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if test.closes {
+				wantClosed(t, response, closeOutcomeClosed)
+				if status := rig.status(t); status != "done" {
+					t.Fatalf("the verified close left %s in %s, want done", rig.issue, status)
+				}
+				return
+			}
+			refusal := wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "work")
+			if strings.Contains(refusal.Reason, "other") {
+				t.Fatalf("the refusal also names the delivered task: %q", refusal.Reason)
+			}
+			if status := rig.status(t); status == "done" {
+				t.Fatalf("the refused close closed %s", rig.issue)
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseUsesTheAcceptanceAfterJoinedPositionalSteps(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, project, finalHead string
+		closes                   bool
+	}{
+		{name: "earlier implementation head", project: "VCLJ0", finalHead: headCommit},
+		{name: "accepted head", project: "VCLJ1", finalHead: newHeadCommit, closes: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, test.project)
+			wantStatus(t, "register the joined positional plan", rig.putPlan(t, uuid.NewString(), map[string]any{
+				"tasks": []any{map[string]any{"id": "work", "steps": []string{"implementer", "tester+reviewer", "acceptance:owner"}}},
+			}), http.StatusOK)
+			rig.recordPositionalPass(t, "work", "implementer", 1, 70, headCommit)
+			rig.recordPositionalPass(t, "work", "acceptance", 4, 70, newHeadCommit)
+			writeKnownMergeOnBase(t, rig.database, closeRepo, 70, test.finalHead, rig.issue, "main", mergeCommit)
+			verifyFixturePullRepository(t, rig.database, closeRepo, 70)
+
+			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if test.closes {
+				wantClosed(t, response, closeOutcomeClosed)
+			} else {
+				wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "work")
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseUsesOnlyTheCurrentOccurrenceAcrossRepositorySpellings(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, project, oldHead, currentHead string
+		foreign, closes                     bool
+	}{
+		{name: "newer head differs", project: "VCLS0", oldHead: headCommit, currentHead: newHeadCommit},
+		{name: "newer attribution names another issue", project: "VCLS1", oldHead: headCommit, currentHead: headCommit, foreign: true},
+		{name: "newer head matches", project: "VCLS2", oldHead: newHeadCommit, currentHead: headCommit, closes: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, test.project)
+			wantStatus(t, "register the positional plan", rig.putPlan(t, uuid.NewString(), map[string]any{
+				"tasks": []any{map[string]any{"id": "work", "steps": []string{"implementer", "acceptance:owner"}}},
+			}), http.StatusOK)
+			rig.recordPositionalPass(t, "work", "acceptance", 2, 70, headCommit)
+
+			write := func(repo, head, issue string, observed time.Time) {
+				t.Helper()
+				writeKnownMergeOnBase(t, rig.database, repo, 70, head, issue, "main", mergeCommit)
+				seedExec(t, rig.database, "prove the repository at the occurrence's recorded head", `
+					update pull_request_heads set event_at = $2, verified_head_repository = repo,
+						verified_repository_head_sha = head_sha, verified_repository_event_at = $2
+					where repo = $1 and number = 70`, repo, observed)
+			}
+			owner := rig.issue
+			if test.foreign {
+				owner = rig.routeTour.issue(t).Key
+			}
+			var olderSpelling, currentSpelling string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select least($1::text, $2::text), greatest($1::text, $2::text)`,
+				closeRepo, strings.ToUpper(closeRepo)).Scan(&olderSpelling, &currentSpelling); err != nil {
+				t.Fatalf("order the repository spellings: %v", err)
+			}
+			if olderSpelling == currentSpelling {
+				t.Fatalf("the repository spelling fixture needs two distinct spellings, got %q", olderSpelling)
+			}
+			write(olderSpelling, test.oldHead, rig.issue, at(5))
+			write(currentSpelling, test.currentHead, owner, at(15))
+
+			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if test.closes {
+				wantClosed(t, response, closeOutcomeClosed)
+			} else {
+				wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "work")
+			}
+		})
+	}
+}
+
+func (rig closeRig) recordPositionalPass(t *testing.T, task, role string, place, number int, head string) {
+	t.Helper()
+	path := "/api/v2/issues/" + rig.issue + "/steps/" + uuid.NewString()
+	put := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.serve(rig.daemon.Broker.presenting(t, http.MethodPut, path, rig.daemon.Token, body))
+	}
+	wantStatus(t, "record the passing step", put(path, map[string]any{
+		"task": task, "step": place, "kind": "step", "role": role, "generation": 1,
+		"started_at": at(5 * place), "ended_at": at(5*place + 1), "result": "passed", "repo": closeRepo, "pull_request": number,
+	}), http.StatusOK)
+	wantStatus(t, "record the passing step's commit", put(path+"/commit-set", map[string]any{"end_commit": head}), http.StatusOK)
+}
+
+func TestANoTaskCloseCreditsOnlyItsOwnAttributedProtectedMerge(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, project string
+		foreign, none bool
+	}{
+		{name: "this issue", project: "VCLNA"},
+		{name: "another issue", project: "VCLNB", foreign: true},
+		{name: "no issue", project: "VCLNC", none: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, test.project)
+			owner := rig.issue
+			if test.foreign {
+				owner = rig.routeTour.issue(t).Key
+			}
+			rig.protectedMerge(t, 70)
+			if test.foreign || test.none {
+				var attributed any = owner
+				if test.none {
+					attributed = nil
+				}
+				seedExec(t, rig.database, "record the merge's actual attribution",
+					`update pull_request_heads set issue_key = $1 where repo = $2 and number = 70`, attributed, closeRepo)
+			}
+			steps, err := workflowstore.IssueSteps(t.Context(), rig.database.Pool, rig.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(steps) != 0 {
+				t.Fatalf("the no-task fixture contains %d task steps", len(steps))
+			}
+			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if test.foreign || test.none {
+				wantCloseRefused(t, response, apicode.CloseDeliveryMissing)
+			} else {
+				wantClosed(t, response, closeOutcomeClosed)
+			}
+		})
+	}
+}
+
 func TestAVerifiedCloseRefusesAFailedCheck(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -922,4 +1170,53 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 			`update workflow_task_slots set cancelled = true where issue_key = $1 and task_key = any($2)`, rig.issue, []string{rig.work, rig.extra})
 		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 	})
+}
+
+func TestARequiredProductionCheckHoldsVerifiedChildClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, project string }{
+		{"pending report keeps the tester live", "R22P"},
+		{"pass and fail retain their check outcome", "R22F"},
+		{"repeated close preserves the recorded check", "R22R"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, tc.project)
+			parent := rig.routeTour.issue(t)
+			wantStatus(t, "record the production check's parent",
+				dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+rig.issue,
+					map[string]any{"parent": parent.Key}, "alice"), http.StatusOK)
+			rig.approveVerification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+			wantStatus(t, "register the merging task",
+				rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": []any{closeTask("work", map[string]any{"merges": true})}}), http.StatusOK)
+			mergeAttempt := uuid.NewString()
+			rig.seedAttempt(t, "work", mergeAttempt, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
+			rig.protectedMerge(t, 70)
+			rig.record(t, "k1", "pass", headCommit)
+			rig.passStands(t, "k1", model.PassStandsYes)
+			workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
+			if err != nil || workflow.Plan == nil {
+				t.Fatalf("read the child's selected plan: %v", err)
+			}
+			check := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, "default/work")
+			seedExec(t, rig.database, "retain the required production check",
+				`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.issue, check)
+			before := rig.events(t, "issue.closed")
+			wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckPending, check)
+			rig.seedProductionCheck(t, check, mergeAttempt, "fail", mergeCommit)
+			wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckFailed, check)
+			if closed := rig.events(t, "issue.closed"); closed != before {
+				t.Fatalf("the pending or failed check emitted %d child closes, want %d", closed, before)
+			}
+			rig.seedProductionCheck(t, check, mergeAttempt, "pass", mergeCommit)
+			request := uuid.NewString()
+			revision := rig.revision(t)
+			closed := rig.close(t, rig.daemon, request, revision)
+			wantClosed(t, closed, closeOutcomeClosed)
+			replay := rig.close(t, rig.daemon, request, revision)
+			if !sameCloseRecord(closed, replay) || rig.events(t, "issue.closed") != before+1 {
+				t.Fatalf("replaying verified child close changed the record or emitted another close")
+			}
+		})
+	}
 }

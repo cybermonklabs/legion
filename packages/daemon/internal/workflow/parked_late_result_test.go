@@ -154,24 +154,78 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 
 func TestAParkedRootsCheckStartsAgainWhenASessionThatClaimsNoTreeMovesItIntoTheWorkflow(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
-	rig.lastLook(waitRoot)
-	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U",
-		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
-	rig.stands(waitRoot, phase.Verifying, "backlog")
-	check := rig.check(waitRoot)
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
-	looks := len(rig.lookStarts(waitRoot))
-	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "U", ActorSession: "ses-outside"})
-	if left := rig.issue(waitRoot); left.Status != "in_progress" || record.VerificationParked(left) {
-		t.Fatalf("%s after an in_progress of a session that claims no tree stands at %s with status %s, want in_progress, out of its park",
-			waitRoot, left.Phase, left.Status)
-	}
-	if got := len(rig.lookStarts(waitRoot)); got != looks+1 {
-		t.Fatalf("look starts of %s once a session that claims no tree moved it out of its park = %d, want %d; the check is %+v",
-			waitRoot, got, looks+1, rig.check(waitRoot))
+	for _, tc := range []struct {
+		name, status, session, person string
+		requester                     claim.Role
+		changed, resumes, skipBacklog bool
+	}{
+		{name: "session in progress", status: "in_progress", session: "ses-outside", changed: true},
+		{name: "session todo", status: "todo", session: "ses-outside", changed: true},
+		{name: "controller todo", status: "todo", requester: claim.RoleController, changed: true},
+		{name: "person testing", status: "testing", person: "a-person", changed: true},
+		{name: "person edits the title while a session's unseen todo stands", status: "todo", person: "a-person"},
+		{name: "person todo after an unobserved backlog", status: "todo", requester: claim.RoleController, changed: true, skipBacklog: true},
+		{name: "person todo", status: "todo", person: "a-person", changed: true, resumes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWaitRig(t, claim.RoleTester)
+			rig.seedRoot(phase.Merging, "retro")
+			takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
+			rig.lastLook(waitRoot)
+			if _, err := rig.pool.Exec(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
+				values ('LEGION', $1, $2, 'admission')`, waitRoot, rig.now.Add(-time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U",
+				DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2, StatusChanged: true})
+			rig.stands(waitRoot, phase.Verifying, "backlog")
+			check := rig.check(waitRoot)
+			rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+			looks := len(rig.lookStarts(waitRoot))
+			if looks == 0 || !rig.check(waitRoot).Open() {
+				t.Fatal("the parked root did not retain an open production check")
+			}
+			assertObserved := func(seq int64, local, remote string, starts int) {
+				t.Helper()
+				got := rig.issue(waitRoot)
+				if got.Phase != phase.Verifying || got.Status != local || got.DispatchStatus != remote || got.LastDispatchSeq != seq {
+					t.Errorf("sequence %d has phase %s, local status %q, Dispatch status %q, saved sequence %d; want verifying, %q, %q, %d",
+						seq, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, local, remote, seq)
+				}
+				var open, resumed int
+				if err := rig.pool.QueryRow(t.Context(), `select count(*), count(*) filter (where began_by = 'resume')
+					from flow_runs where project = 'LEGION' and issue = $1 and ended_at is null`, waitRoot).Scan(&open, &resumed); err != nil {
+					t.Fatal(err)
+				}
+				if newLooks := len(rig.lookStarts(waitRoot)) - looks; newLooks != starts || open != starts || resumed != starts {
+					t.Errorf("sequence %d started %d additional check looks and has %d open flow runs (%d resumed), want %d of each",
+						seq, newLooks, open, resumed, starts)
+				}
+			}
+			apply := func(seq int64, status, session, person string, requester claim.Role, changed bool) {
+				t.Helper()
+				mustTake(t, "the Dispatch status observation", rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: seq,
+					Type: "issue.updated", Status: status, Title: "root", Rank: "U", ActorSession: session, PersonActor: person,
+					Requester: requester, DaemonActor: requester == claim.RoleController, StatusChanged: changed}))
+			}
+			apply(3, tc.status, tc.session, tc.person, tc.requester, tc.changed)
+			if tc.resumes {
+				assertObserved(3, "testing", "todo", 1)
+			} else {
+				assertObserved(3, "backlog", tc.status, 0)
+				restarted := newWaitRigOn(t, rig.pool, claim.RoleTester)
+				restarted.now, restarted.facts = rig.now, rig.facts
+				rig = restarted
+				rig.fact(intake.DaemonBooted{Boot: 2})
+				assertObserved(3, "backlog", tc.status, 0)
+				if !tc.skipBacklog {
+					apply(4, "backlog", "", "a-person", "", true)
+					assertObserved(4, "backlog", "backlog", 0)
+				}
+				apply(5, "todo", "", "a-person", "", true)
+				assertObserved(5, "testing", "todo", 1)
+			}
+		})
 	}
 }
 

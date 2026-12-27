@@ -44,6 +44,8 @@ type Store interface {
 
 	AncestorsOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
 
+	RootsBeneath(ctx context.Context, tx pgx.Tx, project, key string) ([]Issue, error)
+
 	QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error)
 
 	QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error)
@@ -169,6 +171,7 @@ type Store interface {
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
 
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	CompletePullRequestMerge(ctx context.Context, tx pgx.Tx, issue string, generation uint64, merge Merge) error
 
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
@@ -316,6 +319,7 @@ type Store interface {
 	FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
 
 	CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
+	CompleteMergeSnapshotFromGitHub(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
 
 	MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (MergeHistoryRow, error)
 
@@ -588,6 +592,10 @@ type Store interface {
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
+	SlotReservations(ctx context.Context, tx pgx.Tx) ([]SlotReservation, error)
+	ReserveAdmissionSlot(ctx context.Context, tx pgx.Tx, issue Issue, slot Slot, revision int64, moveToActive bool) (SlotReservation, error)
+	ReleaseAdmissionReservation(ctx context.Context, tx pgx.Tx, reservation SlotReservation) error
+	ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx.Tx, project string) error
 
 	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error
 
@@ -636,6 +644,8 @@ type Store interface {
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
+
+	DropOlderUnattemptedSuspensions(ctx context.Context, tx pgx.Tx, row OutboxRow, newerID int64) error
 
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 

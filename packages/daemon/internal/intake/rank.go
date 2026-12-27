@@ -25,11 +25,12 @@ type ForeignIssue struct {
 func (ForeignIssue) namedIssue() (string, bool) { return "", false }
 
 type RankAsk struct {
-	ID                 uint64
-	Project            string
-	Returned, Starting []string
-	Holding            []string
-	Waiting            []string
+	ID                   uint64
+	Project              string
+	Returned, Starting   []string
+	Holding              []string
+	Waiting              []string
+	RecheckTaskAdmission bool
 }
 
 type RankDecisionRead struct {

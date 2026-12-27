@@ -384,7 +384,7 @@ func importedPreparedInputs(input *dispatch.TaskWorkflowImport, task legacyTaskD
 		}
 		d := defs[id]
 		key := d.LegacyTask
-		if work := "work:" + key; positions[key] > 1 && heads[work] == source.Report.Commit && heads[work] != "" {
+		if work := "work:" + key; positions[key] > 1 && d.Type != "implementation" && d.Role != "implementer" && heads[work] != "" {
 			key = work
 		}
 		if head := heads[key]; head != "" {
@@ -398,6 +398,9 @@ func importedPreparedInputs(input *dispatch.TaskWorkflowImport, task legacyTaskD
 			edges = append(edges, edge)
 		}
 	}
+	// A joined work head can differ from the only reported result of a legacy
+	// task. The prepared-pull check proves that head without inventing a report.
+	// Each saved result head must still name a current imported result.
 	for key, head := range heads {
 		if seen[key] || strings.HasPrefix(key, "work:") {
 			continue
@@ -426,6 +429,8 @@ func preparedImportResult(a *dispatch.TaskImportAttempt) bool {
 		r.Verdict != "pass" || !preparedCommit(r.Commit) || pull == nil || pull.Repository == "" || pull.Number <= 0 {
 		return false
 	}
+	// Keep the older approval pending. Dispatch decides whether the exact review
+	// and its input attempts still stand when it commits the import.
 	return slices.ContainsFunc(a.Launches, func(l dispatch.TaskImportLaunch) bool {
 		p := l.Placement
 		return l.Number == r.Launch && l.Session == r.Session && p != nil &&

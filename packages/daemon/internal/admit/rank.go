@@ -96,6 +96,7 @@ func (a *Admission) askRank(ctx context.Context, ask intake.RankAsk) {
 func rankAskOf(project string, j *passJudgement) intake.RankAsk {
 	ask := intake.RankAsk{Project: project, Holding: holderKeys(record.OwnSlots(j.issues, j.slots)), Waiting: j.slotWaiters()}
 	for _, entry := range j.line {
+		ask.RecheckTaskAdmission = ask.RecheckTaskAdmission || entry.ReadyTaskWork
 		if entry.Part == record.PartReturned {
 			ask.Returned = append(ask.Returned, entry.Issue.Key)
 		} else {
@@ -337,6 +338,7 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		}
 		a.rankedStarting = ask.Starting
 	}
+	a.rankNeedsTaskRead = ask.RecheckTaskAdmission && (answer != nil && stale == "" || refused == record.RankReasonNoRoute)
 	serial := r.serial()
 	afterCommit(ctx, func() {
 		r.mu.Lock()

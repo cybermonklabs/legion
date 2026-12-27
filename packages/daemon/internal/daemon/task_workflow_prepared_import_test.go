@@ -26,26 +26,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+const preparedImportInputRun = "2276f97a-0aaf-4a9b-9d2b-62edc7aa549a"
+
 func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 	const issue = "LEGION-208"
 	const repo = "acme/widgets"
 	const head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const inputHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const changedHead = "cccccccccccccccccccccccccccccccccccccccc"
+	const workHead = "dddddddddddddddddddddddddddddddddddddddd"
 	branch := claim.TaskBranch(issue, "d")
 	for _, tc := range []struct {
 		name            string
 		move            bool
+		provedWorkHead  string
 		unsupported     bool
 		strip           bool
 		stripDefinition bool
 		wantError       string
 	}{
-		{name: "listed-only proof freezes and retries byte for byte"},
-		{name: "dependency changes during proof and refuses the freeze", move: true, wantError: "stale_inputs"},
-		{name: "old proof response omits the receiver capability", unsupported: true, wantError: "prepared_placement_unsupported"},
-		{name: "a replica acknowledges import but loses placement", strip: true, wantError: "prepared_placement_missing"},
-		{name: "readback omits the native pull assignment", stripDefinition: true, wantError: "prepared_placement_missing"},
+		{name: "listed-only proof of the unreported work head freezes and retries byte for byte", provedWorkHead: workHead},
+		{name: "the unreported work head cannot be checked", wantError: "input_unavailable"},
+		{name: "the pull contains another work head", provedWorkHead: changedHead, wantError: "input_missing"},
+		{name: "dependency changes during proof and refuses the freeze", provedWorkHead: workHead, move: true, wantError: "stale_inputs"},
+		{name: "old proof response omits the receiver capability", provedWorkHead: workHead, unsupported: true, wantError: "prepared_placement_unsupported"},
+		{name: "a replica acknowledges import but loses placement", provedWorkHead: workHead, strip: true, wantError: "prepared_placement_missing"},
+		{name: "readback omits the native pull assignment", provedWorkHead: workHead, stripDefinition: true, wantError: "prepared_placement_missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -55,7 +61,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 			}
 			t.Cleanup(st.Close)
 			st.Pool().UseProject("LEGION")
-			seedPreparedTaskImport(t, st, issue, repo, branch, inputHead)
+			seedPreparedTaskImport(t, st, issue, repo, branch, inputHead, workHead)
 			var observations sync.Mutex
 			var calls int
 			var sent [][]byte
@@ -78,10 +84,13 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 					calls++
 					if err := json.NewDecoder(r.Body).Decode(&check); err != nil || check.Repository != repo || check.Branch != branch ||
 						check.Task != "d" || check.Number != 0 || check.Head != "" || check.Generation != 1 || check.Attempt != 1 ||
-						len(check.Inputs) != 1 || check.Inputs["a"] != inputHead {
+						check.Inputs["a"] != inputHead {
 						t.Errorf("invalid preparation proof input: %+v (%v)", check, err)
 						http.Error(w, "wrong preparation basis", http.StatusBadRequest)
 						return
+					}
+					if len(check.Inputs) != 2 || check.Inputs["work:a"] != workHead {
+						t.Errorf("preparation checked inputs %v, want a at %s and work:a at %s", check.Inputs, inputHead, workHead)
 					}
 					if tc.move {
 						if tag, err := st.Pool().Exec(r.Context(), `update plan_tasks set passed_head = $2 where issue = $1 and generation = 1 and task = 'a'`, issue, changedHead); err != nil || tag.RowsAffected() != 1 {
@@ -91,10 +100,17 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 						}
 					}
 					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode(dispatch.PreparedPullAnswer{
-						Reason: "prepared", PreparedPlacementSupported: !tc.unsupported,
-						Pull: &dispatch.PreparedPull{Repository: repo, Branch: branch, Number: 47, Head: head, Base: "main"},
-					})
+					answer := dispatch.PreparedPullAnswer{Reason: "prepared", PreparedPlacementSupported: !tc.unsupported,
+						Pull: &dispatch.PreparedPull{Repository: repo, Branch: branch, Number: 47, Head: head, Base: "main"}}
+					if requested := check.Inputs["work:a"]; requested != "" {
+						switch {
+						case tc.provedWorkHead == "":
+							answer = dispatch.PreparedPullAnswer{Reason: "input_unavailable"}
+						case requested != tc.provedWorkHead:
+							answer = dispatch.PreparedPullAnswer{Reason: "input_missing"}
+						}
+					}
+					_ = json.NewEncoder(w).Encode(answer)
 				case "PUT /api/v2/issues/" + issue + "/workflow/import":
 					body, err := io.ReadAll(r.Body)
 					var input dispatch.TaskWorkflowImport
@@ -104,9 +120,16 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 						return
 					}
 					sent = append(sent, body)
+					source := findImportAttempt(input.Attempts, preparedImportInputRun)
+					if source == nil || source.Task != "a" || !source.Current || source.Report == nil || source.Report.Commit != inputHead {
+						t.Errorf("imported dependency = %+v, want current attempt %s at %s", source, preparedImportInputRun, inputHead)
+					}
 					var found bool
 					snapshot = dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 1, Plan: &input.Plan.WorkflowPlan}
 					for _, a := range input.Attempts {
+						if a.Report != nil && a.Report.Commit == workHead {
+							t.Errorf("the separately proved work head became a report on %s", a.Task)
+						}
 						actual := dispatch.WorkflowAttempt{
 							ID: a.ID, Task: a.Task, TeamRun: a.TeamRun, PlanID: input.Plan.ID, Current: a.Current,
 							PreparedPlacement: a.PreparedPlacement, LegacyReviewID: a.LegacyReviewID,
@@ -117,6 +140,9 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 						if a.Task == "d" && a.Current && a.ID != "" && a.PreparedPlacement != nil && a.PreparedPlacement.Repository == repo &&
 							a.PreparedPlacement.PullRequest == 47 && a.PreparedPlacement.Revision == head && len(a.Launches) == 0 && a.Report == nil {
 							found = true
+							if !slices.Equal(a.Inputs, []dispatch.WorkflowInput{{Attempt: preparedImportInputRun}}) {
+								t.Errorf("prepared attempt inputs = %+v, want only the reported dependency", a.Inputs)
+							}
 							actual.Definition = dispatch.WorkflowTask{ID: "d", Repository: repo, PullRequest: 47}
 							if tc.stripDefinition {
 								actual.Definition.PullRequest = 0
@@ -256,19 +282,23 @@ func TestPreparedTaskStartsAfterItsPriorResultAndKeepsDistinctInputs(t *testing.
 			Report: &report.Receipt{Facts: report.Facts{Verdict: "pass", Commit: head}}}
 	}
 	for _, tc := range []struct {
-		name     string
-		previous bool
+		name                             string
+		implementationReport, workReport string
+		previous                         bool
+		wantError                        string
 	}{
-		{name: "a prior completed step keeps its identity and result", previous: true},
-		{name: "final work and implementation use their own heads"},
+		{name: "a prior completed step keeps its identity and result", previous: true, implementationReport: implementation, workReport: checked},
+		{name: "final work and implementation use their own heads", implementationReport: implementation, workReport: checked},
+		{name: "the saved implementation head cannot satisfy the selected work input", implementationReport: implementation, workReport: implementation, wantError: "stale_inputs for r-check"},
+		{name: "refuse the right heads on the wrong imported attempts", implementationReport: checked, workReport: implementation, wantError: "stale_inputs for r-check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := dispatch.TaskWorkflowImport{Plan: &dispatch.TaskImportPlan{Tasks: []dispatch.TaskImportPlanTask{
 				{WorkflowTask: definitions[3].WorkflowTask},
 			}}, Attempts: []dispatch.TaskImportAttempt{
 				passing("upstream-implementation", "i", inherited),
-				passing("direct-implementation", "r", implementation),
-				passing("direct-work", "r-check", checked),
+				passing("direct-implementation", "r", tc.implementationReport),
+				passing("direct-work", "r-check", tc.workReport),
 			}}
 			previous := ""
 			if tc.previous {
@@ -277,7 +307,14 @@ func TestPreparedTaskStartsAfterItsPriorResultAndKeepsDistinctInputs(t *testing.
 			}
 			heads := map[string]string{"i": inherited, "r": implementation, "work:r": checked}
 			pull := dispatch.PreparedPull{Repository: repo, Number: 47, Head: prepared}
-			if err := attachImportedPreparedPlacement(issue, "team", importID, 2, &input, definitions[3], definitions, heads, pull, tc.previous); err != nil {
+			err := attachImportedPreparedPlacement(issue, "team", importID, 2, &input, definitions[3], definitions, heads, pull, tc.previous)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || selectedPreparedAttempt(&input, "d") != nil {
+					t.Fatalf("attach prepared placement = %v, want %s and no dependent attempt", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("prepare the saved next join: %v", err)
 			}
 			got := selectedPreparedAttempt(&input, "d")
@@ -388,7 +425,7 @@ func TestPreparedTaskImportRechecksAfterAnOverlappingLegacyWriter(t *testing.T) 
 	st.Pool().UseProject("LEGION")
 	head := strings.Repeat("a", 40)
 	branch := claim.TaskBranch(issue, "d")
-	seedPreparedTaskImport(t, st, issue, repo, branch, head)
+	seedPreparedTaskImport(t, st, issue, repo, branch, head, strings.Repeat("b", 40))
 	stage, err := store.ReadTaskWorkflowImport(ctx, st.Pool(), issue)
 	if err != nil {
 		t.Fatal(err)
@@ -454,11 +491,10 @@ func TestPreparedTaskImportRechecksAfterAnOverlappingLegacyWriter(t *testing.T) 
 	}
 }
 
-func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, inputHead string) {
+func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, inputHead, workHead string) {
 	t.Helper()
 	const planID = "02bc3744-25c8-4d07-8d5f-df8410607089"
 	const importID = "23235608-075f-4dd0-a818-439fa38f99b9"
-	const inputRun = "2276f97a-0aaf-4a9b-9d2b-62edc7aa549a"
 	ctx := t.Context()
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -470,9 +506,9 @@ func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, 
 		values ($1, 'LEGION', $1, 'Older branch preparation', 'reviewing', 1, 'in_progress', 'A', 1, $2, $2, 'main')`, issue, repo)
 	exec(`insert into issue_plans (issue, generation, version, artifact_id, source, given_by, given_at)
 		values ($1, 1, 1, $2, 'owner', 'owner', now())`, issue, planID)
-	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch, passed_head, needs)
-		values ($1, 1, 'a', 1, 'Implement a.', 'done', 'step', 1, '', $2, '{}'),
-		       ($1, 1, 'd', 1, 'Review the port.', 'running', 'step', 1, $3, '', '{a}')`, issue, inputHead, branch)
+	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch, passed_head, joined_head, needs)
+		values ($1, 1, 'a', 1, 'Implement a.', 'done', 'step', 1, '', $2, $4, '{}'),
+		       ($1, 1, 'd', 1, 'Review the port.', 'running', 'step', 1, $3, '', '', '{a}')`, issue, inputHead, branch, workHead)
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := recordtest.SeedLegacyJoinWait(ctx, tx, issue, 1, "d", time.Now().UTC())
 		return err
@@ -489,18 +525,19 @@ func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, 
 	legacy, err := json.Marshal(map[string]any{
 		"issue": map[string]any{"repo": repo, "github_repo": repo},
 		"tasks": []any{
-			map[string]any{"task": "a", "generation": 1, "plan_version": 1, "state": "done", "running_kind": "step", "position": 1, "passed_head": inputHead},
+			map[string]any{"task": "a", "generation": 1, "plan_version": 1, "state": "done", "running_kind": "step", "position": 1, "passed_head": inputHead, "joined_head": workHead},
 			map[string]any{"task": "d", "generation": 1, "plan_version": 1, "state": "running", "running_kind": "step", "position": 1, "branch": branch, "step_wait": "join", "join_attempt": 1, "needs": []string{"a"}},
 		},
 		"runs": []any{map[string]any{"task": "a", "generation": 1, "kind": "step", "place": 1, "starts": 1, "entry": 4,
 			"run": "ended", "role": "implementer", "claim": "legion-legion-legion-208-implementer", "started_at": time.Now().UTC(), "end_commit": inputHead,
-			"record": map[string]any{"id": inputRun, "session": "original-implementation", "result": "passed", "endCommit": inputHead}}},
+			"record": map[string]any{"id": preparedImportInputRun, "session": "original-implementation", "result": "passed", "endCommit": inputHead}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	exec(`insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
 		values ($1, 'LEGION', $2::uuid, 1, $3::jsonb, $4::jsonb)`, issue, importID, defs, legacy)
-	exec(`update plan_tasks set joined_inputs = jsonb_build_object('a', $2::text)
-		where issue = $1 and generation = 1 and task = 'd'`, issue, inputHead)
+	// The import was staged before recovery put the normalized map in the durable plan.
+	exec(`update plan_tasks set joined_inputs = jsonb_build_object('a', $2::text, 'work:a', $3::text)
+		where issue = $1 and generation = 1 and task = 'd'`, issue, inputHead, workHead)
 }

@@ -24,6 +24,7 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim = st.HasTaskClaim
 	const bootstrap = "bootstrap"
+	const repository = "acme/widgets"
 	r.sup.deps.StepStands = func(_ context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 		return c.Issue == custodyTestIssue && d.Phase == phase.Admitted && d.Generation == 1 && d.PlanTask == bootstrap, nil
 	}
@@ -41,6 +42,7 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.rt.ScriptPodRepository(owner, repository)
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: owner}); err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +55,13 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 		t.Fatal(err)
 	}
 	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
-	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	if got := machine.Claim().WorkingRepository; got == nil || got.StringOrEmpty() != repository {
+		t.Fatalf("the running architect's recorded repository = %v, want %q", got, repository)
+	}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Repository: new(repository), Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner"}, Current: true}}}
+			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: repository}, Current: true}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)

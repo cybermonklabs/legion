@@ -107,6 +107,9 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 					return err
 				}
 			}
+			if err := workflow.ProjectReviewChecks(ctx, tx, readReviewCIEvidence); err != nil {
+				return err
+			}
 			answer.Approval, err = readWorkflowApproval(ctx, tx, key)
 			if err != nil {
 				return err
@@ -776,13 +779,14 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision}
-	if err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch); err != nil {
+	reviewBase, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch)
+	if err != nil {
 		return nil, taskWriteError(err)
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, taskWriteError(err)
 	}
-	return report.Confirmation{Placement: placement}, nil
+	return report.Confirmation{Placement: placement, ReviewBase: reviewBase}, nil
 }
 
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
@@ -1001,6 +1005,10 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
 		return errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
 	}
+	source := workflow.TaskResultAttempt(workflow.Slot(*slot.Serves))
+	if source != nil && pull.JoinedDeliveryOwed(source.Report) {
+		return errorf(apicode.RunReportConflict, "Dispatch has not verified the reviewed component content in the assigned protected merge")
+	}
 	if !slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool {
 		source := workflow.Attempt(input.Attempt)
 		return source != nil && source.TaskKey == *slot.Serves && source.Delivered && workflow.ReportedPull(source) == pull
@@ -1082,6 +1090,15 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err
+	}
+	if !historical && decision == "pass" && facts.Verdict == "pass" && a.Definition.ReviewsWork() {
+		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, launch.Placement, facts.Commit, readReviewCIEvidence)
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			decision = "waiting"
+		}
 	}
 	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
 }

@@ -1,9 +1,14 @@
 package admit
 
 import (
+	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
@@ -30,6 +35,7 @@ func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
 		t.Fatal("the gate-first path promoted the root; want its registration to restart the member without promotion")
 	}
 	assertMembersBack(t, pool, admission, lines)
+	grantReturningMemberFlow(t, pool)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
 		testProject, rmImplementing).Scan(&restarted); err != nil || restarted == old {
@@ -63,6 +69,7 @@ func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
 		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
 	}
 	assertMembersBack(t, pool, admission, lines)
+	grantReturningMemberFlow(t, pool)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
 		testProject, rmImplementing).Scan(&restarted); err != nil {
@@ -88,6 +95,7 @@ func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
 		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
 	}
 	assertMembersBack(t, pool, admission, lines)
+	grantReturningMemberFlow(t, pool)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
 		testProject, rmImplementing).Scan(&restarted); err != nil {
@@ -98,5 +106,42 @@ func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
 		from flow_pre_record_ended e join flow_boots b using (project) where e.project=$1 and e.issue=$2`,
 		testProject, rmImplementing).Scan(&endedAtBoot); err != nil || !endedAtBoot {
 		t.Fatalf("pre-record end observed at first boot: got %t (%v), want true", endedAtBoot, err)
+	}
+}
+
+func grantReturningMemberFlow(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := t.Context()
+	var alreadyOpen bool
+	if err := pool.QueryRow(ctx, `select exists (
+		select 1 from flow_runs where project = $1 and issue = $2 and ended_at is null
+	)`, testProject, rmImplementing).Scan(&alreadyOpen); err != nil || alreadyOpen {
+		t.Fatalf("before capacity returned, the member had an open flow row = %t (%v), want none", alreadyOpen, err)
+	}
+	seedNoRankRoute(t, pool)
+	reader := returningMemberAdmission(t, pool, 3)
+	ctx = reader.ReadTaskAdmission(ctx, append([]string{rmRoot, rmActive}, rmMembers...))
+	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := reader.Apply(ctx, tx, intake.ControllerTick{})
+		return err
+	}); err != nil {
+		t.Fatalf("grant the returning member's slot: %v", err)
+	}
+	if !holdsSlot(t, pool, rmImplementing) {
+		apply(t, pool, reader, "flow-other-parked", intake.DispatchIssue{
+			Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "backlog", Title: rmActive, Rank: "A", HandedOver: handed,
+		}, reader.engine)
+		seedNoRankRoute(t, pool)
+		ctx = reader.ReadTaskAdmission(t.Context(), append([]string{rmRoot, rmActive}, rmMembers...))
+		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := reader.Apply(ctx, tx, intake.ControllerTick{})
+			return err
+		}); err != nil {
+			t.Fatalf("grant the returning member's slot after the competing issue parked: %v", err)
+		}
+	}
+	if !holdsSlot(t, pool, rmImplementing) {
+		t.Fatalf("the returning member did not take a slot once capacity opened; slot holders: %+v", slots(t, pool))
 	}
 }

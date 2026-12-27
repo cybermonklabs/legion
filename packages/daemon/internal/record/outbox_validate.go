@@ -95,6 +95,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
+	case ClosedChildCheckNotice:
+		p := value.Proof
+		if value.Kind != ClosedCheckFailedNotice || value.Role != claim.RoleArchitect || value.Reason == "" || value.ResendOf != 0 ||
+			!claim.IsIssueKey(p.Parent) || p.Parent == issue || !claim.IsIssueKey(p.Tree) || p.Tree == issue ||
+			p.ParentTask == "" || p.Generation == 0 || p.CloseEvent <= 0 || p.CloseSeq <= 0 ||
+			p.ResultEvent <= 0 || p.ResultEvent == p.CloseEvent || p.ResultSeq <= p.CloseSeq || p.ResultID == "" {
+			return fmt.Errorf("a closed-child check notice requires the verified close, result, parent task and child generation")
+		}
+		return validateOutboxPayload(issue, value.Notice)
 	case Notice:
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
