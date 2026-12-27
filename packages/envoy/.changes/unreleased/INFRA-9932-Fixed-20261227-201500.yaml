@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A session no longer skips messages that it never confirmed after its consumer was deleted. The floor
+  that a sign-off leaves behind stays the lowest one where the delete is tried again, or where two
+  listeners sign the session off at once. A relay restart that still deletes the consumer, because a
+  pull request waits or the topics changed, now stores the floor first, so a listener that is killed
+  before its create leaves it for the next one, and an orderly stop waits for the create. The records
+  on `notifications.envoy.resume.<session id>` carry three new fields, `ends`, `ends_at` and
+  `from_first`; an older listener ignores them. After such a kill a session can get messages again that
+  it has already confirmed.
+time: 2026-12-27T20:15:00Z
+custom:
+  Issue: INFRA-9932
