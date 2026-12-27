@@ -508,11 +508,26 @@ func heldPodInUpdateRound(t *testing.T, timing projectReleaseTiming) (rig *idleW
 	return rig, held, implementer, planner
 }
 
+func (r *idleWakeRig) passRefusedStop(bound *clocktest.Fake, started api.ProjectReleaseResponse, stored, refused claim.Token) time.Time {
+	r.t.Helper()
+	idleRigEventually(r.t, "both claims stopped in their machines and only one stop stored", func() bool {
+		claims := r.claimsByToken()
+		return claims[stored].State == string(api.ClaimQueued) && claims[refused].State == string(api.ClaimQueued) &&
+			r.claimReleaseStopped(stored) && !r.claimReleaseStopped(refused)
+	})
+	stopAt := started.BoundAt.Add(r.cfg.WorkerStopTimeout)
+	bound.AwaitArmedAt(r.t, "the release's refused stop settlement deadline", stopAt)
+	bound.Set(stopAt)
+	return stopAt
+}
+
 func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 	t.Parallel()
-	rig, held, implementer, planner := heldPodInUpdateRound(t, projectReleaseTiming{})
+	bound, timing := releaseStopTiming()
+	rig, held, implementer, planner := heldPodInUpdateRound(t, timing)
 
-	rig.startRelease("10s")
+	started := rig.startRelease("10s")
+	rig.passRefusedStop(bound, started, implementer, planner)
 	release, _ := rig.awaitReleaseFinished()
 	if line := releaseLine(t, release, held.pod); line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, "the store holds it") {
 		t.Fatalf("the pod's line is %+v, want it left for the planner's stop the store did not take", line)
@@ -541,14 +556,7 @@ func TestProjectReleaseNamesARoundItCouldNotEnd(t *testing.T) {
 		"the store refused the write", "serialization_failure")
 
 	started := rig.startRelease("10s")
-	idleRigEventually(t, "both claims stopped in their machines and only the implementer's stop stored", func() bool {
-		claims := rig.claimsByToken()
-		return claims[implementer].State == string(api.ClaimQueued) && claims[planner].State == string(api.ClaimQueued) &&
-			rig.claimReleaseStopped(implementer) && !rig.claimReleaseStopped(planner)
-	})
-	stopAt := started.BoundAt.Add(rig.cfg.WorkerStopTimeout)
-	bound.AwaitArmedAt(t, "the release's refused stop settlement deadline", stopAt)
-	bound.Set(stopAt)
+	stopAt := rig.passRefusedStop(bound, started, implementer, planner)
 	finishAt := stopAt.Add(2 * rig.cfg.WorkerStopTimeout)
 	bound.AwaitArmedAt(t, "the release's refused held claim settlement deadline", finishAt)
 	bound.Set(finishAt)
