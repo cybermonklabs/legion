@@ -28,7 +28,30 @@ type cell struct {
 	quiets     []*quietEdge
 }
 
-func (c *cell) has(o *object) bool { return c.set.has(o) || inAny(c.shares, o) }
+func (c *cell) has(o *object) bool {
+	if len(c.held) <= smallSet {
+		return slices.Contains(c.held, o) || inAny(c.shares, o)
+	}
+	return c.set.has(o) || inAny(c.shares, o)
+}
+
+func (c *cell) hold(o *object) {
+	c.held = append(c.held, o)
+	switch n := len(c.held); {
+	case n == smallSet+1:
+		c.set = setOf(c.held)
+	case n > smallSet:
+		c.set.add(o)
+	}
+}
+
+func setOf(objects []*object) objectSet {
+	var set objectSet
+	for _, o := range objects {
+		set.add(o)
+	}
+	return set
+}
 
 func anyHolds(held []*cell, o *object) bool {
 	for _, c := range held {
@@ -201,10 +224,19 @@ func (sets frozenSets) part(f *frozen, k part) *frozen {
 }
 
 func (s *state) freeze() {
+	next := make(map[*funcNode][]*funcNode, len(s.edges))
+	for from := range s.edges {
+		next[from] = s.successors(from)
+	}
+	s.next = next
 	sets := frozenSets{}
 	for c := range s.cells.each {
 		if len(c.held) > 0 {
-			c.shares = append(c.shares, sets.of(&objectSet{pages: c.set.pages}, c.held))
+			set := c.set
+			if len(c.held) <= smallSet {
+				set = setOf(c.held)
+			}
+			c.shares = append(c.shares, sets.of(&set, c.held))
 			c.set, c.held, c.passed = objectSet{}, nil, 0
 		}
 	}

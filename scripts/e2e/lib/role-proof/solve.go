@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"go/types"
+	"maps"
 	"slices"
 )
 
@@ -40,6 +41,8 @@ type state struct {
 	placed     map[place][]*object
 	work       []*cell
 	track      *consulted
+	settled    []*baseReads
+	next       map[*funcNode][]*funcNode
 	writes     writeIndex
 }
 
@@ -89,25 +92,6 @@ func (c *consulted) holder(holder *funcNode) {
 	if c != nil {
 		c.holders[holder] = true
 	}
-}
-
-func (c *consulted) addedIn(l *state) bool {
-	for n := range c.nodes {
-		if c := l.cells.at(n); c != nil && (len(c.held) > 0 || len(c.shares) > 0) {
-			return true
-		}
-	}
-	for site := range c.sites {
-		if len(l.callees[site]) > 0 || l.calleeless[site] {
-			return true
-		}
-	}
-	for holder := range c.holders {
-		if len(l.handed[holder]) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 type handedFunc struct {
@@ -261,8 +245,7 @@ func (s *state) add(n *node, objects ...*object) {
 		if own == nil {
 			own = s.cells.of(n)
 		}
-		own.set.add(o)
-		own.held = append(own.held, o)
+		own.hold(o)
 		s.queue(own)
 	}
 }
@@ -344,12 +327,19 @@ func (s *state) edge(from, to *funcNode) {
 }
 
 func (s *state) successors(from *funcNode) []*funcNode {
-	var out []*funcNode
-	for l := s; l != nil; l = l.parent {
-		for to := range l.edges[from] {
-			out = append(out, to)
-		}
+	if next, ok := s.next[from]; ok {
+		return next
 	}
+	var above []*funcNode
+	if s.parent != nil {
+		above = s.parent.successors(from)
+	}
+	own := s.edges[from]
+	if len(own) == 0 {
+		return above
+	}
+	out := slices.AppendSeq(slices.Grow([]*funcNode(nil), len(above)+len(own)), maps.Keys(own))
+	out = append(out, above...)
 	slices.SortFunc(out, func(x, y *funcNode) int { return x.id - y.id })
 	return out
 }
@@ -497,6 +487,30 @@ func dispatchable(o *object) bool {
 	return false
 }
 
+func (s *state) unsettled() []*funcNode {
+	if s.settled == nil {
+		return s.reachable()
+	}
+	seed := s.settled[len(s.settled)-1]
+	touched := seed.touchedIn(s)
+	var layer []*funcNode
+	if len(s.settled) > 1 {
+		layer = s.parent.order
+		for _, fn := range s.settled[0].bodies {
+			if i, ok := seed.at[fn]; ok {
+				touched[i] = true
+			}
+		}
+	}
+	var out []*funcNode
+	for i, fn := range seed.bodies {
+		if touched[i] {
+			out = append(out, fn)
+		}
+	}
+	return append(append(out, layer...), s.order...)
+}
+
 func (s *state) settle() {
 	for {
 		s.solve()
@@ -504,7 +518,7 @@ func (s *state) settle() {
 		var reasons []string
 		var files []candidateSite
 		var noCallee []bool
-		for _, fn := range s.reachable() {
+		for _, fn := range s.unsettled() {
 			t := s.p.template(fn)
 			for _, site := range t.calls {
 				if s.bin.zeroCallee(site) {
@@ -558,7 +572,7 @@ func (s *state) settle() {
 }
 
 func (s *state) checkRoles() {
-	for _, fn := range s.reachable() {
+	for _, fn := range s.unsettled() {
 		for _, site := range s.p.template(fn).calls {
 			if role := s.unaccounted(site); role != "" {
 				defect("a fixpoint of %s reached the call %s in %s, whose %s", s.bin.id, site.callExpr(), site.holder.name(s.p.fset), role)

@@ -51,7 +51,7 @@ type binary struct {
 	startsState *startClosure
 	eligibleMu  sync.Mutex
 	eligible    map[*funcNode]bool
-	seedReads   map[*funcNode]baseRead
+	seedReads   *baseReads
 	layers      []*layer
 	testLayer   map[*funcNode]*layer
 	layered     atomic.Int64
@@ -61,26 +61,41 @@ type binary struct {
 	reread      atomic.Int64
 }
 
-type baseRead struct {
-	read  *bodyRead
-	base  *state
-	track *consulted
+type baseReads struct {
+	bodies  []*funcNode
+	at      map[*funcNode]int
+	reads   []*bodyRead
+	nodes   map[*node][]int
+	sites   map[*callSite][]int
+	holders map[*funcNode][]int
 }
 
-func (br baseRead) stands(s *state) bool {
-	for l := s; l != nil && l != br.base; l = l.parent {
-		if br.track.addedIn(l) {
-			return false
+func (r *baseReads) touchedIn(s *state) []bool {
+	touched := make([]bool, len(r.bodies))
+	mark := func(bodies []int) {
+		for _, i := range bodies {
+			touched[i] = true
 		}
 	}
-	return true
+	for c := range s.cells.each {
+		if len(c.held) > 0 || len(c.shares) > 0 {
+			mark(r.nodes[c.n])
+		}
+	}
+	for site := range s.callees {
+		mark(r.sites[site])
+	}
+	for holder := range s.handed {
+		mark(r.holders[holder])
+	}
+	return touched
 }
 
 type layer struct {
 	helper *funcNode
 	built  sync.Once
 	state  *state
-	reads  map[*funcNode]baseRead
+	reads  *baseReads
 	failed any
 	left   atomic.Int64
 }
@@ -242,23 +257,28 @@ func (b *binary) walk(test *funcNode, marks []bool) (reached, []*funcNode) {
 }
 
 func (b *binary) testFixpoint(test *funcNode) reached {
-	base, memos := b.seed(), []map[*funcNode]baseRead{b.seedReads}
+	base, reads := b.seed(), []*baseReads{b.seedReads}
 	l := b.testLayer[test]
 	if l != nil {
 		l.built.Do(func() { b.build(l) })
 		if l.failed != nil {
 			panic(l.failed)
 		}
-		base, memos = l.state, []map[*funcNode]baseRead{l.reads, b.seedReads}
+		base, reads = l.state, []*baseReads{l.reads, b.seedReads}
 		defer b.release(l)
 	}
 	s := newState(b, base)
 	s.candidates = true
+	if b.seedReads != nil {
+		s.settled = reads
+	}
 	s.activate(test)
 	s.settle()
 	read := newReader(s)
 	read.bin = b
-	read.memos = memos
+	for _, from := range s.settled {
+		read.memos = append(read.memos, standing{from, from.touchedIn(s)})
+	}
 	found := read.reachOf(test, s.reachable())
 	b.reused.Add(read.reused.Load())
 	b.reread.Add(read.made.Load())
@@ -294,18 +314,33 @@ func (b *binary) releaseOriginal() {
 	b.state, b.read = nil, nil
 }
 
-func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead {
-	each := make([]baseRead, len(bodies))
+func (b *binary) readsOn(base *state, bodies []*funcNode) *baseReads {
+	r := &baseReads{bodies: bodies, at: make(map[*funcNode]int, len(bodies)), reads: make([]*bodyRead, len(bodies)),
+		nodes: map[*node][]int{}, sites: map[*callSite][]int{}, holders: map[*funcNode][]int{}}
+	tracks := make([]*consulted, len(bodies))
 	parallel(b.p.l.r, len(bodies), nil, func() struct{} { return struct{}{} }, func(_, i int, _ struct{}) {
-		track := newConsulted()
-		view := &state{p: base.p, bin: b, parent: base, track: track}
-		each[i] = baseRead{read: newReader(view).body(bodies[i]), base: base, track: track}
+		tracks[i] = newConsulted()
+		view := &state{p: base.p, bin: b, parent: base, track: tracks[i]}
+		r.reads[i] = newReader(view).body(bodies[i])
+		for _, site := range b.p.template(bodies[i]).calls {
+			view.noCallable(site)
+			view.recvUnseen(site)
+			view.unseenCallback(site)
+		}
 	})
-	reads := make(map[*funcNode]baseRead, len(bodies))
 	for i, fn := range bodies {
-		reads[fn] = each[i]
+		r.at[fn] = i
+		for n := range tracks[i].nodes {
+			r.nodes[n] = append(r.nodes[n], i)
+		}
+		for site := range tracks[i].sites {
+			r.sites[site] = append(r.sites[site], i)
+		}
+		for holder := range tracks[i].holders {
+			r.holders[holder] = append(r.holders[holder], i)
+		}
 	}
-	return reads
+	return r
 }
 
 func (b *binary) layer(tests []*funcNode) []int {
@@ -458,15 +493,13 @@ func (b *binary) build(l *layer) {
 	s.activate(l.helper)
 	s.solve()
 	s.freeze()
-	reads := b.readsOn(s, s.order)
-	var stale []*funcNode
-	for _, fn := range seed.reachable() {
-		if !b.seedReads[fn].stands(s) {
-			stale = append(stale, fn)
+	var bodies []*funcNode
+	for i, touched := range b.seedReads.touchedIn(s) {
+		if touched {
+			bodies = append(bodies, b.seedReads.bodies[i])
 		}
 	}
-	maps.Copy(reads, b.readsOn(s, stale))
-	l.state, l.reads = s, reads
+	l.state, l.reads = s, b.readsOn(s, append(bodies, s.order...))
 	b.layered.Add(int64(len(s.order)))
 	alive := b.alive.Add(1)
 	for most := b.mostAlive.Load(); alive > most && !b.mostAlive.CompareAndSwap(most, alive); most = b.mostAlive.Load() {
@@ -486,14 +519,7 @@ func (b *binary) seedHiddenBubble(site *callSite) string {
 	seed := b.seed()
 	if b.seedHidden == nil {
 		b.seedHidden = map[*callSite]string{}
-		var uses []valueUse
-		var starts []*types.Func
-		for _, fn := range seed.reachable() {
-			t := b.p.template(fn)
-			uses = append(uses, t.uses...)
-			starts = append(starts, t.starts...)
-		}
-		b.seedIndex = newSigIndex(uses, starts)
+		b.seedIndex = b.p.sigIndexOf(seed.reachable())
 	}
 	c, ok := b.seedHidden[site]
 	if !ok {

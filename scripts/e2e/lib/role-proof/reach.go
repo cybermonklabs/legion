@@ -283,16 +283,20 @@ type helper struct {
 	label, dir string
 }
 
+type standing struct {
+	from    *baseReads
+	touched []bool
+}
+
 type reader struct {
 	s            *state
 	binary       bool
 	bin          *binary
 	sigs         []bubbleSig
-	memos        []map[*funcNode]baseRead
+	memos        []standing
 	mu           sync.RWMutex
 	bodies       map[*funcNode]*bodyRead
 	bubbles      map[*callSite]*bubbleRead
-	helpers      map[*funcNode]helper
 	reused, made atomic.Int64
 }
 
@@ -314,16 +318,16 @@ func cached[K comparable, V any](mu *sync.RWMutex, cache map[K]V, key K, make fu
 }
 
 func newReader(s *state) *reader {
-	return &reader{s: s, bodies: map[*funcNode]*bodyRead{}, bubbles: map[*callSite]*bubbleRead{}, helpers: map[*funcNode]helper{}}
+	return &reader{s: s, bodies: map[*funcNode]*bodyRead{}, bubbles: map[*callSite]*bubbleRead{}}
 }
 
 func (r *reader) body(fn *funcNode) *bodyRead {
 	return cached(&r.mu, r.bodies, fn, func() *bodyRead {
 		for _, m := range r.memos {
-			if br, ok := m[fn]; ok {
-				if br.stands(r.s) {
+			if i, ok := m.from.at[fn]; ok {
+				if !m.touched[i] {
 					r.reused.Add(1)
-					return br.read
+					return m.from.reads[i]
 				}
 				break
 			}
@@ -355,11 +359,14 @@ func (r *reader) body(fn *funcNode) *bodyRead {
 	})
 }
 
-func (r *reader) helper(fn *funcNode) helper {
-	return cached(&r.mu, r.helpers, fn, func() helper {
-		at := r.s.p.fset.Position(fn.decl.Pos())
-		return helper{label: fmt.Sprintf("%s (%s:%d)", funcKey(fn.decl), at.Filename, at.Line), dir: path.Dir(at.Filename)}
-	})
+func (p *program) helper(fn *funcNode) helper {
+	if h, ok := p.helpers.Load(fn); ok {
+		return h.(helper)
+	}
+	at := p.fset.Position(fn.decl.Pos())
+	h := helper{label: fmt.Sprintf("%s (%s:%d)", funcKey(fn.decl), at.Filename, at.Line), dir: path.Dir(at.Filename)}
+	p.helpers.Store(fn, h)
+	return h
 }
 
 func (r *reader) bubble(b bubbleStart) *bubbleRead {
@@ -481,24 +488,18 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	if test != nil {
 		testDir = path.Dir(fset.Position(test.decl.Pos()).Filename)
 	}
-	var items []heldItem
+	items := make([][]heldItem, 0, len(bodies)+1)
+	var more []heldItem
 	var bubbles []bubbleStart
 	var unresolved []unresolvedCall
-	var uses []valueUse
-	var starts []*types.Func
 	for _, fn := range bodies {
 		if test != nil && fn.decl != nil && fn.decl != test.decl {
-			if h := r.helper(fn); h.dir == testDir {
+			if h := s.p.helper(fn); h.dir == testDir {
 				found.helpers[h.label] = true
 			}
 		}
-		if !r.binary {
-			t := s.p.template(fn)
-			uses = append(uses, t.uses...)
-			starts = append(starts, t.starts...)
-		}
 		read := r.body(fn)
-		items = append(items, read.items...)
+		items = append(items, read.items)
 		bubbles = append(bubbles, read.bubbles...)
 		unresolved = append(unresolved, read.unresolved...)
 	}
@@ -516,7 +517,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			if h.it.kind == kindClockUnresolved {
 				unseenCallbacks = append(unseenCallbacks, bubbleItem{h, ref})
 			} else {
-				items = append(items, h)
+				more = append(more, h)
 			}
 		}
 		for _, h := range read.sockets {
@@ -559,7 +560,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			c = hiddenBySig(r.sigs, u.site)
 		case seed == s || keyedByTest(u.site.holder):
 			if index == nil {
-				index = newSigIndex(uses, starts)
+				index = s.p.sigIndexOf(bodies)
 			}
 			c = s.hiddenBubble(u.site, index)
 		default:
@@ -570,7 +571,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			const hides = "%s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see"
 			text := u.site.callExpr() + ": " + fmt.Sprintf(hides, u.why, c)
 			for _, why := range u.reasons {
-				items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: text, in: u.site.holder.holder(), site: u.site.at(), callee: u.site.funExpr(), reason: fmt.Sprintf(hides, why, c), defect: u.defect, call: u.site}, u.site.holder})
+				more = append(more, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: text, in: u.site.holder.holder(), site: u.site.at(), callee: u.site.funExpr(), reason: fmt.Sprintf(hides, why, c), defect: u.defect, call: u.site}, u.site.holder})
 			}
 		}
 	}
@@ -626,46 +627,48 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 		found.bubbleUnresolved[text] = true
 		record("synctest_unresolved", text, b.h.it, b.h.holder, []bubbleRef{b.bubble})
 	}
-	for _, h := range items {
-		bubbles := inBubble[h.holder]
-		inside := h.holder != nil && bubbles != nil
-		switch h.it.kind {
-		case kindSocket:
-			found.socket[s.where(h.it, test)] = true
-			if inside {
-				found.bubbleSocket[s.where(h.it, test)] = true
-				record("synctest_socket", s.where(h.it, test), h.it, h.holder, bubbles)
-			}
-		case kindBubbleSocket:
-			if inside {
+	for _, held := range append(items, more) {
+		for _, h := range held {
+			bubbles := inBubble[h.holder]
+			inside := h.holder != nil && bubbles != nil
+			switch h.it.kind {
+			case kindSocket:
 				found.socket[s.where(h.it, test)] = true
-				found.bubbleSocket[s.where(h.it, test)] = true
-				record("synctest_socket", s.where(h.it, test), h.it, h.holder, bubbles)
-			}
-		case kindNATS:
-			found.nats[s.where(h.it, test)] = true
-			record("real_nats", s.where(h.it, test), h.it, h.holder, nil)
-		case kindSynctest:
-			found.synctest[s.where(h.it, test)] = true
-		case kindClock:
-			found.clock[s.where(h.it, test)] = true
-		case kindUnresolved:
-			at := fset.Position(h.it.pos)
-			text := fmt.Sprintf("%s:%d: %s", at.Filename, at.Line, h.it.text)
-			found.unresolved[text] = true
-			record("unresolved", text, h.it, h.holder, nil)
-			if h.it.defect && !inside && !hidden[h.it.call] {
-				found.defect[text] = true
-			}
-			if inside {
+				if inside {
+					found.bubbleSocket[s.where(h.it, test)] = true
+					record("synctest_socket", s.where(h.it, test), h.it, h.holder, bubbles)
+				}
+			case kindBubbleSocket:
+				if inside {
+					found.socket[s.where(h.it, test)] = true
+					found.bubbleSocket[s.where(h.it, test)] = true
+					record("synctest_socket", s.where(h.it, test), h.it, h.holder, bubbles)
+				}
+			case kindNATS:
+				found.nats[s.where(h.it, test)] = true
+				record("real_nats", s.where(h.it, test), h.it, h.holder, nil)
+			case kindSynctest:
+				found.synctest[s.where(h.it, test)] = true
+			case kindClock:
+				found.clock[s.where(h.it, test)] = true
+			case kindUnresolved:
+				at := fset.Position(h.it.pos)
+				text := fmt.Sprintf("%s:%d: %s", at.Filename, at.Line, h.it.text)
+				found.unresolved[text] = true
+				record("unresolved", text, h.it, h.holder, nil)
+				if h.it.defect && !inside && !hidden[h.it.call] {
+					found.defect[text] = true
+				}
+				if inside {
+					found.bubbleUnresolved[text] = true
+					record("synctest_unresolved", text, h.it, h.holder, bubbles)
+				}
+			case kindClockUnresolved:
+				at := fset.Position(h.it.pos)
+				text := fmt.Sprintf("%s:%d: %s", at.Filename, at.Line, h.it.text)
 				found.bubbleUnresolved[text] = true
 				record("synctest_unresolved", text, h.it, h.holder, bubbles)
 			}
-		case kindClockUnresolved:
-			at := fset.Position(h.it.pos)
-			text := fmt.Sprintf("%s:%d: %s", at.Filename, at.Line, h.it.text)
-			found.bubbleUnresolved[text] = true
-			record("synctest_unresolved", text, h.it, h.holder, bubbles)
 		}
 	}
 	return found
@@ -916,19 +919,22 @@ type sigIndex struct {
 	uses   typeutil.Map
 }
 
-func newSigIndex(uses []valueUse, starts []*types.Func) *sigIndex {
+func (p *program) sigIndexOf(bodies []*funcNode) *sigIndex {
 	index := &sigIndex{}
-	for _, start := range starts {
-		if index.starts.At(start.Type()) == nil {
-			index.starts.Set(start.Type(), start)
+	for _, fn := range bodies {
+		t := p.template(fn)
+		for _, start := range t.starts {
+			if index.starts.At(start.Type()) == nil {
+				index.starts.Set(start.Type(), start)
+			}
 		}
-	}
-	for _, use := range uses {
-		if use.sig == nil {
-			continue
+		for _, use := range t.uses {
+			if use.sig == nil {
+				continue
+			}
+			prior, _ := index.uses.At(use.sig).([]valueUse)
+			index.uses.Set(use.sig, append(prior, use))
 		}
-		prior, _ := index.uses.At(use.sig).([]valueUse)
-		index.uses.Set(use.sig, append(prior, use))
 	}
 	return index
 }

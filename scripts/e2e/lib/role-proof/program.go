@@ -356,6 +356,7 @@ type addresses struct {
 
 type program struct {
 	readVars    sync.Map
+	helpers     sync.Map
 	fieldOwners sync.Map
 	l           *listing
 	fset        *token.FileSet

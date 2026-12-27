@@ -307,11 +307,12 @@ A binary's walks run at once, up to `GOMAXPROCS` at a time, and then its per-tes
 The walks share the binary's reads of bodies, bubbles and helpers, each made from the binary's fixpoint, which no walk changes, so the first read of each stands for every walk.
 The walks and per-test fixpoints read facts the program and the binary built before them: every body's template, the walks' binary fixpoint, the seed every test's own fixpoint starts from and the places of the binary's shared package state.
 Once the seed or a layer is solved, nothing adds to it, so its sets of values are frozen and equal sets are kept once.
-Where a flow brings a frozen set into a location, the state above refers to the set and lists only the values it adds itself; a set of 16 values or fewer is copied.
-Before the per-test fixpoints start, the binary reads each body the seed reaches once, in the seed, and records the locations and calls that read consulted.
+Where a flow brings a frozen set into a location, the state above refers to the set and lists only the values it adds itself; a set of 16 values or fewer is copied, and a location that lists 16 values or fewer is searched value by value.
+Before the per-test fixpoints start, the binary reads each body the seed reaches once, in the seed, and lists for each location, call and function the bodies whose read, or whose calls' settling, consulted it.
 It then drops its original fixpoint and reader so they do not stay alive alongside the per-test states.
 For the shared-state write rule, it retains the original reached altered bodies and their resolved call targets, not the seed's answers.
 A test's own fixpoint adds values to locations and callees to calls over the seed's, so a test takes the seed's read of a body where its own fixpoint added none to what that read consulted, and reads the body itself otherwise; either way the read is the one the test's own state gives.
+The seed has settled the calls of each body it reaches, so each round of a test's own fixpoint, and the check after its last one, looks only at the calls of the bodies the test adds, those of its layer, and those of the seed's bodies that the test or its layer added to.
 
 A refined test is certain to reach each repository function or function literal that a call in its body holds as its callee, rather than reads from a location, or hands so to a function outside the repository, such as `t.Run`, and each one that such a body reaches so in turn.
 Of the functions that two or more refined tests of the binary are certain to reach, the binary gives one at a time a layer, the one whose layer saves the most, until none saves any: a layer costs the bodies of its function's closure in the binary's call graph, past the bodies the seed reaches, and saves each test that takes it as many, less those of the smaller layer the test had.
@@ -424,7 +425,7 @@ Its last line has the time each phase took: `selection` (the selection listings 
 Each phase has the base's time beside it; the base pass selects nothing, so its `selection` is 0.
 The selection listings start together, up to `GOMAXPROCS` at a time, and the listings that compile start after them, one at a time in the order the inventory reads them, while the analysis goes on; so `selection` and `listing` hold the time the runner waited for a listing, not the time the listing took.
 A listing of an extended build or of the logic packages starts when the inventory reaches it.
-Where the inventory stops early, on a runner defect or on an interrupt, termination or hangup signal, it kills each listing it started ahead that still runs, with each process that listing started, and waits for it, so none reads a tree that `architecture.sh` then removes.
+Where the inventory stops early, on a runner defect or on an interrupt, termination or hangup signal, it kills each command it started that still runs, with each process that command started, and waits for it, so none reads a tree that `architecture.sh` then removes.
 
 ### Against the base
 
