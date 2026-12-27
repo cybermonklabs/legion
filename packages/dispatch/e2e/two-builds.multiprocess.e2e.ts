@@ -888,7 +888,7 @@ async function walk(
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
       if (problems.length > 0) failures.push({ problems, url: visit.url });
     }
@@ -1244,7 +1244,7 @@ async function roll(
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
       if (problems.length > 0) {
