@@ -25,6 +25,7 @@ go_test(
 
 go_library(
     name = "loadtest_lib",
+    testonly = True,
     srcs = [
         "accept.go",
         "accesslog.go",
@@ -210,6 +211,7 @@ go_test(
 
 go_binary(
     name = "loadtest",
+    testonly = True,
     embed = [":loadtest_lib"],
     visibility = ["//visibility:public"],
 )
