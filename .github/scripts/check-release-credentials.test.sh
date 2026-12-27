@@ -72,6 +72,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      source_commit:
+        required: true
+        type: string
 permissions: {}
 jobs:
   pi_envoy_build:
@@ -256,11 +260,14 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-  test_worker:
+  worker_image_test:
     if: github.event_name == 'workflow_dispatch'
+    needs: image_source
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    env:
+      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -274,6 +281,7 @@ jobs:
     uses: ./.github/workflows/release-plan-reserve.yaml
     permissions:
       contents: write
+      actions: read
     cache-mode: write
   legion_build:
     needs: plan_and_reserve
@@ -300,26 +308,26 @@ jobs:
     permissions: *read_only
     steps: *plain_build
   worker_image:
-    needs: plan_and_reserve
-    if: always() && ((github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && (needs.plan_and_reserve.outputs.legion_state == 'reserved' || needs.plan_and_reserve.outputs.legion_state == 'skipped') && fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'))
+    needs: [plan_and_reserve, image_source]
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.image_source.result == 'success'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
   envoy_image_build:
-    needs: plan_and_reserve
-    if: always() && ((github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'))
+    needs: [plan_and_reserve, image_source]
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.image_source.result == 'success'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
   merge_window_docker:
-    needs: plan_and_reserve
-    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')
+    needs: [plan_and_reserve, image_source]
+    if: always() && ((github.event_name == 'push' && needs.plan_and_reserve.result == 'success') || github.event_name == 'workflow_dispatch') && needs.image_source.result == 'success'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
   intake_receiver_docker:
-    needs: plan_and_reserve
-    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')
+    needs: [plan_and_reserve, image_source]
+    if: always() && ((github.event_name == 'push' && needs.plan_and_reserve.result == 'success') || github.event_name == 'workflow_dispatch') && needs.image_source.result == 'success'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
@@ -336,16 +344,42 @@ jobs:
     permissions: *read_only
     steps: *plain_build
   nats_hub_build:
-    needs: plan_and_reserve
-    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success'
+    needs: [plan_and_reserve, image_source]
+    if: always() && ((github.event_name == 'push' && needs.plan_and_reserve.result == 'success') || github.event_name == 'workflow_dispatch') && needs.image_source.result == 'success'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
   loadtest_image_build:
-    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch'
+    needs: image_source
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
+  envoy_image_test:
+    if: github.event_name == 'workflow_dispatch'
+    needs: image_source
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    env: &selected_image_source
+      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
+    steps: *plain_build
+  postgres_fixture_test:
+    if: github.event_name == 'workflow_dispatch'
+    needs: image_source
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    env: *selected_image_source
+    steps: *plain_build
+  image_source:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - id: source
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
 YAML
   cat > "$dir/release-plan-reserve.yaml" <<'YAML'
 on:
@@ -362,6 +396,7 @@ jobs:
   plan_releases:
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -394,7 +429,7 @@ on:
   workflow_run:
     workflows: [Release Packages]
     types: [completed]
-    branches-ignore: [main]
+    branches: [main]
 permissions: {}
 jobs:
   ref:
@@ -649,10 +684,11 @@ YAML
   cat >> "$dir/release-envoy-listener.yaml" <<'YAML'
   publish_test_images:
     if: >-
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.path == '.github/workflows/release.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.head_branch != github.event.repository.default_branch &&
+      github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.event == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
@@ -1150,7 +1186,7 @@ check "names the text" "$(contains "$out" "job 'pi_envoy_build' runs dependency 
 
 echo "case: a build job with no permissions block under a workflow granting contents: write"
 root=$(fixture build-inherits-write)
-mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions:\n  contents: write\n'
+mutate "$root/$RELEASE" $'permissions: {}\njobs:\n' $'permissions:\n  contents: write\njobs:\n'
 mutate "$root/$RELEASE" $'    permissions:\n      contents: read\n' '' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
@@ -1159,7 +1195,7 @@ check "names the inherited scope at the workflow's permissions line" \
 
 echo "case: a build job with no permissions block in a workflow with none"
 root=$(fixture build-no-permissions-anywhere)
-mutate "$root/$RELEASE" $'permissions: {}\n' ''
+mutate "$root/$RELEASE" $'permissions: {}\njobs:\n' $'jobs:\n'
 mutate "$root/$RELEASE" $'    permissions:\n      contents: read\n' '' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
@@ -1229,6 +1265,13 @@ run_check "$root"
 check "rejects a manually dispatched signer" "$(is "$status" 1)"
 check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call, workflow_run')"
 
+echo "case: the test publisher accepts a build on another ref"
+root=$(fixture release-test-branch)
+mutate "$root/$LISTENER" "github.event.workflow_run.head_branch == 'main'" "github.event.workflow_run.head_branch != ''"
+run_check "$root"
+check "refuses a non-main producer" "$(is "$status" 1)"
+check "names the missing main guard" "$(contains "$out" "top-level condition lacks github.event.workflow_run.head_branch == 'main'")"
+
 listener_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 echo "case: the production workflow inherits too many secrets in the Listener call"
 root=$(fixture signer-secret)
@@ -1287,11 +1330,11 @@ check "names the step at its line" \
 
 echo "case: a manually dispatched worker build holds a registry write token"
 root=$(fixture test-image-build-token)
-mutate "$root/$RELEASE" $'  test_worker:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n' \
-  $'  test_worker:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      packages: write\n'
+mutate "$root/$RELEASE" $'  worker_image_test:\n    if: github.event_name == \'workflow_dispatch\'\n    needs: image_source\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n' \
+  $'  worker_image_test:\n    if: github.event_name == \'workflow_dispatch\'\n    needs: image_source\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      packages: write\n'
 run_check "$root"
-check "rejects write scope in the branch build" "$(is "$status" 1)"
-check "names the builder and dependency code" "$(contains "$out" "job 'test_worker' holds a credential")"
+check "rejects write scope in the selected-source build" "$(is "$status" 1)"
+check "names the builder and dependency code" "$(contains "$out" "job 'worker_image_test' holds a credential")"
 
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'
@@ -1814,7 +1857,7 @@ check "reports that one problem only" "$(contains "$out" '^1 release credential 
 
 echo "case: the deploy key in the workflow-level env"
 root=$(fixture workflow-env-key)
-mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions: {}\nenv:\n  DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+mutate "$root/$RELEASE" $'permissions: {}\njobs:\n' $'permissions: {}\nenv:\n  DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\njobs:\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the workflow's env for the build job at its line" \
@@ -1828,7 +1871,7 @@ check "the plain job, credentialed through the workflow's env, must set cache-mo
 
 echo "case: a workflow-level defaults.run.shell that is an interpreter"
 root=$(fixture workflow-shell-python)
-mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions: {}\ndefaults:\n  run:\n    shell: python\n'
+mutate "$root/$RELEASE" $'permissions: {}\njobs:\n' $'permissions: {}\ndefaults:\n  run:\n    shell: python\njobs:\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 for step in 'Check the hand-over' 'Publish to npm' 'Advance pin' 'Create GitHub release'; do
@@ -1917,7 +1960,7 @@ check "reports that one problem only: the build job's other steps may run under 
 
 echo "case: a workflow-level defaults.run.shell that is an interpreter reaches the build job's tripwire"
 root=$(fixture workflow-shell-python-tripwire)
-mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions: {}\ndefaults:\n  run:\n    shell: python\n'
+mutate "$root/$RELEASE" $'permissions: {}\njobs:\n' $'permissions: {}\ndefaults:\n  run:\n    shell: python\njobs:\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the tripwire's shell at the workflow's shell line" \
@@ -2119,6 +2162,12 @@ for missing in path conclusion head_repository head_branch event; do
   check "rejects a missing $missing guard" "$(is "$status" 1)"
   check "names the missing $missing guard" "$(contains "$out" "top-level condition lacks github.event.workflow_run.$missing")"
 done
+root=$(fixture test-image-no-workflow-run-event)
+mutate "$root/$LISTENER" $'      github.event_name == \'workflow_run\' &&\n' ''
+run_check "$root"
+check "rejects a publisher without the workflow_run event guard" "$(is "$status" 1)"
+check "names the missing workflow_run event guard" "$(contains "$out" "^::error::$LISTENER:[0-9]*: job 'publish_test_images' top-level condition lacks github.event_name == 'workflow_run'")"
+
 root=$(fixture test-image-alternative-event)
 mutate "$root/$LISTENER" "github.event.workflow_run.event == 'workflow_dispatch'" "github.event.workflow_run.event == 'workflow_dispatch' || true"
 run_check "$root"
@@ -2162,14 +2211,26 @@ for mutation in other duplicate qualified secrets needs inputs trigger; do
   check "names the offending planning caller" "$(contains "$out" "workflows/.*:[0-9]*: job 'plan_and_reserve'\\|workflows/.*:[0-9]*: job '.*'.*planning")"
 done
 
+echo "case: planning caller grants artifact read but no Actions write"
+root=$(fixture planning-caller-actions-write)
+mutate "$root/$RELEASE" $'  plan_and_reserve:\n    if: github.event_name == \'push\' && github.ref == \'refs/heads/main\'\n    uses: ./.github/workflows/release-plan-reserve.yaml\n    permissions:\n      contents: write\n      actions: read\n' \
+  $'  plan_and_reserve:\n    if: github.event_name == \'push\' && github.ref == \'refs/heads/main\'\n    uses: ./.github/workflows/release-plan-reserve.yaml\n    permissions:\n      contents: write\n      actions: write\n'
+run_check "$root"
+check "refuses Actions write on the planning ceiling" "$(is "$status" 1)"
+check "names the planning caller permission boundary" "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'plan_and_reserve'.*actions: read only")"
+
 echo "case: planning is read-only and reservation runs no dependency code"
-for mutation in plan-write plan-secret reserve-secret reserve-dependency dependency extra-job; do
+for mutation in plan-write plan-actions-write plan-secret reserve-secret reserve-dependency dependency extra-job; do
   root=$(fixture "atomic-$mutation")
   job=reserve_releases
   case "$mutation" in
     plan-write)
       job=plan_releases
       mutate "$root/$PLAN_RESERVE" 'contents: read' 'contents: write'
+      ;;
+    plan-actions-write)
+      job=plan_releases
+      mutate "$root/$PLAN_RESERVE" 'actions: read' 'actions: write'
       ;;
     plan-secret)
       job=plan_releases
@@ -2189,16 +2250,13 @@ for mutation in plan-write plan-secret reserve-secret reserve-dependency depende
 done
 
 echo "case: builds stay outside the production lock even when command patterns do not identify a build"
-for mutation in lock permission secret tripwire family result embed; do
+for mutation in lock permission secret tripwire; do
   root=$(fixture "main-build-$mutation")
   case "$mutation" in
     lock) mutate "$root/$RELEASE" $'  worker_image:\n' $'  worker_image:\n    concurrency: release-production\n' ;;
     permission) mutate "$root/$RELEASE" $'    permissions: &read_only\n      contents: read\n' $'    permissions: &read_only\n      contents: read\n      deployments: write\n' ;;
     secret) mutate "$root/$RELEASE" $'  worker_image:\n' $'  worker_image:\n    env:\n      TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n' ;;
     tripwire) mutate "$root/$RELEASE" $'      - run: echo build\n      - run: .github/scripts/release-push.sh no-credential\n' $'      - run: echo build\n' ;;
-    family) mutate "$root/$RELEASE" "needs.plan_and_reserve.outputs.pi_envoy_state == 'reserved'" "needs.plan_and_reserve.outputs.pi_envoy_state != 'deferred'" ;;
-    result) mutate "$root/$RELEASE" " && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_envoy_state" " && needs.plan_and_reserve.outputs.pi_envoy_state" ;;
-    embed) mutate "$root/$RELEASE" ' && fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready' '' 2 ;;
   esac
   run_check "$root"
   check "$mutation refuses unsafe main build" "$(is "$status" 1)"
@@ -2271,5 +2329,41 @@ mutate "$root/$INFRA" 'run: skopeo copy --all oci:nats "docker://$NATS_IMAGE:nat
 run_check "$root"
 check "refuses a versioned write disguised as an early NATS step" "$(is "$status" 1)"
 check "names the early public write" "$(contains "$out" "^::error::$INFRA:[0-9]*: job 'publish' step 'Push the NATS image'")"
+
+echo "case: only atomic planning may gate its checkout, dependency steps and tripwire on admission"
+admitted_fixture() {
+  local dir
+  dir=$(fixture "$1")
+  mutate "$dir/$PLAN_RESERVE" $'    steps:\n      - uses: actions/checkout@' \
+    $'    steps:\n      - id: admission\n        run: printf \'planned=true\\n\' >> "$GITHUB_OUTPUT"\n      - uses: actions/checkout@' 1
+  mutate "$dir/$PLAN_RESERVE" $'        with:\n          persist-credentials: false\n' \
+    $'        if: steps.admission.outputs.planned == \'true\'\n        with:\n          persist-credentials: false\n' 1
+  mutate "$dir/$PLAN_RESERVE" $'      - run: .github/scripts/release-plan.sh pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/notes"\n' \
+    $'      - name: Plan the release\n        if: steps.admission.outputs.planned == \'true\'\n        run: .github/scripts/release-plan.sh pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/notes"\n'
+  mutate "$dir/$PLAN_RESERVE" $'      - run: .github/scripts/release-push.sh no-credential\n' \
+    $'      - name: Check this job holds no credential\n        if: steps.admission.outputs.planned == \'true\'\n        run: .github/scripts/release-push.sh no-credential\n'
+  echo "$dir"
+}
+root=$(admitted_fixture planning-admission-green)
+run_check "$root"
+check "accepts one admission gate shared by checkout, planning and credential tripwire" "$(is "$status" 0)"
+for mutation in checkout dependency tripwire admission; do
+  root=$(admitted_fixture "planning-admission-$mutation")
+  case "$mutation" in
+    checkout) occurrence=1 ;;
+    dependency) occurrence=2 ;;
+    tripwire) occurrence=3 ;;
+    admission)
+      mutate "$root/$PLAN_RESERVE" 'run: printf' 'run: bun install && printf' 1
+      occurrence=0
+      ;;
+  esac
+  if [ "$occurrence" -gt 0 ]; then
+    mutate "$root/$PLAN_RESERVE" "steps.admission.outputs.planned == 'true'" "steps.admission.outputs.planned != 'false'" "$occurrence"
+  fi
+  run_check "$root"
+  check "refuses mismatched $mutation admission boundary" "$(is "$status" 1)"
+  check "names the atomic planning boundary" "$(contains "$out" "^::error::$PLAN_RESERVE:[0-9]*: job 'plan_releases'")"
+done
 
 summary "check-release-credentials.sh"

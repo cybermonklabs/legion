@@ -2291,9 +2291,11 @@ N+1, this tree with shipped migrations edited, offline in one action from `dispa
 edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
 `.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each published
 release's commit on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key).
-When checkout lacks the release tag, the helper fetches its exact remote object and verifies its
-commit before creating the pin-push key; INFRA's controller opens or updates the one pull request
-from that branch.
+When checkout lacks the release tag, the helper fetches its exact remote object and verifies its commit before creating the pin-push key.
+A rerun of an older release leaves the branch at a later release's pin.
+The helper checks that pin against the release tags on origin, so the checkout needs no tags of its own.
+If it cannot read a tag or a pins file it needs for that check, or the checkout holds one of those tags at another object, the command fails and the branch stays where it is.
+INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through

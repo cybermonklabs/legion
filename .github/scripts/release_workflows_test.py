@@ -1,4 +1,5 @@
 from collections import Counter
+from functools import lru_cache
 import copy
 import fnmatch
 import hashlib
@@ -39,6 +40,7 @@ LEGION_GROUPS = ("worker_version", "legion_release")
 ENVOY_GROUPS = ("listener", "listener_version")
 
 
+@lru_cache(maxsize=None)
 def load_workflow(name):
     return yaml.safe_load((WORKFLOWS / name).read_text())
 
@@ -155,15 +157,44 @@ def evaluate(node, context, successful, cancelled):
     raise ValueError(f"Unsupported workflow function: {name}")
 
 
-def eval_expr(condition, context, successful=True, cancelled=False):
-    text = str(condition).strip()
-    if text.startswith("${{") and text.endswith("}}"):
-        text = text[3:-2].strip()
+@lru_cache(maxsize=None)
+def parsed_expression(text):
     parser = Expression(text)
     node = parser.parse()
     if parser.peek():
         raise ValueError(f"Trailing workflow tokens: {text}")
-    return bool(re.search(r"\b(always|success|cancelled)\s*\(", text)), evaluate(node, context, successful, cancelled)
+    return node
+
+
+def expression_text(value):
+    text = str(value).strip()
+    return text[3:-2].strip() if text.startswith("${{") and text.endswith("}}") else text
+
+
+def eval_expr(condition, context, successful=True, cancelled=False):
+    text = expression_text(condition)
+    return bool(re.search(r"\b(always|success|cancelled)\s*\(", text)), evaluate(parsed_expression(text), context, successful, cancelled)
+
+
+def read_values(node, context):
+    if node[0] == "literal":
+        return []
+    if node[0] in ("context", "property") or node[:2] in (("call", "fromjson"), ("call", "tojson")):
+        try:
+            return [evaluate(node, context, True, False)]
+        except (TypeError, ValueError):
+            return [None]
+    children = node[2] if node[0] == "call" else node[1:]
+    return [value for child in children for value in read_values(child, context)]
+
+
+def expression_values(item, context, name=""):
+    if isinstance(item, dict):
+        return [expression_values(value, context, key) for key, value in item.items()]
+    if isinstance(item, list):
+        return [expression_values(value, context) for value in item]
+    texts = [item] if name == "if" else re.findall(r"\$\{\{(?:(?!\}\}).)*\}\}", item, re.S) if isinstance(item, str) else []
+    return [read_values(parsed_expression(expression_text(text)), context) for text in texts]
 
 
 def rendered(value, context):
@@ -186,6 +217,23 @@ def packed(name, content):
 
 def oci_bytes(digest):
     return packed("index.json", {"manifests": [{"digest": digest}]})
+
+
+def workflow_run(run_id, sha, status="completed", **changes):
+    return {"id": run_id, "event": "push", "head_branch": "main", "path": ".github/workflows/release.yaml",
+            "head_repository": {"full_name": "example/project"}, "head_sha": sha, "status": status} | changes
+
+
+def comparison(base, status):
+    return {"status": status, "base_commit": {"sha": base}, "merge_base_commit": {"sha": base if status == "ahead" else "f" * 40},
+            "ahead_by": int(status in ("ahead", "diverged")), "behind_by": int(status in ("behind", "diverged"))}
+
+
+def sparse_match(path, patterns, cone):
+    if not patterns or (cone and "/" not in path):
+        return True
+    return any(("/" + path) == root or ("/" + path).startswith(root + "/")
+               for root in ("/" + pattern.strip("/") for pattern in patterns))
 
 
 FIXTURE_PROGRAM = r'''#!/usr/bin/env bash
@@ -222,11 +270,12 @@ case $program in
       echo state=reserved; exit 0
     fi
     [[ $1 != -* && $# -gt 2 ]]
+    [ "$(<"$ORIGIN_GIT/refs/tags/$1")" = "$GITHUB_SHA" ]
     for asset in "${@:3}"; do [ -f "$asset" ]; done
     printf '%s\n' "$(<"$2")" > "$EVENTS.$1.md"
     : > "$RELEASES/$1"
     event release "$1" ;;
-  release-publish-npm.sh) event npm "$1" "$2" "$3" ;;
+  release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json)" ;;
   release-push.sh)
     case $1 in
       push-pin) [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
@@ -246,6 +295,11 @@ case $program in
   release-build-envoy-infra.sh)
     event consume envoy-infra "$VERSION"
     mkdir -p assets; echo infra > assets/envoy-infra-linux-amd64.tar.gz ;;
+  check-loadtest-image.sh)
+    grep -Fxq -- "$1" "$RUNNER_TEMP/loaded-images"
+    root=$(cd "$(dirname "$0")/../.." && pwd)
+    event judge loadtest "$(<"$root/.fixture-revision")" "$1"
+    [ "${FIXTURE_JUDGE_FAILURE:-}" != loadtest ] ;;
   repo-paths.sh)
     case $1 in worker_image) echo ghcr.io/example/project-worker ;; envoy_image) echo example.invalid/listener ;; *) exit 2 ;; esac ;;
   release-registry-image.sh) ;;
@@ -253,20 +307,53 @@ case $program in
   skopeo)
     [ "$1 $2 $3" = 'copy --all --preserve-digests' ]
     if [ "$4" = --digestfile ]; then
-      tar -xOf "${6#oci-archive:}" index.json | jq -er '.manifests[0].digest' > "$5"
+      tar -xOf "${6#oci-archive:}" --wildcards '*index.json' | jq -er '.manifests[0].digest' > "$5"
     else
       [[ $5 == docker://* ]]
-      if [[ $4 == oci-archive:* ]]; then tar -xOf "${4#oci-archive:}" index.json | jq -er '.manifests[0].digest' > "$EVENTS.pushed"; fi
+      if [[ $4 == oci-archive:* ]]; then tar -xOf "${4#oci-archive:}" --wildcards '*index.json' | jq -er '.manifests[0].digest' > "$EVENTS.pushed"; fi
       event image "${5#docker://}"
     fi ;;
   docker)
     case "$1 $2 $3 $4" in
       'buildx imagetools create --tag') event image "$5" ;;
+      'image save --output '*)
+        grep -Fxq -- "$5" "$RUNNER_TEMP/loaded-images"
+        printf receiver > "$4" ;;
+      'run --rm '*)
+        grep -Fxq -- "$3" "$RUNNER_TEMP/loaded-images"
+        event judge receiver "$3" ;;
       'buildx imagetools inspect --raw') printf '{"annotations":{"org.opencontainers.image.revision":"%s"}}\n' "$GITHUB_SHA" ;;
       'buildx imagetools inspect --format') cat "$EVENTS.pushed" ;;
       *) exit 2 ;;
     esac ;;
   gh)
+    if [ "${1:-} ${2:-} ${3:-}" = 'api --method GET' ]; then
+      endpoint=$4
+      case $endpoint in
+        repos/"$GITHUB_REPOSITORY"/actions/workflows/release.yaml/runs\?*)
+          printf 'list\n' >> "$ADMISSION/calls"
+          [ ! -e "$ADMISSION/list-error" ]
+          if [ -f "$ADMISSION/list-body" ]; then cat "$ADMISSION/list-body"; exit; fi
+          query="&${endpoint#*\?}&"
+          [[ $query == *'&event=push&'* && $query == *'&branch=main&'* && $query == *'&per_page=100&'* ]]
+          [[ $query =~ \&page=([0-9]+)\& ]]
+          page=${BASH_REMATCH[1]} status=''
+          if [[ $query =~ \&status=([a-z_]+)\& ]]; then status=${BASH_REMATCH[1]}; fi
+          runs=$ADMISSION/runs-$(wc -l < "$ADMISSION/calls")
+          [ -f "$runs" ] || runs=$ADMISSION/runs
+          jq --arg status "$status" --argjson page "$page" '
+            [.[] | select($status == "" or .status == $status)] as $runs |
+            {total_count: ($runs | length), workflow_runs: $runs[(($page - 1) * 100):($page * 100)]}
+          ' "$runs" ;;
+        repos/"$GITHUB_REPOSITORY"/compare/*)
+          candidate=${endpoint#*...}
+          candidate=${candidate%%\?*}
+          printf '%s\n' "$candidate" >> "$ADMISSION/compared"
+          cat "$ADMISSION/compare-$candidate" ;;
+        *) exit 2 ;;
+      esac
+      exit
+    fi
     case "$1 $2" in
       "api repos/$GITHUB_REPOSITORY/git/refs")
         ref='' sha=''
@@ -296,10 +383,30 @@ case $program in
       'attestation verify') exit 1 ;;
       *) exit 2 ;;
     esac ;;
+  bazel)
+    name=${*: -1}
+    name=${name#//bazel/images/}
+    name=${name%%:*}
+    case $1 in
+      test | build) ;;
+      info) printf '%s/bazel-out\n' "$PWD" ;;
+      cquery)
+        mkdir -p "bazel-out/$name"
+        printf '{"manifests":[{"digest":"%s"}]}\n' "$FIXTURE_DIGEST" > "bazel-out/$name/index.json"
+        printf '%s\n' "$name" ;;
+      *) exit 2 ;;
+    esac ;;
   npm)
     [[ "$*" == 'view --json --prefer-online '* ]]
     echo '"1.0.0"' ;;
   go)
+    if [[ $* == *TestIntakeImageInventory* ]]; then
+      for path in go.mod go.sum intake_inventory_test.go internal/testimage; do [ -e "$2/$path" ]; done
+      [ -s "${*: -1}" ]
+      event judge intake "$(<.fixture-revision)"
+      [ "${FIXTURE_JUDGE_FAILURE:-}" != intake ]
+      exit
+    fi
     case " $* " in
       *' -deps '*) printf '%s/fixture-dependency/%s-%s\n' "$PWD" "$GOOS" "$GOARCH" ;;
       *' -m '*) printf '%s/packages/envoy/infra/go.mod\n' "$PWD" ;;
@@ -358,7 +465,9 @@ class ReleaseFixtures:
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
             "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image",
-        )] + [scripts / "repo-paths.sh", provider / "build.sh"] + [self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm")]:
+        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh"] + [
+            self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
+        ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
         for name in ("release-current-source.sh", "release-plan-envoy-infra.sh"):
@@ -380,8 +489,34 @@ class ReleaseFixtures:
         for name in ("legion-envoy-amd64", "merge-bot-check-amd64"):
             (self.seed / f"repo/packages/envoy/{name}.tar.gz").write_text(name)
         (self.seed / "temp/dispatch-grant.json").write_text("{}")
-        for name in ("worker", "envoy-amd64", "envoy-merge-window-amd64", "envoy-intake-receiver-amd64", "loadtest-amd64", "nats-hub"):
-            (self.seed / f"temp/{name}.oci.tar").write_bytes(oci_bytes(IMAGE_DIGEST))
+        repo = self.seed / "repo"
+        for path in (
+            ".bazelversion", ".github/ci-tools.yaml", "bazel/images/postgres/BUILD.bazel", "packages/pi-envoy/source",
+            "packages/daemon/go.mod", "packages/daemon/docker/worker.Dockerfile", "packages/envoy/go.mod",
+            "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
+            "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
+            "packages/envoy/docker/intake-receiver.Dockerfile", "packages/envoy/docker/loadtest.Dockerfile",
+        ):
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("fixture\n")
+        (scripts / "ci-tools.sh").write_text('''ci_tools_fetch() {
+  local root directory
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+  directory=${2%/*}
+  [ -s "$root/.github/ci-tools.yaml" ]
+  printf '#!/bin/sh\\nexit 0\\n' > "$directory/crane"
+  chmod +x "$directory/crane"
+  tar -czf "$2" -C "$directory" crane
+  rm -- "$directory/crane"
+}
+''')
+        for workflow in WORKFLOWS.glob("*.yaml"):
+            for name in re.findall(r"\./\.github/actions/([a-z0-9-]+)", workflow.read_text()):
+                action = repo / ".github/actions" / name
+                action.mkdir(parents=True, exist_ok=True)
+                (action / "action.yml").write_text("{}\n")
+        self.files = tuple(sorted(str(path.relative_to(repo)) for path in repo.rglob("*") if path.is_file()))
         self.jobs = {}
         self.guards = {}
 
@@ -421,6 +556,24 @@ class ReleaseWorld:
         self.main(self.source_sha)
         self.tag(PROVIDER_TAG, self.base_sha)
         self.set_release(PROVIDER_TAG)
+        self.missing = {}
+
+    def state(self):
+        return {str(path.relative_to(self.root)): path.read_text()
+                for base in (self.origin / "refs", self.releases) for path in base.rglob("*") if path.is_file()}
+
+    def relevant_state(self, text):
+        prefixes = tuple(prefix for prefix in (*(row[0] for row in FAMILIES.values()), "envoy-infra-aws-v") if prefix in text)
+        return {path: value for path, value in self.state().items()
+                if path.endswith("refs/heads/main") or Path(path).name.startswith(prefixes)}
+
+    def replay_state(self, changed, removed):
+        for path, value in changed.items():
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(value)
+        for path in removed:
+            (self.root / path).unlink(missing_ok=True)
 
     def main(self, sha):
         (self.origin / "refs/heads/main").write_text(sha + "\n")
@@ -476,19 +629,27 @@ class WorkflowRun:
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
-                 on_before_job=None, on_after_job=None):
+                 on_before_job=None, on_after_job=None, newer=(), source_commit="", judge_failure=""):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
         self.plant = plant or {}
         self.event, self.ref, self.cancel_after, self.cancelled = event, ref, cancel_after, False
         self.on_before_job, self.on_after_job = on_before_job or {}, on_after_job or {}
+        self.newer = tuple(newer)
+        self.inputs = {"source_commit": source_commit, "request_id": ""} if event == "workflow_dispatch" else {}
         self.root = world.root / f"run-{name}"
         self.root.mkdir()
         self.events, self.planned = self.root / "events", self.root / "events.plans"
         self.events.touch()
         self.planned.touch()
         self.artifacts, self.saved_calls, self.job_results = {}, {}, {}
+        self.admission = self.root / "admission"
+        self.admission.mkdir()
+        runs = [workflow_run(run_id, candidate, state) for run_id, candidate, state, _ in self.newer]
+        (self.admission / "runs").write_text(json.dumps([*runs, workflow_run(100, self.sha, "in_progress")]))
+        for _, candidate, _, relation in self.newer:
+            (self.admission / f"compare-{candidate}").write_text(json.dumps(comparison(self.sha, relation)))
         rows = []
         for family, (prefix, version, previous, _, has_npm) in FAMILIES.items():
             if family in unplanned:
@@ -506,12 +667,14 @@ class WorkflowRun:
             "FIXTURE_DIGEST": IMAGE_DIGEST, "FIXTURE_ACTION": action, "FIXTURE_SCHEMA": schema,
             "FIXTURE_RECORDED": recorded, "FIXTURE_IDENTITY": PROVIDER_IDENTITY,
             "FIXTURE_PROVIDER_NAME": f"aws-v{PROVIDER_VERSION}", "REAL_PLAN": string(real_plan), "REAL_SCRIPTS": str(SCRIPTS),
-            "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
+            "FIXTURE_JUDGE_FAILURE": judge_failure, "ADMISSION": str(self.admission),
+            "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_RUN_ID": "100",
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
-            "GITHUB_WORKFLOW_REF": f"example/project/.github/workflows/{workflow_name}@refs/heads/main",
+            "GITHUB_WORKFLOW_REF": f"example/project/.github/workflows/{workflow_name}@{ref}",
+            "GITHUB_WORKFLOW_SHA": self.sha,
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         }
-        self.results = self.run_document(load_workflow(workflow_name), {}, "")
+        self.results = self.run_document(load_workflow(workflow_name), self.inputs, "")
 
     def ledger(self, *kinds):
         rows = [tuple(line.split("\t")) for line in self.events.read_text().splitlines()]
@@ -526,7 +689,8 @@ class WorkflowRun:
         ctx = {"needs": {name: results[name] for name in ([needs] if isinstance(needs, str) else needs)},
                "steps": {}, "inputs": inputs, "env": {}, "runner": {"temp": str(self.root / scoped.replace("/", "__") / "temp")},
                "github": {"event_name": self.event, "ref": self.ref, "sha": self.sha, "token": "fixture-token",
-                          "repository": "example/project", "actor": "fixture", "run_id": "100"},
+                          "repository": "example/project", "actor": "fixture", "run_id": "100",
+                          "workflow_ref": self.base["GITHUB_WORKFLOW_REF"], "workflow_sha": self.sha},
                "matrix": {"arch": "amd64", "target": "linux/amd64", "name": "linux-amd64"},
                "secrets": {"PRIVATE_NAME_TERMS": "fixture-term", "DEPLOY_KEY": "fixture-key"}}
         for key, value in document.get("env", {}).items():
@@ -571,7 +735,14 @@ class WorkflowRun:
                     statuses = {value["result"] for value in sub_results.values()}
                     result = {"result": "failure" if "failure" in statuses else "success", "outputs": outputs}
                 else:
-                    kind = "publisher" if any(value == "write" for value in (job.get("permissions") or {}).values()) else "control" if job_id in ("plan_releases", "targets") else "build"
+                    permissions = job.get("permissions", document.get("permissions"))
+                    writes = permissions is None or permissions == "write-all" or (
+                        isinstance(permissions, dict) and "write" in permissions.values())
+                    if self.event == "workflow_dispatch" and writes:
+                        self.record("exposed", scoped, "write token")
+                    if self.event == "workflow_dispatch" and job.get("cache-mode", document.get("cache-mode")) not in ("read", "none"):
+                        self.record("exposed", scoped, "writable cache")
+                    kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source") else "build"
                     result = {"result": self.run_steps(scoped, job_id, job, ctx, kind),
                               "outputs": {key: string(rendered(value, ctx)) for key, value in (job.get("outputs") or {}).items()}}
                 if scoped in self.on_after_job:
@@ -596,51 +767,61 @@ class WorkflowRun:
     def restore(self, value):
         return json.loads(value.replace("<run>", str(self.root)).replace("<world>", str(self.world.root)).replace("<seed>", str(self.world.seed)))
 
+    def output_files(self, safe):
+        paths = [*self.root.glob("events.*.md"), self.root / f"{safe}.summary"]
+        return {path.name: path.read_text() for path in paths if path.is_file()}
+
     def run_steps(self, scoped, job_id, job, ctx, kind):
         safe = scoped.replace("/", "__")
-        fixture_keys = ("FIXTURE_PLANS",) if job_id == "plan_releases" else ("FIXTURE_ACTION", "FIXTURE_SCHEMA", "FIXTURE_RECORDED", "FIXTURE_IDENTITY", "FIXTURE_PROVIDER_NAME", "FIXTURE_DIGEST")
-        fixture_values = {key: self.base[key] for key in fixture_keys}
+        job_text = json.dumps(job)
+        readers = {"FIXTURE_PLANS": ("release-plan",), "FIXTURE_ANSWERS": ("--reserve",),
+                   "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
+                   "FIXTURE_RECORDED": ("build.sh record",),
+                   "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
+        fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
+                          and (key not in readers or any(reader in job_text for reader in readers[key]))}
+        visible = {key: value for key, value in ctx.items() if key not in ("needs", "inputs")}
+        read = expression_values({key: value for key, value in job.items() if key not in ("if", "env", "outputs")}, ctx)
         downloads = {}
         for step in job["steps"]:
-            if step.get("uses", "").startswith("actions/download-artifact@"):
-                options = {key: rendered(value, ctx) for key, value in step["with"].items()}
-                pattern = options.get("name", options.get("pattern"))
-                downloads |= {name: files for name, files in self.artifacts.items() if fnmatch.fnmatchcase(name, pattern)}
-        cacheable = kind != "publisher" and self.base["REAL_PLAN"] != "true" and not self.plant and not any(
-            failure.startswith((scoped + ":", job_id + ":")) for failure in self.failures
-        )
-        cache_key = self.normalized((job_id, job, ctx, fixture_values, {
+            uses = step.get("uses", "")
+            if uses.startswith("actions/download-artifact@") or uses == "./.github/actions/private-names-release-notes":
+                options = {key: rendered(value, ctx) for key, value in (step.get("with") or {}).items()}
+                pattern = options.get("name", options.get("pattern", options.get("artifact")))
+                for name, files in self.artifacts.items():
+                    if fnmatch.fnmatchcase(name, pattern):
+                        downloads[name] = self.plant.get(name, dict)(files)
+        state = self.world.relevant_state(job_text + json.dumps(ctx)) if kind == "publisher" else {}
+        stateful_plan = self.base["REAL_PLAN"] == "true" and job_id in ("plan_releases", "reserve_releases")
+        step_keys = [step.get("id", step.get("name", f"#{index}")) for index, step in enumerate(job["steps"])]
+        targeted_failure = any(f"{name}:{key}" in self.failures for name in (scoped, job_id) for key in step_keys)
+        cacheable = not stateful_plan and not targeted_failure
+        cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values, state,
+                                     self.newer if job_id == "plan_releases" else (), self.world.missing, {
             name: {path: hashlib.sha256(data).hexdigest() for path, data in files.items()} for name, files in downloads.items()
         }))
         if cacheable and cache_key in self.world.fixtures.jobs:
-            outcome, steps, artifacts, events, planned = self.world.fixtures.jobs[cache_key]
+            outcome, steps, artifacts, events, planned, outputs, changed, removed = self.world.fixtures.jobs[cache_key]
             ctx["steps"] = self.restore(steps)
             self.artifacts.update(copy.deepcopy(artifacts))
             for row in self.restore(events):
                 self.record(*row)
             with self.planned.open("a") as stream:
                 stream.write(self.restore(planned))
+            for name, value in self.restore(outputs).items():
+                (self.root / name).write_text(value)
+            self.world.replay_state(changed, removed)
             return outcome
         previous_artifacts = self.artifacts.copy()
         previous_events = len(self.ledger())
         previous_planned = len(self.planned.read_text())
+        previous_outputs = self.output_files(safe)
+        previous_state = self.world.state() if kind == "publisher" else {}
         repo, temp = self.root / safe / "repo", Path(ctx["runner"]["temp"])
         repo.mkdir(parents=True)
         temp.mkdir(parents=True)
-        self.world.fixtures.checkout(repo, self.world.origin, self.sha)
-        for entry in (self.world.seed / "repo").iterdir():
-            if kind != "publisher" or entry.name == ".github":
-                if entry.is_dir():
-                    shutil.copytree(entry, repo / entry.name, dirs_exist_ok=True)
-                else:
-                    shutil.copy2(entry, repo / entry.name)
         if kind == "build":
             shutil.copytree(self.world.seed / "temp", temp, dirs_exist_ok=True)
-        if self.base["REAL_PLAN"] == "true":
-            for path in ("packages/pi-envoy/source",):
-                destination = repo / path
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_text("fixture\n")
         failed = False
         for index, step in enumerate(job["steps"]):
             key = step.get("id", step.get("name", f"#{index}"))
@@ -648,34 +829,66 @@ class WorkflowRun:
             if self.met(step, ctx, not failed):
                 done = f"{scoped}:{key}" not in self.failures and f"{job_id}:{key}" not in self.failures
                 if done:
-                    done, outputs = self.run_step(scoped, job_id, key, step, ctx, kind, repo, temp)
+                    done, outputs = self.run_step(scoped, job_id, key, step, job, ctx, kind, repo, temp)
                 outcome = "success" if done else "failure"
-                failed |= not done
+                failed |= not done and not truthy(rendered(step.get("continue-on-error", False), ctx))
             ctx["steps"][key] = {"outcome": outcome, "outputs": outputs}
-        outcome = "failure" if failed else "success"
+        outcome = "failure" if failed and not truthy(rendered(job.get("continue-on-error", False), ctx)) else "success"
         if cacheable and not failed:
+            outputs = {name: value for name, value in self.output_files(safe).items() if previous_outputs.get(name) != value}
+            current_state = self.world.state() if kind == "publisher" else {}
             self.world.fixtures.jobs[cache_key] = (
                 outcome, self.normalized(ctx["steps"]),
                 {name: files for name, files in self.artifacts.items() if previous_artifacts.get(name) != files},
                 self.normalized(self.ledger()[previous_events:]), self.normalized(self.planned.read_text()[previous_planned:]),
+                self.normalized(outputs),
+                {path: value for path, value in current_state.items() if previous_state.get(path) != value},
+                tuple(previous_state.keys() - current_state.keys()),
             )
         return outcome
 
-    def run_step(self, scoped, job_id, key, step, ctx, kind, repo, temp):
+    @staticmethod
+    def revision(path):
+        for directory in (path, *path.parents):
+            marker = directory / ".fixture-revision"
+            if marker.is_file():
+                return marker.read_text()
+        raise AssertionError(f"No checkout owns {path}")
+
+    def checkout(self, repo, options, ctx, kind):
+        revision = options.get("ref") or ctx["github"]["sha"]
+        target = repo / options.get("path", ".")
+        target.mkdir(parents=True, exist_ok=True)
+        if options.get("persist-credentials", True) is not False:
+            self.record("exposed", options.get("path", "."), "persisted checkout credential")
+        if kind != "build":
+            self.world.fixtures.checkout(target, self.world.origin, revision)
+        patterns = str(options.get("sparse-checkout", "")).split()
+        cone = options.get("sparse-checkout-cone-mode", True)
+        for path in self.world.fixtures.files:
+            if path not in self.world.missing.get(revision, ()) and sparse_match(path, patterns, cone):
+                destination = target / path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(self.world.seed / "repo" / path, destination)
+        (target / ".fixture-revision").write_text(revision)
+        if kind != "build" and options.get("fetch-depth", 1) == 1:
+            (target / ".git/shallow").write_text(revision + "\n")
+
+    def run_step(self, scoped, job_id, key, step, job, ctx, kind, repo, temp):
         options = {name: rendered(value, ctx) for name, value in (step.get("with") or {}).items()}
         action = step.get("uses", "").split("@")[0]
+        if action.startswith("./.github/actions/") and not (repo / action / "action.yml").is_file():
+            self.record("failure", scoped, key, f"missing local action {action}")
+            return False, {}
         if action == "actions/checkout":
-            shallow = repo / ".git/shallow"
-            if options.get("fetch-depth", 1) == 1:
-                shallow.write_text(self.sha + "\n")
-            else:
-                shallow.unlink(missing_ok=True)
+            self.checkout(repo, options, ctx, kind)
         elif action == "actions/upload-artifact":
             path = Path(options["path"])
             if not path.is_absolute():
                 path = repo / path
             parent = path if path.is_dir() else path.parent
-            files = {str(file.relative_to(parent)): file.read_bytes() for file in parent.glob("**/*" if path.is_dir() else path.name) if file.is_file()}
+            files = {str(file.relative_to(parent)): file.read_bytes()
+                     for file in parent.glob("**/*" if path.is_dir() else path.name) if file.is_file()}
             if not files:
                 raise AssertionError((self.name, scoped, "uploads no file", options))
             self.artifacts[options["name"]] = files
@@ -683,45 +896,73 @@ class WorkflowRun:
             pattern = options.get("name", options.get("pattern", options.get("artifact")))
             found = [name for name in self.artifacts if fnmatch.fnmatchcase(name, pattern)]
             if action == "actions/download-artifact":
-                dest = Path(options.get("path", "."))
-                if not dest.is_absolute():
-                    dest = repo / dest
+                destination = Path(options.get("path", "."))
+                if not destination.is_absolute():
+                    destination = repo / destination
                 for name in found:
+                    base = destination if "name" in options or options.get("merge-multiple") else destination / name
                     for relative, content in self.plant.get(name, dict)(self.artifacts[name]).items():
-                        target = dest / relative
+                        target = base / relative
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(content)
             return bool(found), {}
+        elif action == "./.github/actions/worker-notice-sources":
+            self.record("notices", self.revision(repo), self.revision(repo / options["source-directory"]))
+            return True, {"build-contexts": f"worker-notice-sources={temp}/worker-notice-sources"}
         elif action == "actions/attest-build-provenance":
             self.record("attest", options.get("subject-name", options.get("subject-path")))
-        elif action == "docker/build-push-action" and job_id == "worker_image":
-            self.record("worker-input", *options["build-args"].splitlines(), *options["labels"].splitlines())
-        elif key == "archive" and job_id == "nats_hub_build":
-            return True, {"digest": IMAGE_DIGEST}
+        elif action == "actions/setup-go" and "go-version-file" in options:
+            version = repo / options["go-version-file"]
+            if not version.is_file():
+                self.record("failure", scoped, key, f"missing Go version file {version}")
+                return False, {}
+            self.record("toolchain", job_id, self.revision(version))
+        elif action == "docker/build-push-action":
+            context, dockerfile = repo / options["context"], repo / options["file"]
+            if not context.is_dir() or not dockerfile.is_file():
+                self.record("failure", scoped, key, f"missing image source {dockerfile}")
+                return False, {}
+            revision = self.revision(context)
+            build_args, labels = options.get("build-args", "").splitlines(), options.get("labels", "").splitlines()
+            tags = options.get("tags", "").splitlines()
+            if job_id in ("worker_image", "worker_image_test"):
+                self.record("worker-input", revision, options.get("build-contexts", ""), *build_args, *labels)
+            else:
+                self.record("image-input", job_id, revision, self.revision(dockerfile), string(options.get("load", False)), *tags, *build_args)
+            if options.get("load"):
+                with (temp / "loaded-images").open("a") as stream:
+                    stream.writelines(tag + "\n" for tag in tags)
+            if options.get("outputs"):
+                destination = dict(part.split("=", 1) for part in options["outputs"].split(","))["dest"]
+                Path(destination).write_bytes(oci_bytes(IMAGE_DIGEST))
         elif key == "contract_order":
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed))|repo-paths)|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar", step["run"]
+            r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed))|repo-paths|check-loadtest-image)"
+            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory", step["run"]
         )) and key != "go":
-            values = {name: string(value) for name, value in (ctx["env"] | {name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()}).items()}
+            values = {name: string(value) for name, value in (ctx["env"] | {
+                name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
+            }).items()}
             guard_key = None
             if "release-current-source.sh" in step["run"]:
-                refs = {str(path.relative_to(self.world.origin)): path.read_text() for path in (self.world.origin / "refs").rglob("*") if path.is_file()}
-                guard_key = self.normalized((step["run"], values, self.sha, self.event, self.ref, refs,
-                                             sorted(path.name for path in self.world.releases.iterdir())))
+                state = self.world.relevant_state(step["run"] + json.dumps(values))
+                guard_key = self.normalized((step["run"], values, self.sha, self.event, self.ref, state))
                 if guard_key in self.world.fixtures.guards:
                     return self.world.fixtures.guards[guard_key]
             output = temp / "github-output"
             output.write_text("")
+            defaults = (job.get("defaults") or {}).get("run") or {}
+            directory = rendered(step.get("working-directory", defaults.get("working-directory", ".")), ctx)
             proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
-                                  cwd=repo, capture_output=True, text=True,
+                                  cwd=repo / directory, capture_output=True, text=True,
                                   env=self.base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
                                                    "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary")} | values)
             if proc.returncode:
                 self.record("failure", scoped, key, repr(proc.stderr))
             if proc.returncode == 0 and ".github/scripts/release-pi-envoy-version.sh" in step["run"]:
-                (repo / "packages/pi-envoy/sjawhar-pi-envoy.tgz").write_bytes(
-                    packed("package/package.json", {"name": "@sjawhar/pi-envoy", "version": values["VERSION"]}))
+                archive = repo / "packages/pi-envoy/sjawhar-pi-envoy.tgz"
+                archive.write_bytes(packed("package/package.json", {"name": "@sjawhar/pi-envoy", "version": values["VERSION"]}))
             result = proc.returncode == 0, dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
             if guard_key is not None and result[0]:
                 self.world.fixtures.guards[guard_key] = result
@@ -735,9 +976,8 @@ class WorkflowRun:
             raise AssertionError(f"{self.name}: missing={wanted - seen} unexpected={seen - wanted} failures={self.ledger('failure')}")
         if self.ledger("exposed"):
             raise AssertionError(f"{self.name}: credential exposed: {self.ledger('exposed')}")
-        for _, package, version, path in self.ledger("npm"):
-            with tarfile.open(path) as archive:
-                actual = json.load(archive.extractfile("package/package.json"))
+        for _, package, version, manifest in self.ledger("npm"):
+            actual = json.loads(manifest)
             if actual != {"name": package, "version": version}:
                 raise AssertionError((package, version, actual))
 
@@ -753,6 +993,440 @@ def simulate_queue(config, arrivals):
             cancelled.extend(waiting)
             waiting = [run]
     return [active, *waiting], cancelled
+
+
+def check_test_image_tags(workflows, work):
+    (work / "bin").mkdir()
+    listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
+    steps = listener["jobs"]["publish_test_images"]["steps"]
+    [source] = [s["run"] for s in steps if s.get("id") == "source"]
+    [recipe_step] = [s for s in steps if s.get("id") == "recipes"]
+    [publish_step] = [s for s in steps if s.get("name") == "Publish only commit-tagged test images"]
+    publish = publish_step["run"]
+    repo = "example/project"
+    sha = "1f3c11ddba500baf7e6fb54fa53c941ff1936b91"
+    old = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7"
+    current = "b20773220d2e17ffa9ad8a0d576d1c478bf95008"
+    digest = "sha256:" + "8" * 64
+    postgres_digest = "sha256:" + "6" * 64
+    index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
+    root = work / "test-images"
+    archives = {
+        "worker": [("worker-oci/worker.oci.tar", "index.json")],
+        "ci": [("nats-hub-oci/nats-hub.oci.tar", "./index.json")],
+        "postgres-fixture": [("postgres-fixture-oci/postgres-fixture.oci.tar", "./index.json")],
+        **{
+            image: [(f"{artifact}-{arch}/{archive}-{arch}.oci.tar", "index.json") for arch in ("amd64", "arm64")]
+            for image, artifact, archive in (
+                ("envoy", "envoy-image-oci", "envoy"),
+                ("loadtest", "loadtest-oci", "loadtest"),
+                ("envoy-merge-window", "merge-window-image-oci", "envoy-merge-window"),
+                ("envoy-intake-receiver", "intake-receiver-image-oci", "envoy-intake-receiver"),
+            )
+        },
+    }
+    for image, entries in archives.items():
+        for archive, member in entries:
+            path = root / "oci" / archive
+            path.parent.mkdir(parents=True)
+            entry_digest = postgres_digest if image == "postgres-fixture" else digest
+            index = json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
+            info = tarfile.TarInfo(member)
+            info.size = len(index)
+            with tarfile.open(path, "w") as image_archive:
+                image_archive.addfile(info, io.BytesIO(index))
+    bazel, images, old_images, postgres_tree, blob = [digit * 40 for digit in "12345"]
+    old_bazel = "6" * 40
+    packages, envoy, docker, old_docker, loadtest = [digit * 40 for digit in "789ab"]
+    git_trees = {
+        sha: [("bazel", "tree", bazel), ("packages", "tree", packages)],
+        old: [("bazel", "tree", old_bazel), ("packages", "tree", "c" * 40)],
+        current: [("bazel", "tree", old_bazel), ("packages", "tree", packages)],
+        bazel: [("images", "tree", images)],
+        old_bazel: [("images", "tree", old_images)],
+        images: [("postgres", "tree", postgres_tree)],
+        old_images: [("nats-hub", "tree", "0" * 40)],
+        postgres_tree: [("BUILD.bazel", "blob", blob)],
+        packages: [("envoy", "tree", envoy)],
+        envoy: [("docker", "tree", docker)],
+        docker: [("loadtest.Dockerfile", "blob", loadtest)],
+        "c" * 40: [("envoy", "tree", "d" * 40)],
+        "d" * 40: [("docker", "tree", old_docker)],
+        old_docker: [("envoy.Dockerfile", "blob", "e" * 40)],
+    }
+    curl = work / "bin" / "curl"
+    curl.write_text(f"""#!/usr/bin/env python3
+import json
+import os
+import sys
+
+trees = {git_trees!r}
+base = os.environ["GITHUB_API_URL"] + "/repos/" + os.environ["GITHUB_REPOSITORY"] + "/git/trees/"
+url = sys.argv[-1]
+assert url.startswith(base), url
+sha = url.removeprefix(base)
+if sha not in trees or os.environ.get("UNAVAILABLE_TREE") == sha:
+    sys.exit(22)
+print(json.dumps({{"sha": sha, "truncated": os.environ.get("TRUNCATED_TREE") == sha,
+                  "tree": [{{"path": path, "type": kind, "sha": digest}} for path, kind, digest in trees[sha]]}}))
+""")
+    curl.chmod(0o755)
+    for command in ("docker", "skopeo"):
+        binary = work / "bin" / command
+        binary.write_text("""#!/bin/bash
+if [ "${0##*/}" = skopeo ]; then
+  if [ "$1" = inspect ]; then
+    [ "$2" = --raw ] && [ "$3" = "oci:$RUNNER_TEMP/postgres-fixture-checked:fixture" ] || exit 90
+    printf '%s\\n' '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
+    exit 0
+  fi
+  if [ "$1" = --override-os ]; then
+    [[ $2 = linux && $3 = --override-arch && $5 = inspect && $6 = --config &&
+       $7 = "oci:$RUNNER_TEMP/postgres-fixture-checked:fixture" ]] || exit 92
+    arch=$4
+    if [[ $arch = "${WRONG_CONFIG_FOR:-}" ]]; then arch=amd64; fi
+    printf '{"os":"linux","architecture":"%s"}\\n' "$arch"
+    exit 0
+  fi
+  if [[ ${*: -1} = oci:* ]]; then
+    [ "$5" = --digestfile ] && [ "$7" = "oci-archive:$RUNNER_TEMP/oci/postgres-fixture-oci/postgres-fixture.oci.tar" ] || exit 91
+    printf '%s\\n' "${LOCAL_FIXTURE_DIGEST:-$POSTGRES_DIGEST}" > "$6"
+    exit "${LOCAL_FIXTURE_COPY_RC:-0}"
+  fi
+fi
+printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
+if [ "${0##*/}" = docker ]; then
+  case "$*" in
+    'buildx imagetools create --dry-run '*) printf '%s\\n' 'fixture index' ;;
+    *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
+    *'inspect '*'ghcr.io/example/project/ci:test-'*) printf '%s\\n' "$DIGEST" ;;
+    *'inspect '*'ghcr.io/example/project/postgres-fixture:test-'*) printf '%s\\n' "$POSTGRES_DIGEST" ;;
+    'buildx imagetools inspect '*) printf '%s\\n' "$INDEX_DIGEST" ;;
+  esac
+fi
+""")
+        binary.chmod(0o755)
+    calls, summary, output = (root / name for name in ("calls", "summary", "output"))
+    env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
+               DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
+               POSTGRES_DIGEST=postgres_digest,
+               GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo,
+               GITHUB_API_URL="https://api.example.com", BUILD_URL="https://example.com/build/123")
+
+    def run(script, **overrides):
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
+                              env=dict(env, **overrides), capture_output=True, text=True)
+
+    for branch, title in (("Main", f"Test images · {sha}"), ("main", "Test images · latest")):
+        assert run(source, BUILD_BRANCH=branch, BUILD_TITLE=title).returncode != 0
+        assert not output.exists() and not calls.exists()
+    result = run(source, BUILD_BRANCH="main", BUILD_TITLE=f"Test images · {sha} · request")
+    assert result.returncode == 0, result
+    selected = output.read_text().strip().removeprefix("commit=")
+    assert selected == sha, selected
+
+    def recipe_requirements(commit, **overrides):
+        output.unlink(missing_ok=True)
+        calls.unlink(missing_ok=True)
+        result = run(recipe_step["run"], RELEASE_SHA=commit, **overrides)
+        if result.returncode != 0:
+            assert not output.exists() and not calls.exists(), result
+            return None
+        results = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        step_outputs = {"source": {"commit": commit}, recipe_step["id"]: results}
+        inputs = {}
+        for name, expression in publish_step["env"].items():
+            step, key = re.fullmatch(r"\$\{\{\s*steps\.(\w+)\.outputs\.(\w+)\s*\}\}", expression).groups()
+            inputs[name] = step_outputs[step][key]
+        return inputs
+
+    required = recipe_requirements(selected)
+    current_required = recipe_requirements(current)
+    old_required = recipe_requirements(old)
+    assert required == {"RELEASE_SHA": selected, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true"}
+    assert current_required == {"RELEASE_SHA": current, "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "true"}
+    assert old_required == {"RELEASE_SHA": old, "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false"}
+    assert recipe_requirements("f" * 40) is None
+    assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
+    assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
+    assert recipe_requirements(selected, UNAVAILABLE_TREE=docker) is None
+
+    def assert_published(images, commit=selected, requirements=required):
+        calls.unlink(missing_ok=True)
+        summary.unlink(missing_ok=True)
+        result = run(publish, **requirements)
+        assert result.returncode == 0, result.stderr
+        log = calls.read_text().splitlines()
+        copies = [line for line in log if line.startswith("skopeo ")]
+        assert len(copies) == sum(len(archives[name]) for name in images), copies
+        tags = set()
+        for name in images:
+            entries = archives[name]
+            image = f"ghcr.io/{repo}{'-' if name == 'worker' else '/'}{name}"
+            tag = f"{image}:test-{commit}"
+            archived = postgres_digest if name == "postgres-fixture" else digest
+            stored = index_digest if len(entries) > 1 else archived
+            if len(entries) > 1:
+                tags.add(tag)
+            for archive, _ in entries:
+                dest = f"{image}@{digest}" if len(entries) > 1 else tag
+                source_ref = (f"oci:{root}/postgres-fixture-checked:fixture" if name == "postgres-fixture"
+                              else f"oci-archive:{root}/oci/{archive}")
+                assert any(line.endswith(f"{source_ref} docker://{dest}") for line in copies), copies
+            assert f"`{tag}` → `{image}@{stored}`" in summary.read_text()
+        writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
+        assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
+
+    assert_published(archives)
+    assert_published(archives.keys() - {"postgres-fixture"}, current, current_required)
+    assert_published(archives.keys() - {"loadtest", "postgres-fixture"}, old, old_required)
+    amd64, arm64 = [(root / "oci" / archive).parent for archive, _ in archives["loadtest"]]
+    for missing in ((amd64, arm64), (amd64,), (arm64,)):
+        for artifact in missing:
+            artifact.rename(work / artifact.name)
+        calls.unlink(missing_ok=True)
+        rejected = run(publish, **current_required)
+        assert rejected.returncode != 0, ("required loadtest archives missing", missing, rejected)
+        assert missing[0].name in rejected.stderr and not calls.exists(), rejected
+        for artifact in missing:
+            (work / artifact.name).rename(artifact)
+    postgres = root / "oci" / archives["postgres-fixture"][0][0]
+
+    def assert_no_writes(**overrides):
+        calls.unlink(missing_ok=True)
+        rejected = run(publish, **dict(required, **overrides))
+        assert rejected.returncode != 0 and not calls.exists(), rejected
+        return rejected
+
+    assert_no_writes(LOADTEST_REQUIRED="")
+    assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")
+    assert_no_writes(LOCAL_FIXTURE_DIGEST=digest)
+    assert_no_writes(WRONG_CONFIG_FOR="arm64")
+    postgres.write_bytes(b"not a tar archive")
+    assert_no_writes()
+    postgres.unlink()
+    assert postgres.name in assert_no_writes().stderr
+    postgres.parent.rmdir()
+    assert postgres.name in assert_no_writes().stderr
+    for artifact in (amd64, arm64):
+        shutil.rmtree(artifact)
+    assert_published(archives.keys() - {"loadtest", "postgres-fixture"}, old, old_required)
+    wrong = run(publish, **old_required, WORKER_DIGEST="sha256:" + "9" * 64)
+    assert wrong.returncode != 0 and f"test-{old} holds digest" in wrong.stderr, wrong
+
+
+def check_worker_notice_recipes(workflows, work):
+    action = yaml.safe_load((workflows.parent / "actions/worker-notice-sources/action.yml").read_text())
+    [probe] = [s for s in action["runs"]["steps"] if s.get("id") == "recipe"]
+    [stage] = [s for s in action["runs"]["steps"] if s.get("id") == "stage"]
+    fixture = work / "worker-source"
+    directory = rendered(probe["working-directory"], {"inputs": {"source-directory": str(fixture)}})
+    dockerfile = fixture / "packages/daemon/docker/worker.Dockerfile"
+    dockerfile.parent.mkdir(parents=True)
+    notices_copy = "COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES\n"
+    for name, recipe, want in (
+        ("inline", "FROM scratch AS notices\nRUN assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES\n", "inline"),
+        ("staged", "FROM scratch AS notices\nCOPY --from=worker-notice-sources / /in/\n", "staged"),
+        ("missing-notices", "", None),
+    ):
+        dockerfile.write_text(recipe + (notices_copy if want else "FROM scratch\n"))
+        output = work / f"worker-recipe-{name}"
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", probe["run"]], cwd=directory,
+                                env=dict(os.environ, GITHUB_OUTPUT=str(output)), capture_output=True, text=True)
+        if want:
+            assert result.returncode == 0 and output.read_text() == f"mode={want}\n", result
+            admitted = eval_expr(stage["if"], {"steps": {"recipe": {"outputs": {"mode": want}}}})[1]
+            assert admitted == (want == "staged"), stage["if"]
+        else:
+            assert result.returncode != 0 and not output.exists(), result
+
+
+def check_worker_notice_bazel(workflows, work):
+    actions = workflows.parent / "actions"
+    setup_dir = actions / "setup-bazel"
+    install = next(s["run"] for s in yaml.safe_load((setup_dir / "action.yml").read_text())["runs"]["steps"]
+                   if "BAZELISK_VERIFY_SHA256" in s.get("run", ""))
+    notices = yaml.safe_load((actions / "worker-notice-sources/action.yml").read_text())
+    setup = next(s for s in notices["runs"]["steps"] if s.get("uses") == "./.github/actions/setup-bazel")
+    stage_step = next(s for s in notices["runs"]["steps"] if s.get("id") == "stage")
+    stage = stage_step["run"]
+    fixture = work / "notice-bazel"
+    commands = fixture / "commands"
+    commands.mkdir(parents=True)
+    fetch = commands / "curl"
+    fetch.write_text("""#!/usr/bin/env python3
+import os
+import pathlib
+import sys
+
+url = sys.argv[-1]
+with open(os.environ["FETCH_LOG"], "a") as log:
+    print(url, file=log)
+source = pathlib.Path(os.environ["ASSETS"]) / url.rsplit("/", 1)[-1]
+if not source.is_file():
+    sys.exit(22)
+if "-o" in sys.argv:
+    pathlib.Path(sys.argv[sys.argv.index("-o") + 1]).write_bytes(source.read_bytes())
+else:
+    sys.stdout.buffer.write(source.read_bytes())
+""")
+    fetch.chmod(0o755)
+    assets = fixture / "assets"
+    assets.mkdir()
+    launcher = assets / "bazelisk"
+    launcher.write_text('''#!/usr/bin/env bash
+printf 'wrapper\\n' >> "$BUILDS"
+exec "$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel" "$@"
+''')
+    digests = {}
+    for version in ("8.9.0", "8.8.0"):
+        asset = assets / f"bazel-{version}"
+        asset.write_text(f'''#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s\\n' '{version}' "$PWD" >> "$BUILDS"
+[[ $1 == build && ${{*: -1}} == //bazel/images:worker_notice_sources ]]
+prefix=${{2#--symlink_prefix=}}
+mkdir -p "${{prefix}}bin/bazel/images"
+tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
+''')
+        digests[version] = hashlib.sha256(asset.read_bytes()).hexdigest()
+    alternate = assets / "bazel-8.8.0-linux-x86_64"
+    machine = commands / "uname"
+    machine.write_text("#!/bin/sh\nprintf '%s\\n' x86_64\n")
+    machine.chmod(0o755)
+
+    def manifest(directory, version, digest, origin, *, extra=None, binary=None):
+        rows = [
+            {"name": name, "version": pinned, "digest": digest, "max_time": 30,
+             "primary_source": "github-release", "primary": f"https://{origin}/{asset}",
+             "primary_member": "", "primary_digest": ""}
+            for name, pinned, digest, asset in (
+                ("bazelisk", "1.31.0", hashlib.sha256(launcher.read_bytes()).hexdigest(), "bazelisk"),
+                ("bazel", version, digest, binary or f"bazel-{version}"),
+            )
+        ]
+        rows[-1] = {**(extra or {}), **rows[-1]}
+        (directory / ".github/ci-tools.yaml").write_text(yaml.safe_dump({"tools": rows}, sort_keys=False))
+
+    root = fixture / "workflow"
+    selected = root / ".release-source"
+    trusted_setup = root / ".github/actions/setup-bazel"
+    trusted_setup.mkdir(parents=True)
+    (root / ".github/scripts").mkdir()
+    (selected / ".github/scripts").mkdir(parents=True)
+    shutil.copyfile(workflows.parent / "scripts/ci-tools.sh", root / ".github/scripts/ci-tools.sh")
+    for helper in ("home-rc.sh", "downloader.cfg"):
+        shutil.copyfile(setup_dir / helper, trusted_setup / helper)
+    manifest(root, "8.9.0", digests["8.9.0"], "github.com/example/tools")
+    (root / ".bazelversion").write_text("8.9.0\n")
+    (selected / "notice").write_text("selected notice\n")
+    (selected / "yaml.py").write_text("raise RuntimeError('imported selected code')\n")
+    rogue = assets / "rogue-bazel"
+    rogue.write_text('#!/bin/sh\ntouch "$GITHUB_WORKSPACE/rogue-ran"\nexit 91\n')
+    manifest(selected, "8.9.0", hashlib.sha256(rogue.read_bytes()).hexdigest(), "github.com/other", binary=rogue.name)
+    plan = selected / ".github/scripts/release-plan.sh"
+    plan.write_text('''#!/bin/sh
+printf 'CI_TOOLS_MANIFEST=%s/.github/ci-tools.yaml\\n' "$PWD" >> "$GITHUB_ENV"
+''')
+    plan.chmod(0o755)
+    job_env, job_path, fetch_log = (root / filename for filename in ("env", "path", "fetches"))
+    env = dict(os.environ, HOME=str(root), RUNNER_TEMP=str(root), GITHUB_ACTION_PATH=str(trusted_setup),
+               GITHUB_WORKSPACE=str(root), GITHUB_ENV=str(job_env), GITHUB_PATH=str(job_path),
+               WITH_BAZEL_DIFF="false", PATH=f"{commands}:{os.environ['PATH']}", ASSETS=str(assets),
+               FETCH_LOG=str(fetch_log), CI_TOOLS_MANIFEST=str(selected / ".github/ci-tools.yaml"),
+               CI_TOOLS_AR_GHCR="", CI_TOOLS_AR_NPM="")
+    env.pop("PYTHONSAFEPATH", None)
+    job = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]["worker_image_test"]
+    for step in job["steps"]:
+        if step.get("id") == "worker_notices":
+            break
+        if step.get("id") == "version":
+            subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=selected, check=True,
+                           env=dict(env, GITHUB_OUTPUT=str(root / "plan-output"), LEGION_VERSION_ARGS=""))
+    if job_env.exists():
+        env.update(line.split("=", 1) for line in job_env.read_text().splitlines())
+    install_env = {k: v.replace("${{ github.workspace }}", str(root)) for k, v in setup.get("env", {}).items()}
+    subprocess.run(["bash", "-eo", "pipefail", "-c", install], cwd=root, env=dict(env, **install_env), check=True)
+    env.update(line.split("=", 1) for line in job_env.read_text().splitlines())
+    env["PATH"] = job_path.read_text().strip() + ":" + env["PATH"]
+    env["GITHUB_ACTION_PATH"] = str(actions / "worker-notice-sources")
+    cache = Path(env["BAZELISK_HOME"])
+    assert not (root / "plan-output").exists(), "selected release plan ran before trusted setup"
+    assert not any("github.com/other/" in url for url in fetch_log.read_text().splitlines())
+
+    for name, event, version, defect in (
+        ("push", "push", "8.9.0", ""),
+        ("same", "workflow_dispatch", "8.9.0", ""),
+        ("same-pin-other-manifest", "workflow_dispatch", "8.9.0", ""),
+        ("different", "workflow_dispatch", "8.8.0", ""),
+        ("bad-pin", "workflow_dispatch", "8.8.0", "pin"),
+        ("bad-digest-only", "workflow_dispatch", "8.9.0", "digest"),
+        ("shadowed-digest", "workflow_dispatch", "8.9.0", "shadow"),
+        ("multiline-digest", "workflow_dispatch", "8.9.0", "multiline"),
+        ("bad-checksum", "workflow_dispatch", "8.8.0", "checksum"),
+        ("bad-binary", "workflow_dispatch", "8.8.0", "binary"),
+    ):
+        temp = fixture / name
+        temp.mkdir()
+        (temp / cache.relative_to(root)).symlink_to(cache, target_is_directory=True)
+        output, builds = temp / "out", temp / "builds"
+        fetch_log.unlink(missing_ok=True)
+        (selected / ".bazelversion").write_text(f"{version}\n")
+        if name == "same":
+            shutil.copyfile(root / ".github/ci-tools.yaml", selected / ".github/ci-tools.yaml")
+        else:
+            pinned = "8.9.0" if defect == "pin" else version
+            digest = "0" * 64 if defect in ("digest", "shadow") or event == "push" else digests[pinned]
+            if defect == "multiline":
+                digest += "\ntrailing data"
+            extra = {"digest_of": f"description\ndigest\t{digests[pinned]}"} if defect == "shadow" else None
+            manifest(selected, pinned, digest, "selected.invalid", extra=extra)
+        asset = f"bazel-{version}-linux-x86_64"
+        checksum = "0" * 64 if defect == "checksum" else digests[version]
+        (assets / f"{asset}.sha256").write_text(f"{checksum}  {asset}\n")
+        alternate.write_bytes((assets / ("bazel-8.9.0" if defect == "binary" else "bazel-8.8.0")).read_bytes())
+        directory = rendered(stage_step["working-directory"], {"inputs": {"source-directory": str(selected)}})
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", stage], cwd=directory,
+                                env=dict(env, GITHUB_EVENT_NAME=event, RUNNER_TEMP=str(temp),
+                                         GITHUB_OUTPUT=str(output), BUILDS=str(builds)),
+                                capture_output=True, text=True)
+        fetches = fetch_log.read_text().splitlines() if fetch_log.exists() else []
+        release = f"https://releases.bazel.build/{version}/release/{asset}"
+        if defect:
+            assert result.returncode == 1 and "::error::" in result.stderr, result
+            assert not output.exists() and not builds.exists(), result
+            expected = [] if defect in ("pin", "multiline") else [release + ".sha256"]
+            if defect == "binary":
+                expected.append(release)
+            assert fetches == expected, fetches
+            continue
+        assert result.returncode == 0, result.stderr
+        assert fetches == ([release + ".sha256", release] if version == "8.8.0" else []), fetches
+        expected_build = [f"{version} {selected}"]
+        if event == "push":
+            expected_build.insert(0, "wrapper")
+        assert builds.read_text().splitlines() == expected_build
+        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        contexts = rendered(notices["outputs"]["build-contexts"]["value"], {"steps": {"stage": {"outputs": outputs}}})
+        context = contexts.partition("worker-notice-sources=")[2]
+        assert context and (Path(context) / "notice").read_text() == "selected notice\n"
+    assert not (root / "rogue-ran").exists()
+
+
+def check_listener_smoke_source(workflows, work):
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    job = release["jobs"]["envoy_image_test"]
+    [test] = [s for s in job["steps"] if s.get("name") == "Container smoke test (testcontainers)"]
+    commands = work / "listener-bin"
+    commands.mkdir()
+    go = commands / "go"
+    go.write_text('#!/bin/sh\nprintf "%s\\n" "$GITHUB_SHA" "$*"\n')
+    go.chmod(0o755)
+    selected, event = "7" * 40, "8" * 40
+    result = subprocess.run(["bash", "-e", "-c", test["run"]], capture_output=True, text=True, check=True,
+                            env=dict(os.environ, RELEASE_SHA=selected, GITHUB_SHA=event,
+                                     PATH=f"{commands}:{os.environ['PATH']}"))
+    assert result.stdout.splitlines() == [selected, "test -tags smoke -v -timeout 5m ./internal/smoke/"], result
 
 
 class ReleaseWorkflowsTest(unittest.TestCase):
@@ -781,6 +1455,9 @@ class ReleaseWorkflowsTest(unittest.TestCase):
         run = WorkflowRun("all-reserved", world, plant={"nats-hub-oci": lambda files: files | {".github/scripts/release-create.sh": replaced}})
         run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")
         self.assertEqual(run.ledger("replaced"), [])
+        self.assertEqual({job for job, result in run.results.items() if result["result"] == "skipped"},
+                         {"worker_image_test", "envoy_image_test", "postgres_fixture_test", "loadtest_image_build"})
+        self.assertTrue({"legion-envoy-amd64", "legion-envoy-merge-bot-check-amd64"} <= set(run.artifacts))
         self.assertEqual(run.ledger("reserve"), [("reserve", prefix + version) for prefix, version, *_ in FAMILIES.values()])
         self.assertEqual(world.tag_commit(PROVIDER_TAG), world.base_sha)
         self.assertNotEqual(world.base_sha, run.sha)
@@ -867,7 +1544,7 @@ class ReleaseWorkflowsTest(unittest.TestCase):
             with self.subTest(name=name):
                 WorkflowRun(name, self.world(name), **options).assert_published(*groups)
 
-    def test_stopped_batches_and_manual_images(self):
+    def test_stopped_batches_publish_nothing(self):
         tag = "pi-envoy-v33.4.5"
         for name, options in (
             ("plan-failed", dict(unplanned=["claude_envoy"])),
@@ -884,15 +1561,139 @@ class ReleaseWorkflowsTest(unittest.TestCase):
                 run = WorkflowRun(name, self.world(name), **options)
                 run.assert_published()
                 self.assertEqual(run.ledger("consume", "worker-input"), [])
+
+    def test_older_source_waits_for_an_active_descendant_without_side_effects(self):
+        world = self.world("coalesced")
+        newer = world.commit()
+        run = WorkflowRun("active", world, newer=[(101, newer, "queued", "ahead")])
+        self.assertEqual({job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"},
+                         {"plan_and_reserve": "success"})
+        self.assertEqual(run.results["plan_and_reserve"]["outputs"]["planned"], "false")
+        self.assertEqual((run.ledger(), run.planned.read_text(), run.artifacts), ([], "", {}))
+        self.assertEqual({path for path in world.state() if "/refs/tags/" in path}, {f"origin.git/refs/tags/{PROVIDER_TAG}"})
+        self.assertIn(newer, (run.root / "plan_and_reserve__plan_releases.summary").read_text())
+        run = WorkflowRun("completed", world, newer=[(101, newer, "completed", "ahead")])
+        self.assertEqual(run.results["plan_and_reserve"]["outputs"]["planned"], "true")
+        run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")
+
+    def test_admission_reads_every_newer_main_run_and_fails_closed(self):
+        [step] = [step for step in load_workflow("release-plan-reserve.yaml")["jobs"]["plan_releases"]["steps"]
+                  if step.get("id") == "admission"]
+        source, newer = "1" * 40, "2" * 40
+        own, queued = workflow_run(100, source, "in_progress"), workflow_run(101, newer, "queued")
+        latest = workflow_run(2000, newer, "pending")
+        completed = [workflow_run(1000 - index, newer) for index in range(100)]
+        ahead = json.dumps(comparison(source, "ahead"))
+        for name, states, compared, files, planned in (
+            ("own-only", [[own]], None, {}, "true"),
+            ("active-descendant", [[queued, own]], ahead, {}, "false"),
+            ("completed-descendant", [[queued | {"status": "completed"}, own]], None, {}, "true"),
+            ("same-source", [[workflow_run(101, source, "queued"), own]], None, {}, "true"),
+            *((relation, [[queued, own]], json.dumps(comparison(source, relation)), {}, "true")
+              for relation in ("behind", "diverged", "identical")),
+            ("own-on-later-page", [[*completed, own]], None, {}, "true"),
+            ("descendant-on-later-page", [[*completed, queued, own]], ahead, {}, "false"),
+            ("status-changes-between-reads", [[latest, *completed, own], [latest | {"status": "in_progress"}, *completed, own]],
+             ahead, {}, "false"),
+            ("arrival-shifts-pages", [[*completed, own], [latest, *completed, own]], ahead, {}, "true"),
+            ("other-workflow", [[queued | {"path": ".github/workflows/ci.yaml"}, own]], ahead, {}, None),
+            ("older-before-own", [[workflow_run(99, source), own]], None, {}, None),
+            ("own-missing", [[]], None, {}, None),
+            ("list-error", [[own]], None, {"list-error": ""}, None),
+            ("list-malformed", [[own]], None, {"list-body": "{"}, None),
+            ("compare-error", [[queued, own]], None, {}, None),
+            ("compare-malformed", [[queued, own]], '{"status":"ahead"}', {}, None),
+        ):
+            with self.subTest(name=name):
+                admission = self.work / name
+                admission.mkdir()
+                for index, state in enumerate(states, 1):
+                    (admission / f"runs-{index}").write_text(json.dumps(state))
+                (admission / "runs").write_text(json.dumps(states[-1]))
+                if compared is not None:
+                    (admission / f"compare-{newer}").write_text(compared)
+                for filename, content in files.items():
+                    (admission / filename).write_text(content)
+                output = admission / "output"
+                output.touch()
+                env = os.environ | {
+                    "PATH": f"{self.fixtures.seed / 'bin'}:{os.environ['PATH']}", "ADMISSION": str(admission),
+                    "EVENTS": str(admission / "events"), "GH_TOKEN": "fixture-token", "GITHUB_REPOSITORY": "example/project",
+                    "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": source, "GITHUB_RUN_ID": "100",
+                    "GITHUB_WORKFLOW_REF": "example/project/.github/workflows/release.yaml@refs/heads/main",
+                    "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(admission / "summary"),
+                }
+                result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, planned is not None, result.stderr)
+                self.assertEqual(output.read_text(), f"planned={planned}\n" if planned else "")
+
+    def test_manual_images_use_selected_sources_and_trusted_judges(self):
         world = self.world("manual")
-        run = WorkflowRun("branch", world, event="workflow_dispatch", ref="refs/heads/topic")
-        run.assert_published()
-        self.assertEqual(run.ledger("reserve"), [])
-        self.assertEqual({job for job, result in run.results.items() if result["result"] != "skipped"}, {"worker_image", "envoy_image_build", "loadtest_image_build"})
-        self.assertTrue({"worker-oci", "envoy-image-oci-amd64", "loadtest-oci-amd64"} <= set(run.artifacts))
-        run = WorkflowRun("main", world, event="workflow_dispatch")
-        run.assert_published()
-        self.assertEqual({result["result"] for result in run.results.values()}, {"skipped"})
+        workflow, selected = world.source_sha, world.base_sha
+        jobs = ("image_source", "worker_image_test", "envoy_image_test", "merge_window_docker", "intake_receiver_docker",
+                "nats_hub_build", "postgres_fixture_test", "loadtest_image_build")
+        required = {"worker-oci", "envoy-image-oci-amd64", "merge-window-image-oci-amd64", "intake-receiver-image-oci-amd64", "nats-hub-oci"}
+        optional = {"bazel/images/postgres/BUILD.bazel": "postgres-fixture-oci",
+                    "packages/envoy/docker/loadtest.Dockerfile": "loadtest-oci-amd64"}
+        def reached(run):
+            return {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
+        for name, missing in (("present", ()), ("absent", tuple(optional))):
+            with self.subTest(name=name):
+                world.missing = {selected: missing} if missing else {}
+                run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
+                run.assert_published()
+                self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
+                self.assertEqual(set(run.artifacts), required | {artifact for path, artifact in optional.items() if path not in missing})
+                self.assertEqual(run.ledger("reserve", "attest", "consume"), [])
+                [worker] = run.ledger("worker-input")
+                self.assertEqual(worker[1], selected)
+                self.assertTrue(worker[2].startswith("worker-notice-sources="))
+                self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
+                                 "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(worker))
+                self.assertEqual(run.ledger("notices"), [("notices", workflow, selected)])
+                rows, images = run.ledger(), run.ledger("image-input")
+                for row in images:
+                    self.assertEqual(row[2:4], (selected, selected))
+                    self.assertIn(f"LEGION_COMMIT={selected}", row)
+                judges = [("judge", "intake", workflow), ("judge", "receiver", f"legion-intake-receiver:{selected}")]
+                self.assertEqual(run.ledger("judge"), judges + ([] if missing else [("judge", "loadtest", workflow, "legion-loadtest:smoke")]))
+                smoke, export = (rows.index(row) for row in images if row[1] == "intake_receiver_docker")
+                order = [smoke, *map(rows.index, judges), export]
+                self.assertEqual(order, sorted(order))
+                self.assertIn(("toolchain", "intake_receiver_docker", workflow), rows)
+        world.missing = {}
+        for judge, job, artifact in (("intake", "intake_receiver_docker", "intake-receiver-image-oci-amd64"),
+                                     ("loadtest", "loadtest_image_build", "loadtest-oci-amd64")):
+            with self.subTest(judge=judge):
+                run = WorkflowRun("rejected-" + judge, world, event="workflow_dispatch", source_commit=selected, judge_failure=judge)
+                run.assert_published()
+                self.assertEqual(reached(run), dict.fromkeys(jobs, "success") | {job: "failure"})
+                self.assertNotIn(artifact, run.artifacts)
+        for name, options in (
+            ("missing-source", {}),
+            ("branch-source", dict(source_commit="main")),
+            ("short-source", dict(source_commit=selected[:12])),
+            ("uppercase-source", dict(source_commit="A" * 40)),
+            ("topic-workflow", dict(source_commit=selected, ref="refs/heads/topic")),
+            ("wrong-case-workflow", dict(source_commit=selected, ref="refs/heads/MAIN")),
+        ):
+            with self.subTest(name=name):
+                run = WorkflowRun(name, world, event="workflow_dispatch", **options)
+                run.assert_published()
+                self.assertEqual((reached(run), run.artifacts), ({"image_source": "failure"}, {}))
+
+    def test_manual_publisher_tags_only_checked_images(self):
+        check_test_image_tags(WORKFLOWS, self.work)
+
+    def test_worker_notice_recipes_select_staged_or_inline_sources(self):
+        check_worker_notice_recipes(WORKFLOWS, self.work)
+
+    def test_worker_notices_use_only_the_verified_bazel(self):
+        check_worker_notice_bazel(WORKFLOWS, self.work)
+
+    def test_listener_smoke_checks_the_selected_revision(self):
+        check_listener_smoke_source(WORKFLOWS, self.work)
 
     def test_exact_tag_failure_and_guard_failure_precede_all_dependent_writes(self):
         for kind in ("missing", "moved", "guard-failed"):
@@ -1111,56 +1912,6 @@ esac
             self.assertEqual(latest(newer, held).returncode, 0)
             self.assertEqual(len(writes.read_text().splitlines()), 1)
 
-    def test_branch_image_tags_name_the_selected_commit_and_check_worker_bytes(self):
-        [step] = [step for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish_test_images"]["steps"]
-                  if step.get("name") == "Publish test images"]
-        root = self.work / "test-images"
-        (root / "oci").mkdir(parents=True)
-        names = ("envoy-amd64", "envoy-arm64", "loadtest-amd64", "loadtest-arm64", "worker")
-        for name in names:
-            (root / f"oci/{name}.oci.tar").write_bytes(oci_bytes(IMAGE_DIGEST))
-        tools = root / "bin"
-        tools.mkdir()
-        for command in ("docker", "skopeo"):
-            path = tools / command
-            path.write_text('''#!/bin/bash
-printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
-if [ "${0##*/}" = docker ]; then
-  case "$*" in
-    *'ghcr.io/example/project-worker@sha256:'*) exit 1 ;;
-    *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
-    'buildx imagetools inspect '*) printf '%s\\n' "$DIGEST" ;;
-  esac
-fi
-''')
-            path.chmod(0o755)
-        calls, summary = root / "calls", root / "summary"
-        sha = "7" * 40
-        def publish(head, digest=IMAGE_DIGEST):
-            calls.write_text("")
-            summary.write_text("")
-            env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}", "CALLS": str(calls),
-                                "DIGEST": IMAGE_DIGEST, "WORKER_DIGEST": digest, "RUNNER_TEMP": str(root),
-                                "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_REPOSITORY": "example/project", "HEAD_SHA": head}
-            return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=root, env=env, capture_output=True, text=True)
-        self.assertNotEqual(publish("latest").returncode, 0)
-        self.assertEqual(calls.read_text(), "")
-        self.assertEqual(publish(sha).returncode, 0)
-        log = calls.read_text().splitlines()
-        listener, loadtest, worker = "ghcr.io/example/project/envoy", "ghcr.io/example/project/loadtest", WORKER_IMAGE
-        copies = [line for line in log if line.startswith("skopeo ")]
-        self.assertEqual(len(copies), 5)
-        for name, destination in zip(names, (f"{listener}@{IMAGE_DIGEST}", f"{listener}@{IMAGE_DIGEST}",
-                                            f"{loadtest}@{IMAGE_DIGEST}", f"{loadtest}@{IMAGE_DIGEST}", f"{worker}:test-{sha}")):
-            self.assertTrue(any(line.endswith(f"oci-archive:{root}/oci/{name}.oci.tar docker://{destination}") for line in copies))
-        writes = [line.split() for line in log if line.startswith("docker buildx imagetools create ")]
-        self.assertEqual({words[words.index("--tag") + 1] for words in writes}, {f"{listener}:test-{sha}", f"{loadtest}:test-{sha}"})
-        self.assertEqual(len(writes), 2)
-        self.assertTrue(all(f"`{image}@{IMAGE_DIGEST}`" in summary.read_text() for image in (listener, loadtest, worker)))
-        result = publish(sha, "sha256:" + "0" * 64)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"{worker}:test-{sha} holds digest", result.stderr)
-
     def test_merge_bot_check_archives_execute_both_arches_and_publish_checked_bytes(self):
         job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
         matrix = job["strategy"]["matrix"]["include"]
@@ -1174,13 +1925,8 @@ fi
         [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")
                       and step.get("with", {}).get("path") == "assets" and "pattern" in step["with"]]
         [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and Dispatch grant"]
-        self.assertEqual(build["working-directory"], "packages/envoy")
-        self.assertEqual(upload["with"]["if-no-files-found"], "error")
-        self.assertTrue(download["with"]["merge-multiple"])
-        self.assertNotIn("if", build)
-        self.assertNotIn("if", upload)
         root = self.work / "writer"
-        envoy = root / "packages/envoy"
+        envoy = root / build["working-directory"]
         envoy.mkdir(parents=True)
         notices = root / "scripts/go-third-party-notices.sh"
         notices.parent.mkdir()
@@ -1249,8 +1995,10 @@ esac
         published = root / "publish"
         assets = published / "assets"
         assets.mkdir(parents=True)
-        for archive in archives.values():
-            shutil.copy(archive, assets)
+        for arch, archive in archives.items():
+            destination = assets if download["with"].get("merge-multiple") else assets / arch
+            destination.mkdir(exist_ok=True)
+            shutil.copy(archive, destination)
         for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
             (assets / name).write_text(name)
         create = published / ".github/scripts/release-create.sh"

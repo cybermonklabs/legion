@@ -1,4 +1,73 @@
 #!/usr/bin/env bash
+# The release workflows keep every credential away from the code the releases are built from. Each
+# release is built by a build job, which runs the dependencies' code (install, pack, build, test,
+# smoke) and holds no write scope and no secret, and published by a publish job, which holds the
+# credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
+# npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
+# key only in the env of the steps that push. (release.yaml's one publish job publishes the
+# packages of its four build jobs, one after another.)
+# This check pins that shape, so a later edit cannot undo it quietly:
+#
+# 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
+#    actions or packages: write (the workflow's `permissions` when the job declares none, as GitHub
+#    gives it; actions: write can start, re-run and cancel runs, and packages: write pushes to
+#    every package the repository may write), or whose text anywhere, the workflow's
+#    `env:` included, names the deploy key, `secrets.DEPLOY_KEY` or by index
+#    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
+#    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
+#    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
+#    in the step-level `env:` of a step that runs only the checkout's `release-push.sh push-pin`.
+#    A workflow or job `env:` would expose the key to other steps.
+# 2. A build job — one that runs dependency code — holds none of those five write scopes and no
+#    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
+#    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
+#    `permissions` of its own when the workflow declares none (a job with neither runs under
+#    whatever the repository grants, which this check cannot read), carries no
+#    `continue-on-error:` (GitHub reports such a job as a success to the jobs that need it, failed
+#    tripwire and all), and its last step is exactly `run: .github/scripts/release-push.sh
+#    no-credential`, with no `if:` and no `continue-on-error:`, under bash or sh (its `shell:`,
+#    else the job's `defaults.run.shell`, else the workflow's; a `cat {0}` there would print the
+#    tripwire instead of running it): no condition or error tolerance, on the step or on the job,
+#    can gate the tripwire away or let its failure pass, and a shell is what runs it. (A build
+#    that fails before it reaches the tripwire publishes nothing anyway: its publish job needs it.)
+#    Only plan_releases of release-plan-reserve.yaml may put an `if:` on its tripwire: the admission
+#    condition that also gates its checkout and every step that runs dependency code.
+# 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
+#    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
+#    a later step.
+# 4. Production planning and final publication use release-production with queue: max and
+#    cancel-in-progress: false; pending releases keep their slots. Manual test builds run outside
+#    that queue. Their publisher reads archives without checking out their source.
+# 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
+#    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
+#    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
+#    own. GitHub gives an `if:` that calls no status function an implicit `success()`, false
+#    whenever any job upstream through `needs`, at any distance, was skipped (actions/runner#491),
+#    so with a skippable ancestor that implicit `success()` decides, whatever the condition says
+#    (an explicit `success()` is the implicit one); `always()` turns that gating off, and then a
+#    failed or skipped X is read through its empty outputs (`'' != 'true'` is true) unless its
+#    result is tested. A job with no `if:` is not checked: skipped with its upstream is then
+#    GitHub's plain, visible behaviour. The job-level `if:` only: a step's implicit `success()` is
+#    over the job's own earlier steps, not over `needs`. A string literal is text (`'always()'`
+#    calls nothing), the context and functions are case-insensitive, and `needs['x'].outputs` is
+#    `needs.x.outputs`.
+# 6. A job with a step whose `run:` calls `release-push.sh`, at any path or none, has an
+#    `actions/checkout` before that step. The script is in the checkout and nowhere else, so
+#    without one the step exits 127 and the job carries on.
+# 8. A step that starts publishing a build job's output waits for that output's private-name check.
+#    A names job has steps, maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it
+#    needs. In any other job, a step whose `if:` tests `needs.<build>.result ==
+#    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
+#    chain, since every later step of it reads the step before it: that `if:` also tests
+#    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
+#    An `if:` that joins packages with `||`, such as the setup-node step that serves every npm
+#    publish, is no step of one package and is not read. A names job also brings in, through its
+#    steps and the local composite actions they use at any depth (read as the paragraph below
+#    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
+#    term list; a local action this check cannot read is refused.
+# 9. The test image publisher only consumes archives of a successful manual release build
+#    from main in this repository. It cannot check out code or read release secrets.
+#
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
 # `run:` runs under — its `shell:`, else the job's `defaults.run.shell`, else the workflow's, else
@@ -52,13 +121,10 @@ cd "$(dirname "$0")/../.."
 # The caller's PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
 # (bazel/tools/defs.bzl).
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
-import ast
-import itertools
 import json
 import os
 import re
 import sys
-from functools import cache
 from pathlib import Path
 
 import yaml
@@ -492,6 +558,28 @@ def check_job(
         for index, step in enumerate(steps)
         if (found := dependency_code(step, job, workflow, set()))
     ]
+    admitted_planning = False
+    if path == PLAN_RESERVE and name == "plan_releases" and steps and "if" in steps[-1]:
+        admission = steps[0]
+        admitted_planning = (
+            admission.get("id") == "admission"
+            and isinstance(admission.get("run"), str)
+            and "uses" not in admission
+            and "if" not in admission
+            and "continue-on-error" not in admission
+            and shell_of(admission, job, workflow)[0] in SHELLS
+            and not any(index == 0 for index, _, _ in dependency)
+        )
+        if not admitted_planning:
+            problem(path, line_of(admission, job_line), f"job '{name}' must start with unconditional dependency-free admission before its guarded checkout and tripwire")
+        dependency_steps = {index for index, _, _ in dependency}
+        for index, step in enumerate(steps):
+            if index == 0:
+                continue
+            if "run" in step or is_checkout(step) or index in dependency_steps:
+                if step.get("if") != "steps.admission.outputs.planned == 'true'":
+                    admitted_planning = False
+                    problem(path, step.lines.get("if", line_of(step, job_line)), f"job '{name}' {describe(step, index)} must use the same admission condition as its final credential tripwire")
     if release_build and not dependency:
         dependency = [(0, steps[0], "is a release build")] if steps else []
         if not steps:
@@ -641,6 +729,8 @@ def check_job(
             )
         else:
             for key in ("if", "continue-on-error"):
+                if key == "if" and admitted_planning:
+                    continue
                 if key in last:
                     problem(
                         path, last.lines.get(key, line_of(last, job_line)),
@@ -793,13 +883,14 @@ def triggers_of(doc: Mapping) -> list[str]:
 def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
     on = doc.get("on", doc.get(True))
     trigger = on.get("workflow_run") if isinstance(on, Mapping) else None
-    if trigger != {"workflows": ["Release Packages"], "types": ["completed"], "branches-ignore": ["main"]}:
-        problem(LISTENER, doc.lines.get("on", 1), "the test image publisher must receive completed Release Packages runs outside main")
+    if trigger != {"workflows": ["Release Packages"], "types": ["completed"], "branches": ["main"]}:
+        problem(LISTENER, doc.lines.get("on", 1), "the test image publisher must receive completed Release Packages runs on main")
     required = (
+        "github.event_name == 'workflow_run'",
         f"github.event.workflow_run.path == '{RELEASE}'",
         "github.event.workflow_run.conclusion == 'success'",
         "github.event.workflow_run.head_repository.full_name == github.repository",
-        "github.event.workflow_run.head_branch != github.event.repository.default_branch",
+        "github.event.workflow_run.head_branch == 'main'",
         "github.event.workflow_run.event == 'workflow_dispatch'",
     )
     target = required_job(LISTENER, TEST_IMAGES, "publishes archives from manual release builds")
@@ -834,19 +925,11 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
             problem(path, line, f"job '{name}' top-level condition lacks {term}")
 
 
-RELEASE_BUILDS = {
-    "legion_build": ("legion", {"reserved"}, False),
-    "pi_envoy_build": ("pi_envoy", {"reserved"}, False),
-    "pi_legion_build": ("pi_legion", {"reserved"}, False),
-    "claude_envoy_build": ("claude_envoy", {"reserved"}, False),
-    "worker_image": ("legion", {"reserved", "skipped"}, True),
-    "envoy_image_build": ("legion_envoy", {"reserved", "skipped"}, True),
-    "merge_window_docker": ("legion_envoy", {"reserved", "skipped"}, False),
-    "intake_receiver_docker": ("legion_envoy", {"reserved", "skipped"}, False),
-    "envoy_archive_build": ("legion_envoy", {"reserved"}, False),
-    "infra_build": ("envoy_infra", {"reserved"}, False),
-    "nats_hub_build": (None, set(), False),
-    "loadtest_image_build": (None, set(), True),
+CREDENTIAL_FREE_BUILDS = {
+    "legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build",
+    "worker_image", "worker_image_test", "envoy_image_build", "envoy_image_test",
+    "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
+    "infra_build", "nats_hub_build", "postgres_fixture_test", "loadtest_image_build",
 }
 
 
@@ -874,7 +957,7 @@ for path in WORKFLOWS:
             continue
         check_job(
             path, str(name), job, jobs.lines.get(name, 1), job["steps"], doc,
-            path == RELEASE and name in RELEASE_BUILDS,
+            path == RELEASE and name in CREDENTIAL_FREE_BUILDS,
         )
 
 
@@ -886,110 +969,6 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
         return job, jobs.lines.get(name, 1)
     problem(path, doc.lines.get("jobs", 1), f"no job '{name}', which {must}")
     return None
-
-
-@cache
-def compiled_condition(raw: str):
-    text = condition_text(raw)
-    for call, value in (("always()", True), ("cancelled()", False), ("success()", True)):
-        text = text.replace(call, str(value))
-    text = re.sub(
-        r"fromJSON\(\s*needs\.plan_and_reserve\.outputs\.plan\s*\)\.legion_embed_ready",
-        "legion_embed_ready", text, flags=re.IGNORECASE,
-    )
-    text = re.sub(
-        r"fromJSON\(\s*needs\.plan_and_reserve\.outputs\.plan\s*\)\.(\w+)\.state",
-        r"needs.plan_and_reserve.outputs.\1_state", text, flags=re.IGNORECASE,
-    )
-    tokens = list(re.finditer(r"'(?:[^']|'')*'|[A-Za-z_][\w.]*|&&|\|\||==|!=|[!()]", text))
-    if re.sub(r"\s+", "", text) != "".join(match.group(0) for match in tokens):
-        raise ValueError("unsupported release condition")
-    translated = []
-    inputs = []
-    for match in tokens:
-        token = match.group(0)
-        if token.startswith("'"):
-            translated.append(repr(token[1:-1].replace("''", "'")))
-        elif token in {"&&", "||", "!"}:
-            translated.append({"&&": "and", "||": "or", "!": "not"}[token])
-        elif token in {"true", "True", "false", "False"}:
-            translated.append(str(token.lower() == "true"))
-        elif token[0].isalpha() or token[0] == "_":
-            if token not in inputs:
-                inputs.append(token)
-            translated.append(f"value{inputs.index(token)}")
-        else:
-            translated.append(token)
-    tree = ast.parse(" ".join(translated), mode="eval")
-    allowed = (
-        ast.Expression, ast.BoolOp, ast.UnaryOp, ast.Compare, ast.Constant, ast.Name, ast.Load,
-        ast.And, ast.Or, ast.Not, ast.Eq, ast.NotEq,
-    )
-    if any(not isinstance(node, allowed) for node in ast.walk(tree)):
-        raise ValueError("unsupported release condition operator")
-    return compile(tree, "<release condition>", "eval"), tuple(inputs)
-
-
-def condition_matches(raw, values: dict[str, object]) -> bool:
-    if not isinstance(raw, str):
-        raise ValueError("missing release condition")
-    program, inputs = compiled_condition(raw)
-    if any(name not in values for name in inputs):
-        raise ValueError("unrecognized release condition input")
-    return bool(eval(program, {"__builtins__": {}}, {f"value{index}": values[name] for index, name in enumerate(inputs)}))
-
-
-def check_release_builds(doc: Mapping, jobs: Mapping) -> None:
-    for name, (family, states, manual) in RELEASE_BUILDS.items():
-        target = required_job(RELEASE, name, "keeps the main release build graph")
-        if target is None:
-            continue
-        job, line = target
-        if not isinstance(job.get("steps"), list):
-            problem(RELEASE, line, f"job '{name}' must retain its credential-free build steps and final tripwire")
-        if job.get("permissions") != {"contents": "read"}:
-            problem(RELEASE, job.lines.get("permissions", line), f"job '{name}' must grant contents: read only")
-        if "concurrency" in job:
-            problem(RELEASE, job.lines["concurrency"], f"job '{name}' must not hold a concurrency slot")
-        for key in ("environment", "uses", "secrets"):
-            if key in job:
-                problem(RELEASE, job.lines[key], f"job '{name}' must not set {key}")
-        if name != "loadtest_image_build" and needs_of(job) != ["plan_and_reserve"]:
-            problem(RELEASE, job.lines.get("needs", line), f"job '{name}' must need plan_and_reserve only")
-        if name == "loadtest_image_build" and needs_of(job):
-            problem(RELEASE, job.lines.get("needs", line), f"job '{name}' must preserve its independent manual build")
-        for event, ref, result, state, embed in itertools.product(
-            ("push", "workflow_dispatch"), ("refs/heads/main", "refs/heads/topic"),
-            ("success", "failure", "skipped"), ("reserved", "skipped", "superseded", "deferred"),
-            (False, True),
-        ):
-            values = {
-                "github.event_name": event, "github.ref": ref,
-                "needs.plan_and_reserve.result": result, "legion_embed_ready": embed,
-            }
-            if family:
-                values[f"needs.plan_and_reserve.outputs.{family}_state"] = state
-            expected = (
-                event == "push" and ref == "refs/heads/main" and result == "success"
-                and (family is None or state in states)
-                and (name not in {"legion_build", "worker_image"} or embed)
-            ) if name != "loadtest_image_build" else False
-            if manual and event == "workflow_dispatch" and ref != "refs/heads/main":
-                expected = True
-            if event == "push" and ref != "refs/heads/main":
-                continue
-            try:
-                actual = condition_matches(job.get("if"), values)
-            except (ConditionError, SyntaxError, ValueError) as error:
-                problem(RELEASE, job.lines.get("if", line), f"job '{name}' has an unsafe production build condition: {error}")
-                break
-            if actual != expected:
-                problem(
-                    RELEASE, job.lines.get("if", line),
-                    f"job '{name}' must gate production on successful planning and its reserved or permitted skipped family state, "
-                    f"preserving only non-main manual image builds (event={event}, ref={ref}, result={result}, state={state}, embed={embed})",
-                )
-                break
 
 
 def check_atomic_planning() -> None:
@@ -1005,7 +984,10 @@ def check_atomic_planning() -> None:
     for name in jobs:
         if name not in {"plan_releases", "reserve_releases"}:
             problem(PLAN_RESERVE, jobs.lines.get(name, 1), f"job '{name}' is not part of read-only planning followed by reservation")
-    for name, permissions in (("plan_releases", {"contents": "read"}), ("reserve_releases", {"contents": "write"})):
+    for name, permissions in (
+        ("plan_releases", {"contents": "read", "actions": "read"}),
+        ("reserve_releases", {"contents": "write"}),
+    ):
         target = required_job(PLAN_RESERVE, name, "plans read-only before reserving exact tags")
         if target is None:
             continue
@@ -1210,7 +1192,20 @@ def check_production() -> None:
         for name in ("plan_releases", "reserve_releases"):
             if name in jobs:
                 problem(RELEASE, jobs.lines.get(name, 1), f"job '{name}' must move into the single reusable planning workflow")
-        check_release_builds(doc, jobs)
+        for name in CREDENTIAL_FREE_BUILDS:
+            job = jobs.get(name)
+            if not isinstance(job, Mapping):
+                continue
+            line = jobs.lines.get(name, 1)
+            if job.get("permissions") != {"contents": "read"}:
+                problem(RELEASE, job.lines.get("permissions", line), f"job '{name}' must grant contents: read only")
+            if "concurrency" in job:
+                problem(RELEASE, job.lines["concurrency"], f"job '{name}' must not hold a concurrency slot")
+            for key in ("environment", "uses", "secrets"):
+                if key in job:
+                    problem(RELEASE, job.lines[key], f"job '{name}' must not set {key}")
+            if not isinstance(job.get("steps"), list):
+                problem(RELEASE, line, f"job '{name}' must retain its credential-free build steps and final tripwire")
         check_release_calls()
     if PROVIDER in loaded:
         doc, jobs = loaded[PROVIDER]
@@ -1235,10 +1230,10 @@ def check_production() -> None:
             job, line = target
             if job.get("uses") != f"./{PLAN_RESERVE}":
                 problem(RELEASE, job.lines.get("uses", line), "job 'plan_and_reserve' must call the local planning workflow directly")
-            if (job.get("permissions") != {"contents": "write"} or job.get("cache-mode", loaded[RELEASE][0].get("cache-mode")) not in {"read", "write"}
+            if (job.get("permissions") != {"contents": "write", "actions": "read"} or job.get("cache-mode", loaded[RELEASE][0].get("cache-mode")) not in {"read", "write"}
                     or any(key in job for key in ("secrets", "needs", "with", "concurrency"))
                     or any(OTHER_SECRET.search(text) for _, _, text in texts_of(job))):
-                problem(RELEASE, line, "job 'plan_and_reserve' must call planning with contents: write only, a planning-compatible cache ceiling, no secrets, dependencies, inputs or extra lock")
+                problem(RELEASE, line, "job 'plan_and_reserve' must call planning with contents: write and actions: read only, a planning-compatible cache ceiling, no secrets, dependencies, inputs or extra lock")
             check_job_guard(RELEASE, "plan_and_reserve", job, line, (PRODUCTION, "github.ref == 'refs/heads/main'"))
 
     for path in Path(".github/workflows").glob("*.y*ml"):

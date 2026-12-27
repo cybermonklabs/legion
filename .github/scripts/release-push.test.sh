@@ -600,6 +600,7 @@ git init -q -b main "$pp/a"
 # git wrapper that guards branch names.
 git -C "$pp/a" config user.name "pin fixture"
 git -C "$pp/a" config user.email "pin-fixture@example.com"
+git -C "$pp/a" commit -q --allow-empty -m "before the release"
 old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
 printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
   > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
@@ -627,6 +628,8 @@ case $1 in
           peeled-only)
             printf '%s\trefs/tags/%s^{}\n' "$GITHUB_SHA" "$PIN_TAG"
             exit 0 ;;
+          empty)
+            exit 0 ;;
         esac
       fi
     done
@@ -643,6 +646,19 @@ case $1 in
         fi
       fi
     done
+    ;;
+  cat-file)
+    if [ "${3:-}" = "${PIN_SOURCE_READ:-}:packages/envoy/scripts/dispatch-build-pins.txt" ]; then
+      case ${PIN_SOURCE_MODE:-} in
+        fail)
+          printf 'source-output-marker\n'
+          printf 'source-error-marker\n' >&2
+          exit 7 ;;
+        malformed)
+          printf 'PREVIOUS_RELEASE_COMMIT=%s\nPREVIOUS_RELEASE_COMMIT=%s\n' "$GITHUB_SHA" "$GITHUB_SHA"
+          exit 0 ;;
+      esac
+    fi
     ;;
 esac
 exec "$PIN_REAL_GIT" "$@"
@@ -673,9 +689,9 @@ push_pin() {
   : > "$pp/lookups"
   : > "$pp/git-keys"
   : > "$pp/guard-calls"
-  deploy_run "$pp/a" GITHUB_SHA="$release" PATH="$pp/bin:$PATH" PIN_REAL_GIT="$pin_real_git" PIN_REAL_RM="$pin_real_rm" \
+  deploy_run "${pin_clone:-$pp/a}" GITHUB_SHA="$release" PATH="$pp/bin:$PATH" PIN_REAL_GIT="$pin_real_git" PIN_REAL_RM="$pin_real_rm" \
     PIN_TAG="$tag" PIN_LOOKUPS="$pp/lookups" PIN_LOOKUP_MODE= PIN_FETCH_FAIL= \
-    PIN_FETCH_KEYS="$pp/fetch-keys" PIN_FETCHES="$pp/fetches" PIN_GIT_KEYS="$pp/git-keys" \
+    PIN_FETCH_KEYS="$pp/fetch-keys" PIN_FETCHES="$pp/fetches" PIN_GIT_KEYS="$pp/git-keys" PIN_SOURCE_READ= PIN_SOURCE_MODE= \
     RELEASE_PUSH_LEAK_ENGINE="$pp/bin/leak-engine" PIN_REAL_LEAK_ENGINE="$work/bin/leak-engine" \
     PIN_GUARD_CALLS="$pp/guard-calls" "$@" -- push-pin "$tag"
   fetch_keys=$(<"$pp/fetch-keys")
@@ -829,18 +845,51 @@ PUSH_REJECT=1 push_pin legion-envoy-v9.9.9
 check "a refused push: exits non-zero with an ::error:: naming the head the branch still holds" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|$release" || echo false)"
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
-# The branch pins the release; v9.9.10's commit, after it, is a later release. That later release
-# moves the branch, and a re-run of the earlier release's job then leaves the branch where the
-# later one put it, pushing nothing.
 after=$(git -C "$pp/a" rev-parse "legion-envoy-v9.9.10^{commit}")
-pin_commit legion-envoy-v9.9.10
-after_pin=$out
-deploy_run "$pp/a" GITHUB_SHA="$after" -- push-pin legion-envoy-v9.9.10
-check "a later release: moves the branch, which pins the release before it, to the later release's pin-commit" \
-  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(git -C "$pp/origin.git" rev-parse "$after_pin^")" "0|$after_pin|$after")"
-push_pin legion-envoy-v9.9.9
-check "a re-run of the earlier release after it: exits 0 with a ::notice::, pushes nothing, and leaves the branch at the later release's commit" \
-  "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
+TMPDIR="$pp/tmp" PUSH_SEEN="$pp/seed-seen" git -C "$pp/a" push -q origin refs/tags/legion-envoy-v9.9.10
+for later_tag in legion-envoy-v9.9.10 legion-envoy-v9.9.25; do
+  pin_commit "$later_tag"
+  after_pin=$out
+  deploy_run "$pp/a" GITHUB_SHA="$after" -- push-pin "$later_tag"
+  check "$later_tag: moves the branch to the later release's pin-commit" \
+    "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(git -C "$pp/origin.git" rev-parse "$after_pin^")" "0|$after_pin|$after")"
+  tagless="$pp/tagless-$later_tag"
+  git init -q "$tagless"
+  git -C "$tagless" remote add origin "$pp/origin.git"
+  git -C "$tagless" fetch -q --depth=1 --no-tags origin "$release"
+  git -C "$tagless" checkout -q --detach FETCH_HEAD
+  check "$later_tag: the older rerun starts shallow with zero local tags" \
+    "$(is "$(git -C "$tagless" rev-parse --is-shallow-repository)|$(git -C "$tagless" tag --list)" "true|")"
+  remote_tags=$(git -C "$pp/origin.git" for-each-ref --format='%(objectname) %(refname)' refs/tags/)
+  pin_clone=$tagless push_pin legion-envoy-v9.9.9
+  check "$later_tag: a tagless older rerun exits 0 with a notice, pushes nothing and leaves the later pin" \
+    "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
+  check "$later_tag: verifies the exact remote tag object without changing remote tags or acquiring unrelated tags" \
+    "$(is "$(git -C "$tagless" show-ref --verify --hash "refs/tags/$later_tag")|$(git -C "$pp/origin.git" for-each-ref --format='%(objectname) %(refname)' refs/tags/)|$(git -C "$tagless" tag --list --no-contains "$after")" "$(git -C "$pp/origin.git" show-ref --verify --hash "refs/tags/$later_tag")|$remote_tags|legion-envoy-v9.9.9")"
+  check "$later_tag: initial construction and the guard still run before any Git call sees a key" \
+    "$([ -n "$guard_calls" ] && [[ $guard_calls != *key* ]] && contains "$git_keys" '/key$' || echo false)"
+done
+for failure in lookup empty peeled-only fetch source malformed head; do
+  case $failure in
+    lookup) proof_failure=(PIN_LOOKUP_MODE=fail) ;;
+    empty) proof_failure=(PIN_LOOKUP_MODE=empty) ;;
+    peeled-only) proof_failure=(PIN_LOOKUP_MODE=peeled-only) ;;
+    fetch)
+      git -C "$tagless" update-ref -d "refs/tags/$later_tag" 2> /dev/null || true
+      proof_failure=(PIN_FETCH_FAIL=1) ;;
+    source) proof_failure=(PIN_SOURCE_READ="$after" PIN_SOURCE_MODE=fail) ;;
+    malformed) proof_failure=(PIN_SOURCE_READ="$after" PIN_SOURCE_MODE=malformed) ;;
+    head) proof_failure=(PIN_SOURCE_READ="$after_pin" PIN_SOURCE_MODE=fail) ;;
+  esac
+  pin_clone=$tagless push_pin legion-envoy-v9.9.9 "${proof_failure[@]}"
+  check "unreadable proof of a later pin ($failure): an older rerun refuses, pushes nothing and leaves the branch" \
+    "$([ "$rc" != 0 ] && [[ $out == *'::error::release-push.sh push-pin: '* && $out != *output-marker* && $out != *error-marker* ]] && is "$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "|0|$after_pin" || echo false)"
+done
+later_object=$(git -C "$pp/origin.git" show-ref --verify --hash "refs/tags/$later_tag")
+git -C "$tagless" update-ref "refs/tags/$later_tag" "$release"
+pin_clone=$tagless push_pin legion-envoy-v9.9.9
+check "a local tag that conflicts with origin's later release: an older rerun refuses, keeping both tags and the branch" \
+  "$([ "$rc" != 0 ] && is "$seen|$left|$(git -C "$tagless" show-ref --verify --hash "refs/tags/$later_tag")|$(git -C "$pp/origin.git" show-ref --verify --hash "refs/tags/$later_tag")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "|0|$release|$later_object|$after_pin" || echo false)"
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
 # A head someone else wrote that pins a later commit is not a later release's pin: the earlier
 # release's job replaces it. Here the head holds the later release's tree but is not its pin-commit.
@@ -850,6 +899,10 @@ git -C "$pp/origin.git" update-ref refs/heads/release-pin "$forged"
 push_pin legion-envoy-v9.9.9
 check "a forged head pinning a later commit: replaced by the release's pin-commit, exit 0, the key there while the push ran" \
   "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(contains "$seen" '^600 key$')" "0|false|$pin_head|true")"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$release^"
+push_pin legion-envoy-v9.9.9
+check "a head that holds no pins file: replaced by the release's pin-commit" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|$pin_head")"
 # After the pin pull request merged, its branch is deleted and main pins the later release: a re-run
 # of the earlier release's job recreates no branch.
 git -C "$pp/origin.git" update-ref refs/heads/main "$after_pin"
@@ -857,6 +910,9 @@ git -C "$pp/origin.git" update-ref -d refs/heads/release-pin
 push_pin legion-envoy-v9.9.9
 check "main pins a later release and the branch is gone: exits 0 with a ::notice::, recreating no branch" \
   "$(is "$rc|$(contains "$out" "^::notice::main already pins $after, ")|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "0|true|none")"
+push_pin legion-envoy-v9.9.9 PIN_SOURCE_READ="$after_pin" PIN_SOURCE_MODE=fail
+check "main's pins file cannot be read and the branch is gone: refuses, recreating no branch" \
+  "$([ "$rc" != 0 ] && is "$seen|$left|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "|0|none" || echo false)"
 git -C "$pp/origin.git" update-ref -d refs/heads/main
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
 # An agent's pane sets its own git identity and may set a commit encoding; pin-commit there still
