@@ -7,9 +7,12 @@ import (
 )
 
 // ConsumeHold tells the machine that the claim's hold of the upgrade repair is consumed: it clears
-// the hold and lets out the launch the hold held, once.
+// the hold and lets out the launch the hold held, once. A queued worker whose hold held no launch
+// starts once in its kept session, as the resume of the release before started it; By names who
+// consumed the hold.
 type ConsumeHold struct {
 	Claim claim.Token
+	By    Asker
 }
 
 func (m *Machine) holdHeldTry(ctx context.Context, l launchTry, class string) error {
@@ -25,10 +28,15 @@ func (m *Machine) holdGate(ctx context.Context, waiting *wake, class string) err
 	return m.waitOnMachine(ctx, waiting)
 }
 
-func consumeHold(m *Machine, ctx context.Context, _ Event) error {
+func consumeHold(m *Machine, ctx context.Context, ev Event) error {
+	consumed := m.claim.Held != ""
 	m.claim.Held = ""
 	waiting := m.wake
 	if waiting == nil || waiting.held == "" {
+		if consumed && m.claim.State == StateQueued && m.claim.Role != claim.RoleController {
+			m.log.Info("supervise: the claim's hold is consumed and held no launch; the queued claim starts once in its kept session")
+			return retry(m, ctx, RequestAskedRetry{Claim: m.claim.Token, By: ev.(ConsumeHold).By})
+		}
 		return m.sendPending(ctx)
 	}
 	waiting.held = ""

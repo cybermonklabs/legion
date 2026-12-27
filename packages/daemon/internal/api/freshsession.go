@@ -84,7 +84,7 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 			token, controllerKeeperName))
 		return 0, "", freshStarted, false
 	}
-	if s.refusedWhilePaused(w, r, "fresh session", c) {
+	if s.refusedWhilePaused(w, r, "fresh session", c) || s.refusedWhileHeld(w, r, "a fresh session", token) {
 		return 0, "", freshStarted, false
 	}
 	view := m.View()

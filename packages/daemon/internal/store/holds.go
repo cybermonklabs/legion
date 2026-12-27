@@ -240,17 +240,25 @@ func holdIssueStands(ctx context.Context, tx pgx.Tx, hold ClaimHold, stands func
 	if stands == nil {
 		return fmt.Errorf("consume the hold of %s: the request names no reader of the workflow's standing issues", hold.Token)
 	}
+	capturedNone := hold.IssueGeneration == nil || *hold.IssueGeneration == 0
 	var generation int64
 	var issuePhase, status string
 	err := tx.QueryRow(ctx, `select generation, phase, status from issues where key = $1`, hold.Issue).
 		Scan(&generation, &issuePhase, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if capturedNone {
+			return nil
+		}
 		return &HoldStaleError{Hold: hold, Of: "the issue", Held: hold.Issue, Now: "no issue of that key"}
 	}
 	if err != nil {
 		return fmt.Errorf("read the issue of the hold of %s: %w", hold.Token, err)
 	}
-	if hold.IssueGeneration != nil && *hold.IssueGeneration != generation {
+	if capturedNone {
+		return &HoldStaleError{Hold: hold, Of: "the issue", Held: "no issue of the key " + hold.Issue,
+			Now: "the issue at generation " + strconv.FormatInt(generation, 10)}
+	}
+	if *hold.IssueGeneration != generation {
 		return &HoldStaleError{Hold: hold, Of: "the generation of " + hold.Issue,
 			Held: strconv.FormatInt(*hold.IssueGeneration, 10), Now: strconv.FormatInt(generation, 10)}
 	}

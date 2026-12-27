@@ -244,6 +244,16 @@ func TestAConsumptionIsStaleWhenTheClaimOrItsIssueMovedSinceTheCapture(t *testin
 		{name: "the controller's own claim, whose generation and tree epoch moved, which its comparison does not read",
 			by: HoldByController, token: controllerOwn,
 			moved: []string{`update claims set generation = 9, tree_epoch = 7 where token = 'legion-test-controller'`}},
+		{name: "a spawned claim whose issue the store held at no generation then and holds none now", by: HoldByOperator, token: operatorHeld,
+			moved: []string{`update claim_holds set issue_generation = 0 where token = 'legion-test-test-7-implementer'`,
+				`delete from issues where key = 'TEST-7'`}},
+		{name: "a spawned claim whose issue generation the hold left empty and the store holds none now", by: HoldByOperator, token: operatorHeld,
+			moved: []string{`update claim_holds set issue_generation = null where token = 'legion-test-test-7-implementer'`,
+				`delete from issues where key = 'TEST-7'`}},
+		{name: "the issue the hold captured at a generation is gone", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`delete from issues where key = 'TEST-7'`}},
+		{name: "an issue the store did not hold at the capture is in the workflow now", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update claim_holds set issue_generation = 0 where token = 'legion-test-test-7-implementer'`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
