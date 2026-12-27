@@ -126,8 +126,12 @@ func (r *seedRun) settleSearchTable(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		taken, err := r.database.DrainSearchItemsQueue(ctx, r.form)
-		if err != nil {
+		var taken int
+		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			taken, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form)
+			return err
+		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
 		done += taken
@@ -346,8 +350,5 @@ func (r *seedRun) vacuumOn(ctx context.Context, vacuum func(*pgx.Conn) error) er
 		defer cancel()
 		_ = connection.Close(closeCtx)
 	}()
-	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
-		return err
-	}
 	return vacuum(connection)
 }

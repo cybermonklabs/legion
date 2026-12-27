@@ -1,0 +1,5 @@
+kind: Fixed
+body: Rollback migration tests use one transaction for ordinary scripts while preserving concurrent index drops and scripts with explicit transaction boundaries.
+time: 2026-12-26T03:04:44Z
+custom:
+  Issue: INFRA-7301

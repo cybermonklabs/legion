@@ -178,6 +178,16 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
 
+- `//packages/pi-legion:bun_test_plugin` prepares Oh My Pi's natives and both real plugins' parse cache in its existing before hook, using the same ordinary cache root as its workers.
+  Service startup, cold preparation, each isolated module's native-cache acquisition, unchanged test rows and normal cleanup share the existing 300-second wrapper and its effective deadline, `floor(start epoch) + 295 seconds`.
+  Preparation converts the inherited `LEGION_DEADLINE_END` seconds to `LEGION_PROOF_DEADLINE_MS` and refuses an absent or noninteger value instead of starting a new budget.
+  Ordinary extraction and models commands use watched groups and finite append-mode file capture; direct-child completion and the named group-absence wait precede validation, parse-database access and success.
+  Escaped descendants, early watcher loss, adopting-reaper delay and a blocked or dead preparer remain outside those source guarantees; combined cold fit requires measurement.
+  Each isolated module's first ordinary acquisition reads, scans and hashes the binary and takes its existing native-cache lock even on a warm hit; four-way parallelism does not establish the number or cost of those acquisitions.
+  The retained private-build and built-cache APIs have test-only callers, and their private population, snapshot and metadata helpers require neither a deadline nor `flock`.
+  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes every HOME's parse-cache copy writable, including a copy from read-only built-cache input:
+  Oh My Pi turns its parse cache off for the whole process when it cannot write that file, so every start would parse both plugins again.
+
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):
   on Linux an address of `127.0.0.0/8` chosen at random and never `127.0.0.1`, as the Go tests' listeners have ([`LoopbackIP`](the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies), above), and `127.0.0.1` elsewhere, with its clients' URLs built from the address the server reports (`server.url`).

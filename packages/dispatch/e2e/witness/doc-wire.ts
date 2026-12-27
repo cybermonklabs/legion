@@ -29,7 +29,7 @@ export interface DeletedRange {
   readonly length: number;
 }
 
-export interface UpdateSummary {
+interface UpdateSummary {
   readonly base64: string;
   readonly bytes: number;
   readonly inserts: readonly InsertedRange[];
@@ -80,7 +80,7 @@ export function frameBytes(message: string | Buffer): Uint8Array {
     : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
 }
 
-export function summariseUpdate(update: Uint8Array): UpdateSummary {
+function summariseUpdate(update: Uint8Array): UpdateSummary {
   const { ds, structs } = Y.decodeUpdate(update);
   const inserts = new Map<number, { from: number; to: number }>();
   for (const struct of structs) {

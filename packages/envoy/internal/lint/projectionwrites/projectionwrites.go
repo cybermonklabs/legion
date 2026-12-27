@@ -171,7 +171,7 @@ var CoveredAbove = []Covered{
 	},
 }
 
-var projectedColumns = censustest.ProjectedColumns
+var projectedColumns = censustest.ProjectedColumns()
 
 var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
 

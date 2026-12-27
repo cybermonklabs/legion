@@ -29,6 +29,10 @@ const (
 	SessionStoreRepair Op = "session_store_repair"
 
 	TreeLockFallback Op = "tree_lock_fallback"
+
+	// SessionLogAppend classifies the session log's append function's private refusals.
+	// Every other error keeps its original meaning for the caller.
+	SessionLogAppend Op = "session_log_append"
 )
 
 const (
@@ -272,6 +276,14 @@ var postgresRows = [...]ruleRow[postgresInput]{
 		{input: "LGT01", class: Permanent, code: "fence", matches: postgresSQLStateIs("LGT01")},
 		{input: "LGT03", class: Permanent, code: "unrecorded", matches: postgresSQLStateIs("LGT03")},
 		{input: "25P02", class: Permanent, code: "aborted", matches: postgresSQLStateIs("25P02")},
+		{input: "any other failure"},
+	}},
+	{SessionLogAppend, Log, []rule[postgresInput]{
+		{input: "P1001", class: CallerFault, code: "invalid_write", matches: postgresSQLStateIs("P1001")},
+		{input: "P1002", class: Permanent, code: "not_planned", matches: postgresSQLStateIs("P1002")},
+		{input: "P1003", class: Permanent, code: "already_started", matches: postgresSQLStateIs("P1003")},
+		{input: "P1004", class: Permanent, code: "result_exists", matches: postgresSQLStateIs("P1004")},
+		{input: "P1005", class: Permanent, code: "cancelled", matches: postgresSQLStateIs("P1005")},
 		{input: "any other failure"},
 	}},
 }
