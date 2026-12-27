@@ -177,11 +177,12 @@ func TestASweptHandoverReadsItsLaneFromTheFirstCopyTheWalkFoundPastItsCursor(t *
 	for i := range 5 {
 		keepEnded(t, rig.client(), "sweep-start-between-"+strconv.Itoa(i), 0)
 	}
-	waiting := rig.keep(role, listenerCopy(role, sender, "a copy that waits behind an ended one"))
-	for i := range 5 {
-		keepEnded(t, rig.client(), "sweep-start-after-"+strconv.Itoa(i), 0)
-	}
-	last := rig.keep(role, listenerCopy(role, sender, "the lane's next copy, behind other lanes' copies"))
+	quiet := rig.keep(role, outboxCopy(role, sender, "a copy that waits behind an ended one and wakes no role"))
+	keepEnded(t, rig.client(), "sweep-start-after-quiet", 0)
+	waiting := rig.keep(role, listenerCopy(role, sender, "the lane's next copy, behind another lane's"))
+	keepEnded(t, rig.client(), "sweep-start-after-waiting", 0)
+	last := rig.keep(role, listenerCopy(role, sender, "the lane's last copy, behind another lane's"))
+	walked := []uint64{quiet.sequence, waiting.sequence, last.sequence}
 	wire := watchTakeoverWire(t, rig.uri)
 	sweep := newKeptRoleSweep()
 	lane := bus.KeptRoleSubject(role)
@@ -195,11 +196,11 @@ func TestASweptHandoverReadsItsLaneFromTheFirstCopyTheWalkFoundPastItsCursor(t *
 			if read.filter == lane {
 				drained++
 			}
-			if read.seq < waiting.sequence && (read.filter == lane || pass > 1) {
-				t.Errorf("pass %d read %s from %d, want no read before the waiting copy at %d: the server loads every block from a read's start to its match with the stream locked, though the subject is exact", pass, read.filter, read.seq, waiting.sequence)
+			if read.seq < quiet.sequence && pass > 1 {
+				t.Errorf("pass %d read %s from %d, want no read before the first copy that waits, at %d", pass, read.filter, read.seq, quiet.sequence)
 			}
-			if read.filter == lane && read.seq > waiting.sequence && read.seq < last.sequence {
-				t.Errorf("pass %d read %s from %d, want its read past the copy at %d to start at the lane's next copy at %d", pass, read.filter, read.seq, waiting.sequence, last.sequence)
+			if read.filter == lane && read.seq <= last.sequence && !slices.Contains(walked, read.seq) {
+				t.Errorf("pass %d read %s from %d, want each read of the lane to start at one of its copies past the cursor, at %v: the server loads every block from a read's start to its match with the stream locked, though the subject is exact", pass, read.filter, read.seq, walked)
 			}
 		}
 		if drained == 0 {
@@ -263,6 +264,34 @@ func TestASweepWhoseWalkStopsPartWayHandsOverEachCopyItDidNotRead(t *testing.T) 
 	}
 }
 
+func TestAWalkedCopyStartsAReadOnlyWhileTheStreamHoldsItWithItsStoredTime(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	lane := keptLane{role: "sweep-start-history"}
+	first := keepUnendedOn(t, harness.client, lane)
+	second := keepUnendedOn(t, harness.client, lane)
+	ctx := testwait.Context(t)
+	stands, err := harness.client.NextStoredMessage(ctx, lane.subject(), second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name   string
+		walked walkedKeptCopy
+		want   uint64
+	}{
+		{"the walked copy stands", walkedKeptCopy{seq: second, stored: stands.Time}, second},
+		{"another message stands at its sequence", walkedKeptCopy{seq: second, stored: stands.Time.Add(-time.Hour)}, first},
+		{"no message stands at its sequence", walkedKeptCopy{seq: second + 1, stored: stands.Time}, first},
+	} {
+		starts := map[keptLane]keptLaneStart{lane: {past: []walkedKeptCopy{row.walked}}}
+		got, err := nextKeptCopyOn(context.WithValue(ctx, keptLaneStartsKey{}, starts), harness.client, lane, 0)
+		if err != nil || got.Sequence != row.want {
+			t.Errorf("%s: the read of the lane from its start answered the copy at %d (%v), want the one at %d", row.name, got.Sequence, err, row.want)
+		}
+	}
+}
+
 func TestASweptHandoverWhoseCursorWentBackReadsFromThatCursor(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -273,7 +302,7 @@ func TestASweptHandoverWhoseCursorWentBackReadsFromThatCursor(t *testing.T) {
 	second := rig.keep(role, listenerCopy(role, sender, "the copy the sweep found past the cursor"))
 	ctx := testwait.Context(t)
 	var hold keptSweepHold
-	left := laneHasCopiesLeft(ctx, cfg, lane, []walkedKeptCopy{{seq: first.sequence}, {seq: second.sequence}}, &hold)
+	left := laneHasCopiesLeft(ctx, cfg, lane, []walkedKeptCopy{{seq: first.sequence, stored: first.stored}, {seq: second.sequence, stored: second.stored}}, &hold)
 	if !left || hold.start.judged != first.sequence || len(hold.start.past) != 1 || hold.start.past[0].seq != second.sequence {
 		t.Fatalf("the sweep judged the lane left %t with start %+v, want copies left, the cursor judged at %d and the one copy past it at %d", left, hold.start, first.sequence, second.sequence)
 	}

@@ -1612,9 +1612,7 @@ back) - and finds the stream no longer holds it at its sequence with its stored 
 restored from an older snapshot under the same identity between two passes does, and as a stream
 does once that message left at its age (the last two at WARN). Before the walk, a pass checks the
 stream identity and can read back a prior pass's mark even when the kept prefix is empty. A
-restore during the pass can still leave a copy the loop does not walk again, and the pass's handover
-can then move the lane's cursor past such a copy, since it reads only from one copy the walk found to
-the next.
+restore during the pass can still leave a copy the loop does not walk again.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
 holds it back; a pass held at a copy an hour past the end of its keep, and never under two hours
@@ -1837,10 +1835,11 @@ under the role's guard, each past its own cursor under its own claims, in turns
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
-after the cursor. In a sweep's handover each read of the lane starts at the next copy that the
-pass's walk found, until the last of them, as long as the cursor has not gone back behind the one the
-pass judged (`nextKeptRead`): from one copy of a lane to its next, nats-server loads every block for
-an exact subject too. A copy
+after the cursor. In a sweep, each read of the handover and of the wake after it starts at the next
+copy of the lane that the pass's walk found (`nextKeptCopyOn`): from one copy of a lane to its next,
+nats-server loads every block for an exact subject too. It starts after the cursor where the cursor
+has gone back behind the one the pass judged, where the walk found no such copy, and where the stream
+no longer holds that copy with its stored time. A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
 order, and two lanes carry no order between them. The sweep reads
