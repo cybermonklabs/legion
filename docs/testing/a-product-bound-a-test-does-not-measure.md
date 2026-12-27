@@ -101,3 +101,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   This completes the serving process's issuer reads before the measured request without reading the measured person's hold.
   The six-second window, whole-second deadline guard and token-expiry assertions stay unchanged.
   The readiness answer guarantees neither a fresh hold query nor immunity to later cache ageing or process pauses.
+
+- The released-scalar verifier test builds its hold-window candidate with `cipher_test_time_unit` and retains that actual VCS-identified binary and one give-up across all serving starts.
+  It authenticates an unrelated inactive-token request before starting the unchanged six-second future-hold window.
+  The released verifier still runs inside that window with its whole-second guard.
+  Its `BROKER_TEST_RELEASED_CLIENT` input must name the actual selected release's verifier bundle; a build recipe or matching stamp alone proves no executable provenance.
