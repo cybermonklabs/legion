@@ -167,17 +167,19 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
 		or ` + scope.readable("comment", `c.reply_to`) + `
 		or not exists (select 1 from comments scope_reply where scope_reply.id = c.reply_to)
 		then c.reply_to end`
+	readableAsk := `coalesce(` + scope.document(`k.block_artifact_id`) + `, ` + scope.document(store.CastableUUID(`k.anchor->>'artifact_id'`)) + `, ` +
+		scope.document(`k.artifact_id`) + `, ` + scope.document(`ks.id`) + `)`
 	joins := commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		cross join lateral (select ` + commentOwnScopeOf(`null::uuid`) + ` as doc offset 0) scope_direct
+		cross join lateral (select coalesce(` + scope.document(store.CastableUUID(`c.anchor->>'artifact_id'`)) + `, ` + scope.document(`c.artifact_id`) + `) as doc offset 0) scope_direct
 		cross join lateral (
-			select coalesce(scope_direct.doc, case when ` + askVisible + ` and ` + askReadable + ` then ` + askScope + ` end) as own_doc,
+			select coalesce(scope_direct.doc, case when ` + askVisible + ` and ` + askReadable + ` then ` + readableAsk + ` end) as own_doc,
 			       ` + reply + ` as reply_to, ` + scope.document(`cs.id`) + ` as spec_doc,
 			       scope_direct.doc is null and k.id is not null
 			         and (not ` + askVisible + ` or not ` + askReadable + ` and not ` + askDocumentVisible + `)
 			         and not (k.block_artifact_id is null and not ` + askVisible + ` and ` + anchorReadable + `) as blocked
 			offset 0
 		) scope_step
-		left join artifacts own on own.id = scope_step.own_doc and ` + scope.readable("artifact", `own.id`)
+		left join artifacts own on own.id = scope_step.own_doc`
 	return commentScopeWalkUsing(start, visible, joins, `scope_step.own_doc`, `scope_step.reply_to`, `scope_step.spec_doc`,
 		`scope_step.blocked`, ` and `+scope.readable("comment", `c.id`))
 }
@@ -186,8 +188,11 @@ func (scope loaderScopeAccess) source(kind string) string {
 	visible := scopeVisibleAt(scope.seen)
 	switch kind {
 	case "ask":
-		return `(select s.id::text ` + askScopeFrom(`scope_source.id`, visible) + ` and ` + scope.readable("ask", `k.id`) +
-			` and ` + scope.readable("artifact", `s.id`) + `)`
+		readableAsk := `coalesce(` + scope.document(`k.block_artifact_id`) + `, ` + scope.document(store.CastableUUID(`k.anchor->>'artifact_id'`)) + `, ` +
+			scope.document(`k.artifact_id`) + `, ` + scope.document(`ks.id`) + `)`
+		return `(select s.id::text from asks k ` + askScopeJoin + `
+			left join artifacts s on s.id = ` + readableAsk + `
+			where k.id = scope_source.id` + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`) + ` and ` + scope.readable("ask", `k.id`) + `)`
 	case "comment":
 		return `(with recursive ` + scope.commentWalk(`scope_source.id`, visible) + `
 			select doc_id::text from resolved)`
