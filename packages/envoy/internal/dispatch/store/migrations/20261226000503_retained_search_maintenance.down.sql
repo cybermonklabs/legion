@@ -113,69 +113,33 @@ end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
 if true then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
-    with source_rows as materialized (
-      select p.owner, p.parties, p.subject_project
-      from public.artifacts p
-      where (p.id = t.artifact_id)
-      order by p.id
-      for key share
-    )
-    select (select count(*) <> 0 from source_rows), coalesce(source_home_7.present, false), source_home_7.project, source_home_7.owner, source_home_7.parties
-      into source_1_present, source_fact_7_present, source_fact_7_project, source_fact_7_owner, source_fact_7_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_7 on true;
-  else
-    with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_7.present, false), source_home_7.project, source_home_7.owner, source_home_7.parties into source_1_present, source_fact_7_present, source_fact_7_project, source_fact_7_owner, source_fact_7_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_7 on true;
+    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
   end if;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_7.present, false), source_home_7.project, source_home_7.owner, source_home_7.parties into source_1_present, source_fact_7_present, source_fact_7_project, source_fact_7_owner, source_fact_7_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_7 on true;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind)) then
 if (t.kind = 'ask') then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) then
-    with source_rows as materialized (
-      select p.owner, p.parties, p.project_key, p.reader_person
-      from public.asks p
-      where (p.id = t.item_id)
-      order by p.id
-      for key share
-    )
-    select (select count(*) <> 0 from source_rows), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties
-      into source_2_present, source_fact_1_values, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
-  else
-    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.reader_person from public.asks p where (p.id = t.item_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_2_present, source_fact_1_values, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
+    perform 1 from public.asks p where (p.id = t.item_id) order by p.id for key share;
   end if;
+  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.reader_person from public.asks p where (p.id = t.item_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_2_present, source_fact_1_values, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind)) then
 if (t.kind = 'comment') then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) then
-    with source_rows as materialized (
-      select p.owner, p.parties, p.project_key, p.reader_person
-      from public.comments p
-      where (p.id = t.item_id)
-      order by p.created_at, p.id
-      for key share
-    )
-    select (select count(*) <> 0 from source_rows), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties
-      into source_3_present, source_fact_0_values, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
-  else
-    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.reader_person from public.comments p where (p.id = t.item_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_3_present, source_fact_0_values, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
+    perform 1 from public.comments p where (p.id = t.item_id) order by p.created_at, p.id for key share;
   end if;
+  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.reader_person from public.comments p where (p.id = t.item_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_3_present, source_fact_0_values, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind)) then
 if (t.kind = 'message') then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) then
-    with source_rows as materialized (
-      select p.owner, p.parties, p.project_key, p.reader_person
-      from public.messages p
-      where (p.id = t.item_id)
-      order by p.created_at, p.id
-      for key share
-    )
-    select (select count(*) <> 0 from source_rows), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null), coalesce(source_home_5.present, false), source_home_5.project, source_home_5.owner, source_home_5.parties
-      into source_4_present, source_fact_2_values, source_fact_5_present, source_fact_5_project, source_fact_5_owner, source_fact_5_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_5 on true;
-  else
-    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.reader_person from public.messages p where (p.id = t.item_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null), coalesce(source_home_5.present, false), source_home_5.project, source_home_5.owner, source_home_5.parties into source_4_present, source_fact_2_values, source_fact_5_present, source_fact_5_project, source_fact_5_owner, source_fact_5_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_5 on true;
+    perform 1 from public.messages p where (p.id = t.item_id) order by p.created_at, p.id for key share;
   end if;
+  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.reader_person from public.messages p where (p.id = t.item_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null), coalesce(source_home_5.present, false), source_home_5.project, source_home_5.owner, source_home_5.parties into source_4_present, source_fact_2_values, source_fact_5_present, source_fact_5_project, source_fact_5_owner, source_fact_5_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_5 on true;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then

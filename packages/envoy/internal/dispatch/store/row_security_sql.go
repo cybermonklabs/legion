@@ -454,11 +454,7 @@ func contentRowSecurityLockTable(name string) (string, bool) {
 
 // RowSecurityContentMigrations renders columns before stampers and isolates each busy table's policies.
 func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
-	classes := contentSQLRegistry()
-	for name, table := range classes {
-		table.sessionTuplesBefore = true
-		classes[name] = table
-	}
+	classes := beforeSessionTuples(contentSQLRegistry())
 	statements, err := rowSecuritySQL(classes, contentSQLTables())
 	if err != nil {
 		return nil, err

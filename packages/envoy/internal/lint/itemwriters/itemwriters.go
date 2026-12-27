@@ -103,9 +103,6 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
 	},
-	"internal/dispatch/api/going_protection.go": {
-		"keepGoingCopyProtection": "none, and none to take: every caller names going_requests or going_runs, no item row",
-	},
 	"internal/dispatch/api/message_corrections.go": {
 		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
 			"direct message is refused before anything is written",

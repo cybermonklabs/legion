@@ -12,7 +12,6 @@ alter function public.dispatch_search_coverage(text) parallel safe;
 alter function public.dispatch_session_reader_person(text, timestamptz, boolean) parallel safe;
 alter function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text) parallel safe;
 alter function public.dispatch_title_writer_keys(jsonb, text, text, boolean, text, text) parallel safe;
-alter function public.dispatch_issue_inheritance(text[], timestamptz) parallel safe;
 
 create or replace function public.dispatch_search_items_statement(mode text, index_name text, by_items boolean, by_ids boolean)
 returns text

@@ -164,7 +164,7 @@ func livePolicyMigrationName(index int, table string) string {
 
 // RowSecurityLiveMigrations installs all source columns before stampers and isolates held-table locks.
 func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
-	statements, err := rowSecuritySQL(liveMigrationRegistry, liveRowSecurityTables())
+	statements, err := rowSecuritySQL(beforeSessionTuples(liveMigrationRegistry), liveRowSecurityTables())
 	if err != nil {
 		return nil, err
 	}

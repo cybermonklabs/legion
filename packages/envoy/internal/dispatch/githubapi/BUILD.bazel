@@ -30,6 +30,7 @@ go_test(
         "proxy_names_test.go",
         "proxy_no_answer_test.go",
         "proxy_test.go",
+        "proxy_unobserved_item_test.go",
         "proxy_upstream_test.go",
         "sha256_commits_test.go",
     ],
@@ -49,10 +50,12 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 

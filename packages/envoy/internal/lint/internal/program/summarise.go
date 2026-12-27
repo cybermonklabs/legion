@@ -81,6 +81,7 @@ func (b *builder) writer(typeName *types.TypeName) bool {
 type node struct {
 	object                                  *types.Func
 	literal                                 *ast.FuncLit
+	inline                                  bool
 	body                                    *ast.BlockStmt
 	at                                      token.Pos
 	name                                    string
@@ -214,12 +215,38 @@ func (b *builder) declare() {
 }
 
 func (b *builder) addLiterals(root ast.Node, declaring *node) {
+	var stack []ast.Node
 	ast.Inspect(root, func(visited ast.Node) bool {
+		if visited == nil {
+			stack = stack[:len(stack)-1]
+			return false
+		}
 		if lit, ok := visited.(*ast.FuncLit); ok {
 			n := &node{literal: lit, body: lit.Body, at: lit.Pos(), declaring: declaring}
+			parent := len(stack) - 1
+			for parent >= 0 {
+				if _, paren := stack[parent].(*ast.ParenExpr); !paren {
+					break
+				}
+				parent--
+			}
+			if parent >= 0 {
+				if call, ok := stack[parent].(*ast.CallExpr); ok {
+					if ast.Unparen(call.Fun) == lit || slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return ast.Unparen(arg) == lit }) {
+						n.inline = true
+					}
+				}
+			}
+			for _, outer := range stack {
+				if enclosing, ok := outer.(*ast.FuncLit); ok && !b.literals[enclosing].inline {
+					n.inline = false
+					break
+				}
+			}
 			b.nodes = append(b.nodes, n)
 			b.literals[lit] = n
 		}
+		stack = append(stack, visited)
 		return true
 	})
 }

@@ -198,15 +198,14 @@ func TestRequestWritesKeepDeliveryRankRevisions(t *testing.T) {
 }
 
 // TestRequestEventsKeepAHiddenSessionTitle catches the upsert losing a title that the writer
-// cannot read, without exposing that title in the event's returned row or the following read.
+// cannot read, and a read that shows a writer more of the session's title than the writer wrote.
 func TestRequestEventsKeepAHiddenSessionTitle(t *testing.T) {
 	t.Parallel()
 	system, request, viewer := openRequestProjectionStore(t)
 	ctx := context.Background()
-	execFixture(t, ctx, system, "give the title its stored project", `alter table session_titles add column project_key text`)
-	execFixture(t, ctx, system, "seed a title hidden from its next writer", `insert into session_titles (session_id, title, titled_at, project_key)
-		values ('hidden-title-session', 'Hidden title', '2026-12-25 11:00:00+00', 'PRIV')`)
-	holdProjectionRows(t, system, "session_titles", "project_key")
+	execFixture(t, ctx, system, "seed a title hidden from its next writer", `insert into session_titles (session_id, title, titled_at, writer_actor)
+		values ('hidden-title-session', 'Hidden title', '2026-12-25 11:00:00+00',
+			'{"kind":"session","id":"hidden-title-session","project":"PRIV"}')`)
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, nil)
 	var key string
 	if err := request.QueryRow(viewer, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
@@ -222,7 +221,7 @@ func TestRequestEventsKeepAHiddenSessionTitle(t *testing.T) {
 		values ('PRIV-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false)`); !refusedByPolicy(err) {
 		t.Fatalf("an event on the hidden issue answered %v, want SQLSTATE 42501", err)
 	}
-	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, nil)
+	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(title order by title), '{}') from session_titles`, []string{"Updated title"})
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(distinct issue_key order by issue_key), '{}') from events`, []string{"PUB-1"})
 }
 
@@ -238,7 +237,8 @@ func TestProjectionMaintenanceIsClosedToTheReadLogin(t *testing.T) {
 	}{
 		{"public.priority_members_recompute(text[],text,boolean)", true},
 		{"public.issue_resolved_recompute(text[],boolean)", true},
-		{"public.dispatch_issue_inheritance(text[],timestamptz)", true},
+		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
+		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
 		{"public.events_session_title()", false},
 	} {
 		var public, reader, request bool

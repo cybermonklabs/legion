@@ -60,7 +60,8 @@ func RowSecurityGraphSQL() (string, error) {
 // RowSecurityGraphMigrations adds every graph key before stamping and isolates held-table policies. It also installs the
 // stamps of the TargetOnly tables, which take no policy.
 func RowSecurityGraphMigrations() ([]RowSecurityMigration, error) {
-	statements, err := rowSecuritySQL(graphStageRegistry())
+	classes, tables := graphStageRegistry()
+	statements, err := rowSecuritySQL(beforeSessionTuples(classes), tables)
 	if err != nil {
 		return nil, err
 	}

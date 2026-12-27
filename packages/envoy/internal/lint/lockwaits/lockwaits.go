@@ -215,6 +215,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
+	"internal/dispatch/api/system_message.go":                        {"validateUndeliveredMessageSources"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
 	"internal/dispatch/cievents/head_locks.go":                       {"lockHeadRows"},
 	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
@@ -256,6 +257,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"lockStagingStarts"},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"lockStagingPullRequests"},
 	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},
+	"internal/dispatch/privacyanswer/guard.go":                       {"Restrict"},
 	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
 	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
@@ -477,7 +479,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/store/github_link_flow.go": {
 		"CompleteLink": {{"and state = 'connected' and connection_generation = $3 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/github_snippets.go": {
-		"Publish": {
+		"publishGitHubSnippet": {
 			{"select generation from github_repository_generations where repository = $1 for update", rowLockReadsItsAnswer},
 			{"select lease_until > clock_timestamp() from github_read_claims", rowLockReadsItsAnswer},
 			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
@@ -536,7 +538,6 @@ var Exemptions = map[string]map[string][]exemption{
 			{"perform pg_advisory_xact_lock_shared(%d, hashtext(%s))", absentSessionLock}}},
 	"internal/dispatch/store/row_security_stamp_sources.go": {
 		"stampSourceReadSQL": {
-			{"with source_rows as materialized (", triggerFunctionText},
 			{"perform 1 from public.%s p where %s order by %s for key share", triggerFunctionText}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},

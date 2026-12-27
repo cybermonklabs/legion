@@ -219,7 +219,7 @@ func TestAKeptRefusalIsWithheldOnceAnItemItQuotesIsHidden(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, otherProject, brokerTestPerson, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, otherProject, model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, otherProject, model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 	requireFirstAnswers("readable")

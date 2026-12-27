@@ -28,7 +28,12 @@ go_library(
 go_analysis_test(
     name = "ownerlocks_test",
     size = "small",
-    srcs = ["ownerlocks_test.go"],
+    srcs = [
+        "cached_source_locks_test.go",
+        "lock_executor_test.go",
+        "ownerlocks_test.go",
+        "propagation_locks_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":ownerlocks"],
     deps = ["@org_golang_x_tools//go/analysis/analysistest"],

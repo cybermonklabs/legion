@@ -424,35 +424,14 @@ func stampSourceUnlockedSQL(columns, table, join, ordering, expressions, variabl
 	return "with source_rows as materialized (select " + columns + " from public." + table + " p where " + join + order + ") select (select count(*) <> 0 from source_rows), " + expressions + " into " + variables + ";"
 }
 
-func (l RowSecurityList) stampSourceReadSQL(name string, source stampSource, lock sourceLock, sourceColumns, nativeKeyOrder, factExpressions, factVariables, unlockedRead string) (string, error) {
+func (l RowSecurityList) stampSourceReadSQL(name string, source stampSource, lock sourceLock, nativeKeyOrder, unlockedRead string) (string, error) {
 	when, err := l.lockCondition(name, source, lock)
 	if err != nil {
 		return "", err
 	}
 	var sql strings.Builder
-	if l.stampSourceFreshRead(name, source) {
-		fmt.Fprintf(&sql, "if %s then\n  if %s then\n    perform 1 from public.%s p where %s order by %s for key share;\n  end if;\n  %s\nend if;\n", source.When, when, source.Table, source.Join, nativeKeyOrder, unlockedRead)
-	} else {
-		fmt.Fprintf(&sql, "if %s then\n  if %s then\n    with source_rows as materialized (\n      select %s\n      from public.%s p\n      where %s\n      order by %s\n      for key share\n    )\n    select (select count(*) <> 0 from source_rows), %s\n      into %s;\n  else\n    %s\n  end if;\nend if;\n", source.When, when, sourceColumns, source.Table, source.Join, nativeKeyOrder, factExpressions, factVariables, unlockedRead)
-	}
+	fmt.Fprintf(&sql, "if %s then\n  if %s then\n    perform 1 from public.%s p where %s order by %s for key share;\n  end if;\n  %s\nend if;\n", source.When, when, source.Table, source.Join, nativeKeyOrder, unlockedRead)
 	return sql.String(), nil
-}
-
-func (l RowSecurityList) stampSourceFreshRead(name string, source stampSource) bool {
-	switch {
-	case source.Table == headPullRequestsOf.Table && source.On == headPullRequestsOf.On:
-		return true
-	case source.Table == treeCheckMembersOf.Table && source.On == treeCheckMembersOf.On:
-		return true
-	case name == "artifacts" && source.Table == "artifact_versions":
-		return source.On == "t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)"
-	case name == "workflow_nodes" && source.Table == "issues":
-		return source.On == "p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1)"
-	case name == "graph_tuples" && source.Table == "agent_sessions":
-		return source.On == "t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)"
-	default:
-		return false
-	}
 }
 
 func (c *stampSourceCache) sourceNeed(source cachedStampSource) string {
@@ -480,7 +459,9 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 	var sql strings.Builder
 	for _, source := range c.sources {
 		order := c.classes[source.Table].KeyOrder
-		lock := c.classes.sourceLock(source.stampSource, guardParent)
+		live := c.classes[c.name].Surface == "live" || c.name == "events" && source.Table == "events"
+		requires := guardParent || live
+		lock := c.classes.sourceLock(source.stampSource, requires)
 		when := ""
 		var err error
 		if source.auxiliary {
@@ -510,15 +491,14 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 		if when == "" || c.name == "search_coverage_issues" && source.Table == "issues" {
 			fmt.Fprintf(&sql, "if %s then\n  %s\nend if;\n", source.When, unlocked)
 		} else {
-			read, err := c.classes.stampSourceReadSQL(c.name, source.stampSource, lock, columns, ordering, facts, variables, unlocked)
+			read, err := c.classes.stampSourceReadSQL(c.name, source.stampSource, lock, ordering, unlocked)
 			if err != nil {
 				return "", err
 			}
 			sql.WriteString(read)
 		}
 		sql.WriteString("end if;\n")
-		live := c.classes[c.name].Surface == "live" || c.name == "events" && source.Table == "events"
-		if source.Required != "" && (guardParent || live) && !source.auxiliary {
+		if source.Required != "" && requires && !source.auxiliary {
 			written := "tg_op = 'INSERT' or replacing"
 			if live {
 				written += " or copy_replacing"

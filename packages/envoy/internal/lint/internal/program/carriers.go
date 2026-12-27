@@ -108,7 +108,7 @@ func (b *builder) parameter(n *node, expression ast.Expr) (int, bool) {
 			return index, true
 		}
 	}
-	if n.declaring != nil {
+	if n.inline && n.declaring != nil {
 		outer := b.parameters(n.declaring)
 		for index := range outer.Len() {
 			if b.pass.TypesInfo.Uses[ident] != outer.At(index) || n.declaring.assigned[index] {

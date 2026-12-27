@@ -364,13 +364,13 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	const hidden, missing, unplaced, visible = "a-hidden-session", "b-missing-session", "c-unplaced-session", "d-visible-session"
-	seedMember(t, rig.database, rig.deps, "carol", "restricted", brokerTestProject)
+	seedMember(t, rig.database, rig.deps, "carol@example.com", "restricted", brokerTestProject)
 	seedExec(t, rig.database, "the placed sessions", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, 'alice'), ($3, $4, true, 'alice')`, hidden, privateTestProject, visible, brokerTestProject)
-	seedExec(t, rig.database, "the unplaced session", `insert into agent_sessions (id, person) values ($1, 'carol')`, unplaced)
+	seedExec(t, rig.database, "the unplaced session", `insert into agent_sessions (id, person) values ($1, 'carol@example.com')`, unplaced)
 	rig.makePrivate(t)
 	sessions := []string{hidden, missing, unplaced, visible}
-	for _, person := range []string{"alice", "bob", "carol"} {
+	for _, person := range []string{"alice", "bob", "carol@example.com"} {
 		for _, session := range sessions {
 			pinAgent(t, rig.handler, person, session, true)
 		}
@@ -390,7 +390,7 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 		{"a full member's agent outside the private project", "bob", []string{}, []string{missing, unplaced, visible}},
 		{"the private project owner's agent of the public project", "alice", []string{brokerTestProject}, []string{missing, unplaced, visible}},
 		{"the private project owner's agent of the private project", "alice", []string{privateTestProject}, sessions},
-		{"a limited member's agent", "carol", []string{brokerTestProject}, []string{unplaced, visible}},
+		{"a limited member's agent", "carol@example.com", []string{brokerTestProject}, []string{unplaced, visible}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
@@ -459,7 +459,7 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
-	const member, session = "carol", "limited-member-unplaced-session"
+	const member, session = "carol@example.com", "limited-member-unplaced-session"
 	seedExec(t, rig.database, "no completed session history", `delete from session_history_complete`)
 	seedExec(t, rig.database, "the member's unplaced session", `insert into agent_sessions (id, person) values ($1, $2)`, session, member)
 	seedMember(t, rig.database, rig.deps, member, "restricted", brokerTestProject)

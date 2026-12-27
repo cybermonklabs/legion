@@ -39,7 +39,6 @@ var systemUses = map[string]systemUse{
 	"server.eventLogUnbrokenThrough":      {1, "a position in the whole event log: an id that the caller does not see is no gap in it"},
 	"systemLogRead":                       {1, "reads the whole log's identity, positions and replay bounds; emitted scoped rows are read again under the receiving request viewer"},
 	"server.feedEvents":                   {1, "reads positions of the whole event log, and events that it shows the socket only after its viewer is asked for each"},
-	"systemLogRead":                       {1, "reads the whole log's identity, positions and replay bounds; emitted scoped rows are read again under the receiving request viewer"},
 	"server.viewerOf":                     {1, "resolves the caller's viewer, under which its statements then run"},
 	"server.requestViewerOf":              {2, "whether there is a database to resolve the caller's viewer on"},
 	"actorAnswer.finish":                  {1, "whether there is a database to resolve the caller's viewer before projecting session actors"},

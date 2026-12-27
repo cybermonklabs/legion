@@ -76,6 +76,17 @@ func RowSecuritySessionTuplesDownSQL() (string, error) {
 	return rowSecuritySessionTuplesDownSQL(migrationFiles)
 }
 
+// beforeSessionTuples copies classes for a stage that runs before session_tuple_marks exists: a function of such a stage
+// that named the table would refuse every new session until the stage that creates it.
+func beforeSessionTuples(classes RowSecurityList) RowSecurityList {
+	stage := cloneRowSecurityClasses(classes)
+	for name, table := range stage {
+		table.sessionTuplesBefore = true
+		stage[name] = table
+	}
+	return stage
+}
+
 func rowSecuritySessionTuplesDownSQL(files fs.FS) (string, error) {
 	names := sessionTupleStampers(RowSecurityClasses)
 	functions := make([]string, 0, len(names)+2)

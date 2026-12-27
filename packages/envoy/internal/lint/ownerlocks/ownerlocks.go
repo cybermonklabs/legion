@@ -75,7 +75,6 @@ var TriggerLocks = map[string]map[string][]string{
 		"RowSecurityList.propagateSQL": {"function public.%s_row_security_propagate("}},
 	"internal/dispatch/store/row_security_stamp_sources.go": {
 		"RowSecurityList.stampSourceReadSQL": {
-			"with source_rows as materialized (",
 			"perform 1 from public.%s p where %s order by %s for key share"}},
 }
 
@@ -226,6 +225,17 @@ func (r *rule) locksAnOwnerRow(statement sqltext.Statement, lock lockwaits.Trigg
 	row = rowLockClause.MatchString(lock.Statement) && ownerRowTable.MatchString(lock.Statement)
 	if !update && !row {
 		return false, false
+	}
+	if !lock.InATriggerFunction() {
+		if parsedUpdate, parsedRow, known := statementOwnerLocks(r.pass, statement); known {
+			return parsedUpdate, parsedRow
+		}
+		return update, row
+	}
+	if !strings.HasPrefix(lock.Statement, "create ") {
+		if parsedUpdate, parsedRow, known := performOwnerLocks(lock.Statement); known {
+			return parsedUpdate, parsedRow
+		}
 	}
 	if text, complete := constantStatement(r.pass, statement); complete {
 		if parsedUpdate, parsedRow, known := selectOwnerLocks(text); known {

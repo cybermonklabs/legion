@@ -85,9 +85,9 @@ type RowSecurityStatement struct {
 // stamps and the propagation of the shared stages, and nothing that they leave as it was. It needs the columns and
 // tables of delivery.ItemClaimSQL. Its Down statements run in reverse, before those columns and tables are dropped.
 func RowSecurityRepositoryItemStatements() ([]RowSecurityStatement, error) {
-	classes := cloneRowSecurityClasses(repositoryItemBaseRegistry)
+	classes := beforeSessionTuples(repositoryItemBaseRegistry)
 	configureRepositoryItems(classes)
-	before, err := rowSecuritySQL(repositoryItemBaseRegistry, stampedRelations(repositoryItemBaseRegistry))
+	before, err := rowSecuritySQL(beforeSessionTuples(repositoryItemBaseRegistry), stampedRelations(repositoryItemBaseRegistry))
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,9 @@ func RowSecurityRepositoryItemStatements() ([]RowSecurityStatement, error) {
 		return nil, err
 	}
 	var statements []RowSecurityStatement
-	for _, name := range slices.Sorted(maps.Keys(after.Columns)) {
+	relations := stampedRelations(classes)
+	slices.Sort(relations)
+	for _, name := range relations {
 		held, found := before.Columns[name]
 		if held == after.Columns[name] {
 			continue

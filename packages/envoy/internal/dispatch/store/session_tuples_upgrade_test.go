@@ -27,3 +27,9 @@ func TestSessionTuplesUpgradeAndDownOnAlreadyMigratedDatabase(t *testing.T) {
 		t.Fatalf("down left mark table=%t error=%v", present, err)
 	}
 }
+
+func TestASessionBeginsBeforeItsTupleMarksExist(t *testing.T) {
+	database := openMigratedTestStore(t, migrationBefore(t, 20261227043000))
+	changeRow(t, database, `insert into agent_sessions (id, person) values ('between-stages', 'carol')`)
+	changeRow(t, database, `update agent_sessions set person = 'dave' where id = 'between-stages'`)
+}
