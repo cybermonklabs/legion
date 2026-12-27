@@ -155,136 +155,23 @@ func runArtifactMultipartEligibilityProcess(t *testing.T, mode string, godebug *
 	t.Logf("isolated multipart eligibility %s:\n%s", mode, output)
 }
 
-func TestArtifactMultipartEligibilityMatchesOrdinaryParsing(t *testing.T) {
-	if os.Getenv(artifactMultipartEligibilityChild) != "bytes" {
-		t.Parallel()
-		setting := "multipartmaxparts=2000,multipartmaxheaders=20000"
-		runArtifactMultipartEligibilityProcess(t, "bytes", &setting)
-		return
-	}
-	actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
-	wrongActor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityWrongActor)
-	text10 := strings.Repeat("t", 10<<20)
-	text12 := strings.Repeat("t", 12<<20)
-	header6 := "X-Metadata: " + strings.Repeat("h", 6<<20) + "\r\n"
-	textHeader := artifactMultipartEligibilityText("metadata", "")
-	textHeader.headers += header6
-	fileHeader := artifactMultipartEligibilityFile("")
-	fileHeader.headers += header6
-	unnamedHeader := artifactMultipartEligibilityPart{headers: header6}
-	quotedFile := func(size int) artifactMultipartEligibilityPart {
-		part := artifactMultipartEligibilityFile(artifactMultipartEligibilityQuoted(size))
-		part.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
-		return part
-	}
-	exactText := (11 << 20) - len("actor") - 200 - len(artifactMultipartEligibilityActor) - len("metadata") - 200
-	removedTransfer := artifactMultipartEligibilityFile("payload")
-	removedTransfer.headers += "Content-Transfer-Encoding: quoted-printable\r\nContent-Transfer-Encoding: " + strings.Repeat("h", 6<<20) + "\r\n"
-	for _, row := range []struct {
-		name        string
-		parts       []artifactMultipartEligibilityPart
-		query       string
-		established bool
-		status      int
-		code        string
-	}{
-		{name: "own-actor-within-text-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10)}, established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "wrong-actor-within-text-budget", parts: []artifactMultipartEligibilityPart{wrongActor, artifactMultipartEligibilityText("metadata", text10)}, established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "own-actor-over-text-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text12)}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "wrong-actor-over-text-budget", parts: []artifactMultipartEligibilityPart{wrongActor, artifactMultipartEligibilityText("metadata", text12)}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "text-budget-exact-including-name-overhead", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text12[:exactText])}, established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "text-budget-one-byte-over", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text12[:exactText+1])}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "text-header-memory-is-not-cumulative", parts: []artifactMultipartEligibilityPart{actor, textHeader, textHeader}, established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "file-header-memory-is-cumulative", parts: []artifactMultipartEligibilityPart{actor, fileHeader, fileHeader}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "later-unnamed-header-uses-remaining-memory", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10[:6<<20]), unnamedHeader}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "earlier-unnamed-header-does-not-charge-text-memory", parts: []artifactMultipartEligibilityPart{actor, unnamedHeader, artifactMultipartEligibilityText("metadata", text10[:6<<20])}, established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "decoded-file-fitting-exactly-charges-text-budget", parts: []artifactMultipartEligibilityPart{actor, quotedFile(1 << 20), artifactMultipartEligibilityText("metadata", text10)}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "decoded-file-spilling-one-byte-over-preserves-text-budget", parts: []artifactMultipartEligibilityPart{actor, quotedFile((1 << 20) + 1), artifactMultipartEligibilityText("metadata", text10)}, established: true},
-		{name: "later-decoded-file-fitting-remaining-file-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityFile(strings.Repeat("a", 512<<10)), quotedFile(512 << 10), artifactMultipartEligibilityText("metadata", text10)}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "later-decoded-file-spilling-preserves-text-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityFile(strings.Repeat("a", 512<<10)), quotedFile((512 << 10) + 1), artifactMultipartEligibilityText("metadata", text10)}, established: true},
-		{name: "fitting-final-file-may-exhaust-aggregate-memory", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10), artifactMultipartEligibilityFile(strings.Repeat("a", 1<<20))}, established: true},
-		{name: "header-after-fitting-file-sees-exhausted-aggregate-memory", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10), artifactMultipartEligibilityFile(strings.Repeat("a", 1<<20)), {headers: "X-After:\r\n"}}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "quoted-printable-removes-all-transfer-header-value-charges", parts: []artifactMultipartEligibilityPart{actor, removedTransfer, artifactMultipartEligibilityText("metadata", text10)}, established: true},
-		{name: "unnamed-decoding-error-is-skipped", parts: []artifactMultipartEligibilityPart{actor, {headers: "Content-Transfer-Encoding: quoted-printable\r\n", body: "\x01"}}, established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "filename-bearing-actor-is-not-a-value", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name=\"actor\"; filename=\"actor.json\"\r\n", body: artifactMultipartEligibilityWrongActor}, actor}, established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "empty-filename-actor-is-a-value", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name=\"actor\"; filename=\"\"\r\n", body: artifactMultipartEligibilityWrongActor}}, established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "query-actor-masks-body-actor", parts: []artifactMultipartEligibilityPart{wrongActor}, query: "actor=" + url.QueryEscape(artifactMultipartEligibilityActor), established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "empty-query-actor-masks-invalid-body-actor", parts: []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", "not JSON")}, query: "actor=", established: true, status: 400, code: "INVALID_ARTIFACT"},
-		{name: "later-upload-semantic-error-keeps-admission", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("primary", "true")}, established: true, status: 400, code: "ARTIFACT_INPUT"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			body, contentType := artifactMultipartEligibilityBody(row.parts...)
-			got := compareArtifactMultipartEligibility(t, body, contentType, row.query, nil, nil)
-			if got.established != row.established || got.status != row.status || got.code != row.code {
-				t.Errorf("ordinary result=%+v, want admission=%v status=%d code=%s", got, row.established, row.status, row.code)
-			}
-		})
-	}
+type artifactMultipartEligibilityRow struct {
+	name        string
+	parts       []artifactMultipartEligibilityPart
+	query       string
+	established bool
+	status      int
+	code        string
+	message     string
 }
 
-func TestArtifactMultipartEligibilityErrorOrder(t *testing.T) {
-	if os.Getenv(artifactMultipartEligibilityChild) != "order" {
-		t.Parallel()
-		setting := "multipartmaxparts=5,multipartmaxheaders=8"
-		runArtifactMultipartEligibilityProcess(t, "order", &setting)
+func runArtifactMultipartEligibilityRows(t *testing.T, setting string, rows func() []artifactMultipartEligibilityRow) {
+	t.Helper()
+	if os.Getenv(artifactMultipartEligibilityChild) != "rows" {
+		runArtifactMultipartEligibilityProcess(t, "rows", &setting)
 		return
 	}
-	actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
-	text := artifactMultipartEligibilityText("metadata", "")
-	overBytes := artifactMultipartEligibilityText("metadata", strings.Repeat("t", 12<<20))
-	badHeader := artifactMultipartEligibilityPart{headers: "not a MIME header\r\n"}
-	badDecoded := artifactMultipartEligibilityText("metadata", "\x01")
-	badDecoded.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
-	badFile := artifactMultipartEligibilityFile("\x01")
-	badFile.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
-	headerCount := text
-	headerCount.headers += strings.Repeat("X-Count:\r\n", 8)
-	invalidOverflow := text
-	invalidOverflow.headers += strings.Repeat("X-Count:\r\n", 7) + "X-Bad: invalid\x00value\r\n"
-	partsAtLimit := []artifactMultipartEligibilityPart{actor, text, text, text, text}
-	prefix := artifactMultipartEligibilityText("metadata", strings.Repeat("t", (11<<20)-len("actor")-200-len(artifactMultipartEligibilityActor)-len("metadata")-200-8192))
-	capText := func(size int) artifactMultipartEligibilityPart {
-		part := artifactMultipartEligibilityText("tail", strings.Repeat(strings.Repeat("a", 64)+"=\r\n", size/64)+strings.Repeat("a", size%64)+"\x01")
-		part.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
-		return part
-	}
-	for _, row := range []struct {
-		name        string
-		parts       []artifactMultipartEligibilityPart
-		query       string
-		established bool
-		status      int
-		code        string
-		message     string
-	}{
-		{name: "header-count-before-later-malformed-header", parts: []artifactMultipartEligibilityPart{actor, {headers: headerCount.headers + badHeader.headers}}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "malformed-header-before-header-count", parts: []artifactMultipartEligibilityPart{actor, {headers: badHeader.headers + headerCount.headers}}, status: 400, code: "ARTIFACT_INPUT"},
-		{name: "overflowing-logical-header-validates-before-count", parts: []artifactMultipartEligibilityPart{actor, invalidOverflow}, status: 400, code: "ARTIFACT_INPUT"},
-		{name: "next-part-header-syntax-before-part-count", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), badHeader), status: 400, code: "ARTIFACT_INPUT"},
-		{name: "part-count-before-decoded-text-error", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), badDecoded), status: 413, code: "CAP_EXCEEDED"},
-		{name: "part-count-before-decoded-file-error", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), badFile), status: 413, code: "CAP_EXCEEDED"},
-		{name: "part-count-before-payload-and-later-syntax", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), text, badHeader), status: 413, code: "CAP_EXCEEDED"},
-		{name: "decoded-text-error-before-later-part-count", parts: []artifactMultipartEligibilityPart{actor, badDecoded, text, text, text, text}, status: 400, code: "ARTIFACT_INPUT"},
-		{name: "decoded-file-error-before-later-header-count", parts: []artifactMultipartEligibilityPart{actor, badFile, headerCount}, status: 400, code: "ARTIFACT_INPUT"},
-		{name: "header-count-before-decoded-file-error", parts: []artifactMultipartEligibilityPart{actor, headerCount, badFile}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "byte-budget-before-later-header-syntax", parts: []artifactMultipartEligibilityPart{actor, overBytes, badHeader}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "header-syntax-before-later-byte-budget", parts: []artifactMultipartEligibilityPart{actor, badHeader, overBytes}, status: 400, code: "ARTIFACT_INPUT"},
-		{name: "byte-budget-before-later-decoded-error", parts: []artifactMultipartEligibilityPart{actor, overBytes, badDecoded}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "decoded-error-before-later-byte-budget", parts: []artifactMultipartEligibilityPart{actor, badDecoded, overBytes}, status: 400, code: "ARTIFACT_INPUT"},
-		{name: "decoded-error-one-byte-before-text-read-cap", parts: []artifactMultipartEligibilityPart{actor, prefix, capText(7988)}, status: 400, code: "ARTIFACT_INPUT"},
-		{name: "text-read-cap-before-decoded-error-at-cap", parts: []artifactMultipartEligibilityPart{actor, prefix, capText(7989)}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "header-memory-before-later-count-and-syntax", parts: []artifactMultipartEligibilityPart{actor, prefix, {headers: "X-Memory: " + strings.Repeat("h", 8192) + "\r\n" + headerCount.headers + badHeader.headers}}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "header-count-before-later-memory-and-syntax", parts: []artifactMultipartEligibilityPart{actor, prefix, {headers: headerCount.headers + "X-Memory: " + strings.Repeat("h", 8192) + "\r\n" + badHeader.headers}}, status: 413, code: "CAP_EXCEEDED"},
-		{name: "header-count-before-part-count-on-same-part", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), headerCount), status: 413, code: "CAP_EXCEEDED"},
-		{name: "byte-budget-before-query-error", parts: []artifactMultipartEligibilityPart{actor, overBytes}, query: "x=;", status: 413, code: "CAP_EXCEEDED"},
-		{name: "header-count-before-query-error", parts: []artifactMultipartEligibilityPart{actor, headerCount}, query: "x=;", status: 413, code: "CAP_EXCEEDED"},
-		{name: "header-syntax-before-query-error", parts: []artifactMultipartEligibilityPart{actor, badHeader}, query: "x=;", status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: malformed MIME header: missing colon: \"not a MIME header\""},
-		{name: "decoded-error-before-query-error", parts: []artifactMultipartEligibilityPart{actor, badDecoded}, query: "x=;", status: 400, code: "ARTIFACT_INPUT"},
-		{name: "query-error-before-completed-text-invalidity", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", "\x00")}, query: "x=;", status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: invalid semicolon separator in query"},
-		{name: "query-error-before-invalid-actor-json", parts: []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", "not JSON")}, query: "x=;", status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: invalid semicolon separator in query"},
-		{name: "query-error-keeps-complete-own-actor-admission", parts: []artifactMultipartEligibilityPart{actor}, query: "x=;", established: true, status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: invalid semicolon separator in query"},
-		{name: "query-error-keeps-complete-wrong-actor-admission", parts: []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", artifactMultipartEligibilityWrongActor)}, query: "x=;", established: true, status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: invalid semicolon separator in query"},
-	} {
+	for _, row := range rows() {
 		t.Run(row.name, func(t *testing.T) {
 			body, contentType := artifactMultipartEligibilityBody(row.parts...)
 			got := compareArtifactMultipartEligibility(t, body, contentType, row.query, nil, nil)
@@ -295,29 +182,214 @@ func TestArtifactMultipartEligibilityErrorOrder(t *testing.T) {
 	}
 }
 
-func TestArtifactMultipartEligibilityCountConfiguration(t *testing.T) {
-	type configuration struct {
-		name    string
-		setting string
-		parts   int
-		headers int
-	}
-	configurations := []configuration{
-		{name: "build-defaults", parts: -1, headers: -1},
-		{name: "empty-environment", parts: -1, headers: -1},
-		{name: "lowered", setting: "multipartmaxparts=5,multipartmaxheaders=8", parts: 5, headers: 8},
-		{name: "raised", setting: "multipartmaxparts=1500,multipartmaxheaders=20000", parts: 1500, headers: 20000},
-		{name: "zero", setting: "multipartmaxparts=0,multipartmaxheaders=0", parts: 0, headers: 0},
-		{name: "invalid", setting: "multipartmaxparts=invalid,multipartmaxheaders=invalid", parts: -1, headers: -1},
-		{name: "negative", setting: "multipartmaxparts=-1,multipartmaxheaders=-1", parts: -1, headers: -1},
-		{name: "rightmost-lowered", setting: "multipartmaxparts=1500,multipartmaxparts=5,multipartmaxheaders=20000,multipartmaxheaders=8", parts: 5, headers: 8},
-		{name: "rightmost-raised", setting: "multipartmaxparts=5,multipartmaxparts=1500,multipartmaxheaders=8,multipartmaxheaders=20000", parts: 1500, headers: 20000},
-		{name: "rightmost-invalid", setting: "multipartmaxparts=5,multipartmaxparts=invalid,multipartmaxheaders=8,multipartmaxheaders=invalid", parts: -1, headers: -1},
-	}
+func TestArtifactMultipartEligibilityMatchesOrdinaryTextBudget(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
+		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
+		wrongActor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityWrongActor)
+		text10 := strings.Repeat("t", 10<<20)
+		text12 := strings.Repeat("t", 12<<20)
+		exactText := (11 << 20) - len("actor") - 200 - len(artifactMultipartEligibilityActor) - len("metadata") - 200
+		return []artifactMultipartEligibilityRow{
+			{name: "own-actor-within-text-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10)}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "wrong-actor-within-text-budget", parts: []artifactMultipartEligibilityPart{wrongActor, artifactMultipartEligibilityText("metadata", text10)}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "own-actor-over-text-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text12)}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "wrong-actor-over-text-budget", parts: []artifactMultipartEligibilityPart{wrongActor, artifactMultipartEligibilityText("metadata", text12)}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "text-budget-exact-including-name-overhead", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text12[:exactText])}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "text-budget-one-byte-over", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text12[:exactText+1])}, status: 413, code: "CAP_EXCEEDED"},
+		}
+	})
+}
+
+func TestArtifactMultipartEligibilityMatchesOrdinaryHeaderMemory(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
+		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
+		text10 := strings.Repeat("t", 10<<20)
+		header6 := "X-Metadata: " + strings.Repeat("h", 6<<20) + "\r\n"
+		textHeader := artifactMultipartEligibilityText("metadata", "")
+		textHeader.headers += header6
+		fileHeader := artifactMultipartEligibilityFile("")
+		fileHeader.headers += header6
+		unnamedHeader := artifactMultipartEligibilityPart{headers: header6}
+		return []artifactMultipartEligibilityRow{
+			{name: "text-header-memory-is-not-cumulative", parts: []artifactMultipartEligibilityPart{actor, textHeader, textHeader}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "file-header-memory-is-cumulative", parts: []artifactMultipartEligibilityPart{actor, fileHeader, fileHeader}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "later-unnamed-header-uses-remaining-memory", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10[:6<<20]), unnamedHeader}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "earlier-unnamed-header-does-not-charge-text-memory", parts: []artifactMultipartEligibilityPart{actor, unnamedHeader, artifactMultipartEligibilityText("metadata", text10[:6<<20])}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+		}
+	})
+}
+
+func TestArtifactMultipartEligibilityMatchesOrdinaryDecodedFileBudget(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
+		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
+		text10 := strings.Repeat("t", 10<<20)
+		quotedFile := func(size int) artifactMultipartEligibilityPart {
+			part := artifactMultipartEligibilityFile(artifactMultipartEligibilityQuoted(size))
+			part.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
+			return part
+		}
+		return []artifactMultipartEligibilityRow{
+			{name: "decoded-file-fitting-exactly-charges-text-budget", parts: []artifactMultipartEligibilityPart{actor, quotedFile(1 << 20), artifactMultipartEligibilityText("metadata", text10)}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "decoded-file-spilling-one-byte-over-preserves-text-budget", parts: []artifactMultipartEligibilityPart{actor, quotedFile((1 << 20) + 1), artifactMultipartEligibilityText("metadata", text10)}, established: true},
+			{name: "later-decoded-file-fitting-remaining-file-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityFile(strings.Repeat("a", 512<<10)), quotedFile(512 << 10), artifactMultipartEligibilityText("metadata", text10)}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "later-decoded-file-spilling-preserves-text-budget", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityFile(strings.Repeat("a", 512<<10)), quotedFile((512 << 10) + 1), artifactMultipartEligibilityText("metadata", text10)}, established: true},
+		}
+	})
+}
+
+func TestArtifactMultipartEligibilityMatchesOrdinaryAggregateMemory(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
+		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
+		text10 := strings.Repeat("t", 10<<20)
+		removedTransfer := artifactMultipartEligibilityFile("payload")
+		removedTransfer.headers += "Content-Transfer-Encoding: quoted-printable\r\nContent-Transfer-Encoding: " + strings.Repeat("h", 6<<20) + "\r\n"
+		return []artifactMultipartEligibilityRow{
+			{name: "fitting-final-file-may-exhaust-aggregate-memory", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10), artifactMultipartEligibilityFile(strings.Repeat("a", 1<<20))}, established: true},
+			{name: "header-after-fitting-file-sees-exhausted-aggregate-memory", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", text10), artifactMultipartEligibilityFile(strings.Repeat("a", 1<<20)), {headers: "X-After:\r\n"}}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "quoted-printable-removes-all-transfer-header-value-charges", parts: []artifactMultipartEligibilityPart{actor, removedTransfer, artifactMultipartEligibilityText("metadata", text10)}, established: true},
+		}
+	})
+}
+
+func TestArtifactMultipartEligibilityMatchesOrdinaryFields(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=2000,multipartmaxheaders=20000", func() []artifactMultipartEligibilityRow {
+		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
+		wrongActor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityWrongActor)
+		return []artifactMultipartEligibilityRow{
+			{name: "unnamed-decoding-error-is-skipped", parts: []artifactMultipartEligibilityPart{actor, {headers: "Content-Transfer-Encoding: quoted-printable\r\n", body: "\x01"}}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "filename-bearing-actor-is-not-a-value", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name=\"actor\"; filename=\"actor.json\"\r\n", body: artifactMultipartEligibilityWrongActor}, actor}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "empty-filename-actor-is-a-value", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name=\"actor\"; filename=\"\"\r\n", body: artifactMultipartEligibilityWrongActor}}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "query-actor-masks-body-actor", parts: []artifactMultipartEligibilityPart{wrongActor}, query: "actor=" + url.QueryEscape(artifactMultipartEligibilityActor), established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "empty-query-actor-masks-invalid-body-actor", parts: []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", "not JSON")}, query: "actor=", established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "later-upload-semantic-error-keeps-admission", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("primary", "true")}, established: true, status: 400, code: "ARTIFACT_INPUT"},
+		}
+	})
+}
+
+func TestArtifactMultipartEligibilityErrorOrder(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=5,multipartmaxheaders=8", func() []artifactMultipartEligibilityRow {
+		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
+		text := artifactMultipartEligibilityText("metadata", "")
+		badHeader := artifactMultipartEligibilityPart{headers: "not a MIME header\r\n"}
+		badDecoded := artifactMultipartEligibilityText("metadata", "\x01")
+		badDecoded.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
+		badFile := artifactMultipartEligibilityFile("\x01")
+		badFile.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
+		headerCount := text
+		headerCount.headers += strings.Repeat("X-Count:\r\n", 8)
+		invalidOverflow := text
+		invalidOverflow.headers += strings.Repeat("X-Count:\r\n", 7) + "X-Bad: invalid\x00value\r\n"
+		partsAtLimit := []artifactMultipartEligibilityPart{actor, text, text, text, text}
+		return []artifactMultipartEligibilityRow{
+			{name: "header-count-before-later-malformed-header", parts: []artifactMultipartEligibilityPart{actor, {headers: headerCount.headers + badHeader.headers}}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "malformed-header-before-header-count", parts: []artifactMultipartEligibilityPart{actor, {headers: badHeader.headers + headerCount.headers}}, status: 400, code: "ARTIFACT_INPUT"},
+			{name: "overflowing-logical-header-validates-before-count", parts: []artifactMultipartEligibilityPart{actor, invalidOverflow}, status: 400, code: "ARTIFACT_INPUT"},
+			{name: "next-part-header-syntax-before-part-count", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), badHeader), status: 400, code: "ARTIFACT_INPUT"},
+			{name: "part-count-before-decoded-text-error", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), badDecoded), status: 413, code: "CAP_EXCEEDED"},
+			{name: "part-count-before-decoded-file-error", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), badFile), status: 413, code: "CAP_EXCEEDED"},
+			{name: "part-count-before-payload-and-later-syntax", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), text, badHeader), status: 413, code: "CAP_EXCEEDED"},
+			{name: "decoded-text-error-before-later-part-count", parts: []artifactMultipartEligibilityPart{actor, badDecoded, text, text, text, text}, status: 400, code: "ARTIFACT_INPUT"},
+			{name: "decoded-file-error-before-later-header-count", parts: []artifactMultipartEligibilityPart{actor, badFile, headerCount}, status: 400, code: "ARTIFACT_INPUT"},
+			{name: "header-count-before-decoded-file-error", parts: []artifactMultipartEligibilityPart{actor, headerCount, badFile}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "header-count-before-part-count-on-same-part", parts: append(append([]artifactMultipartEligibilityPart{}, partsAtLimit...), headerCount), status: 413, code: "CAP_EXCEEDED"},
+			{name: "header-count-before-query-error", parts: []artifactMultipartEligibilityPart{actor, headerCount}, query: "x=;", status: 413, code: "CAP_EXCEEDED"},
+			{name: "header-syntax-before-query-error", parts: []artifactMultipartEligibilityPart{actor, badHeader}, query: "x=;", status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: malformed MIME header: missing colon: \"not a MIME header\""},
+			{name: "decoded-error-before-query-error", parts: []artifactMultipartEligibilityPart{actor, badDecoded}, query: "x=;", status: 400, code: "ARTIFACT_INPUT"},
+			{name: "query-error-before-completed-text-invalidity", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("metadata", "\x00")}, query: "x=;", status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: invalid semicolon separator in query"},
+			{name: "query-error-before-invalid-actor-json", parts: []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", "not JSON")}, query: "x=;", status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: invalid semicolon separator in query"},
+			{name: "query-error-keeps-complete-own-actor-admission", parts: []artifactMultipartEligibilityPart{actor}, query: "x=;", established: true, status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: invalid semicolon separator in query"},
+			{name: "query-error-keeps-complete-wrong-actor-admission", parts: []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", artifactMultipartEligibilityWrongActor)}, query: "x=;", established: true, status: 400, code: "ARTIFACT_INPUT", message: "invalid multipart body: invalid semicolon separator in query"},
+		}
+	})
+}
+
+func TestArtifactMultipartEligibilityErrorOrderAtByteBudget(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=5,multipartmaxheaders=8", func() []artifactMultipartEligibilityRow {
+		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
+		overBytes := artifactMultipartEligibilityText("metadata", strings.Repeat("t", 12<<20))
+		badHeader := artifactMultipartEligibilityPart{headers: "not a MIME header\r\n"}
+		badDecoded := artifactMultipartEligibilityText("metadata", "\x01")
+		badDecoded.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
+		return []artifactMultipartEligibilityRow{
+			{name: "byte-budget-before-later-header-syntax", parts: []artifactMultipartEligibilityPart{actor, overBytes, badHeader}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "header-syntax-before-later-byte-budget", parts: []artifactMultipartEligibilityPart{actor, badHeader, overBytes}, status: 400, code: "ARTIFACT_INPUT"},
+			{name: "byte-budget-before-later-decoded-error", parts: []artifactMultipartEligibilityPart{actor, overBytes, badDecoded}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "decoded-error-before-later-byte-budget", parts: []artifactMultipartEligibilityPart{actor, badDecoded, overBytes}, status: 400, code: "ARTIFACT_INPUT"},
+			{name: "byte-budget-before-query-error", parts: []artifactMultipartEligibilityPart{actor, overBytes}, query: "x=;", status: 413, code: "CAP_EXCEEDED"},
+		}
+	})
+}
+
+func TestArtifactMultipartEligibilityErrorOrderAtReadCap(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartEligibilityRows(t, "multipartmaxparts=5,multipartmaxheaders=8", func() []artifactMultipartEligibilityRow {
+		actor := artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)
+		text := artifactMultipartEligibilityText("metadata", "")
+		badHeader := artifactMultipartEligibilityPart{headers: "not a MIME header\r\n"}
+		headerCount := text
+		headerCount.headers += strings.Repeat("X-Count:\r\n", 8)
+		prefix := artifactMultipartEligibilityText("metadata", strings.Repeat("t", (11<<20)-len("actor")-200-len(artifactMultipartEligibilityActor)-len("metadata")-200-8192))
+		capText := func(size int) artifactMultipartEligibilityPart {
+			part := artifactMultipartEligibilityText("tail", strings.Repeat(strings.Repeat("a", 64)+"=\r\n", size/64)+strings.Repeat("a", size%64)+"\x01")
+			part.headers += "Content-Transfer-Encoding: quoted-printable\r\n"
+			return part
+		}
+		return []artifactMultipartEligibilityRow{
+			{name: "decoded-error-one-byte-before-text-read-cap", parts: []artifactMultipartEligibilityPart{actor, prefix, capText(7988)}, status: 400, code: "ARTIFACT_INPUT"},
+			{name: "text-read-cap-before-decoded-error-at-cap", parts: []artifactMultipartEligibilityPart{actor, prefix, capText(7989)}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "header-memory-before-later-count-and-syntax", parts: []artifactMultipartEligibilityPart{actor, prefix, {headers: "X-Memory: " + strings.Repeat("h", 8192) + "\r\n" + headerCount.headers + badHeader.headers}}, status: 413, code: "CAP_EXCEEDED"},
+			{name: "header-count-before-later-memory-and-syntax", parts: []artifactMultipartEligibilityPart{actor, prefix, {headers: headerCount.headers + "X-Memory: " + strings.Repeat("h", 8192) + "\r\n" + badHeader.headers}}, status: 413, code: "CAP_EXCEEDED"},
+		}
+	})
+}
+
+type artifactMultipartCountConfiguration struct {
+	name    string
+	setting string
+	parts   int
+	headers int
+}
+
+var artifactMultipartCountConfigurations = []artifactMultipartCountConfiguration{
+	{name: "build-defaults", parts: -1, headers: -1},
+	{name: "empty-environment", parts: -1, headers: -1},
+	{name: "lowered", setting: "multipartmaxparts=5,multipartmaxheaders=8", parts: 5, headers: 8},
+	{name: "raised", setting: "multipartmaxparts=1500,multipartmaxheaders=20000", parts: 1500, headers: 20000},
+	{name: "zero", setting: "multipartmaxparts=0,multipartmaxheaders=0", parts: 0, headers: 0},
+	{name: "invalid", setting: "multipartmaxparts=invalid,multipartmaxheaders=invalid", parts: -1, headers: -1},
+	{name: "negative", setting: "multipartmaxparts=-1,multipartmaxheaders=-1", parts: -1, headers: -1},
+	{name: "rightmost-lowered", setting: "multipartmaxparts=1500,multipartmaxparts=5,multipartmaxheaders=20000,multipartmaxheaders=8", parts: 5, headers: 8},
+	{name: "rightmost-raised", setting: "multipartmaxparts=5,multipartmaxparts=1500,multipartmaxheaders=8,multipartmaxheaders=20000", parts: 1500, headers: 20000},
+	{name: "rightmost-invalid", setting: "multipartmaxparts=5,multipartmaxparts=invalid,multipartmaxheaders=8,multipartmaxheaders=invalid", parts: -1, headers: -1},
+}
+
+func TestArtifactMultipartEligibilityCountDefaults(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartCountConfigurations(t, func(config artifactMultipartCountConfiguration) bool { return config.parts < 0 })
+}
+
+func TestArtifactMultipartEligibilityCountLimits(t *testing.T) {
+	t.Parallel()
+	runArtifactMultipartCountConfigurations(t, func(config artifactMultipartCountConfiguration) bool { return config.parts >= 0 })
+}
+
+func runArtifactMultipartCountConfigurations(t *testing.T, takes func(artifactMultipartCountConfiguration) bool) {
+	t.Helper()
 	mode, child := strings.CutPrefix(os.Getenv(artifactMultipartEligibilityChild), "counts/")
-	if !child {
-		t.Parallel()
-		for _, config := range configurations {
+	for _, config := range artifactMultipartCountConfigurations {
+		switch {
+		case !takes(config):
+		case config.name == mode:
+			checkArtifactMultipartCountConfiguration(t, config.parts, config.headers)
+			return
+		case !child:
 			t.Run(config.name, func(t *testing.T) {
 				var setting *string
 				if config.name != "build-defaults" {
@@ -326,29 +398,28 @@ func TestArtifactMultipartEligibilityCountConfiguration(t *testing.T) {
 				runArtifactMultipartEligibilityProcess(t, "counts/"+config.name, setting)
 			})
 		}
-		t.Run("runtime-changes", func(t *testing.T) {
-			runArtifactMultipartEligibilityProcess(t, "counts/runtime-changes", nil)
-		})
+	}
+	if child {
+		t.Fatalf("unknown multipart eligibility subprocess mode %q", mode)
+	}
+}
+
+func TestArtifactMultipartEligibilityCountRuntimeChanges(t *testing.T) {
+	if os.Getenv(artifactMultipartEligibilityChild) != "runtime-changes" {
+		t.Parallel()
+		runArtifactMultipartEligibilityProcess(t, "runtime-changes", nil)
 		return
 	}
-	for _, config := range configurations {
-		if mode == "runtime-changes" {
-			t.Run(config.name, func(t *testing.T) {
-				t.Setenv("GODEBUG", config.setting)
-				if config.name == "build-defaults" {
-					if err := os.Unsetenv("GODEBUG"); err != nil {
-						t.Fatal(err)
-					}
+	for _, config := range artifactMultipartCountConfigurations {
+		t.Run(config.name, func(t *testing.T) {
+			t.Setenv("GODEBUG", config.setting)
+			if config.name == "build-defaults" {
+				if err := os.Unsetenv("GODEBUG"); err != nil {
+					t.Fatal(err)
 				}
-				checkArtifactMultipartCountConfiguration(t, config.parts, config.headers)
-			})
-		} else if config.name == mode {
+			}
 			checkArtifactMultipartCountConfiguration(t, config.parts, config.headers)
-			return
-		}
-	}
-	if mode != "runtime-changes" {
-		t.Fatalf("unknown multipart eligibility subprocess mode %q", mode)
+		})
 	}
 }
 
