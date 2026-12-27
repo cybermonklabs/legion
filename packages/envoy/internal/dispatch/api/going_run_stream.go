@@ -352,6 +352,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := time.NewTicker(goingRunStreamCheck)
 	defer check.Stop()
+	withdrawn := false
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
@@ -359,7 +360,21 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false
 		}
+		if len(frames) > 0 && !withdrawn {
+			err := s.checkGoingReplay(r.Context(), caller, id)
+			withdrawn = errors.Is(err, pgx.ErrNoRows)
+			if err != nil && !withdrawn {
+				return false
+			}
+		}
 		for _, frame := range frames {
+			if withdrawn {
+				if frame.Name != "end" {
+					after = frame.Sequence
+					continue
+				}
+				frame.Data = fmt.Appendf(nil, `{"state":%q,"reason":"CALL_REFUSED","offers":[]}`, state)
+			}
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
 				return false
 			}

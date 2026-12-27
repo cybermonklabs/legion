@@ -220,7 +220,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 func goingAgentReadRoute(pattern string) bool {
 	switch pattern {
 	case "/api/v1/whoami", "/api/v1/limits", "/api/v2/priorities", "/api/v1/agents",
-		goingtools.Issue, goingtools.IssueResolve, goingtools.People,
+		goingtools.Issue, goingtools.IssueResolve, goingtools.IssueDocument, goingtools.Document, goingtools.People,
 		"/api/v2/projects/{key}/issues", "/api/v2/projects/{key}/architecture":
 		return true
 	}

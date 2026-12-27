@@ -33,7 +33,7 @@ const (
 	// KindReadType describes an installed type, not its records. CallRequest.Arguments
 	// names one type as {"type":"…"}; an unknown type returns only the installed type names.
 	KindReadType = "read_type"
-	// KindIssueCandidates reads a current issue or its direct children using dispatch_read.
+	// KindIssueCandidates reads a current issue or its children with dispatch_read, or its primary document with dispatch_doc_read.
 	// KindPeopleCandidates reads directory matches with {"query":"…","limit":50}.
 	// Both are private worker calls made under the run's live person grant.
 	KindIssueCandidates  = "issue_candidates"
