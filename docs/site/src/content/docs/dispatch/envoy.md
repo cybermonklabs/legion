@@ -213,6 +213,12 @@ any envelope and configured CI copy. While the listener's copy of the CI records
 than its 2-minute stale bound), the delivery gets a 503 (`github ci record failed`, or
 `github ci suite record failed` for a suite) and publishes neither an envelope nor a CI copy.
 The redelivery sweep asks for it again.
+A `workflow_run` delivery that names no pull request goes onto the same records with what it
+says of its check suite: the event that started its run, its workflow file, its run id and its
+attempt with that attempt's start. Each record it changes logs a `github recorded` line with
+`pr`, that record's pull request, `suite_id`, `workflow_event`, `attempt` and `held="true"`; a
+record past its bounds logs `github ci suite event record refused`, and while the copy cannot be
+served the delivery gets a 503 (`github ci suite event record failed`).
 A `status` delivery of the webhook of the listener's own App (`ENVOY_MERGE_WINDOW_APP_ID`: hook
 target type `integration` and that App's id) goes onto the records the listener holds of its commit
 the same way, in `success`, `failure` or `error` alone, and is logged `github ci status record
@@ -264,8 +270,8 @@ Slack's `url_verification` challenge included, and answers `401` to one that doe
 The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
 Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
-The two history scopes are what a thread read needs: Slack's `conversations.replies`, which the
-Legion controller calls to read the thread of a mention posted inside one, needs
+The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
+agent calls to read the thread of a mention posted inside one, needs
 `channels:history` in a public channel and `groups:history` in a private one, and answers
 `missing_scope` without them. An app made from an earlier version of the manifest, which listed
 only `app_mentions:read` and `chat:write`, does not hold them: an operator adds them to the app's
@@ -280,9 +286,7 @@ notifications.slack.<team>.<channel>.thread.<root ts>.mention  a mention inside 
 ```
 
 Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a thread) and
-`bot_id` (when a bot posted it). The controller the Legion daemon launches
-(`controller: daemon`) subscribes to `notifications.slack.*.<channel>.mention` for each channel its
-project's `slack_channels` names, for as long as it holds the controller role.
+`bot_id` (when a bot posted it).
 
 An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
