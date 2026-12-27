@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,26 +40,30 @@ func knownBucketGrant() []string {
 func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
+	client, err := bus.Connect([]string{uri}, append(givenUpWallOptions(t), bus.WithName(t.Name()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	srv.Stop(t)
-	testwait.Until(t, "the connection to start reconnecting after its server stopped", func() (nats.Status, bool) {
+	testwait.Until(t, "the connection to read RECONNECTING after its server stopped", func() (nats.Status, bool) {
 		status := client.Conn.Status()
 		return status, status == nats.RECONNECTING
 	})
 
-	if _, err := openKnownBucket(context.Background(), client.Conn, 1, knownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
+	opening, err := knownJetStream(client.Conn, knownBucketOpenWait)
+	if err != nil {
+		t.Fatalf("build the open's JetStream context: %v", err)
+	}
+	if _, err := openKnownBucket(context.Background(), client.Conn, 1, opening, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
 	}
 
 	logs := &lockedWriter{}
-	known, err := OpenKnownSessions(t.Context(), client.Conn,
+	known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t),
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		withKnownSessionRetry(time.Hour, time.Hour))
+		withKnownSessionRetry(time.Hour, time.Hour))...)
 	if err != nil {
 		t.Fatalf("open the store while NATS reconnects: %v", err)
 	}
@@ -66,11 +73,87 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 }
 
+// A store whose NATS user may not open the bucket opens all the same, within one attempt's wait:
+// it stops no start, waits for no cache, answers no record and writes nothing, and says so once.
+// When the grant arrives an attempt of its own opens the bucket, with no restart, and the store
+// writes and reads from then on. The grant names none of the bucket's subjects. The test uses a
+// raw NATS connection, so the denied request times out instead of returning a permission refusal
+// immediately as a bus client's connection would.
+//
+// That the open returns within one attempt's wait is two facts, both read on a store of the row's
+// own whose retry is an hour away. That the open made one attempt and sent nothing else is read from
+// the publishes the server refused that store's connection, in order, up to a mark published once
+// the open returned: the grant carries no subject the open asks on. The store below retries every
+// 100 ms, and its retry's lookups would race the count; its one log line is no count, since a start
+// writes it once however many attempts it makes. That the attempt waits knownBucketOpenWait, and not
+// nats.go's five seconds or the serve wait, is read from the store's open wait and from the wait of
+// the attempt's own JetStream context (knownJetStream), so an attempt without that wait fails the
+// row. The store hands the row that context before the attempt sends anything, and asks through the
+// one the row hands back (withKnownSessionOpenings), which counts each call that sends a request:
+// the attempt's one request must be KeyValue, which takes no wait of its own, so it waits the
+// context's. That wait is this row's subject, so the store is opened with no wait of the test's.
 // If this test fails because it is brittle, delete it.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
+
+	refused := &refusals{}
+	counting, err := testnats.ConnectSeed(t, grant.URL, seed, nats.ErrorHandler(refused.handle))
+	if err != nil {
+		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
+	}
+	t.Cleanup(counting.Close)
+	type opened struct {
+		known *KnownSessions
+		err   error
+	}
+	open := make(chan opened, 1)
+	openings := make(chan *countedOpening, 1)
+	go func() {
+		known, err := OpenKnownSessions(t.Context(), counting,
+			WithKnownSessionReplicas(1),
+			WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
+			withKnownSessionRetry(time.Hour, time.Hour),
+			withKnownSessionOpenings(func(opening nats.JetStreamContext) nats.JetStreamContext {
+				counted := &countedOpening{JetStreamContext: opening}
+				select {
+				case openings <- counted:
+				default:
+				}
+				return counted
+			}))
+		open <- opened{known, err}
+	}()
+	waitFor(t, "the server to refuse the open's lookup", refused.refusedLookup)
+	result := testwait.Receive(t, "the open over a bucket its user may not open to return", open)
+	counted, err := result.known, result.err
+	if err != nil {
+		t.Fatalf("open the counted store over a bucket its user may not open: %v", err)
+	}
+	t.Cleanup(counted.StopWatch)
+	if sent := refused.after(t, counting); !slices.Equal(sent, []string{knownLookupSubject}) {
+		t.Fatalf("the open sent %q, want the bucket's lookup %s once and nothing else: the listener's start waits here before it opens /v1, and each request the server drops costs it the whole %s wait",
+			sent, knownLookupSubject, knownBucketOpenWait)
+	}
+	if wait := counted.openWait; wait != knownBucketOpenWait {
+		t.Fatalf("a store opened with no open wait of its own gives each attempt %s, want knownBucketOpenWait's %s: the open's one attempt waits longer than the listener's start should wait before it opens /v1",
+			wait, knownBucketOpenWait)
+	}
+	var opening *countedOpening
+	select {
+	case opening = <-openings:
+	default:
+		t.Fatal("the open made no attempt through a JetStream context of its own (withKnownSessionOpenings)")
+	}
+	if calls := opening.sent(); !slices.Equal(calls, []string{"KeyValue"}) {
+		t.Fatalf("the open's attempt asked its JetStream context for %q, want KeyValue once and nothing else: KeyValue takes no wait of its own, so its one request waits the context's wait", calls)
+	}
+	if wait := jetStreamMaxWait(t, opening.JetStreamContext); wait != counted.openWait {
+		t.Fatalf("the open's attempt asks through a JetStream context whose requests wait %s, want the store's open wait, %s: the listener's start waits that long here before it opens /v1",
+			wait, counted.openWait)
+	}
+
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
@@ -80,12 +163,10 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	logs := &lockedWriter{}
 	logged := logs.String
 
-	started := time.Now()
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
-	opening := time.Since(started)
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
@@ -93,25 +174,19 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatal("no store over a bucket its user may not open; the listener has nothing to answer reads with")
 	}
 	t.Cleanup(known.StopWatch)
-	if opening > 2*knownBucketOpenWait {
-		t.Fatalf("the open took %s, want it bounded by the %s one attempt waits: the listener's start waits here before it opens /v1",
-			opening, knownBucketOpenWait)
-	}
-	t.Logf("the open over a denied bucket took %s", opening)
 
-	waited := time.Now()
-	readyCtx, cancelReady := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancelReady()
-	if err := known.WaitForCacheReady(readyCtx); err != nil {
+	ready := make(chan error, 1)
+	go func() { ready <- known.WaitForCacheReady(t.Context()) }()
+	if err := testwait.Receive(t, "WaitForCacheReady over a bucket that is not open to answer", ready); err != nil {
 		t.Fatalf("WaitForCacheReady over a bucket that is not open: %v, want nil", err)
 	}
-	if elapsed := time.Since(waited); elapsed > time.Second {
-		t.Fatalf("the cache gate waited %s on a bucket that is not open, want it to wait for nothing", elapsed)
+	if known.Opened() {
+		t.Fatal("the store reports its bucket open once WaitForCacheReady answered, before any grant carried the bucket")
 	}
 
 	const denied = "ses_denied_bucket"
 	topic := "notifications.team.deploy-squad"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}, nil); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: denied, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("RecordWithin over a bucket that is not open: %v, want nil", err)
 	}
 	if record, ok := known.Get(denied); ok {
@@ -146,6 +221,120 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	if opens := strings.Count(logged(), "the known-session bucket is open"); opens != 1 {
 		t.Errorf("the store logged the open %d times, want one line:\n%s", opens, logged())
 	}
+}
+
+const knownLookupSubject = "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket
+
+const refusalMark = "session.test.refusal-mark"
+
+type refusals struct {
+	mu        sync.Mutex
+	published []string
+	marked    bool
+}
+
+func (r *refusals) handle(_ *nats.Conn, _ *nats.Subscription, err error) {
+	if !errors.Is(err, nats.ErrPermissionViolation) {
+		return
+	}
+	subject, ok := bus.RefusedPublishSubject(err)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case subject == refusalMark:
+		r.marked = true
+	case !r.marked:
+		r.published = append(r.published, subject)
+	}
+}
+
+func (r *refusals) refusedLookup() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.published, knownLookupSubject)
+}
+
+func (r *refusals) after(t testing.TB, conn *nats.Conn) []string {
+	t.Helper()
+	if err := conn.Publish(refusalMark, nil); err != nil {
+		t.Fatalf("publish the refusal mark: %v", err)
+	}
+	waitFor(t, "the server to refuse the refusal mark", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.marked
+	})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.published)
+}
+
+type countedOpening struct {
+	nats.JetStreamContext
+	mu    sync.Mutex
+	calls []string
+}
+
+func (c *countedOpening) called(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, name)
+}
+
+func (c *countedOpening) sent() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.calls)
+}
+
+func (c *countedOpening) KeyValue(bucket string) (nats.KeyValue, error) {
+	c.called("KeyValue")
+	return c.JetStreamContext.KeyValue(bucket)
+}
+
+func (c *countedOpening) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	c.called("StreamInfo")
+	return c.JetStreamContext.StreamInfo(stream, opts...)
+}
+
+func (c *countedOpening) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
+	c.called("StreamNameBySubject")
+	return c.JetStreamContext.StreamNameBySubject(subject, opts...)
+}
+
+func (c *countedOpening) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
+	c.called("AccountInfo")
+	return c.JetStreamContext.AccountInfo(opts...)
+}
+
+func (c *countedOpening) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, error) {
+	c.called("CreateKeyValue")
+	return c.JetStreamContext.CreateKeyValue(cfg)
+}
+
+func jetStreamMaxWait(t testing.TB, js nats.JetStreamContext) time.Duration {
+	t.Helper()
+	v := reflect.ValueOf(js)
+	for v.Kind() == reflect.Struct {
+		wrapped := v.FieldByName("JetStreamContext")
+		if wrapped.Kind() != reflect.Interface {
+			t.Fatalf("%s embeds no JetStreamContext: no nats.go context to read the wait of", v.Type())
+		}
+		v = wrapped.Elem()
+	}
+	var wait reflect.Value
+	if v.Kind() == reflect.Pointer && v.Type().Elem().PkgPath() == "github.com/nats-io/nats.go" && v.Type().Elem().Name() == "js" {
+		if opts := v.Elem().FieldByName("opts"); opts.Kind() == reflect.Pointer && !opts.IsNil() {
+			wait = opts.Elem().FieldByName("wait")
+		}
+	}
+	if !wait.IsValid() || wait.Type() != reflect.TypeFor[time.Duration]() {
+		t.Fatalf("no wait read from %T, whose innermost context is %s: nats.go keeps a legacy context's MaxWait in js.opts.wait, a time.Duration", js, v.String())
+	}
+	return time.Duration(wait.Int())
 }
 
 func openKnownFillingStore(t *testing.T, uri, seed string) *KnownSessions {
@@ -184,9 +373,21 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	filling.StopWatch()
 
 	grant.Grant(t, "nothing.this.store.uses")
+	second := newGate(t)
+	var beforeMu sync.Mutex
+	beforeCalls := 0
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
-		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
+		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond),
+		withKnownSessionWatch(kvwatch.WithBeforeApply(func(kvwatch.Read) {
+			beforeMu.Lock()
+			beforeCalls++
+			hold := beforeCalls == 2
+			beforeMu.Unlock()
+			if hold {
+				second.pass(func() {})
+			}
+		})))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
@@ -196,10 +397,15 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	}
 
 	grant.Grant(t, knownBucketGrant()...)
-	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (bool, bool) {
-		opened := known.Opened()
-		return opened, opened
-	})
+	waitClosed(t, second.reached, "the late-opened watcher to hold the second scan entry before apply")
+	if known.Opened() {
+		t.Fatal("the store reports its bucket open while its initial scan is still incomplete")
+	}
+	if answered := len(matchedIDs(known, topic)); answered != 0 {
+		t.Fatalf("the store answered %d records while its initial scan was still incomplete, want 0", answered)
+	}
+	second.open()
+	waitFor(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", known.Opened)
 	if answered := len(matchedIDs(known, topic)); answered != records {
 		t.Fatalf("the store answered %d of the %d records the bucket holds at the moment it reported its bucket open; until its cache is filled a send to each of the other sessions is refused 404 no live session and a publish counts them for nothing",
 			answered, records)

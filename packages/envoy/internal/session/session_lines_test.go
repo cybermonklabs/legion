@@ -19,8 +19,8 @@ import (
 func TestEachSessionStartAndEndWritesOneLine(t *testing.T) {
 	t.Parallel()
 	lines := eventlinetest.Install(t, eventline.Listener, "session-lines", time.Hour)
-	now := &clock{}
-	r := reapingRegistry(t, setupNATS(t), now)
+	now := &heldClock{now: time.Now()}
+	r := reapingRegistry(t, setupNATS(t), now.Now)
 	ctx := t.Context()
 	const reaped = "ses_lines_reaped"
 	for range 2 {

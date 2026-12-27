@@ -364,10 +364,10 @@ func TestAReapWritesAnEndOnlyForAWritersRegistration(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "reap-ends", time.Hour)
 	const bound, legacy, judged, republished, unproven = "ses_reap_end_bound", "ses_reap_end_legacy", "ses_reap_end_judged", "ses_reap_end_republished", "ses_reap_end_unproven"
 	client := setupNATS(t)
-	now := &clock{}
+	now := &heldClock{now: time.Now()}
 	logs := &lockedWriter{}
 	reads := &unprovenReads{key: unproven}
-	r := reapingRegistry(t, client, now, WithSessionLogger(slog.New(slog.NewTextHandler(logs, nil))), WithSessionBucketWrap(reads.wrap))
+	r := reapingRegistry(t, client, now.Now, WithSessionLogger(slog.New(slog.NewTextHandler(logs, nil))), WithSessionBucketWrap(reads.wrap))
 	kv, err := client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
