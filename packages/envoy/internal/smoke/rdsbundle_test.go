@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testimage"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/testcontainers/testcontainers-go"
@@ -49,6 +50,7 @@ func TestRDSBundle(t *testing.T) {
 		testcontainers.WithEntrypoint("sleep", "300"),
 		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: probe, ContainerFilePath: "/tmp/systemroots", FileMode: 0o755}),
 		capped(1, 256),
+		testbridge.NoPublish(),
 	)
 	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
 	if err != nil {
@@ -88,7 +90,7 @@ func testArchiveRDSBundle(t *testing.T) {
 	}
 
 	probe := testimage.Runfile(t, "ENVOY_SMOKE_SYSTEMROOTS")
-	testimage.AssertStatic(t, probe)
+	testimage.AssertStatic(t, probe, runtime.GOARCH)
 	env := archiveEnv(t, image, slices.Clone(image.Config.Env))
 	systemRoots := func(path string) systemRootsReport {
 		t.Helper()
