@@ -54,7 +54,7 @@ import (
 // A host call is outstanding from its effect to the HostAnswer or ContextIsNewAnswer that names its
 // context and ticket: the host has returned once the input comes.
 type invariants struct {
-	t    *testing.T
+	t    testing.TB
 	m    *nativeclient.Machine
 	fail func(format string, args ...any)
 	// seen is each context the checker has seen named.
@@ -206,7 +206,7 @@ type contextSnapshot struct {
 
 // newInvariants checks m, whose contexts are the keys of recorded, which says each that started from
 // a record.
-func newInvariants(t *testing.T, m *nativeclient.Machine, recorded map[string]bool) *invariants {
+func newInvariants(t testing.TB, m *nativeclient.Machine, recorded map[string]bool) *invariants {
 	v := &invariants{t: t, m: m, fail: t.Errorf, seen: map[string]bool{}, writes: map[string]map[uint64]native.NativePosition{},
 		held: map[string]map[uint64]native.NativePosition{}, armed: map[nativeclient.Timer]time.Time{}, unfollows: map[string]map[uint64]uint64{},
 		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{}, moved: map[string]bool{},

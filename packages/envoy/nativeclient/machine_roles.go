@@ -1231,9 +1231,10 @@ func (mb *roleMailbox) refusedCopyOf(r *receipt) bool {
 	return r.refusal != nil && it != nil && it.refused() && it.entry.frame.Sequence == r.seq
 }
 
-// stopRoles takes the scope change that stops context c: each role takes nothing more, an item that waits to go to the host again is released, and a pending
-// receipt that waits to go again after an input_claimed answer counts as refused, with its
-// traversal dropped (dropRun), so c sends it no more and can hand the mailbox over.
+// stopRoles takes the scope change that stops context c: each role takes nothing more, an item that
+// waits to go to the host again is released, and a pending receipt that waits to go again after an
+// input_claimed answer counts as refused, with its traversal dropped (dropRun), so c sends it no
+// more and can hand the mailbox over.
 func (m *Machine) stopRoles(c *contextState, now time.Time) {
 	for _, r := range c.roles {
 		if r.left {
@@ -1368,7 +1369,8 @@ func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 		m.count(c, CountInvalidRole, err.Error())
 		return
 	}
-	for _, o := range m.contexts {
+	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
+		o := m.contexts[id]
 		if o == c {
 			continue
 		}

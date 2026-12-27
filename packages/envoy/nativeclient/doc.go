@@ -71,8 +71,9 @@
 // receives the saved source position or nil and must return. Until it has, the machine keeps every
 // copy in its queues, so a barrier or a change that comes meanwhile applies to it. The notification
 // runs off the owner loop, takes the session's cancellable context, has no answer or retry, and is
-// not repeated on a reconnect or view restart. Session copies, including predecessor copies, carry Copy.Source;
-// role copies carry nil. The host records each session copy's source even for already-applied mail.
+// not repeated on a reconnect or view restart. Session copies, including predecessor copies, carry
+// Copy.Source; role copies carry nil. The host records each session copy's source even for
+// already-applied mail.
 // After accepting a stored context_unknown marker naming the reading context itself, the machine
 // stops session and role delivery and checks the tail immediately. A registered answer resumes
 // without another registration or view restart; a challenge follows report-before-registration

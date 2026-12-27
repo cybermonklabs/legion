@@ -226,7 +226,7 @@ func newRig(t *testing.T, configure func(*nativeclient.ContextConfig), opts ...f
 	return r
 }
 
-func contextID(t *testing.T, scope string) string {
+func contextID(t testing.TB, scope string) string {
 	t.Helper()
 	id, err := native.ContextID(session, scope, false, []string{"INFRA"})
 	if err != nil {
@@ -235,7 +235,7 @@ func contextID(t *testing.T, scope string) string {
 	return id
 }
 
-func mailboxOf(t *testing.T, ctx string) string {
+func mailboxOf(t testing.TB, ctx string) string {
 	t.Helper()
 	subject, err := native.SessionMailboxSubject(session, ctx)
 	if err != nil {
@@ -395,7 +395,7 @@ func (r *rig) live(msg message) []nativeclient.Effect {
 	return r.step(nativeclient.LiveMessage{Now: r.now, Context: r.ctx, Header: msg.header, Data: msg.data})
 }
 
-func envelopeBody(t *testing.T, seq uint64) []byte {
+func envelopeBody(t testing.TB, seq uint64) []byte {
 	t.Helper()
 	body, err := json.Marshal(listenerwire.Envelope{
 		EventID:        fmt.Sprintf("event-%d", seq),
@@ -414,20 +414,20 @@ func envelopeBody(t *testing.T, seq uint64) []byte {
 }
 
 // sessionContexts is the context ids of the rig's session, which fan-out names on each copy.
-func sessionContexts(t *testing.T) []string {
+func sessionContexts(t testing.TB) []string {
 	t.Helper()
 	return []string{contextID(t, "scope-o"), contextID(t, "scope-n")}
 }
 
 // copyHeader is the header fan-out stores on the copy of source src in mailbox, under stream.
-func copyHeader(t *testing.T, mailbox, stream string, src uint64) map[string][]string {
+func copyHeader(t testing.TB, mailbox, stream string, src uint64) map[string][]string {
 	t.Helper()
 	return copyHeaderOf(t, mailbox, stream, src, originTopic, "INFRA")
 }
 
 // copyHeaderOf is the header fan-out stores on the copy of source src in mailbox, under stream,
 // whose source subject is origin, of project.
-func copyHeaderOf(t *testing.T, mailbox, stream string, src uint64, origin, project string) map[string][]string {
+func copyHeaderOf(t testing.TB, mailbox, stream string, src uint64, origin, project string) map[string][]string {
 	t.Helper()
 	h, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
 		SourceSubject:   origin,
@@ -490,7 +490,7 @@ func storedAt(seq uint64) time.Time {
 // republished is the frame NATS republishes of the copy stored at seq on mailbox: the stored
 // header, with Nats-Stream, Nats-Subject, Nats-Sequence, Nats-Time-Stamp and the subject's
 // predecessor in Nats-Last-Sequence.
-func republished(t *testing.T, stored map[string][]string, mailbox string, seq, last uint64, data []byte) message {
+func republished(t testing.TB, stored map[string][]string, mailbox string, seq, last uint64, data []byte) message {
 	t.Helper()
 	stamp, err := native.FormatNatsTimeStamp(storedAt(seq))
 	if err != nil {
@@ -507,7 +507,7 @@ func republished(t *testing.T, stored map[string][]string, mailbox string, seq, 
 
 // serviceFrame is the catch-up frame of request id of the copy stored at seq on mailbox, last its
 // chain predecessor, read from stream.
-func serviceFrame(t *testing.T, stored map[string][]string, mailbox string, seq uint64, stream, id string, last uint64, data []byte) message {
+func serviceFrame(t testing.TB, stored map[string][]string, mailbox string, seq uint64, stream, id string, last uint64, data []byte) message {
 	t.Helper()
 	h, err := native.BuildServiceFrame(native.ServiceFrame{
 		Kind:         native.FrameKindCatchup,

@@ -219,7 +219,7 @@ func followsHeld(t *testing.T, r *sessionRig, want map[string][]string) {
 }
 
 // verbSubject is the subject of verb for the session's context cid.
-func verbSubject(t *testing.T, verb listenerwire.CatchupVerb, cid string) string {
+func verbSubject(t testing.TB, verb listenerwire.CatchupVerb, cid string) string {
 	t.Helper()
 	subject, err := native.SessionServiceSubject(string(verb), session, cid)
 	if err != nil {

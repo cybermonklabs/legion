@@ -119,7 +119,7 @@ func finalAnswerCodeCounts(counts []nativeclient.Count, code string) int {
 	return n
 }
 
-func finalAnswerErrors(t *testing.T, logs *logtest.Buffer, seq uint64) int {
+func finalAnswerErrors(t testing.TB, logs *logtest.Buffer, seq uint64) int {
 	t.Helper()
 	n := 0
 	for _, line := range logtest.JSONLines(t, logs.String()) {

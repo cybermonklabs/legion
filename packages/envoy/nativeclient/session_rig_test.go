@@ -73,7 +73,7 @@ func (r *recorded[T]) all() []T {
 }
 
 // awaitRecorded waits until match finds what it looks for among the items of r, and returns it.
-func awaitRecorded[T, V any](t *testing.T, what string, r *recorded[T], match func([]T) (V, bool)) V {
+func awaitRecorded[T, V any](t testing.TB, what string, r *recorded[T], match func([]T) (V, bool)) V {
 	t.Helper()
 	return testwait.UntilChanged(t, what, func() (V, bool, <-chan struct{}) {
 		items, changed := r.read()
@@ -116,13 +116,15 @@ type fakeBucket struct {
 	writes     []native.NativePosition
 	// found says the last read found a record.
 	found bool
-	// gate and readGate hold the next write and the next read until they close.
-	gate     chan struct{}
-	readGate chan struct{}
+	// gate and readGate hold the next write and the next read until they close, and answerGate the
+	// answer of the next write that took.
+	gate       chan struct{}
+	readGate   chan struct{}
+	answerGate chan struct{}
 }
 
 // put stores p as another writer would, whatever revision the key holds, and returns the new one.
-func (b *fakeBucket) put(t *testing.T, p native.NativePosition) uint64 {
+func (b *fakeBucket) put(t testing.TB, p native.NativePosition) uint64 {
 	t.Helper()
 	value, err := native.EncodeNativePosition(p)
 	if err != nil {
@@ -136,7 +138,7 @@ func (b *fakeBucket) put(t *testing.T, p native.NativePosition) uint64 {
 }
 
 // held is the position the key holds, its revision and the stores it took.
-func (b *fakeBucket) held(t *testing.T) (native.NativePosition, uint64, int) {
+func (b *fakeBucket) held(t testing.TB) (native.NativePosition, uint64, int) {
 	t.Helper()
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -193,6 +195,21 @@ func (b *fakeBucket) read() (answer nativeclient.PositionRead) {
 // jetstream.ErrKeyRevisionMismatch as positions.UpdateNative's refusal does, unless revision is
 // the key's.
 func (b *fakeBucket) write(p native.NativePosition, revision uint64) (uint64, error) {
+	stored, err := b.store(p, revision)
+	if err != nil {
+		return 0, err
+	}
+	b.mu.Lock()
+	gate := b.answerGate
+	b.answerGate = nil
+	b.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	return stored, nil
+}
+
+func (b *fakeBucket) store(p native.NativePosition, revision uint64) (uint64, error) {
 	value, err := native.EncodeNativePosition(p)
 	if err != nil {
 		return 0, err
@@ -697,7 +714,7 @@ const rigMaxPayload = 4096
 
 // sessionRig is one session on fake connections.
 type sessionRig struct {
-	t *testing.T
+	t testing.TB
 	// maxPayload is the server's largest message, rigMaxPayload when it is zero.
 	maxPayload int64
 	clock      *clocktest.Fake
@@ -736,12 +753,12 @@ var rigToken = native.TokenAnswer{AdmissionProfile: "native", AdmissionProfileVe
 
 // startSessionRig starts a session whose context's key holds position (none for nil) at
 // revision 7, with configure's changes to its config.
-func startSessionRig(t *testing.T, position *native.NativePosition, configure func(*nativeclient.SessionConfig)) *sessionRig {
+func startSessionRig(t testing.TB, position *native.NativePosition, configure func(*nativeclient.SessionConfig)) *sessionRig {
 	t.Helper()
 	return startPreparedSessionRig(t, position, configure, nil)
 }
 
-func startPreparedSessionRig(t *testing.T, position *native.NativePosition, configure func(*nativeclient.SessionConfig), prepare func(*sessionRig)) *sessionRig {
+func startPreparedSessionRig(t testing.TB, position *native.NativePosition, configure func(*nativeclient.SessionConfig), prepare func(*sessionRig)) *sessionRig {
 	t.Helper()
 	r := &sessionRig{
 		t:          t,
@@ -1001,7 +1018,7 @@ func (r *sessionRig) countOf(reason string, nth int) nativeclient.Count {
 }
 
 // awaitCount waits for the nth (from 1) count of reason among counts, and returns it.
-func awaitCount(t *testing.T, counts *recorded[nativeclient.Count], reason string, nth int) nativeclient.Count {
+func awaitCount(t testing.TB, counts *recorded[nativeclient.Count], reason string, nth int) nativeclient.Count {
 	t.Helper()
 	return awaitRecorded(t, fmt.Sprintf("count %d of %s", nth, reason), counts, func(all []nativeclient.Count) (nativeclient.Count, bool) {
 		n := 0

@@ -1,10 +1,12 @@
 package nativeclient_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -161,55 +163,88 @@ func TestAccessChangeMakesNoSecondAttemptOfAWriteItStoppedWaitingFor(t *testing.
 
 func TestAccessReturnIgnoresTheEarlierRunsLateWrite(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 15), nil)
-	r.connect(15)
-	r.readDone()
-	hold := func() func() {
-		gate := make(chan struct{})
-		open := sync.OnceFunc(func() { close(gate) })
-		t.Cleanup(open)
-		r.bucket.mu.Lock()
-		defer r.bucket.mu.Unlock()
-		r.bucket.gate = gate
-		return open
-	}
-	held := func(what string) {
-		t.Helper()
-		testwait.Until(t, what, func() (bool, bool) {
+	testwait.Bubble(t, func(t testing.TB) {
+		r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 15), nil)
+		r.connect(15)
+		r.readDone()
+		hold := func() func() {
+			gate := make(chan struct{})
+			open := sync.OnceFunc(func() { close(gate) })
+			t.Cleanup(open)
 			r.bucket.mu.Lock()
 			defer r.bucket.mu.Unlock()
-			return r.bucket.gate == nil, r.bucket.gate == nil
-		})
-	}
-	openLate := hold()
-	r.frame(r.liveCopyFor(16, 15))
-	r.hostCall(1)
-	held("the receipt of copy 16 on its way")
-	accessSessionMove(r, "scope-n")
-	if back := accessSessionMove(r, "scope-o"); back != r.ctx {
-		t.Fatalf("the return named %s, want %s", back, r.ctx)
-	}
-	openConfirm := hold()
-	r.clock.Advance(2 * sessionPeriods.Heartbeat)
-	held("the new run's confirmation of its position on its way")
-	openLate()
-	testwait.Until(t, "the earlier run's late write stored", func() (native.NativePosition, bool) {
-		p, _, _ := r.bucket.held(t)
-		return p, p.MailboxSeq == 16
-	})
-	for range 100 {
-		if _, err := r.s.Views(testwait.Context(t)); err != nil {
-			t.Fatal(err)
+			r.bucket.gate = gate
+			return open
 		}
-	}
-	openConfirm()
-	told := awaitRecorded(t, "the saved place of the new run", r.host.sources, func(all []savedSourceCall) ([]savedSourceCall, bool) {
-		own := slices.DeleteFunc(slices.Clone(all), func(c savedSourceCall) bool { return c.context != r.ctx })
-		return own, len(own) == 2
+		held := func(what string) {
+			t.Helper()
+			testwait.Until(t, what, func() (bool, bool) {
+				r.bucket.mu.Lock()
+				defer r.bucket.mu.Unlock()
+				return r.bucket.gate == nil, r.bucket.gate == nil
+			})
+		}
+		openLate := hold()
+		r.frame(r.liveCopyFor(16, 15))
+		r.hostCall(1)
+		held("the receipt of copy 16 on its way")
+		accessSessionMove(r, "scope-n")
+		if back := accessSessionMove(r, "scope-o"); back != r.ctx {
+			t.Fatalf("the return named %s, want %s", back, r.ctx)
+		}
+		openConfirm := hold()
+		r.clock.Advance(2 * sessionPeriods.Heartbeat)
+		held("the new run's confirmation of its position on its way")
+		openLate()
+		testwait.Until(t, "the earlier run's late write stored", func() (native.NativePosition, bool) {
+			p, _, _ := r.bucket.held(t)
+			return p, p.MailboxSeq == 16
+		})
+		synctest.Wait()
+		openConfirm()
+		told := awaitRecorded(t, "the saved place of the new run", r.host.sources, func(all []savedSourceCall) ([]savedSourceCall, bool) {
+			own := slices.DeleteFunc(slices.Clone(all), func(c savedSourceCall) bool { return c.context != r.ctx })
+			return own, len(own) == 2
+		})
+		if want := (nativeclient.SourcePlace{StreamID: sourceStream, Seq: 16}); told[1].source == nil || *told[1].source != want {
+			t.Fatalf("the host was told the saved place %+v of the new run, want %+v", told[1].source, want)
+		}
 	})
-	if want := (nativeclient.SourcePlace{StreamID: sourceStream, Seq: 16}); told[1].source == nil || *told[1].source != want {
-		t.Fatalf("the host was told the saved place %+v of the new run, want %+v", told[1].source, want)
-	}
+}
+
+func TestAccessReturnIgnoresALateAnswerToTheEarlierRunsWrite(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 15), nil)
+		r.connect(15)
+		r.readDone()
+		gate := make(chan struct{})
+		answer := sync.OnceFunc(func() { close(gate) })
+		t.Cleanup(answer)
+		r.bucket.mu.Lock()
+		r.bucket.answerGate = gate
+		r.bucket.mu.Unlock()
+		r.frame(r.liveCopyFor(16, 15))
+		r.hostCall(1)
+		testwait.Until(t, "the earlier run's write of copy 16 stored with its answer held", func() (native.NativePosition, bool) {
+			p, _, _ := r.bucket.held(t)
+			return p, p.MailboxSeq == 16
+		})
+		told := len(accessSources(r))
+		accessSessionMove(r, "scope-n")
+		accessSessionMove(r, "scope-o")
+		r.clock.Advance(2 * sessionPeriods.Heartbeat)
+		testwait.Until(t, "the new run's position confirmed", func() (int, bool) { n := len(accessSources(r)); return n, n > told })
+		_, confirmed, _ := r.bucket.held(t)
+		ops := len(r.bucket.taken())
+		answer()
+		synctest.Wait()
+		accessSessionRegister(r, r.ctx, registrationSeq+1, 16)
+		testwait.Until(t, "the new run's first write", func() (int, bool) { n := len(r.bucket.taken()); return n, n > ops })
+		if got, want := r.bucket.taken()[ops], fmt.Sprintf("write at %d", confirmed); got != want {
+			t.Fatalf("the new run's first store operation was %q, want %q at the revision it confirmed", got, want)
+		}
+	})
 }
 
 func TestAccessReturnStopsAnEarlierRunsConfirmation(t *testing.T) {
@@ -217,59 +252,57 @@ func TestAccessReturnStopsAnEarlierRunsConfirmation(t *testing.T) {
 	for _, first := range []bool{true, false} {
 		t.Run(map[bool]string{true: "of its first write", false: "of a return"}[first], func(t *testing.T) {
 			t.Parallel()
-			var release func()
-			hold := func(b *fakeBucket) {
-				gate := make(chan struct{})
-				release = sync.OnceFunc(func() { close(gate) })
-				t.Cleanup(release)
-				b.mu.Lock()
-				defer b.mu.Unlock()
-				b.readGate = gate
-			}
-			held := func(b *fakeBucket) {
-				t.Helper()
-				testwait.Until(t, "the earlier run's confirmation held at its read", func() (bool, bool) {
+			testwait.Bubble(t, func(t testing.TB) {
+				var release func()
+				hold := func(b *fakeBucket) {
+					gate := make(chan struct{})
+					release = sync.OnceFunc(func() { close(gate) })
+					t.Cleanup(release)
 					b.mu.Lock()
 					defer b.mu.Unlock()
-					return b.readGate == nil, b.readGate == nil
-				})
-			}
-			var r *sessionRig
-			if first {
-				r = startPreparedSessionRig(t, nil, nil, func(r *sessionRig) {
-					r.bucket.staleReads = []nativeclient.PositionRead{{}}
-					r.bucket.put(t, *activatedPosition(contextID(t, "scope-o"), 15))
-				})
-				hold(r.bucket)
-				reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
-				answerOn(r, reg, listenerwire.CatchupRegisterResult{
-					Commit: commitOf(r.registerRequest(reg), registrationSeq, 15, t0), MailboxStreamID: streamA, AccountedSeq: 15, AccountedAt: t0,
-				}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
-			} else {
-				r = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 15), nil)
-				r.connect(15)
-				r.readDone()
-				accessSessionMove(r, "scope-n")
-				hold(r.bucket)
-				accessSessionMove(r, "scope-o")
-			}
-			held(r.bucket)
-			told := len(accessSources(r))
-			accessSessionMove(r, "scope-n")
-			accessSessionMove(r, "scope-o")
-			r.clock.Advance(2 * sessionPeriods.Heartbeat)
-			testwait.Until(t, "the new run's position confirmed", func() (int, bool) { n := len(accessSources(r)); return n, n > told })
-			ops := len(r.bucket.taken())
-			release()
-			testwait.Until(t, "the earlier run's read answered", func() (int, bool) { n := len(r.bucket.taken()); return n, n > ops })
-			for range 100 {
-				if _, err := r.s.Views(testwait.Context(t)); err != nil {
-					t.Fatal(err)
+					b.readGate = gate
 				}
-			}
-			if late := r.bucket.taken()[ops:]; !slices.Equal(late, []string{"read"}) {
-				t.Fatalf("the earlier run went on with %q after the new run confirmed its position, want its held read alone", late)
-			}
+				held := func(b *fakeBucket) {
+					t.Helper()
+					testwait.Until(t, "the earlier run's confirmation held at its read", func() (bool, bool) {
+						b.mu.Lock()
+						defer b.mu.Unlock()
+						return b.readGate == nil, b.readGate == nil
+					})
+				}
+				var r *sessionRig
+				if first {
+					r = startPreparedSessionRig(t, nil, nil, func(r *sessionRig) {
+						r.bucket.staleReads = []nativeclient.PositionRead{{}}
+						r.bucket.put(t, *activatedPosition(contextID(t, "scope-o"), 15))
+					})
+					hold(r.bucket)
+					reg := r.requestOf(listenerwire.CatchupVerbRegister, 1)
+					answerOn(r, reg, listenerwire.CatchupRegisterResult{
+						Commit: commitOf(r.registerRequest(reg), registrationSeq, 15, t0), MailboxStreamID: streamA, AccountedSeq: 15, AccountedAt: t0,
+					}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
+				} else {
+					r = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 15), nil)
+					r.connect(15)
+					r.readDone()
+					accessSessionMove(r, "scope-n")
+					hold(r.bucket)
+					accessSessionMove(r, "scope-o")
+				}
+				held(r.bucket)
+				told := len(accessSources(r))
+				accessSessionMove(r, "scope-n")
+				accessSessionMove(r, "scope-o")
+				r.clock.Advance(2 * sessionPeriods.Heartbeat)
+				testwait.Until(t, "the new run's position confirmed", func() (int, bool) { n := len(accessSources(r)); return n, n > told })
+				ops := len(r.bucket.taken())
+				release()
+				testwait.Until(t, "the earlier run's read answered", func() (int, bool) { n := len(r.bucket.taken()); return n, n > ops })
+				synctest.Wait()
+				if late := r.bucket.taken()[ops:]; !slices.Equal(late, []string{"read"}) {
+					t.Fatalf("the earlier run went on with %q after the new run confirmed its position, want its held read alone", late)
+				}
+			})
 		})
 	}
 }

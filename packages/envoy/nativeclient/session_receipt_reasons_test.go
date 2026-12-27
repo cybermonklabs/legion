@@ -108,7 +108,7 @@ func startReasonsRigWith(t *testing.T, configure func(*nativeclient.SessionConfi
 }
 
 // roleSubjectOf is project's mailbox of role triage.
-func roleSubjectOf(t *testing.T, project string) string {
+func roleSubjectOf(t testing.TB, project string) string {
 	t.Helper()
 	subject, err := native.RoleMailboxSubject(project, reasonsRole)
 	if err != nil {
@@ -134,7 +134,7 @@ func triageClaimAt(epoch uint64, positions map[string]uint64) []byte {
 }
 
 // sessionLiveOf is the rig session's live subject of context cid.
-func sessionLiveOf(t *testing.T, cid string) string {
+func sessionLiveOf(t testing.TB, cid string) string {
 	t.Helper()
 	subject, err := native.SessionLiveSubject(session, cid)
 	if err != nil {
@@ -375,7 +375,7 @@ func (r *reasonsRig) drainB() {
 
 // claimedDetail is the detail of the input_claimed count of receipt seq of project's mailbox whose
 // copy is age old.
-func claimedDetail(t *testing.T, project string, seq uint64, age time.Duration) string {
+func claimedDetail(t testing.TB, project string, seq uint64, age time.Duration) string {
 	t.Helper()
 	return fmt.Sprintf("%s %d age %s", roleSubjectOf(t, project), seq, age)
 }

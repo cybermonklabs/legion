@@ -32,7 +32,7 @@ func inheritedResult(r *rig, id string, covered []native.PredecessorSeq, next st
 	return r.step(nativeclient.InheritedAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupInheritedAnswer{RequestID: id, Result: &result}})
 }
 
-func inheritedMailbox(t *testing.T, r *rig, sid string) string {
+func inheritedMailbox(t testing.TB, r *rig, sid string) string {
 	t.Helper()
 	mailbox, err := native.SessionMailboxSubject(sid, r.ctx)
 	if err != nil {
