@@ -935,7 +935,9 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
-		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
+			return admittedWrite(sends, func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+		})
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
 }
@@ -1007,8 +1009,48 @@ func mapKVRevisionMismatch(err error) error {
 }
 
 func isWrongLastSequence(err error) bool {
-	var apiErr *nats.APIError
-	return errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant)
+	var legacy *nats.APIError
+	if errors.As(err, &legacy) {
+		return legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant
+	}
+	var current *jetstream.APIError
+	return errors.As(err, &current) &&
+		(current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
+}
+
+// WrongLastSequenceAtZero reports whether err is JetStream's 10071 refusal naming last sequence 0,
+// "wrong last sequence: 0". Another writer's message on the subject is named by its own sequence,
+// above 0, so a refusal at 0 is no conflict: the leader's read of the subject's last sequence
+// failed and answered "not found" (nats-server v2.15.4 fileStore.LoadLastSeq,
+// nats-io/nats-server#9072), or the delete marker a write was made at expired before it landed.
+func WrongLastSequenceAtZero(err error) bool {
+	var legacy *nats.APIError
+	if errors.As(err, &legacy) && legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence {
+		return legacy.Description == wrongLastSequenceZero
+	}
+	var current *jetstream.APIError
+	return errors.As(err, &current) && current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence &&
+		current.Description == wrongLastSequenceZero
+}
+
+const wrongLastSequenceZero = "wrong last sequence: 0"
+
+// ExpectedEmptyRefusal is err for a write that expected stream's subject empty, with the refusal
+// WrongLastSequenceAtZero reads answered as ErrUnreadableSubject: never IsCASConflict, so no writer
+// takes it as another writer's win or as its own write already done, and every writer answers it
+// unavailable. It counts nothing in envoy_unreadable_subject_total, which only the guard's reads
+// confirm (CreateIfAbsent). Any other err is returned as it is.
+func ExpectedEmptyRefusal(stream, subject string, err error) error {
+	if !WrongLastSequenceAtZero(err) {
+		return err
+	}
+	return fmt.Errorf("%w (the stream answered %q)", &UnreadableSubjectError{Stream: stream, Subject: subject}, err.Error())
+}
+
+// ExpectedEmptyRefusal maps a refusal of this bucket's key as ExpectedEmptyRefusal does for a
+// stream subject.
+func (kv KeyValue) ExpectedEmptyRefusal(key string, err error) error {
+	return ExpectedEmptyRefusal("KV_"+kv.Bucket(), subjectsPrefix(kv.Bucket())+key, err)
 }
 
 type HeaderDeletes interface {
