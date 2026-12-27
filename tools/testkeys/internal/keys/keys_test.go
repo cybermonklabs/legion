@@ -1087,6 +1087,7 @@ func TestAPackageThatDoesNotTypeCheckLeavesNoKeyInTheBinary(t *testing.T) {
 	t.Parallel()
 	c := newCheckout(t)
 	c.edit("lib/lib.go", "func Unreached() int { return 1 }", "func Unreached() int { return \"one\" }")
+	c.write("lib/undefined_test.go", "package lib\n\nimport \"testing\"\n\nfunc TestUndefined(t *testing.T) { undefined(t) }\n")
 	for name, key := range byName(c.run(engine())) {
 		if !strings.Contains(key, "example.com/fixture/lib does not type-check") {
 			t.Errorf("%s has the key %q, though lib does not type-check", name, key)

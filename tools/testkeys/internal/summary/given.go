@@ -130,7 +130,7 @@ func (a *analysis) followsRest(root ast.Node) {
 		}
 		return true
 	})
-	a.gives[root] = g.why
+	a.gives[root] = g.gift
 }
 
 // nameOf is what an expression names: a variable, a field, a function or the function of a call.
@@ -371,7 +371,7 @@ func (g *gifts) selected(e ast.Expr, p *ast.SelectorExpr, call *ast.CallExpr) bo
 	switch {
 	case fn.Pkg() == nil:
 		return false
-	case g.a.canBeTest(info.TypeOf(e)) || fn.Pkg().Path() == "testing":
+	case g.a.canBeTest(info.TypeOf(e)) || ofTesting(fn):
 		// A test only reports by its other methods, whether they are called or kept.
 		return fn.Name() == "Run" && call == nil
 	case g.a.outside(fn) && !g.a.inert(fn):
@@ -404,7 +404,7 @@ func (g *gifts) taken(call *ast.CallExpr, at int) bool {
 		}
 		return fn.Name() == "append"
 	case *types.Func:
-		if fn.Pkg().Path() == "testing" {
+		if ofTesting(fn) {
 			return false
 		}
 		if g.a.outside(fn) {
@@ -524,9 +524,18 @@ func (g *gifts) callsBack(call *ast.CallExpr) {
 }
 
 // inert reports whether a function or a variable is of a package that neither imports testing nor
-// any package that does. A generic function is not where a caller can tell it the types of Run.
+// any package that does. A generic function is not where a caller can tell it the types of Run, nor
+// is one that calls another by reflection.
 func (a *analysis) inert(obj types.Object) bool {
 	if obj == nil || obj.Pkg() == nil || a.p.Tests(obj.Pkg().Path()) {
+		return false
+	}
+	switch obj.Pkg().Path() {
+	case "reflect":
+		if obj.Name() == "Call" || obj.Name() == "CallSlice" {
+			return false
+		}
+	case "text/template", "html/template":
 		return false
 	}
 	if fn, ok := obj.(*types.Func); ok {
@@ -684,6 +693,22 @@ func (g *gifts) returned(p *ast.ReturnStmt, e ast.Expr, stack []ast.Node) {
 // that an interface of ours may call.
 func (a *analysis) supplied(n ast.Node, stack []ast.Node) string {
 	info := a.p.Info
+	switch n := n.(type) {
+	case *ast.TypeAssertExpr:
+		if n.Type != nil {
+			if why := a.unknownTakes(info.TypeOf(n.Type)); why != "" {
+				return why
+			}
+		}
+	case *ast.CaseClause:
+		for _, e := range n.List {
+			if info.Types[e].IsType() {
+				if why := a.unknownTakes(info.TypeOf(e)); why != "" {
+					return why
+				}
+			}
+		}
+	}
 	if e, ok := n.(ast.Expr); ok && info.Types[e].IsValue() {
 		if sel, ok := parentOf(stack, n).(*ast.SelectorExpr); !ok || ast.Unparen(sel.X) != e {
 			if why := a.methodTakes(info.Types[e].Type); why != "" {
@@ -691,10 +716,16 @@ func (a *analysis) supplied(n ast.Node, stack []ast.Node) string {
 			}
 		}
 	}
-	if call, ok := n.(*ast.CallExpr); ok {
+	if call, ok := n.(*ast.CallExpr); ok && info.Types[call].IsValue() {
 		fn, ok := info.Uses[calleeIdent(call.Fun)].(*types.Func)
 		if ok && a.outside(fn) && !a.inert(fn) && a.takes(info.TypeOf(call)) {
 			return "gets a function that takes a test from " + fn.FullName() + ", which is of another module"
+		}
+		if ok && !a.outside(fn) && fn.Origin().Signature().TypeParams().Len() > 0 {
+			// A function of ours can take a value out of an interface as the type that its caller names.
+			if why := a.unknownTakes(info.TypeOf(call)); why != "" {
+				return why
+			}
 		}
 	}
 	id, ok := n.(*ast.Ident)
@@ -743,11 +774,13 @@ func (a *analysis) methodTakes(t types.Type) string {
 	return why
 }
 
-// takesAndUses is what a function of another module does with a test beyond reporting by it.
+// takesAndUses is what a function of another module does with a test beyond reporting by it. It is
+// not read for a parameter whose type is a parameter as well.
 func (a *analysis) takesAndUses(fn *types.Func) string {
-	params := fn.Signature().Params()
+	params := fn.Origin().Signature().Params()
 	for i := range params.Len() {
-		if a.shows(params.At(i).Type()) {
+		_, generic := types.Unalias(params.At(i).Type()).(*types.TypeParam)
+		if generic || a.shows(params.At(i).Type()) {
 			if why := a.p.Handed(fn, i).Why; why != "" {
 				return why
 			}
@@ -756,8 +789,30 @@ func (a *analysis) takesAndUses(fn *types.Func) string {
 	return ""
 }
 
+// unknownTakes is why a value that the code takes out of an interface as this type may be another
+// module's: the type is that of a function that takes a test, or an interface with such a method.
+func (a *analysis) unknownTakes(t types.Type) string {
+	takes := a.takes(t)
+	if i, ok := t.Underlying().(*types.Interface); ok {
+		for m := range i.Methods() {
+			takes = takes || a.takes(m.Signature())
+		}
+	}
+	if !takes {
+		return ""
+	}
+	return "takes a value out of an interface as a " + types.TypeString(t, (*types.Package).Name) + ", which gets a test, and the source does not say whose code that is"
+}
+
+// outside reports whether a function, a variable or a type is of another module. The package
+// testing is none of these, nor is testing/synctest: its function Test runs our function with a
+// test on which Run panics, so no subtest comes of it.
 func (a *analysis) outside(obj types.Object) bool {
-	return obj.Pkg() != nil && obj.Pkg().Path() != "testing" && !a.p.Own(obj.Pkg().Path())
+	return obj.Pkg() != nil && !ofTesting(obj) && !a.p.Own(obj.Pkg().Path())
+}
+
+func ofTesting(obj types.Object) bool {
+	return obj.Pkg().Path() == "testing" || obj.Pkg().Path() == "testing/synctest"
 }
 
 // operand is what an expression selects from, indexes, calls or changes, or nil.
@@ -825,9 +880,21 @@ func (a *analysis) testType() types.Type {
 }
 
 // isTest reports whether the type is one for a test: a *testing.T, or an interface that a
-// *testing.T has the methods of, with one by which a test reports.
+// *testing.T has the methods of, with one that few other types have.
 func (a *analysis) isTest(t types.Type) bool {
-	return t != nil && a.testType() != nil && takesTest(t) && a.canBeTest(t)
+	if t == nil || a.testType() == nil || !a.canBeTest(t) {
+		return false
+	}
+	if takesTest(t) {
+		return true
+	}
+	for m := range t.Underlying().(*types.Interface).Methods() {
+		switch m.Name() {
+		case "Log", "Logf", "Skip", "Skipf", "SkipNow", "TempDir", "Setenv", "Chdir":
+			return true
+		}
+	}
+	return false
 }
 
 // canBeTest reports whether a value of the type can be a test: a *testing.T, or an interface that a

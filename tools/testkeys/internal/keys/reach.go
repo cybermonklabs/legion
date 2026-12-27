@@ -408,6 +408,12 @@ func (g *Graph) passing() map[int32]string {
 			users[ref] = append(users[ref], int32(i))
 		}
 	}
+	reach := func(d int32, why string) {
+		if _, seen := passes[d]; !seen {
+			passes[d] = why
+			queue = append(queue, d)
+		}
+	}
 	for len(queue) > 0 {
 		d := queue[0]
 		queue = queue[1:]
@@ -415,9 +421,17 @@ func (g *Graph) passing() map[int32]string {
 			continue
 		}
 		for _, user := range users[d] {
-			if _, seen := passes[user]; !seen {
-				passes[user] = passes[d]
-				queue = append(queue, user)
+			reach(user, passes[d])
+		}
+		if g.decls[d].Gives == "" && !g.decls[d].Finds {
+			continue
+		}
+		// The code can have the test from a variable, and then it runs for every test that the
+		// variable gets, also where nothing that puts it there mentions the code: an init function
+		// or another test can have given the variable away.
+		for _, ref := range g.refs[d] {
+			if g.decls[ref].Keeps {
+				reach(ref, passes[d])
 			}
 		}
 	}

@@ -382,6 +382,8 @@ func unused(t *testing.T) { t.Run("unused", one) }
 
 var table = []func(t *testing.T){func(t *testing.T) { t.Run("in a table", one) }}
 
+var _ = func(t *testing.T) { t.Run("in a blank", one) }
+
 func TestRefused(t *testing.T) {
 	body := func(t *testing.T) { t.Run("in a variable", one) }
 	t.Run("variable", body)
@@ -462,6 +464,7 @@ func TestAConstantNameWithoutAKeySaysWhy(t *testing.T) {
 		line(`"unused"`) + "unused":                 "example.com/fixture/subs.unused registers it, and the source does not say which test calls that",
 		line(`"below computed"`) + "below_computed": "it is below a subtest whose name the code computes",
 		line(`"in a table"`) + "in_a_table":         "it is registered with the parameter of a function literal, and the source does not say which test that is",
+		line(`"in a blank"`) + "in_a_blank":         "it is registered with the parameter of a function literal, and the source does not say which test that is",
 		line(`"in a variable"`) + "in_a_variable":   "it is registered with the parameter of a function literal, and the source does not say which test that is",
 		line(`"value"`) + "value":                   "a value of the method Run registers it, and the source does not say of which test",
 		line(`"wrapped"`) + "wrapped":               "it is given to wrap with the code of a subtest, and the source does not say what that registers",

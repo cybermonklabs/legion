@@ -98,7 +98,8 @@ type Summary struct {
 // constant names in the declaration's source that are in no scope of it, since the source does not
 // say which test makes them. Gives is what the declaration does with a test that is the parameter of
 // none of its scopes, or with a function of another module that takes one, by which code of another
-// module can register a subtest with a test of ours.
+// module can register a subtest with a test of ours. Finds says that it gives such a test to other
+// code of ours, and Keeps that a variable can hold one.
 type Decl struct {
 	ID      string   `json:"id"`
 	Kind    string   `json:"kind"`
@@ -113,6 +114,8 @@ type Decl struct {
 	Calls   []string `json:"calls,omitempty"`
 	Sites   []Site   `json:"sites,omitempty"`
 	Gives   string   `json:"gives,omitempty"`
+	Finds   bool     `json:"finds,omitempty"`
+	Keeps   bool     `json:"keeps,omitempty"`
 	Scope
 }
 

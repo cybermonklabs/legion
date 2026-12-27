@@ -42,14 +42,16 @@ type Package struct {
 
 func newAnalysis(p *Package) *analysis {
 	return &analysis{p: p, s: &Summary{Format: Format, Path: p.Path, Unknown: p.Unknown}, vars: map[types.Object]string{},
-		named: map[*ast.CallExpr]bool{}, given: map[types.Object]gift{}, gives: map[ast.Node]string{}, tests: map[types.Object]bool{},
+		named: map[*ast.CallExpr]bool{}, given: map[types.Object]gift{}, gives: map[ast.Node]gift{}, tests: map[types.Object]bool{},
 		loose: map[types.Object]bool{}, methods: map[types.Type]string{}}
 }
 
 // Analyze summarizes p.
 func Analyze(p *Package) *Summary {
 	a := newAnalysis(p)
-	a.follows()
+	if p.Unknown == "" {
+		a.follows()
+	}
 	var inits []string
 	for _, f := range p.Files {
 		inits = append(inits, a.file(f)...)
@@ -69,17 +71,17 @@ func Analyze(p *Package) *Summary {
 // analysis reads one package. named holds each call of Run that some scope has as an Item.
 //
 // The rest is what follows found. given holds what is done with the test of each scope, by the
-// parameter that it is, and gives what each declaration does with any other test (Decl's Gives).
-// tests holds those parameters and each variable that holds such a test, and loose what else holds
-// a test although its type does not say so. test, noTest, shown, carried, holding and methods keep
-// the answers of testType, shows, carries, holders and methodTakes.
+// parameter that it is, and gives what each declaration does with any other test (Decl's Gives and
+// Finds). tests holds those parameters and each variable that holds such a test, and loose what
+// else holds a test although its type does not say so. test, noTest, shown, carried, holding and
+// methods keep the answers of testType, shows, carries, holders and methodTakes.
 type analysis struct {
 	p       *Package
 	s       *Summary
 	vars    map[types.Object]string
 	named   map[*ast.CallExpr]bool
 	given   map[types.Object]gift
-	gives   map[ast.Node]string
+	gives   map[ast.Node]gift
 	tests   map[types.Object]bool
 	loose   map[types.Object]bool
 	test    types.Type
@@ -236,7 +238,7 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 	decl.Writes, decl.Through = writtenVars(a.p.Info, d, false)
 	decl.Mutates, decl.Calls = receiverWrites(a.p.Info, d)
 	decl.Scope = a.subtests(fs, from, d, decl.ID)
-	decl.Sites, decl.Gives = a.sites(d), a.gives[d]
+	decl.Sites, decl.Gives, decl.Finds = a.sites(d), a.gives[d].why, a.gives[d].shared
 	a.add(decl, h, m)
 	return initID
 }
@@ -319,6 +321,11 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 			decl.ID = a.p.Path + "._#" + fs.Name + "#" + strconv.Itoa(*nBlank)
 			*nBlank++
 			if !runs {
+				// No code can use the value, but the source of it can hold names all the same.
+				if len(sites) > 0 {
+					decl.Sites, sites = sites, nil
+					a.add(decl, a.start(fs, "var", from, s), a.mentions(s))
+				}
 				continue
 			}
 		}
@@ -330,7 +337,8 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 		a.source(fs, h, s, m)
 		decl.Writes, decl.Through = writtenVars(a.p.Info, s, true)
 		decl.Sites, sites = sites, nil
-		decl.Gives = a.gives[s]
+		decl.Gives, decl.Finds = a.gives[s].why, a.gives[s].shared
+		decl.Keeps = obj != nil && (a.shows(obj.Type()) || a.loose[obj])
 		a.add(decl, h, m)
 	}
 }

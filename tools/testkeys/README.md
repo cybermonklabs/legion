@@ -43,14 +43,16 @@ All of that code is in the function that registers the subtests or in what it me
 A function of another module is in the keys by its version alone, so `testkeys` reads what that version of it does with the test.
 The names beside the call have a key where the function never calls `Run` on the test, keeps it in nothing that outlives the call but its own cleanups and goroutines, does not return it, and gives it only to functions of which the same holds, as `require.NoError(t, err)` does.
 The type of its parameter is no evidence: an interface without `Run` can hold a `*testing.T`, and an assertion takes it back out, so the test is followed through assertions and assignments.
-Otherwise those names have no key, and the reason says what the function does: `testing/synctest.Test` gives the test to a function that has no body in its package.
+Otherwise those names have no key, and the reason says what the function does, as for a conformance suite, which calls `Run`.
+`testing/synctest.Test` leaves the names their keys: `Run` panics on the test that it gives its function.
 
 Another module can also get the test without being given it as an argument, and then those names have no key either.
 `internal/summary/given.go` follows the test through our own code for that:
 
 - inside another value: a struct, a slice, a map, a channel, an `any`, or a function of ours that returns it or gives it to its argument;
-- through a helper, a field, a variable or a method of ours, in this package or another, where that code gives a test away;
-- where our code calls the other module's function by a value or an interface of ours.
+- through a helper, a field or a method of ours, in this package or another, where that code gives a test away;
+- from a variable of ours that any code of the binary gives away, such as an `init` function or another test;
+- where our code calls the other module's function by a value or an interface of ours. Where the code takes such a function, or a value with such a method, out of an `any`, the source does not say whose it is, and it counts as the other module's.
 
 A struct of ours with the test in an unexported field, and no method that gives it out, may go anywhere: other modules can only call its methods, which are our code.
 A package that neither imports `testing` nor any package that does has no name for the type of the function that `Run` takes, so it cannot register a subtest.
@@ -209,6 +211,7 @@ The command:
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
 - the state that another test left behind (below);
 - whether a subtest ends the test binary by a panic, after which the tests of its run never run at all;
+- a subtest that another module registers with a test that it read with `unsafe` out of an unexported field of our struct;
 - the state a subtest leaves to a later subtest of the same test in a place that both reach by themselves: a package-level variable, the environment, a file, a server. A closure that uses a variable the code around it declares is in the key of every subtest of that scope; code that uses such a place is not, and the report of tests that share state is over top-level tests alone (below).
 
 The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.

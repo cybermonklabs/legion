@@ -106,6 +106,30 @@ func (Heap) Swap(i, j int) {}
 func (Heap) Push(v any) { ByAny(v) }
 
 func (Heap) Pop() any { return nil }
+
+func G[T TestingT](t T) {
+	if r, ok := any(t).(*testing.T); ok {
+		take(r)
+	}
+}
+
+func NewAny() any { return Checker{} }
+
+func FuncAny() any { return Suite }
+
+func Items() func(yield func(v any) bool) { return func(yield func(v any) bool) { yield(Suite) } }
+
+var channels = map[string]chan func() *testing.T{}
+
+func Register(name string, c chan func() *testing.T) { channels[name] = c }
+
+func Drain(name string) { take((<-channels[name])()) }
+
+var kept *Ring
+
+func Keep(r *Ring) { kept = r }
+
+func DrainKept() { take(kept.T) }
 `
 
 // takers holds the ways in which a test can reach the code of another module. The body of each is
@@ -177,6 +201,20 @@ var takers = map[string]string{
 	"MethodByType":  `holder.suite(holder{t})`,
 	"KeptByType":    `var b box; (*box).keep(&b, t); b.give()`,
 	"TheirByType":   `third.Cfg.Check(third.Cfg{T: t})`,
+	"GenericValue":  `f := third.G[*testing.T]; f(t)`,
+	"AssertedType":  `c := third.NewAny().(checker); c.Check(t)`,
+	"SwitchedType":  `switch c := third.NewAny().(type) { case checker: c.Check(t) }`,
+	"FuncOfAny":     `third.FuncAny().(func(t *testing.T))(t)`,
+	"Iterator":      `for v := range third.Items() { v.(func(t *testing.T))(t) }`,
+	"OtherPackage":  `apart.Func().(func(t *testing.T))(t)`,
+	"GenericAs":     `as[func(t *testing.T)](third.FuncAny())(t)`,
+	"GenericAsType": `as[checker](third.NewAny()).Check(t)`,
+	"ReflectCall":   `reflect.ValueOf(third.NewAny()).MethodByName("Check").Call([]reflect.Value{reflect.ValueOf(t)})`,
+	"FromInit":      `fromInit <- func() *testing.T { return t }; third.Drain("init")`,
+	"FromMain":      `fromMain <- func() *testing.T { return t }; third.Drain("main")`,
+	"FromTest":      `fromTest <- func() *testing.T { return t }; third.Drain("test")`,
+	"FromVar":       `fromVar <- func() *testing.T { return t }; third.Drain("var")`,
+	"FromKept":      `filled.T = t; third.DrainKept()`,
 }
 
 // keepers are uses beside another module's code that give it no test: it can only call code of ours.
@@ -192,6 +230,8 @@ var keepers = map[string]string{
 	"Quiet":       `quiet(t)`,
 	"QuietHeld":   `h := quietHolder{t}; h.quiet()`,
 	"QuietByType": `quietHolder.quiet(quietHolder{t: t})`,
+	"Bubble":      `synctest.Test(t, func(t *testing.T) { third.Equal(t, 1, 1) })`,
+	"BubbleBelow": `bubble(t)`,
 	"QuietShared": `h := holder{t: t}; third.Equal(h.t, 1, 1)`,
 	"Counted":     `third.ByAny(len([]*testing.T{t}))`,
 	"InnerOnly":   `t.Run("inner", func(t *testing.T) { third.Suite(t) })`,
@@ -201,6 +241,8 @@ var keepers = map[string]string{
 	"Printed":     `third.ByAny(len(fmt.Sprintf("%p", t)))`,
 	"OwnChecker":  `var c checker = ownChecker{}; c.Check(t)`,
 	"Compared":    `var u any = t; if u == any(t) { t.Log("same") }`,
+	"LogsApart":   `apart.Logs(t)`,
+	"OwnChannel":  `ours <- t; quiet(<-ours)`,
 }
 
 const takenHelpers = `package use
@@ -208,6 +250,7 @@ const takenHelpers = `package use
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"example.com/third"
 )
@@ -260,7 +303,13 @@ func generic[T any](v T) { third.ByAny(v) }
 
 func quiet(t *testing.T) { third.Equal(t, 1, 1) }
 
-var registry, others sync.Map
+func bubble(t *testing.T) { synctest.Test(t, quiet) }
+
+func as[T any](v any) T { return v.(T) }
+
+var registry sync.Map
+
+var others sync.Map
 
 func giveLoaded() {
 	v, _ := registry.Load("t")
@@ -286,6 +335,44 @@ func (b *box) keep(v any) { b.v = v }
 type ownChecker struct{}
 
 func (ownChecker) Check(t *testing.T) { t.Log("checked") }
+
+var (
+	fromInit = make(chan func() *testing.T, 1)
+	fromMain = make(chan func() *testing.T, 1)
+	fromTest = make(chan func() *testing.T, 1)
+	fromVar  = make(chan func() *testing.T, 1)
+	ours     = make(chan *testing.T, 1)
+	filled   = &third.Ring{}
+)
+
+func init() { third.Register("init", fromInit) }
+
+func TestMain(m *testing.M) {
+	third.Register("main", fromMain)
+	m.Run()
+}
+
+func TestARegisters(t *testing.T) {
+	third.Register("test", fromTest)
+	third.Keep(filled)
+}
+
+var registered = register(fromVar)
+
+func register(c chan func() *testing.T) bool {
+	third.Register("var", c)
+	return true
+}
+`
+
+// apartPackage is a second package of the repository's own.
+const apartPackage = `package apart
+
+import "example.com/third"
+
+func Func() any { return third.FuncAny() }
+
+func Logs(l interface{ Logf(format string, args ...any) }) { l.Logf("logged") }
 `
 
 // A test can reach the code of another module in many ways beside being the argument of a call. The
@@ -296,13 +383,13 @@ func TestATestThatReachesAnotherModuleInAnyWayLeavesNoKeyBesideIt(t *testing.T) 
 	proxy := t.TempDir()
 	module(t, proxy, "v1.0.0", map[string]string{"third.go": taker})
 	var src strings.Builder
-	src.WriteString("package use\n\nimport (\n\t\"container/heap\"\n\t\"fmt\"\n\t\"reflect\"\n\t\"slices\"\n\t\"sync\"\n\t\"testing\"\n\n\t\"example.com/third\"\n)\n")
+	src.WriteString("package use\n\nimport (\n\t\"container/heap\"\n\t\"fmt\"\n\t\"reflect\"\n\t\"slices\"\n\t\"sync\"\n\t\"testing\"\n\t\"testing/synctest\"\n\n\t\"example.com/fixture/apart\"\n\t\"example.com/third\"\n)\n")
 	cases := maps.Clone(takers)
 	maps.Copy(cases, keepers)
 	for _, name := range slices.Sorted(maps.Keys(cases)) {
 		src.WriteString("\nfunc Test" + name + "(t *testing.T) {\n\t" + cases[name] + "\n\tt.Run(\"own\", func(t *testing.T) {})\n}\n")
 	}
-	c := newUser(t, proxy, map[string]string{"use/use.go": "package use\n", "use/helpers_test.go": takenHelpers, "use/use_test.go": src.String()})
+	c := newUser(t, proxy, map[string]string{"use/use.go": "package use\n", "use/helpers_test.go": takenHelpers, "use/use_test.go": src.String(), "apart/apart.go": apartPackage})
 	res := c.run(engine())
 	keyed, without, ran := keyedNames(res), withoutKey(res), ranNames(t, c)
 	for name, body := range cases {
