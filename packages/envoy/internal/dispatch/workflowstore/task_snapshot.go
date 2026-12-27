@@ -805,8 +805,8 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
 	if w.TaskResultAttempt(slot) != a || slot.failedWhileClosed || a.Report == nil || a.Decision != "pass" {
 		return false
 	}
-	if delivery, production := w.ProductionMerge(a); production {
-		return delivery != nil && delivery.Merge == a.Report.Commit
+	if _, merge, production := w.ProductionMerge(a); production {
+		return merge != "" && merge == a.Report.Commit
 	}
 	return w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
 }

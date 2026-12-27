@@ -313,6 +313,9 @@ func seedJoinedPulls(t *testing.T, database *store.Store, inputIssue string, joi
 			Repo: "acme/widgets", Number: pull.number, HeadSHA: pull.head, BaseRef: "main", State: "merged",
 			HeadRef: fmt.Sprintf("legion/%s.%d", inputIssue, pull.number), IssueKey: pull.issue,
 			AttributionComplete: true, MergeCommitSHA: pull.merge, MergedAt: &mergedAt,
+			// The webhook path names each pull's head repository (VerifiedHeadRepository) with the
+			// event that carried it; these are branches of acme/widgets itself.
+			VerifiedHeadRepository: "acme/widgets", EventAt: &mergedAt,
 		}
 		if pull.issue != nil {
 			row.AttributionSource = "title"
@@ -512,7 +515,16 @@ var matchingMergeHeadCases = []matchingMergeHeadCase{
 
 func (tc matchingMergeHeadCase) seed(t *testing.T, database *store.Store, repo, issue string, number int) {
 	t.Helper()
-	writeKnownMergeOnBase(t, database, repo, number, headCommit, issue, "main", tc.merge)
+	// Recorded as the webhook path records it, with the head repository its event names, so the
+	// pull's protection rests on that proof as in production.
+	mergedAt := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: headCommit, HeadRef: "legion/work", VerifiedHeadRepository: repo,
+		BaseRef: "main", State: "merged", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+		EventAt: &mergedAt, CheckedAt: &mergedAt, MergeCommitSHA: tc.merge, MergedAt: &mergedAt,
+	}); err != nil {
+		t.Fatalf("record the merge of %s#%d: %v", repo, number, err)
+	}
 	if tc.otherRepo != "" {
 		writeHeadOnBase(t, database, tc.otherRepo, number+1, tc.merge, "open", "", "main")
 	}

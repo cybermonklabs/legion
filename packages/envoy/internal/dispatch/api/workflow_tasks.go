@@ -802,9 +802,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if a.Definition.PullRequest > 0 {
 		assigned = &report.ResultPullRequest{Repository: a.Definition.Repository, Number: a.Definition.PullRequest}
 	}
-	delivery, production := workflow.ProductionMerge(a)
+	delivery, merge, production := workflow.ProductionMerge(a)
 	if production {
-		if delivery == nil {
+		if delivery == nil || merge == "" {
 			return nil, errReportStale
 		}
 		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number}
@@ -825,7 +825,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			currentHead = pull.Head
 		}
 		if production {
-			currentHead = delivery.Merge
+			currentHead = merge
 		}
 	}
 	if latest := retainedTaskLaunch(a, number); latest != nil {
@@ -923,13 +923,13 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		if source == nil {
 			return "", 0, nil, errReportStale
 		}
-		delivery := workflow.ReportedPull(source)
-		if delivery == nil || placement.Revision != delivery.Merge {
+		_, merge, _ := workflow.ProductionMerge(a)
+		if merge == "" || placement.Revision != merge {
 			return "", 0, nil, errReportStale
 		}
-		if facts.Commit != delivery.Merge {
+		if facts.Commit != merge {
 			if liveSubmission && !historical {
-				return "", 0, nil, errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", delivery.Merge)
+				return "", 0, nil, errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", merge)
 			}
 			return "", 0, nil, errReportStale
 		}
