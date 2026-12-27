@@ -35,7 +35,6 @@ const phoneRowTagged = [phoneTagged, phoneOnlyTagged];
 // and the twin that greps the row records and replays it (e2e/README.md, "The Playwright
 // configuration").
 const engineOnlyTagged = tagged("engine-only");
-const webkitPhoneDeliveryRow = /on a phone the delivery page/;
 const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
 // The rows WebKit on an iPhone 13 runs, each by its title, because an extra tag in an OR array
@@ -44,7 +43,6 @@ const firefoxTagged = tagged("firefox");
 // Playwright configuration").
 const webkitPhoneRows = [
   /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view/,
-  webkitPhoneDeliveryRow,
   /on a phone the Inbox lists its first row/,
   /on a phone an opened item's strip hides on scroll/,
   /on a phone with the keyboard up an opened item/,
@@ -152,7 +150,7 @@ const parallelProjects = [
       stubSpecs,
       nestingLayoutSpecs,
     ],
-    grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
+    grepInvert: phoneOnlyTagged,
     use: { ...devices["Desktop Chrome"] },
   },
   {
@@ -188,7 +186,7 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch: [
-      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|inbox-phone|inbox|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|live-socket|inbox-phone|inbox|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,

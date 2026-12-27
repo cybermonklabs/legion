@@ -144,17 +144,33 @@ func fakeOMP() int {
 
 const builtLegionEnv = "LEGION_TEST_BUILT_LEGION"
 
+func TestBuildLegionUsesDeclaredBinary(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "legion")
+	if err := os.WriteFile(binary, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\necho fixture was ignored >&2\nexit 91\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_SRCDIR", "")
+	t.Setenv(builtLegionEnv, binary)
+	if got := buildLegion(t); got != binary {
+		t.Fatalf("buildLegion returned %q, want %q", got, binary)
+	}
+}
+
 func buildLegion(t *testing.T) string {
 	t.Helper()
 	if err := fakeOMPCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("TEST_SRCDIR") != "" {
-		runfile := os.Getenv(builtLegionEnv)
-		if runfile == "" {
-			t.Fatalf("%s must name the Bazel-built legion runfile", builtLegionEnv)
-		}
+	if runfile := os.Getenv(builtLegionEnv); runfile != "" {
 		return builtLegion(t, runfile)
+	}
+	if os.Getenv("TEST_SRCDIR") != "" {
+		t.Fatalf("%s must name the Bazel-built legion runfile", builtLegionEnv)
 	}
 	legionOnce.Do(func() {
 		if legionDir, legionErr = os.MkdirTemp("", "legion-it-bin"); legionErr != nil {
@@ -185,6 +201,7 @@ func builtLegion(t *testing.T, runfile string) string {
 	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
 		t.Fatalf("%s names %s, which is no executable file (mode %s)", builtLegionEnv, binary, info.Mode())
 	}
+	t.Logf("Using the declared Legion executable at %s", binary)
 	return binary
 }
 

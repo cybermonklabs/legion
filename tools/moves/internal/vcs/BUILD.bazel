@@ -38,6 +38,7 @@ go_test(
     embed = [":vcs"],
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",

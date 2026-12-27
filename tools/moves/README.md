@@ -84,7 +84,10 @@ In a jj workspace, it uses the name and email from jj for the merge commit.
 It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
-The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`. Only the bridge's reinstall test runs `bun install`, from declared download inputs. Routine split and join fixtures run as Bazel-built executables. Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
+The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`.
+Only the bridge's reinstall test runs `bun install`, from declared download inputs.
+Routine split and join fixtures run as Bazel-built executables.
+Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
 
 ## The map
 
@@ -672,6 +675,7 @@ A verification run must supply all of them and have no FAIL or SKIP.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
+Its synthetic comparison and projection fixtures run as `//tools/moves/registry:registry_fixtures_test`, sharing the compiled test executable but not the current map's execution deadline.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
 For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.

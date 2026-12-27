@@ -34,7 +34,6 @@ export type SurfaceName =
   | "project List"
   | "project Board"
   | "Agents page"
-  | "Delivery page"
   | "search bar"
   | "Artifacts tab"
   | "priorities page"
@@ -51,7 +50,7 @@ export const STUBBABLE_SURFACES: readonly SurfaceName[] = [
   "priority page",
 ];
 
-export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Delivery page"];
+export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page"];
 
 export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   Inbox: [
@@ -92,14 +91,6 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   ],
   "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
-  "Delivery page": [
-    CONTROL.controlRow,
-    CONTROL.searchBox,
-    CONTROL.panelTrigger,
-    CONTROL.chip,
-    CONTROL.columnFilter,
-    CONTROL.dataTable,
-  ],
   "search bar": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "Artifacts tab": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.barAction, CONTROL.moreMenu],
   "priorities page": [
@@ -132,7 +123,6 @@ export interface SurfaceScene {
   readonly project: string;
   readonly issue: string;
   readonly priority?: string;
-  readonly deliveryQuery?: string;
 }
 
 export const SURFACE_SESSION = {
@@ -801,57 +791,6 @@ async function openAgentsPage(page: Page): Promise<Surface> {
   };
 }
 
-async function openDeliveryPage(page: Page, scene: SurfaceScene): Promise<Surface> {
-  const root = page.getByTestId("main-content");
-  await page.goto(`/delivery?${scene.deliveryQuery ?? ""}&mode=list`);
-  await expect(root.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  const firstRow = page.locator("[data-pr-row]").first();
-  await expect(firstRow).toBeVisible();
-  return {
-    name: "Delivery page",
-    root,
-    row: controlRow(root),
-    firstRow,
-    head: root.getByRole("heading", { level: 1, name: "Delivery timeline" }),
-    narrow: async () => {
-      await openFilterPanel(page, root);
-      const trigger = page.getByRole("dialog", { name: "Filter" }).getByRole("button", {
-        name: /^Repository: /,
-      });
-      await setExpanded("the Repository filter", trigger, "open");
-      await page.getByRole("listbox").getByRole("option").first().click();
-      await clickExpandedControl("the Repository filter", trigger, "shut");
-      await closeControlPanel(root);
-    },
-    narrowing: "one repository picked",
-    panel: async () => {
-      await openFilterPanel(page, root);
-    },
-  };
-}
-
-export async function createSessionGroup(
-  page: Page,
-  name: string
-): Promise<{ card: Locator; editor: Locator; id: string }> {
-  await expect(page.getByText("3 PRs in current filter/window")).toBeVisible();
-  await openFilterPanel(page);
-  await page.getByRole("button", { name: "Edit groups" }).click();
-  const editor = page.getByRole("dialog", { name: "Session groups" });
-  await editor.getByRole("checkbox", { exact: true, name: "Planner, first run" }).check();
-  await editor.getByLabel("New group name").fill(name);
-  const created = page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" &&
-      response.url().endsWith("/api/v1/delivery/session-groups")
-  );
-  await editor.getByRole("button", { name: "Create group" }).click();
-  const group = (await (await created).json()) as { id: string };
-  const card = editor.getByRole("group", { name });
-  await expect(card.getByRole("button", { name: "Delete group" })).toBeEnabled();
-  return { card, editor, id: group.id };
-}
-
 async function openSearchBar(page: Page, phone: boolean, term: string): Promise<Surface> {
   await page.goto("/");
   if (phone) await page.getByRole("button", { name: "Open navigation" }).click();
@@ -978,8 +917,6 @@ export async function openSurface(
       return openProjectBoard(page, scene);
     case "Agents page":
       return openAgentsPage(page);
-    case "Delivery page":
-      return openDeliveryPage(page, scene);
     case "search bar":
       return openSearchBar(page, options.phone ?? false, options.searchTerm ?? "rollout");
     case "Artifacts tab":
@@ -1222,8 +1159,6 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
       return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":
       return ['search-box "Search agents"', 'panel-trigger "Filter"'];
-    case "Delivery page":
-      return ['search-box "Search pull requests"', 'panel-trigger "Filter"'];
     case "search bar":
       return ['search-box "Search"', 'panel-trigger "Filter"'];
     case "Artifacts tab":

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Preserve the optional question document in HTTP ask reads without accepting reader-specific document fields in written ask events.
+time: 2026-12-26T09:20:00Z
+custom:
+  Issue: INFRA-10018

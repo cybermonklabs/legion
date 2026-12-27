@@ -4,12 +4,9 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
-import { isLiveQuery } from "../../api/query-refresh";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField, heldOrDisabled } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -18,7 +15,6 @@ import { useTextareaHistory } from "../conversation/textarea-history";
 import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../settings/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { DELIVERY_TIMELINE_NOT_LOADED } from "./delivery-words";
 
 const SEPARATOR_CHARACTERS = String.raw`\s,`;
 
@@ -131,46 +127,32 @@ const PIPELINE_JOB_FIELDS = [
   {
     key: "pr_checks_rollup_job_name",
     label: "PR checks roll-up job",
-    placeholder: "The PR-checks roll-up job the failing-jobs table leaves out (optional)",
+    placeholder: "The PR-checks roll-up job (optional)",
   },
 ] as const;
 
-interface DeliverySettingsFormProps {
-  readonly initial?: DeliverySettings | null;
-}
-
 const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
 
-export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): ReactNode {
-  const settings = useQuery({ ...deliverySettingsQuery(), enabled: initial === undefined });
-  let record = initial;
-  if (record === undefined) {
-    if (settings.isPending) {
-      return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
-    }
-    if (settings.isError) {
-      return (
-        <div className="mt-6">
-          <QueryError
-            message={DELIVERY_SETTINGS_NOT_LOADED}
-            onRetry={() => void settings.refetch()}
-            retrying={settings.isFetching}
-          />
-        </div>
-      );
-    }
-    record = settings.data;
+export function DeliverySettingsForm(): ReactNode {
+  const settings = useQuery(deliverySettingsQuery());
+  if (settings.isPending) {
+    return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
   }
-  return <DeliverySettingsFields record={record} replacedByCaller={initial !== undefined} />;
+  if (settings.isError) {
+    return (
+      <div className="mt-6">
+        <QueryError
+          message={DELIVERY_SETTINGS_NOT_LOADED}
+          onRetry={() => void settings.refetch()}
+          retrying={settings.isFetching}
+        />
+      </div>
+    );
+  }
+  return <DeliverySettingsFields record={settings.data} />;
 }
 
-function DeliverySettingsFields({
-  record,
-  replacedByCaller,
-}: {
-  record: DeliverySettings | null;
-  replacedByCaller: boolean;
-}): ReactNode {
+function DeliverySettingsFields({ record }: { record: DeliverySettings | null }): ReactNode {
   const queryClient = useQueryClient();
   const id = useId();
   const submitGuard = useSubmitGuard();
@@ -209,30 +191,23 @@ function DeliverySettingsFields({
   const excludedBox = useTextareaHistory({ value: draft.excluded_repos, write: writeExcluded });
   const version = record?.updated_at ?? null;
   const [pressedOver, setPressedOver] = useState(version);
-  const [drawing, holdUntilDrawn, undrawn] = useHoldUntilDrawn(version);
   const save = useKeyedWrite({
     method: "PUT",
     write: (input: DeliverySettingsInput, bounds) => api.putDeliverySettings(input, bounds),
     inline: true,
     label: () => "Delivery settings saved",
     onSettled: () => submitGuard.release(),
-    onMutate: pressOfWrite,
-    onSuccess: (saved, input, press: WritePress) => {
+    onSuccess: (saved, input) => {
       if (saved !== null) {
         queryClient.setQueryData(deliverySettingsQuery().queryKey, (current) =>
           laterRecord(current, saved)
         );
         setChanges((current) => retired(current, input));
       }
-      if (replacedByCaller) holdUntilDrawn(press);
       void queryClient.invalidateQueries({ queryKey: deliverySettingsQuery().queryKey });
-      void queryClient.invalidateQueries({
-        queryKey: ["delivery"],
-        predicate: (query) => !isLiveQuery(query),
-      });
     },
   });
-  const held = save.isPending || drawing;
+  const held = save.isPending;
   const refused = useRefusalOfSubject(save, () => pressedOver === version);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -358,8 +333,7 @@ function DeliverySettingsFields({
             </label>
           ))}
           <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-pipeline-jobs-hint`}>
-            Leave empty if the pipeline has no such step. With no roll-up job the failing-jobs count
-            leaves nothing out.
+            Leave empty if the pipeline has no such step.
           </p>
           <label className={settingsFieldLabel} htmlFor={`${id}-pr-checks-workflow`}>
             PR checks workflow
@@ -442,12 +416,7 @@ function DeliverySettingsFields({
             }
           />
         </div>
-      ) : undrawn === undefined ? null : (
-        <div className="mt-4">
-          {}
-          <QueryError message={`${DELIVERY_TIMELINE_NOT_LOADED} ${undrawn}.`} />
-        </div>
-      )}
+      ) : null}
     </>
   );
 }
