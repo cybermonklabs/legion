@@ -389,7 +389,8 @@ var CutReadTables = map[string]string{
 		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
 	"delivery_intents": "Only the intents created at or before the cut by their post's own write, which names the event it appended beside them " +
 		"and shares that event's created_at, whose attempt had no receipt at or before the cut, or, of a message, no receipt but those of attempts that a Retry in another mode replaced: " +
-		"the attempt's shadow (comment_deliveries, message_deliveries) gives no state to an attempt that no receipt or reply at the cut dates (sessionanswers' pendingIntents).",
+		"the attempt's shadow (comment_deliveries, message_deliveries) gives no state to an attempt that no receipt or reply at the cut dates (sessionanswers' pendingIntents); " +
+		"a listed message's delivery mode comes from the newest intent of that post and target created by the cut, whoever wrote it.",
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",

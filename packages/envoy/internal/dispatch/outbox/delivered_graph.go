@@ -95,7 +95,7 @@ type resolvedRole struct {
 // issue event records, which an agent's write wakes nobody for and a re-route read in the same
 // batch would leave unrouted, the target of a targeted message, which no route reaches, the
 // role a comment's mention names on an issue routed elsewhere, and each role an answer's text
-// names, which the answer's own batch routes to (addAnswerParties). Nothing read the claim of a
+// names, which the answer's own batch routes to. Nothing read the claim of a
 // role no destination names, so it is written with its page and the page's part_of and no
 // held_by; a role a destination of the batch resolved keeps that resolution.
 //

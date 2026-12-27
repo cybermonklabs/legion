@@ -86,8 +86,8 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 // An approval request that already waits on the human, renewed unchanged by another session, makes
 // that session a follower of the request - a destination of the issue's later ask events - and
 // records it as ask.follower_added in the same transaction, so an earlier event of the issue that
-// now reaches the session holds a later comment's mention to it until the outbox has read the
-// change. The renewal still answers 200: the request stood as asked. A second unchanged renewal by
+// an older build wrote, and that now reaches the session, holds a later comment's mention to it
+// until the outbox has read the change. The renewal still answers 200: the request stood as asked. A second unchanged renewal by
 // the same session adds nothing and records nothing.
 func TestAnUnchangedApprovalRenewalThatAddsAFollowerRecordsIt(t *testing.T) {
 	t.Parallel()

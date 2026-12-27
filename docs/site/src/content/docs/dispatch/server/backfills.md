@@ -186,9 +186,9 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 
 ### The recipients' catch-up pass
 
-An agent's answers read lists its items from `event_recipients` (migration `20261223090100_event_recipients`), whose rows each write of this release records at its event's commit; a build before this one records none.
+An agent's answers read lists its routed items from `event_recipients` (migration `20261223090100_event_recipients`), whose rows each write of this release records at its event's commit; a build before this one records none.
 The catch-up pass (`store.CatchUpRecipients`) writes the rows of what such a build published: for each person's event of the five types of `model.PersonWordsEventTypesSQL`, one `published` row for each session its `published_destinations` name, in either form of the session's own subject (`contracts.TopicForms`), not written at the commit, of a person's words, at the event's `created_at`.
-An owner, role or `intent:` subject and a null element give no row, and neither does an event whose `created_at` is not finite, which the pass logs with its id and passes.
+An owner, role or `intent:` subject, a null element and a session id longer than 1,905 bytes give no row, and neither does an event whose `created_at` is not finite; the pass logs such an event, and an event with such a session id, and passes.
 A row that stands keeps its reason, so a session the write's rows already name keeps the row of its route.
 
 What it reads: the published events, in `(published_at, id)` order through `events_person_words_published` (migration `20261223090103_events_person_words_published`), in batches of 500, each a transaction under the advisory lock `dispatch-recipients-catch-up`, so the batches of two processes take turns and write each row once.

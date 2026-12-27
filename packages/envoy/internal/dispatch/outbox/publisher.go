@@ -705,10 +705,11 @@ const (
 	// owedAgain: the event was not due, and the batch read its destinations only to hold its
 	// owner's later events back (planChains); the record writes what it owes now (owed_keys) and
 	// the owner's last_seq the batch read (owed_seq), and nothing of its schedule or its attempts.
-	// A write since its last record - a route that moved, a follower added - already holds a
-	// mention's copy, by moving the owner's last_seq past that record's owed_seq
-	// (model.MentionCopyHolderSQL); this record ends that hold, naming the destination the event
-	// gained, which then holds the copy as it holds the owner's later events.
+	// A write since its last record already holds a mention's copy, by moving the owner's last_seq
+	// past that record's owed_seq (model.MentionCopyHolderSQL); this record ends that hold. An
+	// event with no mark can gain a destination by such a write, a route that moved or a follower
+	// added, and the record then names it, so that it holds the copy as it holds the owner's later
+	// events.
 	owedAgain outcomeState = "owed_again"
 )
 
@@ -1483,13 +1484,14 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 // topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
-// answer's text names (addAnswerParties) and the previous claimant's notice. It answers the list
-// and whether a session's copy was held back for a mention still being sent (destinations.leftTo).
-// A session a mention already delivered the comment to is no destination of it, and the batch
-// sends it nothing: that delivery is recorded under the attempt's own receipt (deliveredGraph).
-// The mention deliveries of a new comment that
-// names a mention at all (payloadHasMentions) are read before anything else, so a lookup of them
-// that fails leaves the event with no destination. Any other lookup that fails, or a route that
+// answer's text names and the previous claimant's notice. For a marked event those recipients are
+// the rows its write recorded, in their places, with no lookup of any of them (addRecipients). It
+// answers the list and whether a session's copy was held back for a mention still being sent
+// (destinations.leftTo). A session a mention already delivered the comment to is no destination of
+// it, and the batch sends it nothing: that delivery is recorded under the attempt's own receipt
+// (deliveredGraph). The mention deliveries of a new comment that names a mention at all
+// (payloadHasMentions) are read before anything else, so a lookup of them that fails leaves the
+// event with no destination. Any other lookup that fails, or a route that
 // does not parse, ends the list there: the destinations before it are returned with the error,
 // which backs the event off once they are sent. So a recipient read the batch has no answer for
 // (unansweredRecipients) still lets the owner topic, the route and the claimant go first. A settle

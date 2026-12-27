@@ -469,7 +469,7 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 //     names the role, and so does the comment.created event's mention.
 //   - A route an agent's session sets, whose event wakes nobody (events.Broker.Notify), so the
 //     outbox routes nothing to it: issues.route names the role, and so does the event.
-//   - An answer whose text names a role: the outbox sends the answer to it (addAnswerParties) and
+//   - An answer whose text names a role: the outbox sends the answer to it and
 //     so writes its node, and no row names the role, only the ask.answered event's named_targets.
 //   - A role mention an edit adds (dispatch://INFRA-7343, plan v9, W3's edit and its shapes
 //     table): comment_deliveries.target names the role, as the edit opens the added mention's

@@ -625,8 +625,8 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 // accepted. A message on the routed issue that names no target, one on an issue the session
 // claims, a person's reply to a message the session wrote on an issue with neither, and a person's
 // reply on an ask the session follows each reach the session through that route alone, and none is
-// marked. A message has no follow route (the outbox's addFollowerRoutes reads ask and comment
-// events alone), so the follow is a comment's. Each list lists every item once.
+// marked. A message has no follow route (a follow routes ask and comment events alone), so the
+// follow is a comment's. Each list lists every item once.
 func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
 	var storeOnly atomic.Bool
