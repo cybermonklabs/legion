@@ -106,6 +106,7 @@ go_library(
         "task_subagent_send.go",
         "unplaceable_delivery.go",
         "wake.go",
+        "wake_hold.go",
         "wake_owed.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/listener",
@@ -240,6 +241,7 @@ _LISTENER_DEFS = {
         ("main.sendRequestBudgetBuild", "2h0m0s"),
     ],
     "store_wait": [("main.storeRequestWaitBuild", "2h0m0s")],
+    "short_ack_wait": [("main.consumerAckWaitBuild", "3s")],
     "held_bounds": _PROMPT_DEFS + [
         ("main.storeRequestWaitBuild", "2h0m0s"),
         ("main.sendRequestBudgetBuild", "2h0m0s"),
@@ -390,6 +392,14 @@ go_binary(
 
 # keep
 go_binary(
+    name = "listener_test_short_ack_wait",
+    embed = [":listener_lib"],
+    race = "off",
+    x_defs = {key: value for key, value in _LISTENER_DEFS["short_ack_wait"]},
+)
+
+# keep
+go_binary(
     name = "listener_test_held_bounds",
     embed = [":listener_lib"],
     race = "off",
@@ -527,6 +537,7 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_observation_role_keep",
     ":listener_test_plain",
     ":listener_test_prompt",
+    ":listener_test_short_ack_wait",
     ":listener_test_short_budget",
     ":listener_test_short_grant",
     ":listener_test_silent_cut",
