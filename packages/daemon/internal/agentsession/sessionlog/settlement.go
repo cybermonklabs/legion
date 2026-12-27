@@ -53,11 +53,9 @@ func duplicatePayloadMatches(ctx context.Context, tx pg.Tx, sid uuid.UUID, seq i
 	}
 	switch ev.Kind {
 	case event.KindInput:
-		var same bool
-		err := tx.QueryRow(ctx, pg.Read(`select (body - array['wake','received_after','settled_by']::text[]) =
-			($3::jsonb - array['wake','received_after','settled_by']::text[])
-			from events where session_id = $1 and seq = $2`, sid, seq, string(ev.Body))).Scan(&same)
-		return same, err
+		// An input's delivery id is its identity: a retry whose text or mark differs is still the
+		// same delivery, and answering it with the first entry keeps one effect per delivery.
+		return true, nil
 	case event.KindStopRequested:
 		var old, incoming event.StopRequested
 		if err := json.Unmarshal(body, &old); err != nil {
