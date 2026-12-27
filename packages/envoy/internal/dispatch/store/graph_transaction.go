@@ -531,13 +531,13 @@ func graphPrefix(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, e
 // lastBatchTail is the commit tail a transaction's last write batch sends after its own
 // statements (WriteBatch.SendLast), where registration is what that batch registered, read before
 // graphPrefix, which sorts and filters it in place. It is none for a transaction this pool or
-// BeginOn did not begin, one that takes a BeforeCommit step (the commit sends the tail after the
-// step's statements), a rollback-only or sealed one, and one that neither has opened nor opens
+// BeginOn did not begin, one with pre-commit work (including a specification
+// digest), a rollback-only or sealed one, and one that neither has opened nor opens
 // with this batch. The heads it updates are the ones the transaction holds once the batch's open
 // or lazy lock has run.
 func lastBatchTail(tx pgx.Tx, registration graphRegistration) []*pgx.QueuedQuery {
 	tracked, place := graphPlaceOf(tx)
-	if place != graphTop || !tracked.graph.enabled || tracked.graph.sealed || tracked.beforeCommit != nil || tracked.rollbackOnly {
+	if place != graphTop || !tracked.graph.enabled || tracked.graph.sealed || tracked.beforeCommit != nil || tracked.spec != nil || tracked.rollbackOnly {
 		return nil
 	}
 	if tracked.graph.identity == "" && !registration.registered() {

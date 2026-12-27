@@ -460,6 +460,7 @@ func queueConversationSources(b *store.WriteBatch, nodes []Node, tuples []Tuple)
 	for _, key := range keys {
 		queueConversationSource(b, *changes[key])
 	}
+	queueSpecHeadLocks(b, keys, changes)
 }
 
 func queueConversationSource(b *store.WriteBatch, change conversationChange) {

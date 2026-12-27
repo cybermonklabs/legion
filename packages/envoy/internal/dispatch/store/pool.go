@@ -1943,6 +1943,7 @@ type trackedTx struct {
 	release      func()
 	beforeCommit BeforeCommit
 	graph        graphState
+	spec         *specWrites
 	rollbackOnly bool
 	// savepoints numbers the savepoints this transaction opens (trackedTx.savepoint).
 	savepoints int
@@ -1969,9 +1970,15 @@ func (t *trackedTx) prepareCommit(ctx context.Context) error {
 		_ = t.Rollback(ctx)
 		return ErrRollbackOnly
 	}
-	if (t.beforeCommit != nil || t.graph.identity != "") && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+	if (t.beforeCommit != nil || t.graph.identity != "" || t.spec != nil) && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if t.beforeCommit != nil {
 			if err := t.beforeCommit(ctx, t); err != nil {
+				_ = t.Tx.Rollback(ctx)
+				return &BeforeCommitError{Err: err}
+			}
+		}
+		if t.spec != nil {
+			if err := t.spec.finish(ctx, t, t.spec.issues); err != nil {
 				_ = t.Tx.Rollback(ctx)
 				return &BeforeCommitError{Err: err}
 			}

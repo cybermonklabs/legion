@@ -15,6 +15,22 @@ type WriteBatch struct {
 	last   []*lastStatement
 	run    string
 	graph  graphRegistration
+	spec   *specWrites
+}
+
+type specWrites struct {
+	issues []string
+	finish func(context.Context, pgx.Tx, []string) error
+}
+
+// SpecWriter collects the issue keys returned by this batch's head locks.
+// The transaction computes each issue's digest once, after its last batch.
+func (b *WriteBatch) SpecWriter(finish func(context.Context, pgx.Tx, []string) error) func(string) {
+	if b.spec == nil {
+		b.spec = &specWrites{finish: finish}
+	}
+	work := b.spec
+	return func(issue string) { work.issues = append(work.issues, issue) }
 }
 
 // RegisterGraphNode registers on the batch one node its statements write a row of, or the
@@ -183,6 +199,21 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx, last bool) error {
 	}
 	queued, builds := b.batch.QueuedQueries, b.builds
 	b.batch, b.builds = pgx.Batch{}, nil
+	if b.spec != nil {
+		tracked, place := graphPlaceOf(tx)
+		if place == graphSavepoint {
+			return ErrGraphWriteInSavepoint
+		}
+		if place != graphTop {
+			return ErrGraphForeignTransaction
+		}
+		work := b.spec
+		b.spec = nil
+		if tracked.spec == nil {
+			tracked.spec = &specWrites{finish: work.finish}
+		}
+		defer func() { tracked.spec.issues = append(tracked.spec.issues, work.issues...) }()
+	}
 	var tail []*pgx.QueuedQuery
 	if last {
 		tail = lastBatchTail(tx, registration)

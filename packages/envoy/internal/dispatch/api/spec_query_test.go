@@ -1,0 +1,188 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
+)
+
+func takeSpecSnapshot(t *testing.T, r settleRig) specquery.Snap {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	snap, err := specquery.Snapshot(ctx, tx, r.issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+func TestAStoredSnapshotNeverChanges(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	source := conversationSource(t, r, true)
+	node := createConversationNode(t, r, r.asAlice, requirementFrom(source)).Nodes[0]
+	before := takeSpecSnapshot(t, r)
+	if before.Revision < 1 || len(before.Record) == 0 || before.Digest != specquery.Digest(before.Record) || !bytes.Contains(before.Record, []byte("Retain ten rows after reload")) {
+		t.Fatalf("missing settled record: %+v", before)
+	}
+	same := takeSpecSnapshot(t, r)
+	if same.Revision != before.Revision || !same.TakenAt.Equal(before.TakenAt) || !bytes.Equal(same.Payload, before.Payload) {
+		t.Fatal("taking the snapshot twice replaced it")
+	}
+	createConversationNode(t, r, r.asFirst, requirementFrom(source))
+	proposal := takeSpecSnapshot(t, r)
+	if proposal.Revision <= before.Revision || proposal.Digest != before.Digest || bytes.Equal(proposal.Payload, before.Payload) {
+		t.Fatal("a proposal must change the answer while keeping the settled digest")
+	}
+	createConversationNode(t, r, r.asAlice, map[string]any{"op": "text", "node": node.Address, "text": "Retain eight rows"})
+	after := takeSpecSnapshot(t, r)
+	if after.Revision <= proposal.Revision || before.Digest == after.Digest || !bytes.Contains(after.Record, []byte("Retain eight rows")) {
+		t.Fatalf("a settled edit did not advance the stored record: %+v", after)
+	}
+	old, err := specquery.Stored(t.Context(), r.database.Pool, r.issue.Key, before.Revision)
+	if err != nil || old.Digest != before.Digest || !bytes.Equal(old.Record, before.Record) || !bytes.Equal(old.Payload, before.Payload) || !old.TakenAt.Equal(before.TakenAt) {
+		t.Fatalf("the original snapshot changed: %+v, %v", old, err)
+	}
+}
+
+func TestADelayedWriterCannotChangeARecordedSnapshot(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	ctx := t.Context()
+	node := createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	before := takeSpecSnapshot(t, r)
+	for _, commit := range []bool{false, true} {
+		writer, err := r.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Rollback(ctx)
+		if err := graphstore.Write(ctx, writer, nil, []graphstore.Tuple{{
+			FromKind: "requirement", FromID: strings.TrimPrefix(node.Address, "dispatch://requirement/"), Kind: "text",
+			ToKind: "value", ToID: "Retain seven rows", Asserted: true, At: time.Now(), Who: model.BrowserActor("alice"),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		reader, err := r.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Rollback(ctx)
+		if _, err := reader.Exec(ctx, `set local lock_timeout='250ms'`); err != nil {
+			t.Fatal(err)
+		}
+		_, err = specquery.Snapshot(ctx, reader, r.issue.Key)
+		var locked *pgconn.PgError
+		if !errors.As(err, &locked) || locked.Code != "55P03" {
+			t.Fatalf("snapshot passed the uncommitted writer: %v", err)
+		}
+		if err := reader.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !commit {
+			if err := writer.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if rolled := takeSpecSnapshot(t, r); rolled.Revision != before.Revision || rolled.Digest != before.Digest {
+				t.Fatalf("rollback changed the head: %+v", rolled)
+			}
+			continue
+		}
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		after := takeSpecSnapshot(t, r)
+		current, err := specquery.Read(ctx, r.database.Pool, r.issue.Key)
+		if err != nil || after.Revision != before.Revision+1 || after.Digest == before.Digest || !bytes.Equal(after.Record, specquery.Record(current)) || !bytes.Contains(after.Record, []byte("Retain seven rows")) {
+			t.Fatalf("post-commit snapshot missed its revision: %+v, %v", after, err)
+		}
+	}
+}
+
+func TestAHistoricalResponseKeepsEveryFieldAfterLaterChanges(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	issue := r.issue.Key
+	comment := r.posted(t, "state the requirement", "/comments", r.asAlice, map[string]any{"body": "Keep the visible rows"})
+	id := decodeBody[struct{ ID string }](t, comment).ID
+	parent := "dispatch://" + issue + "/comment/" + id
+	req := createConversationNode(t, r, r.asAlice, requirementFrom(parent)).Nodes[0]
+	check := createConversationNode(t, r, r.asAlice, map[string]any{
+		"op": "create", "kind": "check", "under": parent, "text": "Count rows", "serves": []string{req.Address},
+		"fields": map[string]any{"negative_control": "Remove one saved row."},
+	}).Nodes[0]
+	decision := func(address string) {
+		t.Helper()
+		agentUploadAs(t, r.handler, issue, "choices.md", ":::decision{#rows shaped=\""+address+"\"}\nShow the count.\n:::\n", nil)
+	}
+	decision(req.Address)
+	result := func(commit string) string {
+		t.Helper()
+		reply := recordResult(t, r.handler, issue, resultBody(check.Address, "pass", commit, nil))
+		requireTaken(t, "record the count", reply, http.StatusCreated)
+		return decodeBody[recordedResult](t, reply).Result.ID
+	}
+	original := result(headCommit)
+	path := "/api/v2/issues/" + issue + "/requirements"
+	get := func(suffix string) []byte {
+		t.Helper()
+		res := r.asAlice(http.MethodGet, path+suffix, nil)
+		requireTaken(t, "read the requirements", res, http.StatusOK)
+		return res.Body.Bytes()
+	}
+	missing := r.asAlice(http.MethodGet, path+"?revision=777", nil)
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), "SNAPSHOT_NOT_STORED") {
+		t.Fatalf("unknown revision: %d %s", missing.Code, missing.Body)
+	}
+	before := get("")
+	for _, field := range []string{req.Address, check.Address, parent, `"alice"`, "Keep the visible rows", "Show the count.", original} {
+		if !bytes.Contains(before, []byte(field)) {
+			t.Fatalf("missing %q in %s", field, before)
+		}
+	}
+	snap := takeSpecSnapshot(t, r)
+	revision := "?revision=" + strconv.FormatInt(snap.Revision, 10)
+	var expected any
+	if err := json.Unmarshal(before, &expected); err != nil {
+		t.Fatal(err)
+	}
+	verify := func() {
+		t.Helper()
+		var stored any
+		if err := json.Unmarshal(get(revision), &stored); err != nil || !reflect.DeepEqual(stored, expected) {
+			t.Fatalf("the reviewed answer changed: %v, %v", stored, err)
+		}
+	}
+	verify()
+	proposal := createConversationNode(t, r, r.asFirst, requirementFrom(parent)).Nodes[0]
+	edit := r.asAlice(http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": "Keep all rows"})
+	requireTaken(t, "edit the parent", edit, http.StatusOK)
+	decision(proposal.Address)
+	latest := result(strings.Repeat("b", 40))
+	now := get("")
+	if !bytes.Contains(now, []byte(proposal.Address)) || !bytes.Contains(now, []byte("Keep all rows")) ||
+		!bytes.Contains(now, []byte(latest)) || bytes.Contains(now, []byte(original)) || !bytes.Contains(now, []byte(snap.Digest)) {
+		t.Fatalf("missing current inputs or new digest for changes outside the approved record: %s", now)
+	}
+	verify()
+}

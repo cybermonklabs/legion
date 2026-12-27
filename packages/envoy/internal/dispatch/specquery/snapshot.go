@@ -1,0 +1,119 @@
+package specquery
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const payloadVersion = "requirements-read/1"
+
+type Snap struct {
+	Revision   int64
+	Digest     string
+	Definition string
+	Record     []byte
+	Payload    json.RawMessage
+	TakenAt    time.Time
+}
+
+const headSQL = `select revision,digest,definition from spec_query_heads where issue_key=$1`
+
+// Current requires one repeatable read for the head, nodes and accompanying
+// evidence. A read alone never creates an approvable snapshot.
+func Current(ctx context.Context, tx pgx.Tx, issue string) (Answer, error) {
+	var head Snap
+	err := tx.QueryRow(ctx, headSQL, issue).Scan(&head.Revision, &head.Digest, &head.Definition)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Answer{}, err
+	}
+	answer, _, err := build(ctx, tx, issue, head)
+	return answer, err
+}
+
+func build(ctx context.Context, tx pgx.Tx, issue string, head Snap) (Answer, []byte, error) {
+	query, err := Read(ctx, tx, issue)
+	if err != nil {
+		return Answer{}, nil, err
+	}
+	record := Record(query)
+	digest := Digest(record)
+	if head.Definition != "" && (head.Definition != Definition || head.Digest != digest) {
+		return Answer{}, nil, fmt.Errorf("the specification of %s disagrees with revision %d", issue, head.Revision)
+	}
+	answer, err := render(ctx, tx, issue, query)
+	answer.Revision, answer.Digest = head.Revision, digest
+	return answer, record, err
+}
+
+// Snapshot holds the same row as the writer until the surrounding approval
+// transaction commits. If two reviewers arrive together, both use the first
+// persisted answer, including the database's canonical JSON and timestamp.
+func Snapshot(ctx context.Context, tx pgx.Tx, issue string) (Snap, error) {
+	var head Snap
+	lock := func() error {
+		return tx.QueryRow(ctx, headSQL+` for share`, issue).Scan(&head.Revision, &head.Digest, &head.Definition)
+	}
+	err := lock()
+	if errors.Is(err, pgx.ErrNoRows) {
+		// An older, unmarked issue may already have nodes when this build
+		// starts. The first owner of the row initializes revision zero.
+		tag, err := tx.Exec(ctx, `insert into spec_query_heads (issue_key,revision,digest,definition)
+			values ($1,0,$2,$3) on conflict do nothing`, issue, Digest(nil), Definition)
+		if err != nil {
+			return Snap{}, err
+		}
+		if tag.RowsAffected() != 0 {
+			query, err := Read(ctx, tx, issue)
+			if err != nil {
+				return Snap{}, err
+			}
+			if _, err := tx.Exec(ctx, `update spec_query_heads set digest=$2 where issue_key=$1`, issue, Digest(Record(query))); err != nil {
+				return Snap{}, err
+			}
+		}
+		if err := lock(); err != nil {
+			return Snap{}, err
+		}
+	} else if err != nil {
+		return Snap{}, err
+	}
+	if s, err := Stored(ctx, tx, issue, head.Revision); !errors.Is(err, pgx.ErrNoRows) {
+		return s, err
+	}
+	answer, record, err := build(ctx, tx, issue, head)
+	if err != nil {
+		return Snap{}, err
+	}
+	payload, err := json.Marshal(answer)
+	if err != nil {
+		return Snap{}, err
+	}
+	if _, err := tx.Exec(ctx, `insert into spec_query_snapshots (issue_key,revision,digest,definition,record,payload,payload_version)
+		values ($1,$2,$3,$4,$5,$6::jsonb,$7) on conflict (issue_key,revision) do nothing`,
+		issue, head.Revision, head.Digest, Definition, record, payload, payloadVersion); err != nil {
+		return Snap{}, err
+	}
+	return Stored(ctx, tx, issue, head.Revision)
+}
+
+func Stored(ctx context.Context, q store.Queryer, issue string, revision int64) (Snap, error) {
+	var s Snap
+	var version string
+	err := q.QueryRow(ctx, `select revision,digest,definition,record,payload,payload_version,taken_at
+		from spec_query_snapshots where issue_key=$1 and revision=$2`, issue, revision).
+		Scan(&s.Revision, &s.Digest, &s.Definition, &s.Record, &s.Payload, &version, &s.TakenAt)
+	if err != nil {
+		return Snap{}, err
+	}
+	if version != payloadVersion || s.Definition != Definition || s.Digest != Digest(s.Record) {
+		return Snap{}, fmt.Errorf("unrecognized or inconsistent specification snapshot of %s at revision %d", issue, revision)
+	}
+	return s, nil
+}

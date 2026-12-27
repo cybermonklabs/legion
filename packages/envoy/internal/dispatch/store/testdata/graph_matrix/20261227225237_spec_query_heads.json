@@ -1,0 +1,7 @@
+{
+  "basis": "ALTER TABLE adds the nullable query revision to artifact_reviews. Both spec query tables are new and have no references to existing owners.",
+  "mode": "transactional",
+  "allowed": ["artifact_reviews", "spec_query_heads", "spec_query_snapshots"],
+  "required": ["artifact_reviews", "spec_query_heads", "spec_query_snapshots"],
+  "first": ["artifact_reviews"]
+}

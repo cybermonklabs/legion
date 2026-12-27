@@ -39,7 +39,8 @@ func TestChildCheckReadUsesTheRequestViewer(t *testing.T) {
 		on conflict (email) do update set member_kind = excluded.member_kind`)
 	seedExec(t, r.database, "grant only the child", `insert into project_access (project_key, principal_kind, principal, added_by)
 		values ('CHD','person','bob','{"kind":"user","id":"alice"}')`)
-	for _, path := range []string{"/api/v2/issues/" + child.Key + "/checks", "/api/v1/issues/" + child.Key + "/results", "/api/v2/issues/" + child.Key + "/conversation-nodes"} {
+	for _, path := range []string{"/api/v2/issues/" + child.Key + "/checks", "/api/v1/issues/" + child.Key + "/results",
+		"/api/v2/issues/" + child.Key + "/conversation-nodes", "/api/v2/issues/" + child.Key + "/requirements"} {
 		for _, login := range []string{"alice", "bob"} {
 			res := dispatchRequest(t, r.handler, http.MethodGet, path, nil, login)
 			body := res.Body.String()
