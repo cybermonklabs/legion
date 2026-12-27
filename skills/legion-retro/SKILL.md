@@ -19,6 +19,7 @@ On an older run whose `Steps:` line ends `then Legion's retro and merge.`, run t
 `<issue>` is your `LEGION_ISSUE`.
 
 Do not edit workspace files, branches or bookmarks.
+Only the assigned merger may integrate the base during the merge.
 Make no commit or push. Write no handoff report. Complete as step 9 directs.
 For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
 Outside the retro, a worker can save its own work on a new recovery branch from a separate copy without moving the reviewed head.
@@ -27,7 +28,8 @@ Outside the retro, a worker can save its own work on a new recovery branch from 
 
 1. **Read the records.** Read the issue, agreed spec, pull request, reviews, threads and each plan task thread.
    Use `dispatch results` and `dispatch steps`. For the plan task's tester step, read its handoff with `dispatch handoff-read`. Read each command's `--help` first.
-   Pin `<head>` to the last worker step's full lowercase commit ID, not the merge commit. Note the pull request's head separately for the final check.
+   Pin `<head>` to the last worker step's full lowercase commit ID, not the merge commit.
+   Read the change at `<head>` and give each reader that diff, even if the merger has already pushed.
 
    - For each `before_merge` check whose `dispatch results` lists this pull request, look for a pass at `<head>`.
      Match `#<n>` in the issue's repo, otherwise `<owner>/<repo>#<n>`.
@@ -111,10 +113,23 @@ Send the command and its output to the architect's topic on your `Legion address
 
 ## Before you complete
 
-- Use the directory on the task's `Working copy:` line as `<copy>`.
-  Use `$LEGION_WORKSPACE` if the line names none.
-  `jj -R "<copy>" diff --from <head> --to @ --name-only` must succeed and list no paths.
+Report each defect. Confirm that you posted the comment or explained in your summary why you had nothing to record.
+If any check below fails or evidence is missing, follow [When the retro stops](#when-the-retro-stops).
+Never move the checkout.
 
-- The pull request still has the head you saw in step 1.
-
-- The comment is posted or your summary says there was nothing to record.
+1. **Identify the revision.** Without a pull request, set `<revision>` to `<head>` and go to step 3.
+   Otherwise read the current pull request head from GitHub as `<revision>`.
+   If it equals `<head>`, go to step 3.
+2. **Verify each update.** Stop unless your task says “the merger merges its pull request beside this retro”.
+   - Trace every push from `<head>` to `<revision>` using the assigned merger's records or direct confirmation from that merger.
+     Match the task, pull request, previous head, new head, base branch and base tip at each push.
+   - Require exactly two parents per update: the previous head first and that base tip second.
+     Run `git show --remerge-diff --format= --no-ext-diff --no-textconv <new-head>` in the backing Git repository for each update.
+     Require success with no diff.
+   - Name `<head>` and `<revision>` in the summary.
+     Keep the assessment, checks and plan rating on `<head>`. Never transfer a pass to the integration commit.
+3. **Check the shared workspace.** Use the directory on the task's `Working copy:` line as `<copy>`.
+   Use `$LEGION_WORKSPACE` if the line names none.
+   Require `@` to be `<revision>` or its direct child with no other parent.
+   `jj -R "<copy>" diff --from <revision> --to @ --name-only` must succeed and list no paths.
+4. **Confirm stability.** If there is a pull request, read its head again and require it to equal `<revision>`.
