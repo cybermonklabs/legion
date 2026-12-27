@@ -646,7 +646,6 @@ filegroup(
     name = "e2e_group_inputs",
     srcs = [
         "bunfig.toml",
-        "e2e/dispatch-browser-ports.py",
         "e2e/package.json",
         "e2e/tsconfig.json",
         "package.json",
@@ -675,6 +674,17 @@ filegroup(
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
     ],
+)
+
+filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "e2e/harness-processes.ts",
+        "e2e/tools/retention-pair.ts",
+        "e2e/two-builds-pair.ts",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 filegroup(
@@ -874,6 +884,7 @@ filegroup(
 )
 
 _REAL_BROWSER_DATA = [
+    "e2e/dispatch-browser-ports.py",
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/migrate-database.sh",
@@ -1082,6 +1093,14 @@ _SEALED_BROWSER_ENV = [
     "LC_ALL",
 ]
 
+_PG_TEMPLATE_RUNFILE = {
+    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+}
+
+_SEALED_TEMPLATE_RUNFILES = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE
+
+_SEALED_BROWSER_BEFORE = "date +'startup phase %s.%N workspace copied' >&2\n" + _HOST_BROWSER_BEFORE
+
 bun_script_test(
     name = "e2e_chromium_alone",
     timeout = "long",
@@ -1130,14 +1149,14 @@ bun_script_test(
 bun_script_test(
     name = "e2e_firefox_alone",
     timeout = "moderate",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = _BUILT + [
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
     directory = "packages/dispatch",
-    env = _CHROMIUM_NETLINK_RUNFILE,
+    env = _SEALED_TEMPLATE_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1151,6 +1170,7 @@ bun_script_test(
         "node",
         "playwright_firefox",
         "postgresql_server",
+        "tar",
     ],
 )
 
@@ -1206,14 +1226,17 @@ bun_script_test(
 bun_script_test(
     name = "e2e_embedder",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = _BUILT + [
         "e2e/sealed-browser-run.sh",
         "embedder",
     ],
-    data = _SEALED_BROWSER_DATA + ["e2e/search-tiers.e2e.ts"],
+    data = _SEALED_BROWSER_DATA + [
+        "e2e/search-tiers.e2e.ts",
+        ":layout_postgres_template",
+    ],
     directory = "packages/dispatch",
-    env = _BROWSER_BUILT_RUNFILES,
+    env = _SEALED_TEMPLATE_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1221,7 +1244,7 @@ bun_script_test(
         "requires-userns",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS,
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
 _MULTIPROCESS_DATA = _BUILT_DATA + [
@@ -1667,9 +1690,7 @@ _LAYOUT_SHARDS = 26
         data = _LAYOUT_DATA,
         deadline = 59,
         directory = "packages/dispatch",
-        env = _BROWSER_BUILT_RUNFILES | {
-            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
-        },
+        env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = API_GENERATED,
         tags = [
@@ -1758,6 +1779,16 @@ filegroup(
         "e2e/loopback-listener.ts",
         "e2e/playwright-argv.ts",
         "package.json",
+        ":pg_url",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "pg_url",
+    srcs = [
+        "e2e/package.json",
+        "e2e/pg-url.ts",
     ],
     visibility = ["//scripts:__pkg__"],
 )
