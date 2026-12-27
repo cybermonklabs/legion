@@ -16,6 +16,7 @@ go_library(
         "claude_plugins.go",
         "cleanup.go",
         "clients.go",
+        "codex.go",
         "drift.go",
         "end_reading.go",
         "gateway_class.go",
@@ -131,6 +132,7 @@ go_test(
         "cleanup_test.go",
         "client_rate_fixture_test.go",
         "client_rate_test.go",
+        "codex_test.go",
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
         "controller_test.go",
@@ -282,6 +284,7 @@ go_test(
     shards = 4,  # keep
     tags = [
         "block-network",
+        "cpu:4",
         "resources:memory:2100",
         "x86_64",
     ],  # keep

@@ -192,17 +192,17 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "dispatch_url", Default: "the daemon runs no workflow", RequiredBy: "when runtime is kubernetes: the workflow is what launches every pod",
-			Description: "Dispatch's service base URL, never its `/mcp` endpoint, which its clients append themselves; setting it configures the workflow, which then requires `nats_urls`, a `projects` entry for the daemon's own project and `dispatch_token_broker: true` (the daemon's boot refuses it without the setting), beside `dispatch_token_file` under `runtime: tmux`.",
+			Description: "Dispatch's service base URL. Clients append `/mcp` where needed. Setting it configures the workflow, which requires `nats_urls`, a `projects` entry for the daemon's own project and `dispatch_token_broker: true`. Under `runtime: tmux`, the shared file requirement follows `dispatch_token_file`.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.DispatchURL = v }),
 		},
 		{
-			Name: "dispatch_token_file", Default: "none: a configured `dispatch_url` is refused without it unless `dispatch_token_broker` is true under `runtime: kubernetes`", RequiredBy: "when `dispatch_url` is configured, unless `dispatch_token_broker` is true under `runtime: kubernetes`",
-			Description: "The file holding the bearer token Legion's agents present to Dispatch; the daemon hands each pane or pod that presents it its own copy, and no pane or pod reads the operator's file. Under `dispatch_token_broker: true` the daemon's own calls never present it: `runtime: tmux` takes it there as the bearer each Claude Code pane presents, where each Oh My Pi pane trades a Dispatch session of its own at the secrets broker, and `runtime: kubernetes` refuses it.",
+			Name: "dispatch_token_file", Default: "none", RequiredBy: "a configured `dispatch_url` except brokered Kubernetes or brokered tmux with only Codex and Oh My Pi launchers",
+			Description: "The file holding the shared bearer Legion's legacy agents present to Dispatch. The daemon copies it for the panes that need it. Under brokered tmux, the Codex and Oh My Pi backends trade for their own Dispatch credentials. A Codex deployment with only those two backends leaves this file unread and makes no pane copy. The shared bearer remains required for Claude Code and legacy tmux configurations.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenFile = v }),
 		},
 		{
 			Name: "dispatch_token_broker", Default: "`false`: the daemon's boot refuses a configured `dispatch_url`, since Dispatch takes a step's handoff record only from the issue project's own proven daemon", RequiredBy: "when `dispatch_url` is configured",
-			Description: "Whether the daemon's Dispatch credential is its own machine identity, traded at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY` in its environment) for a token of the session `legion-daemon:<project>`; it needs `dispatch_url`. Under `runtime: kubernetes` a launch then carries no Dispatch token, since each role trades its pod's exchange identity for its own, so it needs `runtime.kubernetes.agent_secrets.exchange_audience` and is refused beside `dispatch_token_file`. Under `runtime: tmux` each Oh My Pi pane trades a Dispatch session of its own, which the daemon registers at the secrets broker before the pane opens, and the setting needs `dispatch_token_file`, the bearer each Claude Code pane presents, which the daemon's own calls never present.",
+			Description: "Whether the daemon trades its machine identity at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY`) for a token of the session `legion-daemon:<project>`. The setting requires `dispatch_url`. Under Kubernetes each role trades its pod's exchange identity, so `runtime.kubernetes.agent_secrets.exchange_audience` is required and `dispatch_token_file` is refused. Under tmux each Oh My Pi and Codex pane trades its own Dispatch session. Legacy tmux configurations and tmux deployments with Claude Code still require `dispatch_token_file`.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.DispatchTokenBroker = v }),
 		},
 		{
@@ -317,7 +317,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`), each value `omp` or `claude`; the architect and the controller always run on Oh My Pi, and so does every role an issue's plan defines.",
+			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. A Codex issue pod needs a microVM with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
