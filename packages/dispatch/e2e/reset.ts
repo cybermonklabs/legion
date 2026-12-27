@@ -318,8 +318,6 @@ const kept: Readonly<Record<string, string>> = {
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
     "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
-  server_process_comment_posts:
-    "each live server process's registration that it writes every plain-text post as a comment (migration 20261227170008), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which still writes messages (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
@@ -348,12 +346,8 @@ const kept: Readonly<Record<string, string>> = {
   issue_resolved_fill: keptFillRecord,
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  mirror_carry_armed:
-    "the one row that says the mirror's attempt pairs are armed (migration 20261227170020), which the migrations insert and arm and no scenario writes: without it the entry of every post's attempt finds no row to read (internal/dispatch/store/post_attempt_entry.go)",
   moved_posts_copy:
     "the one row of the moved posts' copy (migration 20261227170110), which its migration inserts and a release pass moves: without it readiness finds no copy that is done, and a process started later serves nothing (internal/dispatch/readiness)",
-  moved_posts_copy_threads:
-    "the moved posts' copy's own working rows (migration 20261227170110), which that release pass alone writes and empties (internal/dispatch/store/moved_posts_copy.go)",
   document_search_backfill:
     "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
   issue_sessions_fill: keptFillOwed,

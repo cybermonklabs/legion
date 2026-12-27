@@ -3408,7 +3408,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
 
     const dismissed = (await getMyState("alice"))[seeded.key]?.dismissed ?? [];
     await putIssueState(seeded.key, {
-      dismissed: [...dismissed, pinnedItemMarker(conversationItemId("message", seeded.message))],
+      dismissed: [...dismissed, pinnedItemMarker(`message:${seeded.message}`)],
     });
 
     await gotoIssue(page, `/issues/${seeded.key}/messages/${seeded.message}`);

@@ -5765,7 +5765,7 @@ test("a pinned comment and a pinned message their authors edited say edited afte
   const message = "7b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e";
   const { getMyState, pinReads, restore } = stubIssueApi();
   getMyState.mockResolvedValue(
-    pinnedState(conversationItemId("comment", comment), conversationItemId("message", message))
+    pinnedState(conversationItemId("comment", comment), `message:${message}`)
   );
   pinReads.comments.mockResolvedValue([
     {
@@ -5785,7 +5785,7 @@ test("a pinned comment and a pinned message their authors edited say edited afte
       ["comment", comment, "Ship the fix tonight."],
       ["message", message, "Hold the deploy."],
     ] as const) {
-      const pin = conversationItemId(kind, id);
+      const pin = conversationItemId("comment", id);
       await waitFor(() =>
         expect(
           pinLink(pin).textContent,
@@ -5809,7 +5809,7 @@ test("a pinned comment and a pinned message their authors deleted are drawn as t
   const deletion = { deleted_at: PIN_DELETED_AT, deleted_by: UNNAMED_SESSION };
   const { getMyState, pinReads, restore } = stubIssueApi();
   getMyState.mockResolvedValue(
-    pinnedState(conversationItemId("comment", comment), conversationItemId("message", message))
+    pinnedState(conversationItemId("comment", comment), `message:${message}`)
   );
   pinReads.comments.mockResolvedValue([
     { ...commentOf(comment, "Ship the fix tonight."), ...deletion },
@@ -5824,7 +5824,7 @@ test("a pinned comment and a pinned message their authors deleted are drawn as t
       ["comment", comment, "Ship the fix tonight."],
       ["message", message, "Hold the deploy."],
     ] as const) {
-      const pin = conversationItemId(kind, id);
+      const pin = conversationItemId("comment", id);
       await waitFor(() =>
         expect(
           pinLink(pin).querySelector("[data-post-deleted]")?.textContent?.slice(0, opening.length),
@@ -5842,7 +5842,7 @@ test("a pinned comment and a pinned message their authors deleted are drawn as t
       ).not.toContain(UNNAMED_SESSION.id.slice(0, 8));
       expect(link, `the pinned ${kind} its author deleted is no link to it`).toHaveAttribute(
         "href",
-        buildIssuePath({ id, key: "CORE-1", kind })
+        buildIssuePath({ id, key: "CORE-1", kind: "comment" })
       );
     }
   } finally {

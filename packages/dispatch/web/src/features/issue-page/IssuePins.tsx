@@ -75,10 +75,7 @@ export function IssuePins({
             tree: ask.question_tree,
           };
     }
-    const post =
-      kind === "comment" || kind === "message"
-        ? comments.data?.find((one) => one.id === id)
-        : undefined;
+    const post = kind === "comment" ? comments.data?.find((one) => one.id === id) : undefined;
     return post === undefined
       ? undefined
       : {
