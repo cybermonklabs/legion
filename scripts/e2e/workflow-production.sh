@@ -330,7 +330,7 @@ operations() {
   {
     for file in "$profile_agent"/sessions/*/*.jsonl "$profile_agent"/sessions/*.jsonl; do
       [ -f "$file" ] || continue
-      session=$(jq -R -r 'fromjson? | select(.type == "session") | .id // empty' "$file" | head -n1)
+      session=$(jq -R -r 'fromjson? | objects | select(.type == "session") | .id // empty' "$file" | head -n1)
       jq -R -s -c --arg session "${session:-$(basename "$file" .jsonl)}" '
         [split("\n")[] | fromjson? | objects | .message? // empty] as $m
         | [$m[] | select(.role == "assistant") | .content[]? | select(.type == "toolCall" and .name == "legion"

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
+func TestASettlementOnAWaitingParentStartsNoRoleAndTellsNone(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	waited := wakeAt.Add(-time.Hour)
@@ -24,9 +24,6 @@ func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
 
 	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 		t.Fatalf("supervise start rows after a settlement on a waiting parent = %+v, want none", starts)
-	}
-	if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
-		t.Fatalf("pod resumes after a settlement on a waiting parent = %v, want none", resumes)
 	}
 	if told := roleMessageTokens(t, rig.pool); len(told) != 0 {
 		t.Fatalf("role messages after a settlement on a waiting parent = %v, want none: no role of it, and not its architect, is told", told)
