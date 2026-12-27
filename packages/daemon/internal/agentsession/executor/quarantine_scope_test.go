@@ -297,7 +297,7 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			CallID: "running", Status: event.StatusMayHaveRun, Result: event.TextResult("executor unavailable", true),
 		})
 		write(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeCancelled})
-		write(event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed})
+		write(event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: 1, DeliveryID: "close"})
 		if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
 			t.Fatalf("the witness lost a namespace before the closed session was recovered: %v", err)
 		}
@@ -330,7 +330,7 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 	}
 	r.result("running")
 	write(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeCancelled})
-	write(event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed})
+	write(event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: 1, DeliveryID: "close"})
 	drainStops()
 	if ready, err := unix.Poll(retained, 2000); err != nil || ready != 1 {
 		t.Fatalf("session close left the retained server running: %d, %v", ready, err)
