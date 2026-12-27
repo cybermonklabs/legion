@@ -412,3 +412,28 @@ test("a page with no build names none, and still names its capabilities", async 
   expect(headers.get("Dispatch-Web-Build")).toBeNull();
   expect(headers.get("Dispatch-Web-Capabilities")).toBe("document-delete");
 });
+
+test("an agent's conversations are the latest page and every unread one outside it", async () => {
+  const conversations = Array.from({ length: 260 }, (_, index) => ({
+    id: `post-${index}`,
+    unread: index >= 45 && index < 255,
+  }));
+  const client = createApiClient(async (input) => {
+    const url = new URL(input.toString(), "https://dispatch.test");
+    const listed = conversations.filter(
+      (row) => row.unread || url.searchParams.get("unread") !== "true"
+    );
+    const limit = Number(url.searchParams.get("limit") ?? 50);
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    return Response.json({
+      items: listed.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: listed.length,
+    });
+  });
+  const rows = await client.listAgentComments("s-1");
+  expect(rows.map((row) => row.id)).toEqual(
+    conversations.filter((row, index) => index < 50 || row.unread).map((row) => row.id)
+  );
+});

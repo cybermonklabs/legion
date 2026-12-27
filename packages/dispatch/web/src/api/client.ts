@@ -791,6 +791,8 @@ async function errorFrom(response: Response): Promise<ApiError> {
 
 const REFERENCE_READS_IN_FLIGHT = 6;
 
+const AGENT_CONVERSATION_PAGE = 200;
+
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
 function headersOf(xhr: XMLHttpRequest): Headers {
@@ -1909,7 +1911,24 @@ export class DispatchApiClient {
       undefined,
       press
     );
-    return page.items ?? [];
+    const latest = page.items ?? [];
+    const listed = new Set(latest.map((row) => row.id));
+    const unread = page.total > latest.length ? await this.#unreadAgentComments(sessionID) : [];
+    return [...latest, ...unread.filter((row) => !listed.has(row.id))];
+  }
+
+  async #unreadAgentComments(sessionID: string): Promise<AgentCommentRow[]> {
+    const rows: AgentCommentRow[] = [];
+    for (;;) {
+      const page = await this.read(
+        "/api/v1/agents/{session_id}/comments",
+        { session_id: sessionID },
+        { limit: AGENT_CONVERSATION_PAGE, offset: rows.length, unread: true }
+      );
+      const items = page.items ?? [];
+      rows.push(...items);
+      if (items.length === 0 || rows.length >= page.total) return rows;
+    }
   }
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
