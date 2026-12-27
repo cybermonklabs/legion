@@ -51,7 +51,8 @@ list='FNR == NR {compared[$0]; next}
 # shellcheck disable=SC2016 # jq's variables
 graph='
   def few: if (.name | startswith("@")) and .ruleClass == "filegroup"
-    then .configuredRuleInput |= .[0:4] | (.attribute[] | select(.name == "srcs") | .stringListValue) |= .[0:4] else . end;
+    then .configuredRuleInput |= .[0:4] | [.configuredRuleInput[].label] as $kept
+      | (.attribute[] | select(.name == "srcs") | .stringListValue) |= map(select(IN($kept[]))) else . end;
   ([.results[] | select(.target.rule.name | test($held)) | del(.target.rule.configuredRuleInput[]?.configurationChecksum)
       | (.target.rule.configuredRuleInput // empty) |= sort_by(.label, .configurationId) | .target.rule |= few]
     | sort_by(.target.rule.name, .configurationId)) as $results

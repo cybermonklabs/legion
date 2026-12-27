@@ -148,8 +148,9 @@ func (c *common) builtBy(ctx context.Context, st store.Store, root, target strin
 	differ := view.mismatches(root, bin)
 	view.named = append(view.named, view.readAsText(bin)...)
 	contents, unread := view.contents(root, run.bazel)
-	if unread != "" {
-		differ[ownPackage] = cmp.Or(differ[ownPackage], unread)
+	tags, unparsed := constraints(root, bin)
+	if why := cmp.Or(unread, unparsed); why != "" {
+		differ[ownPackage] = cmp.Or(differ[ownPackage], why)
 	}
 	view.mark(bin, differ)
 	bin.Unknown = cmp.Or(bin.Unknown, run.unknown)
@@ -157,7 +158,7 @@ func (c *common) builtBy(ctx context.Context, st store.Store, root, target strin
 	if err != nil {
 		return nil, err
 	}
-	e.Settings = slices.Concat(e.Settings, view.settings, contents, run.options)
+	e.Settings = slices.Concat(e.Settings, view.settings, contents, tags, run.options)
 	e.BazelRoot = root
 	return &built{bin: bin, engine: e, run: run, differ: differ}, nil
 }

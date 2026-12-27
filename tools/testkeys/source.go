@@ -1,10 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -15,6 +18,35 @@ import (
 
 // sourceReaders are the packages that read Go source as text for the package that imports them.
 var sourceReaders = regexp.MustCompile(`^(go/(build|parser|scanner)|golang\.org/x/tools/go/(packages|analysis(/.*)?))$`)
+
+// constraints gives the //go:build line of each Go file of ours in the binary, or why one cannot be read. An
+// edit to one that still holds changes nothing that is compiled, and makes a test run again all the same:
+// tools/tagged-tests picks the tests of a tag by these lines.
+func constraints(root string, bin *golist.Binary) (lines []string, why string) {
+	for _, p := range bin.Packages {
+		if !p.Own {
+			continue
+		}
+		for _, name := range p.GoFiles {
+			file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.PackageClauseOnly|parser.ParseComments)
+			if err != nil {
+				return nil, fmt.Sprintf("the build constraint of a source of the binary cannot be read: %v", err)
+			}
+			rel, err := filepath.Rel(root, name)
+			if err != nil {
+				return nil, fmt.Sprintf("a source of the binary is not in the checkout: %v", err)
+			}
+			for _, group := range file.Comments {
+				for _, c := range group.List {
+					if c.Pos() < file.Package && constraint.IsGoBuild(c.Text) {
+						lines = append(lines, "constraint "+filepath.ToSlash(rel)+" "+c.Text)
+					}
+				}
+			}
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(lines))), ""
+}
 
 var verb = regexp.MustCompile(`%[-+# 0-9.*]*[a-zA-Z%]`)
 
@@ -36,11 +68,15 @@ func (v *bazelView) madeBy(format string) []string {
 }
 
 // readAsText gives the compiled Go files among what the test gets that its own package can read as text. An
-// edit there can change a result and no declaration that the test uses. It gives all of them where the
-// package imports a reader of Go source or holds a pattern such as "*.go", and otherwise those that a string
-// in it names or can make. It does not see a file that the test reads with no word of it in its own package,
-// as through a helper of another package that lists a directory (README.md).
+// edit there can change a result and no declaration that the test uses. It gives all of them where the test
+// gets the go command, which it can run over its package, or where the package imports a reader of Go source
+// or holds a pattern such as "*.go"; and otherwise those that a string in it names or can make. It does not
+// see a file that the test reads with no word of it in its own package, as through a helper of another
+// package that lists a directory (README.md).
 func (v *bazelView) readAsText(bin *golist.Binary) []string {
+	if v.goCommand {
+		return slices.Clone(v.compiled)
+	}
 	var out []string
 	for _, p := range bin.Tests {
 		for _, name := range p.GoFiles {

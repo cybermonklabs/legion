@@ -149,10 +149,12 @@ type bazelView struct {
 	gets     []string
 	compiled []string
 	modules  bool
-	tags     []string
-	settings []string
-	race     bool
-	shards   int
+	// goCommand says that the test gets the go command.
+	goCommand bool
+	tags      []string
+	settings  []string
+	race      bool
+	shards    int
 }
 
 type queryAttribute struct {

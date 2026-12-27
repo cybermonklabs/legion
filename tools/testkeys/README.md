@@ -112,8 +112,11 @@ An edit to a file of the second kind changes every key of the target, a comment 
 **A compiled Go file that the test can read as text is in both the first place and the second.**
 Bazel puts a package's Go files before its test (`test_files`), so a test can parse them, and then a declaration that no test uses can change its result.
 `source.go` reads the test's own package for that.
-Where the package imports a reader of Go source, such as `go/parser`, or holds a pattern such as `"*.go"`, every compiled file that the test gets is in every key by its text.
+Where the test gets the go command, which it can run over its own package, or where the package imports a reader of Go source, such as `go/parser`, or holds a pattern such as `"*.go"`, every compiled file that the test gets is in every key by its text.
 Where a string only names a file, such as `"rooms.go"`, or is a format that can make its name, such as `"room%s.go"`, that file is.
+
+**The build constraint of each of our Go files in the binary is in every key.**
+`tools/tagged-tests` reads those lines to pick the tests of a tag, so an edit to a `//go:build` line that still holds, which compiles the same code, can change which tests run.
 
 ## When a test has no key
 
@@ -143,7 +146,7 @@ The command:
 - in `ci`, the rules from the public test on do not lead to one that runs the binary, or one of them is of a kind that `testkeys` does not know;
 - in `ci`, one of the two cqueries ran with other options than the test, so its configuration is not the one the test ran in, or the first without `--transitions=lite`. Starlark cannot show an option of every type, so the list can differ from the run in `--test_env` with no word of it;
 - in `ci`, one of our own rules sets an attribute that is in no list, such as `pure`, `goarch` or a library's own `gotags`, a compiler option (`gc_goopts`), a link-time value from the workspace status, or a `race` that is none of `on`, `off` and `auto`;
-- in `ci`, the test gets a file that has none of the three places above: a rule of a kind that is not in `hides` (`runfiles.go`) makes it or a part of it, such as a `genrule`, an image or a JavaScript bundle, since such a rule can read a file that cquery leaves out; cquery does not show the rule that makes it; it is a directory; or it cannot be read. The reason names the rule or the file;
+- in `ci`, the test gets a file that has none of the three places above: a rule of a kind that is not in `hides` (`runfiles.go`) makes it or a part of it, such as a `genrule`, an image or a JavaScript bundle, since such a rule can read a file that cquery leaves out; a rule on the way takes a tool that Bazel builds to run in the build, which cquery leaves out too; cquery does not show the rule that makes it; it is a directory; or it cannot be read. The reason names the rule or the file;
 - in `ci`, the `bazel test` command holds an option or a Starlark flag that `testkeys` does not know, such as `--platforms`, `--config=race`, `--config=memory` or a `--run_under` with a program outside `bazel/sh`, or the Build Event Protocol file does not list the options.
 
 ## What no key shows

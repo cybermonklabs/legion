@@ -192,6 +192,7 @@ func (g *graph) account(v *bazelView, list *listing) {
 			v.modules = v.modules || f.made
 		case from == goPin:
 			v.modules = true
+			v.goCommand = v.goCommand || strings.HasSuffix(f.owner, ":bin/go")
 		case !f.made && f.directory:
 			whys = append(whys, fmt.Sprintf("the test gets the directory %s, and testkeys does not know what it holds", f.path))
 		case !f.made && f.path != file:
@@ -220,6 +221,29 @@ func (g *graph) account(v *bazelView, list *listing) {
 	}
 }
 
+// unshown is the first label in an attribute of the rule that no edge leads to. cquery leaves out a tool, a
+// program that Bazel builds to run in the build (--notool_deps), so the walk would pass by it in silence.
+func (r *configuredRule) unshown() (name, label string) {
+	for i := range r.Attribute {
+		a := &r.Attribute[i]
+		var labels []string
+		switch a.Type {
+		case "LABEL", "LABEL_LIST":
+			labels = a.labels()
+		case "LABEL_KEYED_STRING_DICT":
+			for _, d := range a.LabelDictValue {
+				labels = append(labels, d.Key)
+			}
+		}
+		for _, l := range labels {
+			if a.ExplicitlySpecified && !slices.ContainsFunc(r.Inputs, func(in configured) bool { return in.Label == l }) {
+				return a.Name, l
+			}
+		}
+	}
+	return "", ""
+}
+
 // built puts into every key what Bazel builds these rules from, along every edge: the attributes of each
 // rule and the files, up to a repository that a version stands for. The analysis of a test does not reach
 // a program that the test starts, so any edit to one is an edit to the test. It gives the reasons why the
@@ -243,6 +267,9 @@ func (g *graph) built(v *bazelView, rules []*configuredRule) (whys []string) {
 			whys = append(whys, fmt.Sprintf("the test runs what %s makes, a %s, and testkeys does not know which files that kind of rule reads", r.label(), r.RuleClass))
 		case key != "":
 			whys = append(whys, fmt.Sprintf("Bazel stamps %s into %s from the workspace status, which testkeys does not read", key, r.label()))
+		}
+		if name, label := r.unshown(); label != "" {
+			whys = append(whys, fmt.Sprintf("the test runs what %s is a part of, whose %s takes %s, and cquery does not show that", r.label(), name, label))
 		}
 		for _, in := range r.Inputs {
 			from, file := g.repos.origin(in.Label)
