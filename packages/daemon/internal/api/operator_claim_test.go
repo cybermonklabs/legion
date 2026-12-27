@@ -202,7 +202,10 @@ func TestOperatorClaimRoutesServeTheReadersRepresentation(t *testing.T) {
 			}
 			*h.podUpdateRounds = PodUpdateRounds{Swept: true, MaxOpenRounds: new(2), RoundsPerMinute: new(3),
 				InRound: []string{"LEGION-208"}, WaitingOnMaxOpenRounds: []string{"LEGION-209"}}
-			for _, query := range []string{"", "?limit=1", "?after=" + string(architectToken) + "&limit=1"} {
+			for _, query := range []string{
+				"", "?limit=1", "?after=" + string(architectToken) + "&limit=1",
+				"?token=" + string(architectToken), "?issue=LEGION-209",
+			} {
 				listed := reader.ask(h, http.MethodGet, route+query, nil)
 				if listed.Code != http.StatusOK {
 					t.Fatalf("list%s = %d; body %s", query, listed.Code, listed.Body)

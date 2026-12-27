@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -586,9 +587,13 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	adopted := r.runsInTree(e)
 
 	testwait.Eventually(t, "the old linger's close of "+e+" run", func() bool { return r.outboxRows(e, 0, "kind = 'linger_close'") == 0 })
-	if gone := time.Now(); gone.Before(deadline) {
-		t.Fatalf("the linger_close row of %s was gone at %s, before its old linger's deadline %s, so its going does not show that the old linger's close ran",
-			e, gone.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano))
+	var closed time.Time
+	if err := r.st.Pool().QueryRow(context.Background(), `select processed_at from processed_events where source = 'outbox' and event_id = $1`,
+		workflow.LingerEventID(e, generation)).Scan(&closed); err != nil {
+		t.Fatalf("read when the old linger's close of %s ran, whose linger_close row is gone: %v", e, err)
+	}
+	if closed.Before(deadline) {
+		t.Fatalf("the old linger's close of %s ran at %s, before its deadline %s", e, closed.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano))
 	}
 	var got api.Issue
 	var broken string

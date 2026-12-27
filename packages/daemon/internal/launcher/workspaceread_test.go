@@ -164,7 +164,7 @@ func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
 }
 
 func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
-	// Not parallel: it sets PATH for the whole process and writes the package variable workspaceReadLaunch.
+	// Not parallel: it sets PATH and the home variables for the whole process and writes the package variable workspaceReadLaunch.
 	requireRoleNamespaces(t)
 	for _, tool := range []string{"git", "jj"} {
 		if _, err := exec.LookPath(tool); err != nil {

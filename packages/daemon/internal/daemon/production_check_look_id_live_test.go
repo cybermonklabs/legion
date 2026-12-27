@@ -1706,12 +1706,14 @@ func (r *lookIDLive) endsByFailedClaim() {
 	tester.finish()
 	r.note("look 1's task reached the tester, which answered it busy in a turn of its own; that turn ended")
 	agents, agent := []*lookIDAgent{tester}, tester
+	var ended time.Time
 	for retired := 1; retired <= f.cfg.PromptRetireLimit; retired++ {
 		launched := f.launches(claim.RoleTester)
 		for unturned := 1; unturned <= f.cfg.PromptFailureLimit; unturned++ {
 			again := agent.prompt("look 1's task sent again", checkTaskLeadText)
 			mark := f.logMark()
 			agent.ack(again)
+			ended = time.Now()
 			testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the daemon's wait for the acknowledged prompt's turn to be armed, which the test then ends", func() bool {
 				return clock.fireKind(supervise.TimerTurn) == 1
 			})
@@ -1727,7 +1729,6 @@ func (r *lookIDLive) endsByFailedClaim() {
 			agents = append(agents, agent)
 		}
 	}
-	ended := time.Now()
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, "the last prompt retirement to fail the tester's claim", func() bool {
 		return claimHeldIn(f.claimView(claim.RoleTester), supervise.StateFailed, nil)
 	})

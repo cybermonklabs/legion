@@ -2641,7 +2641,8 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    runtime last wrote it — so what this key buys is the takeover of the other runtime's locators:
    a claim whose pod this daemon cannot see is resumed without waiting that process out.
    Each workspace is provisioned before its first launch.
-4. Retry what failed to launch meanwhile, once the cause is gone: `legion claims retry --failed`
+4. Retry what failed to launch meanwhile, once the cause is gone: `legion claims retry --failed`,
+   with the daemon's own release of `legion`
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).
 5. Remove `take_over` once no claim can still wake on a session a pod recorded: every claim that

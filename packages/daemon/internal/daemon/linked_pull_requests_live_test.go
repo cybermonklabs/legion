@@ -230,7 +230,7 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it stops and starts a daemon over the scratch-Dispatch rig, which holds the boot, Dispatch's readiness (2 min) and each read of the record (stepRecordsWait) to fixed spans that the load of rigs running beside it can push it past.
+//nolint:paralleltest // it stops and starts a daemon over the scratch-Dispatch rig, which holds the boot and each read of the record (stepRecordsWait) to fixed spans that the load of rigs running beside it can push it past.
 func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{})), 1,
 		func(r *stepRecordsRig, created createdIssue, spec string) bool {

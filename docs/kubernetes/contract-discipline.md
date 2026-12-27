@@ -122,7 +122,7 @@ The token- and issue-keyed operator reads also answer over claims whose trees ha
 
 The state word of an operator claim answer, and whether it holds `inTurn`, follow the request's `Legion-Plugin-Contract` header alone, never a pod's recorded contract.
 This applies to the claim lists and to the single claim that a spawn, deliver, stop, retry or close answers.
-Whether a retry's answer names the wait of a start (`phaseNotRestarted`) still follows the contracts of the caller's pod.
+Whether a retry's answer names the wait of a start (`phaseNotRestarted`) follows the stated contract too, and the contracts of the caller's pod only for a request that states none.
 A request with no header, with one that is not a positive number, or with a contract below `claim-words` (entry `20261225163408`) is answered each claim's stored state and no `inTurn`.
 A request that states a contract at or above that entry is answered the claim word and `inTurn`, which is always present, `false` included.
 Entry `20261226074928` defines this default, because a `legion` from before the claim words states no contract on these requests and refuses an answer that holds a key it does not know.
