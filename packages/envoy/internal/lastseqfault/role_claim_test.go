@@ -40,7 +40,12 @@ const faultRole = "lastseq-fault-role"
 // claim once the first landed (TestLastSeqFaultTheRoleClaim), and before it lands
 // (TestLastSeqFaultTheRoleClaimBeforeLanding). The claim reads the role's claim before it writes.
 func TestLastSeqFaultTheRoleClaim(t *testing.T) {
-	lastseqfault.Run(t, roleClaimCase(lastseqfault.AfterLanding))
+	c := roleClaimCase(lastseqfault.AfterLanding)
+	noGate := lastseqfault.Trial{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}
+	if !c.Expect[noGate].EveryBuild {
+		t.Fatalf("row A4 does not mark %s to show no harm on every build (Expectation.EveryBuild)", noGate)
+	}
+	lastseqfault.Run(t, c)
 }
 
 func TestLastSeqFaultTheRoleClaimBeforeLanding(t *testing.T) {
