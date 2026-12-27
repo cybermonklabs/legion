@@ -1567,8 +1567,8 @@ of 128 versions), so a server that takes over after another dies starts from wha
   version`), recorded in `task_run_starts_fill_unreadable`, and passed over. Once the walk has
   passed the last version, and at every later start, the repair reads whether any version is still
   owed, one with text, a text that reads and no stored value (an empty value is stored), with
-  `store.TaskRunStartsOwed`; it fills each document that holds such a version, from that version
-  on, such as one an earlier build wrote during a roll or after a rollback, and logs
+  `store.TaskRunStartsOwed`; it fills each document that holds such a version, such as one an
+  earlier build wrote during a roll or after a rollback, from the version before it on, and logs
   `dispatch: no stored document version owes its task run starts` once none is owed. That read is
   the fill's end: run as SQL, `select not exists (select 1 from artifact_versions v left join
   artifact_version_forms f on f.version_id = v.id where f.task_run_starts is null and

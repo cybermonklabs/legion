@@ -621,11 +621,8 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 				t.Fatalf("read corrupt version %d: %v, want SQLSTATE %s", corrupt.version, err, corrupt.code)
 			}
 		}
-		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("XX001", "22021") {
-			t.Fatalf("strict fill wrote %d versions and returned %v, want no writes and a reconstruction error", written, err)
-		}
-		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
-			t.Fatalf("tolerant fill wrote %d versions and returned %v, want five readable versions", written, err)
+		if written, err := fillTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
+			t.Fatalf("the fill wrote %d versions and returned %v, want five readable versions", written, err)
 		}
 		for _, document := range []struct {
 			id, want string
@@ -644,7 +641,7 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		if _, err := db.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
 			t.Fatalf("remove the column to test an unrelated database error: %v", err)
 		}
-		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("42703") {
+		if written, err := fillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("42703") {
 			t.Fatalf("fill without the column wrote %d versions and returned %v, want undefined column", written, err)
 		}
 	})
@@ -1041,7 +1038,7 @@ func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
 		select id, '{"review": 1}' from artifact_versions where artifact_id = $1 and number <= 1024`, document); err != nil {
 		t.Fatal(err)
 	}
-	if filled, err := store.FillTaskRunStarts(ctx, db.Pool); err != nil || filled != 3 {
+	if filled, err := fillTaskRunStarts(ctx, db.Pool); err != nil || filled != 3 {
 		t.Fatalf("filled %d versions after the prefix, want three: %v", filled, err)
 	}
 	var tail string
@@ -1054,7 +1051,7 @@ func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
 	if want := `[{"review": 1}, {}, {"review": 1027}]`; tail != want {
 		t.Errorf("backfill after the stored prefix = %s, want %s", tail, want)
 	}
-	if filled, err := store.FillTaskRunStarts(ctx, db.Pool); err != nil || filled != 0 {
+	if filled, err := fillTaskRunStarts(ctx, db.Pool); err != nil || filled != 0 {
 		t.Errorf("filled %d already stored versions on the second call, want zero: %v", filled, err)
 	}
 
@@ -1067,7 +1064,7 @@ func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
 		from artifact_versions v where v.artifact_id = $1 and v.number = 1025 and v.id = f.version_id`, document); err != nil {
 		t.Fatal(err)
 	}
-	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 1 {
+	if filled, err := fillTaskRunStarts(ctx, db.Pool); err != nil || filled != 1 {
 		t.Fatalf("refill after unreadable history wrote %d versions, want one: %v", filled, err)
 	}
 	if err := db.Pool.QueryRow(ctx, `
@@ -1099,7 +1096,7 @@ func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t 
 		where artifact_id = $1 and number not in (130, 257)`, document); err != nil {
 		t.Fatal(err)
 	}
-	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 2 {
+	if filled, err := fillTaskRunStarts(ctx, db.Pool); err != nil || filled != 2 {
 		t.Fatalf("refill after unreadable history wrote %d versions, want two: %v", filled, err)
 	}
 	var starts string
@@ -1138,7 +1135,7 @@ func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 			return strings.Contains(sql, "artifact_version_text(")
 		})
 	}
-	if filled, err := store.FillReadableTaskRunStarts(ctx, traced.Pool); err != nil || filled != 2 {
+	if filled, err := fillTaskRunStarts(ctx, traced.Pool); err != nil || filled != 2 {
 		t.Fatalf("first fill wrote %d versions, want two nonempty text versions: %v", filled, err)
 	}
 	first := trace.Statements()
@@ -1147,7 +1144,7 @@ func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 	}
 
 	started := time.Now()
-	filled, err := store.FillReadableTaskRunStarts(ctx, traced.Pool)
+	filled, err := fillTaskRunStarts(ctx, traced.Pool)
 	t.Logf("repeat fill took %s", time.Since(started))
 	if err != nil || filled != 0 {
 		t.Fatalf("repeat fill wrote %d versions, want zero: %v", filled, err)
@@ -1159,13 +1156,11 @@ func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 	if readsBodies(repeat) {
 		t.Error("repeat fill queried stored text with every nonempty text version already filled")
 	}
-	if filled, err := store.FillTaskRunStarts(ctx, traced.Pool); err != nil || filled != 0 {
-		t.Fatalf("strict fill wrote %d versions, want zero: %v", filled, err)
-	}
-	strict := trace.Statements()[len(first)+len(repeat):]
-	if !readsBodies(strict) {
-		t.Error("strict fill did not read prefilled stored text before cutover")
-	}
+}
+
+func fillTaskRunStarts(ctx context.Context, pool *store.Pool) (int64, error) {
+	fill, err := store.FillTaskRunStartsBatches(ctx, pool, time.Now, time.Time{})
+	return fill.Filled, err
 }
 
 func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {

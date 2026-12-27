@@ -304,7 +304,7 @@ func TestTheTaskRunStartsFillRefillsAVersionWrittenBehindItsPosition(t *testing.
 	if runStartsOwed(t, db) {
 		t.Error("TaskRunStartsOwed reads true once the version written behind the position holds its value")
 	}
-	requireOnlyDocumentRead(t, trace.sent(), runStartsFirst, 3)
+	requireOnlyDocumentRead(t, trace.sent(), runStartsFirst, 4)
 }
 
 func TestTheTaskRunStartsFillFillsAVersionWrittenAfterItsEnd(t *testing.T) {
@@ -343,10 +343,10 @@ func TestTheTaskRunStartsFillFillsAVersionWrittenAfterItsEnd(t *testing.T) {
 	if runStartsOwed(t, db) {
 		t.Error("TaskRunStartsOwed reads true once the version written after the end holds its value")
 	}
-	requireOnlyDocumentRead(t, trace.sent(), runStartsPlan, 300)
+	requireOnlyDocumentRead(t, trace.sent(), runStartsPlan, 301)
 }
 
-func requireOnlyDocumentRead(t *testing.T, statements []pgx.TraceQueryStartData, artifactID string, after int) {
+func requireOnlyDocumentRead(t *testing.T, statements []pgx.TraceQueryStartData, artifactID string, firstOwed int) {
 	t.Helper()
 	pages := 0
 	for _, data := range statements {
@@ -358,8 +358,8 @@ func requireOnlyDocumentRead(t *testing.T, statements []pgx.TraceQueryStartData,
 			continue
 		}
 		pages++
-		if position := (runStartsPosition{artifactID, after}); position.before(data.Args[0].(string), data.Args[1].(int)) {
-			t.Errorf("the refill read %s from version %d, before its first owed version %d", artifactID, data.Args[1], after+1)
+		if position := (runStartsPosition{artifactID, firstOwed - 2}); position.before(data.Args[0].(string), data.Args[1].(int)) {
+			t.Errorf("the refill read %s after version %d, before the predecessor of its first owed version %d", artifactID, data.Args[1], firstOwed)
 		}
 	}
 	if pages == 0 {

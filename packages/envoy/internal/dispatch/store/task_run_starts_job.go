@@ -35,8 +35,7 @@ const taskRunStartsOwedVersions = `
 // recorded in task_run_starts_fill_unreadable and is not owed. The fill has ended exactly while
 // this reads false, and a version an earlier build writes without its value makes it true again
 // until the fill has filled it. The read takes no text, only the length of each version's text
-// from its row or its form row, and since no index holds a missing value it scans both tables,
-// as FillReadableTaskRunStarts' read of whether any version is pending does.
+// from its row or its form row, and since no index holds a missing value it scans both tables.
 func TaskRunStartsOwed(ctx context.Context, q Queryer) (bool, error) {
 	var owed bool
 	if err := q.QueryRow(ctx, `select exists (select 1 `+taskRunStartsOwedVersions+`)`).Scan(&owed); err != nil {
@@ -64,9 +63,10 @@ type TaskRunStartsFill struct {
 // each commit their values with the position task_run_starts_fill keeps, so that a call that
 // stops loses at most the batch in hand and the next call goes on from the position. Until its
 // walk has passed the last version, it searches every version for plan documents a page at a time
-// and then walks every version, as FillReadableTaskRunStarts does. From then on, and at every later
-// call, it reads TaskRunStartsOwed: while that is true it fills each document that holds an owed
-// version, from its first owed version on, and reads no other document's text.
+// and then walks every version. From then on, and at every later call, it reads
+// TaskRunStartsOwed: while that is true it fills each document that holds an owed version, from
+// the version before its first owed one on, so that a predecessor whose text no longer reads ends
+// each run there as the walk does, and reads no other document's text.
 //
 // A batch covers at most 128 versions and reads them 16 at a time, and it stops reading, keeping
 // what it read, once less than 5 s is left before deadline by now; a zero deadline never stops it.
@@ -254,7 +254,7 @@ func (f *taskRunStartsFiller) refill(ctx context.Context) (bool, error) {
 	}
 	stored := false
 	for _, document := range documents {
-		after := versions.TaskRunStartsCursor{ArtifactID: document.artifactID, Number: document.first - 1}
+		after := versions.TaskRunStartsCursor{ArtifactID: document.artifactID, Number: max(document.first-2, 0)}
 		for after.ArtifactID != "" && f.timeLeft() {
 			var filled int64
 			var unreadable []unreadableTaskRunStarts
