@@ -114,10 +114,6 @@ func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplie
 }
 
 func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
-	author, err := json.Marshal(actor)
-	if err != nil {
-		return model.HandoffSummary{}, err
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.HandoffSummary{}, err
@@ -126,17 +122,11 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err := s.requireOpenOwner(ctx, tx, issueOwner(issueKey)); err != nil {
 		return model.HandoffSummary{}, err
 	}
-	handoff, err := scanHandoff(tx.QueryRow(ctx, `
-		insert into handoffs (issue_key, phase, version, body, author, step_session)
-		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
-		from handoffs where issue_key = $1::text and phase = $2::text
-		returning `+handoffColumns, issueKey, phase, body, author, stepSession))
+	handoff, err := insertHandoff(ctx, tx, issueKey, phase, body, actor, stepSession)
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(issueKey).event("handoff.recorded", actor, model.HandoffRecordedEventPayload{
-		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version, WaitsFor: model.HandoffWaitsFor(body),
-	}))
+	event, err := s.appendEvent(ctx, tx, handoffRecordedEvent(handoff, actor, body))
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
@@ -145,6 +135,24 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	}
 	s.publish(ctx, event)
 	return handoff, nil
+}
+
+func handoffRecordedEvent(handoff model.HandoffSummary, actor model.Actor, body string) model.Event {
+	return issueOwner(handoff.IssueKey).event("handoff.recorded", actor, model.HandoffRecordedEventPayload{
+		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version, WaitsFor: model.HandoffWaitsFor(body),
+	})
+}
+
+func insertHandoff(ctx context.Context, tx pgx.Tx, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
+	author, err := json.Marshal(actor)
+	if err != nil {
+		return model.HandoffSummary{}, err
+	}
+	return scanHandoff(tx.QueryRow(ctx, `
+		insert into handoffs (issue_key, phase, version, body, author, step_session)
+		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
+		from handoffs where issue_key = $1::text and phase = $2::text
+		returning `+handoffColumns, issueKey, phase, body, author, stepSession))
 }
 
 func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {

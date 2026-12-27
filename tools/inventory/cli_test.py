@@ -6,11 +6,14 @@ The contract's codes hold everywhere: 0 pass, 1 fail, 2 incomplete or UNKNOWN.
 import json
 import ast
 import pathlib
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from inventory import cli, evidence
+from inventory.testrun import Run, bazel_report
 
 GO_REPORT = ('<?xml version="1.0"?><testsuites><testsuite name="p">'
              '<testcase name="TestA"/></testsuite></testsuites>')
@@ -23,7 +26,7 @@ VARIANT = {"Label": LABEL, "Files": ["p/a_test.go"], "Tags": [], "Arch": "amd64"
 PLAN = {"schema": "legion.inventory.plan.v1", "excluded": [], "restricted": [], "unknown": [],
         "targets": [{"label": LABEL, "runner": "go", "binary": "//p:t_inner", "variant": VARIANT,
                      "unknown": []}]}
-CENSUS = {"Label": LABEL, "Names": ["TestA"]}
+CENSUS = {"Label": LABEL, "Names": ["TestA"], "Absent": []}
 CASES = {"Label": LABEL, "Files": ["p/a_test.go"], "Subtests": [], "Computed": [], "Skips": [],
          "Unknown": []}
 
@@ -43,27 +46,6 @@ def rule(name, kind, *, srcs=(), tags=()):
         "ruleInput": list(srcs), "ruleOutput": []}})
 
 
-def bep_events(label, *, cached=False, uri=None):
-    """The events of a run: Bazel records the options it parsed for every one of them, and the
-    canonical command line beside them, so a scene that holds neither is a run that never ran."""
-    package, name = label[2:].split(":")
-    words = ["--cache_test_results=0", "--run_under=//bazel/sh:test_path_ci"]
-    return [
-        {"id": {"started": {}}, "started": {"uuid": "inv-1"}},
-        {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": words}},
-        {"id": {"structuredCommandLine": {"commandLineLabel": "canonical"}},
-         "structuredCommandLine": {"commandLineLabel": "canonical", "sections": [
-             {"sectionLabel": "command options",
-              "optionList": {"option": [{"combinedForm": word} for word in words]}}]}},
-        {"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
-         "testResult": {"status": "PASSED", "cachedLocally": cached,
-                        "testActionOutput": [
-                            {"name": "test.xml",
-                             "uri": uri or f"file:///out/testlogs/{package}/{name}/test.xml"}]}},
-        {"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": "PASSED"}},
-    ]
-
-
 CONFIGURATION = "bazel test --config=ci --nocache_test_results"
 
 
@@ -73,7 +55,9 @@ def observations(label, tests, *, cached=False, run="inv-1", role="under-test",
             "invocation": f"{run}-invocation", "options": ["--cache_test_results=0"],
             "option_words": 2, "configuration": configuration, "role": role,
             "unknown": [], "unreadable": [], "targets": [
-                {"label": label, "status": "PASSED", "cached": cached, "runs": 1,
+                {"label": label, "status": "PASSED", "cached": cached,
+                 "actions": [{"run": 1, "shard": 1, "attempt": 1, "status": "PASSED",
+                              "writer": "test"}],
                  "tests": [{"name": name, "result": result,
                             "attempt": {"run": 1, "shard": 1, "attempt": 1}}
                            for name, result in tests]}]}
@@ -85,15 +69,12 @@ class Scene:
     def __init__(self, temp):
         self.root = Path(temp)
         (self.root / "lists").mkdir()
-        (self.root / "testlogs/p/t_test").mkdir(parents=True)
         self.write("plan.json", json.dumps(PLAN))
         self.write("census.jsonl", json.dumps(CENSUS) + "\n")
         self.write("cases.jsonl", json.dumps(CASES) + "\n")
         self.write(f"lists/{evidence.mangle(LABEL)}.txt", "TestA\n")
-        self.write("testlogs/p/t_test/test.xml", GO_REPORT)
         self.write("hand.tsv", "# target\tcase\treason\n")
-        self.write("bep.json", "".join(json.dumps(event) + "\n" for event in bep_events(LABEL)))
-        self.write(f"testlogs/{evidence.INVOCATION}", "inv-1\n")
+        self.ran(LABEL, GO_REPORT)
         # `collect.sh` passes `--unreadable` to both documents of every run, so the scene does
         # too, and a case that asks what a document without it says passes `unreadable=None`.
         self.write("unknown.txt", "")
@@ -103,6 +84,10 @@ class Scene:
         path.write_text(text)
         return str(path)
 
+    def ran(self, label, report):
+        """The run of this scene: one test action of one target, and the report it left."""
+        Run("inv-1").add(label, report).write(self.root)
+
     def path(self, name):
         return str(self.root / name)
 
@@ -111,7 +96,7 @@ class Scene:
 
     def build(self, *extra, unreadable="unknown.txt"):
         gathered = ["--unreadable", self.path(unreadable)] if unreadable else []
-        return cli.main(["build", "--plan", self.path("plan.json"), "--root", str(self.root),
+        return cli.main(["build", "--plan", self.path("plan.json"),
                          "--census", self.path("census.jsonl"), "--cases", self.path("cases.jsonl"),
                          "--lists", self.path("lists"), "--testlogs", self.path("testlogs"),
                          "--bep", self.path("bep.json"), *gathered,
@@ -146,6 +131,31 @@ class Scene:
 
 
 class PlanTests(unittest.TestCase):
+    def setUp(self):
+        """Bazel runs these tests in a tree git knows nothing of."""
+        listed = mock.patch.object(cli.bun_timeouts, "tracked_files", return_value=set())
+        listed.start()
+        self.addCleanup(listed.stop)
+
+    def test_a_tree_whose_files_git_does_not_list_is_named(self):
+        """A Bun target's files are picked from the tracked ones, so a listing that failed and a
+        tree with no Bun file are otherwise one plan."""
+        failed = subprocess.CalledProcessError(128, ["git", "ls-files"])
+        with TemporaryDirectory() as temp, \
+                mock.patch.object(cli.bun_timeouts, "tracked_files", side_effect=failed):
+            root = Path(temp)
+            (root / "rules.jsonl").write_text(
+                rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]) + "\n")
+            (root / "executables.tsv").write_text("//p:shell_test\tp/shell_test\n")
+            code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
+                             "--executables", str(root / "executables.tsv"),
+                             "--out", str(root / "plan.json")])
+            document = json.loads((root / "plan.json").read_text())
+        self.assertEqual(code, 2)
+        line, = document["unknown"]
+        self.assertIn("the tracked files could not be listed", line)
+        self.assertIn("ls-files", line)
+
     def test_a_graph_with_a_harness_test_plans_it_and_passes(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -310,7 +320,6 @@ class BuildTests(unittest.TestCase):
                 with TemporaryDirectory() as temp:
                     scene = Scene(temp)
                     code = cli.main(["build", "--plan", scene.path("plan.json"),
-                                     "--root", str(scene.root),
                                      "--census", scene.path("census.jsonl"),
                                      "--cases", scene.path("cases.jsonl"),
                                      "--lists", scene.path("lists"),
@@ -348,10 +357,7 @@ class ObserveTests(unittest.TestCase):
     def test_a_bun_report_the_plan_does_not_name_is_incomplete(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            (scene.root / "testlogs/c/bun_test").mkdir(parents=True)
-            scene.write("testlogs/c/bun_test/test.xml", BUN_REPORT)
-            scene.write("bep.json", "".join(
-                json.dumps(event) + "\n" for event in bep_events("//c:bun_test")))
+            scene.ran("//c:bun_test", BUN_REPORT)
             code = scene.observe()
             document = scene.read("observations.json")
         self.assertEqual(code, 2)
@@ -361,10 +367,7 @@ class ObserveTests(unittest.TestCase):
     def test_a_bun_report_the_plan_names_carries_its_directory(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            (scene.root / "testlogs/c/bun_test").mkdir(parents=True)
-            scene.write("testlogs/c/bun_test/test.xml", BUN_REPORT)
-            scene.write("bep.json", "".join(
-                json.dumps(event) + "\n" for event in bep_events("//c:bun_test")))
+            scene.ran("//c:bun_test", BUN_REPORT)
             scene.write("plan.json", json.dumps({
                 "schema": "legion.inventory.plan.v1", "excluded": [], "unknown": [], "targets": [
                     {"label": "//c:bun_test", "runner": "bun", "unknown": [],
@@ -518,28 +521,12 @@ def required_flags(command):
 
 
 HARNESS = "//p:shell_test"
-# The two shapes, cut from reports real runs left on this machine: Bazel writes the first where
-# the test wrote none; the test wrote the second.
-BAZEL_WROTE = """<?xml version="1.0" encoding="UTF-8"?>
-<testsuites>
-  <testsuite name="{name}" tests="1" failures="0" errors="0">
-    <testcase name="{name}" status="run" duration="0" time="0"></testcase>
-  </testsuite>
-</testsuites>
-"""
-# The first shape again where the test failed, cut from the reports of two real runs: a target of
-# 12 cases killed at its 60 seconds, and a target of one case that failed.
-BAZEL_FAILED = """<?xml version="1.0" encoding="UTF-8"?>
-<testsuites>
-  <testsuite name="{name}" tests="1" failures="0" errors="1">
-    <testcase name="{name}" status="run" duration="{seconds}" time="{seconds}"><error message="exited with error code {code}"></error></testcase>
-  </testsuite>
-</testsuites>
-"""
+# Bazel's report of a test that failed and wrote none, as two real runs left it: a target of 12
+# cases killed at its 60 seconds, and a target of one case that failed.
 DASHBOARD = "packages/dispatch/e2e_multiprocess_dashboard_12"
 WORK_SUM = "bazel/go/check_go_work_sum"
-TIMED_OUT = BAZEL_FAILED.format(name=DASHBOARD, seconds=60, code=142)
-ONE_CASE_FAILED = BAZEL_FAILED.format(name=WORK_SUM, seconds=32, code=1)
+TIMED_OUT = bazel_report(DASHBOARD, code=142, seconds=60)
+ONE_CASE_FAILED = bazel_report(WORK_SUM, code=1, seconds=32)
 TEST_WROTE = """<testsuites>
 	<testsuite errors="0" failures="0" skipped="0" tests="{count}" time="12.782" name="d.TestLive">
 {cases}	</testsuite>
@@ -560,29 +547,11 @@ class HarnessRunTests(unittest.TestCase):
     public test targets, were incomplete however complete their run."""
 
     def tree(self, root, name, report, invocation):
-        """One run's gathered evidence: its report, the invocation its events name beside it, and
-        the events themselves."""
-        where = root / name
-        (where / "testlogs/p/shell_test").mkdir(parents=True)
-        (where / "testlogs/p/shell_test/test.xml").write_text(report)
-        (where / f"testlogs/{evidence.INVOCATION}").write_text(invocation + "\n")
-        words = ["--cache_test_results=0", "--run_under=//bazel/sh:test_path_ci"]
-        events = [
-            {"id": {"started": {}}, "started": {"uuid": invocation}},
-            {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": words}},
-            {"id": {"structuredCommandLine": {"commandLineLabel": "canonical"}},
-             "structuredCommandLine": {"commandLineLabel": "canonical", "sections": [
-                 {"sectionLabel": "command options", "optionList": {"option": [
-                     {"combinedForm": word} for word in words]}}]}},
-            {"id": {"testResult": {"label": HARNESS, "run": 1, "shard": 1, "attempt": 1}},
-             "testResult": {"status": "PASSED", "cachedLocally": False, "testActionOutput": [
-                 {"name": "test.xml", "uri": "file:///out/testlogs/p/shell_test/test.xml"}]}},
-            {"id": {"testSummary": {"label": HARNESS}},
-             "testSummary": {"overallStatus": "PASSED"}},
-        ]
-        (where / "bep.json").write_text(
-            "".join(json.dumps(event) + "\n" for event in events))
-        return where
+        """One run's gathered evidence, of the one test action that left this report."""
+        run = Run(invocation).add(HARNESS, report,
+                                  status="TIMEOUT" if report == TIMED_OUT else None)
+        run.write(root / name)
+        return root / name
 
     def judge(self, root, reference_report, run_report, *, executable="p/shell_test"):
         """The inventory from the reference run, the observations of both runs, and the verdict
@@ -598,7 +567,7 @@ class HarnessRunTests(unittest.TestCase):
         reference = self.tree(root, "ref", reference_report, "ref-1")
         under = self.tree(root, "under", run_report, "under-1")
         built = cli.main([
-            "build", "--plan", str(root / "plan.json"), "--root", str(root),
+            "build", "--plan", str(root / "plan.json"),
             "--census", str(root / "census.jsonl"), "--cases", str(root / "cases.jsonl"),
             "--testlogs", str(reference / "testlogs"), "--bep", str(reference / "bep.json"),
             "--unreadable", str(root / "unknown.txt"), "--commit", "c0ffee",
@@ -620,7 +589,7 @@ class HarnessRunTests(unittest.TestCase):
 
     def test_a_complete_run_of_a_report_bazel_wrote_passes(self):
         with TemporaryDirectory() as temp:
-            report = BAZEL_WROTE.format(name="p/shell_test")
+            report = bazel_report("p/shell_test")
             built, watched, judged, verdict = self.judge(Path(temp), report, report)
         self.assertEqual((built, watched, judged), (0, [0, 0], 0), verdict["findings"])
         self.assertEqual(verdict["summary"]["tests"], 1)
@@ -648,7 +617,7 @@ class HarnessRunTests(unittest.TestCase):
         wrote did not run the thing the reference ran, whatever names it holds."""
         with TemporaryDirectory() as temp:
             built, watched, judged, verdict = self.judge(
-                Path(temp), BAZEL_WROTE.format(name="p/shell_test"), test_wrote(["p/shell_test"]))
+                Path(temp), bazel_report("p/shell_test"), test_wrote(["p/shell_test"]))
         self.assertEqual(built, 0)
         self.assertEqual(judged, 2)
         self.assertIn("observation-writer", {row["kind"] for row in verdict["findings"]})
@@ -656,33 +625,36 @@ class HarnessRunTests(unittest.TestCase):
     def test_a_run_whose_report_bazel_wrote_under_another_name_is_refused(self):
         with TemporaryDirectory() as temp:
             built, watched, judged, verdict = self.judge(
-                Path(temp), BAZEL_WROTE.format(name="p/shell_test"),
-                BAZEL_WROTE.format(name="p/other_test"))
+                Path(temp), bazel_report("p/shell_test"),
+                bazel_report("p/other_test"))
         self.assertEqual(built, 0)
         self.assertEqual(judged, 2)
         self.assertIn("test-not-observed", {row["kind"] for row in verdict["findings"]})
 
     def test_a_target_whose_file_nothing_names_does_not_pass(self):
         with TemporaryDirectory() as temp:
-            report = BAZEL_WROTE.format(name="p/shell_test")
+            report = bazel_report("p/shell_test")
             built, watched, judged, verdict = self.judge(Path(temp), report, report,
                                                          executable=None)
         self.assertEqual(built, 2)
         self.assertEqual(judged, 2)
 
     def test_two_runs_that_ended_before_their_reports_do_not_pass(self):
-        for executable, report in ((DASHBOARD, TIMED_OUT), (WORK_SUM, ONE_CASE_FAILED)):
+        """The run Bazel stopped at its time is UNKNOWN on its own; the one that failed is not,
+        and holds one case that nothing ended."""
+        for executable, report, watched_as in ((DASHBOARD, TIMED_OUT, 2),
+                                               (WORK_SUM, ONE_CASE_FAILED, 0)):
             with self.subTest(executable=executable), TemporaryDirectory() as temp:
                 built, watched, judged, verdict = self.judge(
                     Path(temp), report, report, executable=executable)
-            self.assertEqual((built, watched, judged), (2, [0, 0], 2))
+            self.assertEqual((built, watched, judged), (2, [watched_as] * 2, 2))
             self.assertEqual(verdict["verdict"], "incomplete")
             self.assertTrue(any(row["kind"] == "inventory-unknown" and row["label"] == HARNESS
                                 and "wrote no report" in row["detail"]
                                 for row in verdict["findings"]), verdict["findings"])
 
     def test_a_one_case_target_is_complete_only_where_its_run_passed(self):
-        passed = BAZEL_WROTE.format(name=WORK_SUM)
+        passed = bazel_report(WORK_SUM)
         with TemporaryDirectory() as temp:
             built, _, judged, verdict = self.judge(Path(temp), passed, passed, executable=WORK_SUM)
         self.assertEqual((built, judged), (0, 0), verdict["findings"])

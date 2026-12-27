@@ -3,15 +3,22 @@
 Every reader raises `Incomplete` where it enumerated nothing rather than returning an
 empty answer that reads as a clean one: an empty `-test.list`, a report with no case, a
 declared-skip list with no row. The build and observe steps turn that into UNKNOWN.
+
+What a run says became of a test is read in one place, `inventory.outcomes`, which every
+reader of a run calls: two places deciding whether a name ended are two rules, and a
+comparison is only as good as the weaker of them.
 """
 
 import json
 import re
 import xml.etree.ElementTree as ElementTree
 
+from inventory import outcomes
+from inventory.outcomes import UNFINISHED
+
 MANGLE = re.compile(r"[^A-Za-z0-9._-]")
 ENV_TOKEN = re.compile(r"[A-Z][A-Z0-9_]+")
-CASE_FAIL = ("failure", "error")
+LABEL = re.compile(r"//[A-Za-z0-9_@./+-]*:[A-Za-z0-9_@./+-]+")
 ROLES = ("reference", "under-test", "decision", "control")
 # A run's own command line is read by one rule: a word is known, or it is UNKNOWN and named. A
 # reader that keeps the options it knows and drops the rest is blind to every option nobody
@@ -98,6 +105,31 @@ def _tree(path):
         raise Incomplete(f"{path}: cannot read the test report: {error}") from error
 
 
+def _panicked(text):
+    """Whether a failure's text is a panic of the test. `testing` prints the `--- FAIL:` line of a
+    test that panics and then lets the panic end the binary, so the panic follows that line; a
+    test that only logs the word does so before it."""
+    return re.search(r"^panic: ", text.partition("--- FAIL: ")[2], re.MULTILINE) is not None
+
+
+def _case_result(case):
+    """What one case of a JUnit report says became of its test.
+
+    An `<error>` is a case the converter saw no end of: rules_go writes `Interrupted` for a test
+    that was running at the binary's timeout and `No pass/skip/fail event found for test` for
+    every other state (`toXML` in its bzltestutil/xml.go), and Bazel's own writer the exit status
+    of a test that wrote no report. A `<failure>` is the test's own, except that a test that
+    panics gets one too: the binary ended inside it, so what it had still to run never ran."""
+    if case.find("error") is not None:
+        return UNFINISHED
+    failure = case.find("failure")
+    if failure is not None:
+        return UNFINISHED if _panicked(failure.text or "") else "fail"
+    if case.find("skipped") is not None:
+        return "skip"
+    return "pass"
+
+
 def _go_results(root, path):
     if root.tag != "testsuites":
         raise Incomplete(f"{path}: is not a rules_go testsuites report")
@@ -106,13 +138,7 @@ def _go_results(root, path):
         name = case.get("name")
         if not name:
             raise Incomplete(f"{path}: holds an unnamed testcase")
-        if any(case.find(tag) is not None for tag in CASE_FAIL):
-            result = "fail"
-        elif case.find("skipped") is not None:
-            result = "skip"
-        else:
-            result = "pass"
-        results.append((name, result))
+        results.append((name, _case_result(case)))
     if not results:
         raise Incomplete(f"{path}: the report holds no testcase")
     return results
@@ -120,7 +146,8 @@ def _go_results(root, path):
 
 def read_go_report(path):
     """The rules_go testsuites report as (name, result) pairs in document order, each result
-    `pass`, `fail` or `skip`. Duplicates are kept so the caller can find a double result."""
+    `pass`, `fail`, `skip` or `unfinished`. Duplicates are kept so the caller can find a double
+    result."""
     return _go_results(_tree(path), path)
 
 
@@ -141,14 +168,12 @@ def _bun_results(root, path, directory):
             if name is None:
                 raise Incomplete(f"{path}: a Bun case has no name")
             line = case.get("line", "")
-            skipped = case.find("skipped") is not None
-            failed = any(case.find(tag) is not None for tag in CASE_FAIL)
-            if line == "" and name == "(unnamed)" and skipped and not failed:
+            result = _case_result(case)
+            if line == "" and name == "(unnamed)" and result == "skip":
                 continue
             case_file = case.get("file", "")
             joined = f"{directory}/{case_file}" if directory else case_file
             parts = [joined, *parents, name]
-            result = "fail" if failed else "skip" if skipped else "pass"
             results.append((bun_case_id(parts), result))
         for child in suite.findall("testsuite"):
             child_name = child.get("name")
@@ -171,7 +196,8 @@ def read_bun_report(path, directory):
 
 
 def read_report(path, directory=None):
-    """A test report, read as a Bun JUnit report where it is one, else as a rules_go report.
+    """The (case, result) pairs of a test report, and who wrote it: a Bun JUnit report where it is
+    one, else a rules_go report, or the one case of a report Bazel wrote.
 
     A Bun case's identity holds the path of its file in the repository, which is the runner's
     own directory joined to the path Bun reports. A reader given no directory for a Bun report
@@ -181,17 +207,16 @@ def read_report(path, directory=None):
     if root.tag == "testsuites" and root.get("name") == "bun test":
         if directory is None:
             raise Incomplete(f"{path}: a Bun report whose runner's directory nothing names")
-        return _bun_results(root, path, directory)
-    return _go_results(root, path)
+        return _bun_results(root, path, directory), _writer(root)
+    return _go_results(root, path), _writer(root)
 
 
-def report_writer(path):
+def _writer(root):
     """`bazel` where Bazel wrote the report because the test wrote none, `test` where the test
     wrote its own. Bazel's (`tools/test/generate-xml.sh`) is one suite of one case, the two named
     alike after the file it ran, with a run status and no class name. The shape decides and never
     the name, so a Bazel report whose case name is not the file Bazel ran is read as Bazel's and
     refused by its reader for the name."""
-    root = _tree(path)
     suites, cases = list(root.iter("testsuite")), list(root.iter("testcase"))
     if (len(suites) == 1 and len(cases) == 1 and cases[0].get("status") == "run"
             and cases[0].get("classname") is None
@@ -273,10 +298,10 @@ def read_options(words):
 def read_bep(path):
     """The build event file: its invocation id, commit, the options its own events record, how
     many words of its command line were read, each test result (label, run, shard, attempt,
-    status, whether it was a cache hit and its test.xml URI), each test summary, and `unread`, a
-    line for each thing in it this reader could not judge. The options and the count are None
-    where no event records a command line: a list of no option says nothing unless a reader knows
-    how many words it is out of.
+    status, whether it was a cache hit and its test.xml URI), each test summary with the runs,
+    shards, attempts and results it counts, and `unread`, a line for each thing in it this reader
+    could not judge. The options and the count of words are None where no event records a command
+    line: a list of no option says nothing unless a reader knows how many words it is out of.
 
     The options are read from the parsed command line and from the canonical one. A Starlark
     setting is in the canonical one alone, so a file without it leaves those settings unread.
@@ -331,9 +356,13 @@ def read_bep(path):
                 commit = found or commit
             if "testSummary" in ids:
                 label = _normalise_label(ids["testSummary"].get("label", ""))
-                status = event.get("testSummary", {}).get("overallStatus")
-                if label and status:
-                    summaries[label] = status
+                payload = event.get("testSummary", {})
+                if label and payload.get("overallStatus"):
+                    summaries[label] = {
+                        "status": payload["overallStatus"], "runs": payload.get("runCount"),
+                        "shards": payload.get("shardCount") or 1,
+                        "attempts": payload.get("attemptCount"),
+                        "results": payload.get("totalRunCount")}
             if "testResult" in ids:
                 identity = ids["testResult"]
                 label = _normalise_label(identity.get("label", ""))
@@ -386,12 +415,23 @@ def env_tokens(prose):
     return found
 
 
+def labels(prose):
+    """Each Bazel label prose names, in the order of first appearance. A declared skip names in
+    its reason the target that runs the test in the configuration where it runs, and nothing
+    else says which target that is."""
+    found = []
+    for label in LABEL.findall(prose):
+        if label not in found:
+            found.append(label)
+    return found
+
+
 def read_declared_skips(path):
     """The rows of the EXPECTED_SKIPS list of a database-skips.sh. Each line is a JSON array of an
     import path, a test name and a reason, so that it carries any name exactly; the configuration
-    is every environment variable the reason names and `runs_when` is the reason. UNKNOWN where
-    the assignment is absent, holds no row or holds a line of another form, which a line that an
-    apostrophe of its own cuts short is."""
+    is every environment variable the reason names, `runs_in` is every target it names, and
+    `runs_when` is the reason. UNKNOWN where the assignment is absent, holds no row or holds a
+    line of another form, which a line that an apostrophe of its own cuts short is."""
     with open(path) as handle:
         text = handle.read()
     match = re.search(r"EXPECTED_SKIPS='", text)
@@ -420,6 +460,7 @@ def read_declared_skips(path):
             "test": test,
             "runs_when": prose,
             "configuration": env_tokens(prose),
+            "runs_in": labels(prose),
             "line": first_line + offset,
         })
     if not rows:
@@ -492,10 +533,6 @@ def _identity(row):
     return {"run": row["run"], "shard": row["shard"], "attempt": row["attempt"]}
 
 
-def _name_attempt(identity):
-    return "run {run} shard {shard} attempt {attempt}".format(**identity)
-
-
 INVOCATION = "INVOCATION"
 
 
@@ -534,17 +571,127 @@ def run_problems(bep_path, bep, testlogs):
     return lines
 
 
+def _action_problems(label, attempts, summary):
+    """What the events do not account for in the test actions of one target.
+
+    Bazel's summary of a target counts its run numbers, its shards, the attempts of the shard that
+    had the most, and its results, so an action that left no result of its own is missed by those
+    counts and by nothing in the reports. The count of results is the one that sees the last
+    attempt of one shard where another shard had as many."""
+    if summary is None or any(type(summary[count]) is not int
+                              for count in ("runs", "shards", "attempts", "results")):
+        yield (f"{label}: no event counts its runs, shards, attempts and results, so nothing says "
+               "that a result of each is here")
+        return
+    held = {}
+    for row in attempts:
+        held.setdefault((row["run"], row["shard"]), []).append(row["attempt"])
+    counted = {(run, shard) for run in range(1, summary["runs"] + 1)
+               for shard in range(1, summary["shards"] + 1)}
+    said = f"{label}: the events count {summary['runs']} runs of {summary['shards']} shards"
+    for run, shard in sorted(counted - set(held)):
+        yield f"{said} and hold no result of run {run} shard {shard}"
+    for run, shard in sorted(set(held) - counted):
+        yield f"{said} and hold a result of run {run} shard {shard}"
+    for (run, shard), numbers in sorted(held.items()):
+        if sorted(numbers) != list(range(1, len(numbers) + 1)):
+            yield (f"{label}: the events hold results of the attempts {sorted(numbers)} of run "
+                   f"{run} shard {shard}, which is not each attempt from the first one")
+    last = max((row["attempt"] for row in attempts), default=0)
+    if last != summary["attempts"]:
+        yield (f"{label}: the events count {summary['attempts']} attempts and the last one they "
+               f"hold is {last}")
+    if len(attempts) != summary["results"]:
+        yield (f"{label}: the events count {summary['results']} results of it and hold "
+               f"{len(attempts)}")
+
+
+def read_targets(bep, testlogs, bun_directories=None):
+    """Each test target the events of a run name, read from its reports: `{label: (row, lines)}`,
+    the row as the observations hold it and a line for each thing of it that is unread. `observe`
+    reads the run it records with it, and `build` the run an inventory is made from.
+
+    An action that ended in no pass and no failure was stopped, whatever its report holds, and one
+    that failed with no failed case ended outside the tests its report names.
+
+    A report is matched to a test action by the path the run wrote it to, and each result names
+    that action. An action names its status and the writer of its report, Bazel or the test
+    itself: Bazel writes one only where the test wrote none, so the two say different things."""
+    directories = bun_directories or {}
+    by_label = {}
+    for result in bep["results"]:
+        by_label.setdefault(result["label"], []).append(result)
+    found = {}
+    for label in sorted(set(by_label) | set(bep["summaries"])):
+        attempts = sorted(by_label.get(label, []), key=outcomes.key)
+        summary = bep["summaries"].get(label)
+        lines = list(_action_problems(label, attempts, summary))
+        if not attempts:
+            lines.append(f"{label}: the build event file names no test action of it, so no result "
+                         "of it names its attempt")
+        actions = {outcomes.key(row): {**_identity(row), "status": row["status"], "writer": None}
+                   for row in attempts}
+        tests, read = [], set()
+        paths = report_paths(testlogs, label) if testlogs is not None else []
+        for path in paths:
+            relative = str(path.relative_to(testlogs))
+            claimed = {outcomes.key(row) for row in _claimed_by(attempts, relative)}
+            if len(claimed) != 1:
+                # A report that no test action of this run claims is another run's, left in a
+                # test-logs tree this one reuses. Its rows are no result of this run, and taking
+                # them would set one run's results against another's.
+                lines.append(f"{label}: {len(claimed)} test actions of the build event file claim "
+                             f"the report {relative}, so what it holds is no result of this run")
+                continue
+            action = actions[claimed.pop()]
+            read.add(outcomes.key(action))
+            try:
+                rows, action["writer"] = read_report(path, directories.get(label))
+            except Incomplete as error:
+                lines.append(f"{label}: {error}")
+                continue
+            tests.extend({"name": name, "result": result, "attempt": _identity(action)}
+                         for name, result in rows)
+        for row in attempts:
+            if outcomes.key(row) not in read:
+                lines.append(f"{label}: the build event file names the test action "
+                             f"{outcomes.name_key(outcomes.key(row))}, whose report "
+                             f"{row['xml_uri']} this tree does not hold, so what that attempt ran "
+                             "is unread")
+        if not paths:
+            lines.append(f"{label}: no report under {testlogs}")
+        row = {"label": label,
+               "status": summary["status"] if summary else
+               attempts[0]["status"] if attempts else "NO_STATUS",
+               "cached": any(attempt["cached"] for attempt in attempts),
+               "actions": list(actions.values()), "tests": tests}
+        for shards in outcomes.standing(row).values():
+            for action in shards.values():
+                held = {test["result"] for test in tests
+                        if outcomes.key(test["attempt"]) == outcomes.key(action)}
+                where = outcomes.name_key(outcomes.key(action))
+                if action["status"] not in ("PASSED", "FAILED"):
+                    lines.append(f"{label}: {where} ended {action['status']}, so nothing says that "
+                                 "it ran all it had to run")
+                elif action["status"] == "FAILED" and held and not held & {"fail", UNFINISHED}:
+                    lines.append(f"{label}: {where} failed and its report names no failed test, so "
+                                 "it ended outside the tests the report holds")
+        found[label] = (row, lines)
+    return found
+
+
 def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
             configuration=None, role=None, unreadable=None, unread=()):
     """The observations of one run: for each test target the build event file names, its overall
-    status, whether its result was a cache hit, how many runs it had and the result of each test
-    the reports of that target hold, each with the test action that reported it.
+    status, whether its result was a cache hit, the test actions it had and the result of each
+    test the reports of those actions hold.
 
-    A result names the attempt it came from so that a comparison can tell a retry from a second
-    report of one attempt. The run names the commit it tested, the configuration it ran in and
-    its role, which a later reader cannot derive: reference, under-test, decision or control.
-    `writers` says who wrote each target's reports, Bazel or the test itself: Bazel writes one
-    only where the test wrote none, so two runs whose writers differ did not report one thing.
+    A result names the test action it came from, so that a comparison can tell a retry from a
+    second report of one attempt, and each action names the writer of its report, Bazel or the
+    test itself. Bazel writes one only where the test wrote none, so the two say different
+    things about the names they hold, and a target can have one of each. The run names the
+    commit it tested, the configuration it ran in and its role, which a later reader cannot
+    derive: reference, under-test, decision or control.
 
     `bun_directories` binds a label to the directory its Bun runner runs in, as the plan gives
     it. A Bun report of a label it does not name is UNKNOWN, naming the label: the identity of a
@@ -561,17 +708,12 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     `unread` names what the caller itself could not read."""
     bep = read_bep(bep_path)
     run = run_id or bep["invocation"] or str(bep_path)
-    directories = bun_directories or {}
-    by_label = {}
-    for result in bep["results"]:
-        by_label.setdefault(result["label"], []).append(result)
-    labels = sorted(set(by_label) | set(bep["summaries"]))
-    targets = []
+    found = read_targets(bep, testlogs, bun_directories)
     unknown = [*(unreadable or ()), *unread, *run_problems(bep_path, bep, testlogs)]
     if unreadable is None:
         unknown.append(f"{bep_path}: nothing says what the gatherer of this run could not read, "
                        "so a gathering that reported UNKNOWN reads as one that found everything")
-    if not labels:
+    if not found:
         unknown.append(f"{bep_path}: the build event file names no test action")
     if role not in ROLES:
         unknown.append(f"{bep_path}: the run names the role {role!r}, which is none of "
@@ -584,58 +726,10 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     named = commit or bep["commit"]
     if not named:
         unknown.append(f"{bep_path}: neither the run nor its events name a commit")
-    for label in labels:
-        attempts = by_label.get(label, [])
-        cached = any(attempt["cached"] for attempt in attempts)
-        runs = len({attempt["run"] for attempt in attempts}) or 1
-        status = bep["summaries"].get(label) or (attempts[0]["status"] if attempts else "NO_STATUS")
-        found = report_paths(testlogs, label)
-        if not attempts:
-            unknown.append(f"{label}: the build event file names no test action of it, so no "
-                           "result of it names its attempt")
-        tests = []
-        read = []
-        writers = set()
-        for report_path in found:
-            relative = report_path.name
-            try:
-                relative = str(report_path.relative_to(testlogs))
-            except ValueError:
-                pass
-            claimed = _claimed_by(attempts, relative)
-            identity = _identity(claimed[0]) if len(claimed) == 1 else None
-            if identity is None and attempts:
-                # A report that no test action of this run claims is another run's, left in a
-                # test-logs tree this one reuses. Its rows are no result of this run, and taking
-                # them would set one run's results against another's.
-                unknown.append(f"{label}: {len(claimed)} test actions of the build event file "
-                               f"claim the report {relative}, so what it holds is no result of "
-                               "this run")
-                continue
-            read.extend(claimed)
-            try:
-                for name, result in read_report(report_path, directories.get(label)):
-                    tests.append({"name": name, "result": result, "attempt": identity})
-                writers.add(report_writer(report_path))
-            except Incomplete as error:
-                unknown.append(f"{label}: {error}")
-        for attempt in attempts:
-            if attempt in read:
-                continue
-            unknown.append(
-                f"{label}: the build event file names the test action "
-                f"{_name_attempt(_identity(attempt))}, whose report {attempt['xml_uri']} "
-                "this tree does not hold, so what that attempt ran is unread")
-        if not found:
-            unknown.append(f"{label}: no report under {testlogs}")
-        targets.append({
-            "label": label,
-            "status": status,
-            "cached": cached,
-            "runs": runs,
-            "writers": sorted(writers),
-            "tests": tests,
-        })
+    targets = []
+    for _, (row, lines) in sorted(found.items()):
+        targets.append(row)
+        unknown.extend(lines)
     return {
         "schema": "legion.inventory.observations.v1",
         "run": run,

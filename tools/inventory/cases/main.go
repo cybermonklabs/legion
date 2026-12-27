@@ -56,7 +56,6 @@ type skipRow struct {
 	Expression             string
 	Environment            []string
 	EnvironmentExpressions []string
-	Helper                 string
 }
 
 type answer struct {
@@ -115,7 +114,6 @@ type envRead struct {
 type scan struct {
 	consts  map[declKey]string
 	helpers map[declKey]helper
-	local   map[declKey]bool
 	subs    []subtest
 	comps   []computed
 	skips   []skipRow
@@ -126,7 +124,6 @@ type walkCtx struct {
 	file     *parsedFile
 	bindings map[string]binding
 	envs     map[string]envRead
-	current  binding
 	inLoop   bool
 	cond     ast.Expr
 	visited  map[declKey]bool
@@ -378,8 +375,8 @@ func (sc *scan) skipReceiver(call *ast.CallExpr, ctx walkCtx) (binding, bool) {
 	return b, bound
 }
 
-// argBinding is the binding of the first bound *testing.T a call is handed. Where the call is
-// handed none, it is the (sub)test the walk is inside, and the second result is false.
+// argBinding is the binding of the first bound *testing.T a call is handed, and whether it is
+// handed one.
 func argBinding(call *ast.CallExpr, ctx walkCtx) (binding, bool) {
 	for _, a := range call.Args {
 		id, ok := a.(*ast.Ident)
@@ -390,7 +387,7 @@ func argBinding(call *ast.CallExpr, ctx walkCtx) (binding, bool) {
 			return b, true
 		}
 	}
-	return ctx.current, false
+	return binding{}, false
 }
 
 func (sc *scan) isEnvCall(call *ast.CallExpr, pf *parsedFile) bool {
@@ -406,22 +403,6 @@ func (sc *scan) isEnvCall(call *ast.CallExpr, pf *parsedFile) bool {
 		return false
 	}
 	return sel.Sel.Name == "Getenv" || sel.Sel.Name == "LookupEnv"
-}
-
-func (sc *scan) readsEnv(nodes []ast.Expr, pf *parsedFile) bool {
-	for _, a := range nodes {
-		found := false
-		ast.Inspect(a, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok && sc.isEnvCall(c, pf) {
-				found = true
-			}
-			return !found
-		})
-		if found {
-			return true
-		}
-	}
-	return false
 }
 
 // envNames is the literal environment variable names a node reads, and the source text of each
@@ -603,7 +584,6 @@ func (sc *scan) descend(call *ast.CallExpr, child binding, ctx walkCtx) {
 		return
 	}
 	next := ctx
-	next.current = child
 	next.cond = nil
 	if file != nil {
 		next.file = file
@@ -651,7 +631,7 @@ func (sc *scan) handleRun(call *ast.CallExpr, parent binding, ctx walkCtx) {
 }
 
 func (sc *scan) addSkip(row skipRow) {
-	key := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%s\x00%s", row.Test, row.Name, row.File, row.Line, row.Expression, row.Helper)
+	key := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%s", row.Test, row.Name, row.File, row.Line, row.Expression)
 	if sc.seen[key] {
 		return
 	}
@@ -677,41 +657,24 @@ func (sc *scan) handleSkip(call *ast.CallExpr, receiver binding, ctx walkCtx) {
 	})
 }
 
-func (sc *scan) handleEnvCandidate(call *ast.CallExpr, ctx walkCtx) {
-	if !sc.readsEnv(call.Args, ctx.file) {
-		return
-	}
-	env, exprs := sc.envNames(call, ctx.file)
-	held, _ := argBinding(call, ctx)
-	sc.addSkip(skipRow{
-		Test:                   ctx.test,
-		Name:                   skipName(ctx.test, held),
-		File:                   ctx.file.path,
-		Line:                   ctx.file.fset.Position(call.Pos()).Line,
-		Expression:             render(ctx.file.fset, call),
-		Environment:            env,
-		EnvironmentExpressions: exprs,
-		Helper:                 render(ctx.file.fset, call.Fun),
-	})
-}
-
-func (sc *scan) callHelper(call *ast.CallExpr, ctx walkCtx) bool {
+// callHelper walks the body of a helper of the package that a call hands a bound *testing.T, so
+// that the subtests and the skips in it are the caller's.
+func (sc *scan) callHelper(call *ast.CallExpr, ctx walkCtx) {
 	id, ok := call.Fun.(*ast.Ident)
 	if !ok {
-		return false
+		return
 	}
 	key := declKey{ctx.file.pkg, id.Name}
 	h, known := sc.helpers[key]
 	if !known || h.decl.Body == nil || ctx.visited[key] {
-		return sc.local[key]
+		return
 	}
 	passed, found := argBinding(call, ctx)
 	if !found {
-		return true
+		return
 	}
 	next := ctx
 	next.file = h.file
-	next.current = passed
 	next.cond = nil
 	next.envs = nil
 	next.visited = copySet(ctx.visited)
@@ -719,7 +682,6 @@ func (sc *scan) callHelper(call *ast.CallExpr, ctx walkCtx) bool {
 	next.bindings = copyBindings(ctx.bindings)
 	next.bindings[h.param] = passed
 	sc.walkStmts(h.decl.Body.List, next)
-	return true
 }
 
 func (sc *scan) walkExpr(expr ast.Expr, ctx walkCtx) {
@@ -733,21 +695,16 @@ func (sc *scan) walkExpr(expr ast.Expr, ctx walkCtx) {
 			sc.handleSkip(e, receiver, ctx)
 			return
 		}
-		if !sc.callHelper(e, ctx) {
-			sc.handleEnvCandidate(e, ctx)
-		}
+		sc.callHelper(e, ctx)
 		for _, a := range e.Args {
 			sc.walkExpr(a, ctx)
 		}
 	case *ast.FuncLit:
 		next := ctx
 		next.cond = nil
-		if name, ok := ctx.file.tParam(e.Type); ok {
-			next.current = binding{nameable: false}
-			if name != "" {
-				next.bindings = copyBindings(ctx.bindings)
-				delete(next.bindings, name)
-			}
+		if name, ok := ctx.file.tParam(e.Type); ok && name != "" {
+			next.bindings = copyBindings(ctx.bindings)
+			delete(next.bindings, name)
 		}
 		next = next.entering(e.Type)
 		sc.walkStmts(e.Body.List, next)
@@ -926,7 +883,6 @@ func newScan(files []*parsedFile) *scan {
 	sc := &scan{
 		consts:  map[declKey]string{},
 		helpers: map[declKey]helper{},
-		local:   map[declKey]bool{},
 		subs:    []subtest{},
 		comps:   []computed{},
 		skips:   []skipRow{},
@@ -940,13 +896,11 @@ func newScan(files []*parsedFile) *scan {
 			if fn.Recv != nil {
 				continue
 			}
-			key := declKey{pf.pkg, fn.Name.Name}
-			sc.local[key] = true
 			name, ok := pf.tParam(fn.Type)
 			if !ok || name == "" {
 				continue
 			}
-			sc.helpers[key] = helper{file: pf, decl: fn, param: name}
+			sc.helpers[declKey{pf.pkg, fn.Name.Name}] = helper{file: pf, decl: fn, param: name}
 		}
 	}
 	return sc
@@ -967,7 +921,6 @@ func (p *program) answerFor(req request) answer {
 			ctx := walkCtx{
 				file:     pf,
 				bindings: map[string]binding{},
-				current:  binding{path: []string{}, nameable: true},
 				visited:  map[declKey]bool{},
 				test:     test.Name.Name,
 			}
