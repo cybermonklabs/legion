@@ -40,8 +40,6 @@ interface LinkCount {
   readonly of: string | null;
 }
 
-/** Every number of links an answer holds, with the id of what it counts for. A question and a
- *  document stand under an id of their own; an issue, and a count of an issue's links, do not. */
 function linkCounts(value: unknown): LinkCount[] {
   if (Array.isArray(value)) return value.flatMap(linkCounts);
   if (typeof value !== "object" || value === null) return [];
@@ -53,8 +51,6 @@ function linkCounts(value: unknown): LinkCount[] {
   ];
 }
 
-/** The numbers of links in every answer the page gets while `load` runs. Each answer is read on its
- *  way to the page: the browser can drop a body before the load has settled. */
 async function linkCountsDuring(page: Page, load: () => Promise<void>): Promise<LinkCount[]> {
   const counts: LinkCount[] = [];
   await page.route(
@@ -77,10 +73,6 @@ interface IssuePage {
   readonly openProperties: (page: Page) => Promise<unknown>;
 }
 
-/** Loads the issue, reads every answer of the load, and presses Referenced by, which the page can
- *  draw anywhere, twice at one point: the second press closes the list, so the control has to stay
- *  under the pointer when it takes its number. Answers the numbers of links the load's answers
- *  hold. */
 async function expectTheCountOnlyOnThePress(
   page: Page,
   { loaded, openProperties }: IssuePage,

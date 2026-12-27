@@ -439,7 +439,6 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
   let events = 0;
   const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
   for (const entry of har.log.entries) {
-    // The page asks for no trees only where it draws none of the answer's texts.
     if (entry.response.status !== 200 || !asksForTrees(entry)) continue;
     const path = new URL(entry.request.url).pathname;
     const contract = contractFor(path);
