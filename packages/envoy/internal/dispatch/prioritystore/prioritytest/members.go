@@ -205,9 +205,9 @@ const reportedMembers = 10
 
 // CheckMembers holds every row of public.priority_members, read through q, to expected: each
 // expected row stored with the same values, and no stored row beside them. A value the table
-// holds null, as a row written before the fills of its values does, is a difference. It fails t
-// with Errorf, naming each row stored and not expected, expected and not stored, or stored with
-// other values, up to reportedMembers of them, so the caller's other checks still run.
+// holds null where the expected row has one is a difference. It fails t with Errorf, naming each
+// row stored and not expected, expected and not stored, or stored with other values, up to
+// reportedMembers of them, so the caller's other checks still run.
 func CheckMembers(t testing.TB, q store.Queryer, expected []Member) {
 	t.Helper()
 	rows, err := q.Query(t.Context(), `

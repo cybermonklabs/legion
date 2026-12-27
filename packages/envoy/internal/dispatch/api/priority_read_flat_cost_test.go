@@ -28,8 +28,7 @@ func requireHeavyPrioritiesFixture(t *testing.T, what string) {
 
 // TestThePrioritiesReadCostDoesNotGrowWithTheIssues measures the shared buffers of the four route
 // forms on the corpus of production's counts and on the same corpus with nine extra issues per
-// original issue, none of which advances a priority, over the stored membership with every fill
-// done.
+// original issue, none of which advances a priority, over the stored membership.
 func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
 	t.Parallel()
 	requireHeavyPrioritiesFixture(t, "a fixture grown to ten times its issues")
@@ -152,9 +151,9 @@ func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 	out := make([]flatCostForm, len(prioritytest.RouteForms))
 	for i, form := range prioritytest.RouteForms {
 		warm, request := served.warm(t, form.Target)
-		stored := fieldsFillText(form.Summary, true)
+		stored := storedPrioritiesText(form.Summary)
 		if !slices.ContainsFunc(request.own, func(s prioritiesReadStatement) bool { return s.sql == stored }) {
-			t.Fatalf("%s sends no statement over the stored membership and its fields, so it does not read what every fill wrote", form.Name)
+			t.Fatalf("%s sends no statement over the stored membership and its fields", form.Name)
 		}
 		answer := warm.Body.Bytes()
 		reading := measureFlatCostReads(t, served, func() []prioritiesReadStatement {

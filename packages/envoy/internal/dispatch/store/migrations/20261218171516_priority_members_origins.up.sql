@@ -2,7 +2,7 @@
 -- 20261218171516_priority_members_origins.up.sql
 --
 -- The index of the rows of `priority_members` that are the second fault of GET /api/v1/priorities
--- and its summary once its fills are done (priorityReadQuery, prioritySummaryQuery's
+-- and its summary (priorityReadQuery, prioritySummaryQuery's
 -- `backlog_origins` in internal/dispatch/api/priority_queries.go): an open issue in backlog or
 -- icebox that states a priority itself (`own`) and that no issue above it states too (not
 -- `inherited`), which is the rule of the stored flags the read writes. Both forms read each live

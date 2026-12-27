@@ -2,8 +2,8 @@
 -- 20261218171515_priority_members_unpaired.up.sql
 --
 -- The index of the rows of `priority_members` whose stored newest-event pair does not name their
--- last_seq, behind the rest of the newest event under each priority of GET /api/v1/priorities once
--- its fills are done (priorityReadQuery's `member_unpaired` in
+-- last_seq, behind the rest of the newest event under each priority of GET /api/v1/priorities
+-- (priorityReadQuery's `member_unpaired` in
 -- internal/dispatch/api/priority_queries.go). Such a row's time is the created_at of its issue's
 -- event of last_seq, which the read probes through the unique (issue_key, seq) of events, once for
 -- each such issue (`member_event`); 20261218171514 indexes every other row that dates its priority.

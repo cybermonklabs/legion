@@ -2,7 +2,7 @@
 -- 20261218171512_priority_members_open.up.sql
 --
 -- The index of the open rows of `priority_members`, behind two parts of GET /api/v1/priorities
--- once its fills are done (priorityReadQuery, prioritySummaryQuery in
+-- (priorityReadQuery, prioritySummaryQuery in
 -- internal/dispatch/api/priority_queries.go). The counts of the full read (`counts_by_state`) read
 -- each live priority's open rows, one priority at a time, for their status, their claim and their
 -- issue, whose open asks they join; the first fault of both forms (`unplaced`) reads each live

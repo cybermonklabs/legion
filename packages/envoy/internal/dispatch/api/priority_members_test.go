@@ -57,11 +57,8 @@ type schemaFunction struct {
 // priorityMembersKeepingFunctions exactly, so a new one fails here by name. Each is held to
 // security definer, to proconfig exactly keepingFunctionSearchPath, to granting EXECUTE to no
 // PUBLIC, and to naming each table of the schema it reads or writes with the schema. Then it reads
-// both forms of the priorities read (readPriorities) under each of the three states the records of
-// its two fills give it (the membership's fill not done, the fields' not done, and both done),
-// which between them send each of its walk, issue-field and stored texts, and holds that no
-// statement either form sends names a function of the schema that runs as its owner, so the read
-// itself runs as its caller.
+// both forms of the priorities read (readPriorities) and holds that no statement either form sends
+// names a function of the schema that runs as its owner, so the read itself runs as its caller.
 //
 // Negative controls: 20261218171509 without the revoke of one keeping function fails naming it
 // ("grants EXECUTE to PUBLIC"); one keeping function altered to security invoker there fails
@@ -206,52 +203,25 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		config.ConnConfig.Tracer = trace
 	})
 	readCtx := context.WithValue(ctx, countedRead{}, true)
-	sentTexts := map[string]bool{}
-	for _, state := range []struct {
-		name            string
-		members, fields bool
-	}{
-		{"the membership's fill not done", false, true},
-		{"the fields' fill not done", true, false},
-		{"every fill done", true, true},
-	} {
-		for _, record := range []struct {
-			table string
-			done  bool
-		}{{"priority_members_fill", state.members}, {"priority_members_fields_fill", state.fields}} {
-			if _, err := database.Pool.Exec(ctx, `update public.`+record.table+` set done = $1`, record.done); err != nil {
-				t.Fatalf("%s: set the record of %s done = %t: %v", state.name, record.table, record.done, err)
-			}
+	server := directServer(Deps{Store: readStore})
+	for _, form := range []struct {
+		name    string
+		summary bool
+		text    string
+	}{{"full", false, priorityReadQuery}, {"summary", true, prioritySummaryQuery}} {
+		if _, _, err := server.readPriorities(readCtx, []string{}, form.summary); err != nil {
+			t.Fatalf("read the %s priorities: %v", form.name, err)
 		}
-		server := directServer(Deps{Store: readStore})
-		for _, form := range []struct {
-			name    string
-			summary bool
-		}{{"full", false}, {"summary", true}} {
-			if _, _, err := server.readPriorities(readCtx, []string{}, form.summary); err != nil {
-				t.Fatalf("%s: read the %s priorities: %v", state.name, form.name, err)
-			}
-			sent, _ := trace.take()
-			if len(sent) == 0 {
-				t.Fatalf("%s: the trace saw no statement of the %s priorities read", state.name, form.name)
-			}
-			sentTexts[sent[len(sent)-1].sql] = true
-			for i, statement := range sent {
-				for _, run := range ownerRuns {
-					if run.named.MatchString(statement.sql) {
-						t.Errorf("%s: statement %d of the %s priorities read names %s, which runs as its owner", state.name, i+1, form.name, run.signature)
-					}
+		sent, _ := trace.take()
+		if len(sent) == 0 || sent[len(sent)-1].sql != form.text {
+			t.Fatalf("the %s priorities read did not end with its statement over the stored membership, of the %d the trace saw", form.name, len(sent))
+		}
+		for i, statement := range sent {
+			for _, run := range ownerRuns {
+				if run.named.MatchString(statement.sql) {
+					t.Errorf("statement %d of the %s priorities read names %s, which runs as its owner", i+1, form.name, run.signature)
 				}
 			}
-		}
-	}
-	for _, text := range []struct{ name, sql string }{
-		{"priorityReadWalkQuery", priorityReadWalkQuery}, {"prioritySummaryWalkQuery", prioritySummaryWalkQuery},
-		{"priorityReadIssuesQuery", priorityReadIssuesQuery}, {"prioritySummaryIssuesQuery", prioritySummaryIssuesQuery},
-		{"priorityReadQuery", priorityReadQuery}, {"prioritySummaryQuery", prioritySummaryQuery},
-	} {
-		if !sentTexts[text.sql] {
-			t.Errorf("no state of the fills made the read send %s, so the trace holds nothing of it", text.name)
 		}
 	}
 }
@@ -259,10 +229,9 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 // TestThePriorityMembersCarryTheirMemberIssuesProject writes, through the routes, projects OPEN and
 // HUSH and three chains of one priority across them: (a) an issue of HUSH that states the priority
 // over an issue of OPEN, (b) an issue of OPEN that states it over an issue of HUSH, and (c) an
-// issue of OPEN that states it over an issue of HUSH over an issue of OPEN. Each fill's record
-// reads done before the first write, as a filled deployment's does, so the triggers write every
-// row. Before and after each write kind - a parent cleared, a parent set, a parent moved, a status,
-// a close, the priority stated on the middle issue of (c) and retracted there - each row of
+// issue of OPEN that states it over an issue of HUSH over an issue of OPEN. The triggers write
+// every row. Before and after each write kind - a parent cleared, a parent set, a parent moved, a
+// status, a close, the priority stated on the middle issue of (c) and retracted there - each row of
 // priority_members carries its member issue's project, the one a separate read of issues gives; the
 // issue of OPEN in (a) has its row of the priority wherever it has its parent, so a row-security
 // policy that reads each row's project counts it under the priority for a reader of OPEN; every row
@@ -278,7 +247,6 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 func TestThePriorityMembersCarryTheirMemberIssuesProject(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	fillPriorityMembers(t, database)
 	createTestProject(t, handler, "OPEN", "HUSH")
 	const priority = "compiler"
 	createTestPriority(t, handler, map[string]any{"id": priority, "title": "Compiler"}, "alice")

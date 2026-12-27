@@ -4,10 +4,14 @@ package api
 
 import (
 	"bytes"
-	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,13 +22,14 @@ import (
 )
 
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite holds the read's answers to the
-// walk's in one binary: before and after each of the read's writers, on one database, the four
-// route forms answer the same bytes over the stored membership and its fields (priorityReadQuery,
-// prioritySummaryQuery) as over the walk the same read sends until the membership's fill records
-// itself done (priorityReadWalkQuery, prioritySummaryWalkQuery), which reads the base tables alone,
-// as the merge base's read does wherever its fills are not done; every count they answer equals
-// the one prioritytest computes in Go from the base tables; and priority_members holds exactly the
-// rows prioritytest.ExpectedMembers computes from them (prioritytest.CheckMembers).
+// walk's: before and after each of the read's writers, on one database, the two forms of
+// /api/v1/priorities answer the same bytes over the stored membership and its fields
+// (priorityReadQuery, prioritySummaryQuery) as the walk, which reads the base tables alone
+// (walkedPrioritiesBytes); each part of the answer of the two forms of /api/v2/priorities holds the
+// bytes of the same part of /api/v1's, and a key of it that is neither such a part nor paging fails
+// (v2PartsDiffering); every count the four answer equals the one prioritytest computes in Go from
+// the base tables; and priority_members holds exactly the rows prioritytest.ExpectedMembers computes
+// from them (prioritytest.CheckMembers).
 //
 // It runs on the small fixture the routes write, and on a clone of the corpus of production's counts
 // where DISPATCH_PRIORITIES_HEAVY=1.
@@ -46,7 +51,6 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite(t *testing.
 	t.Run("small", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		seedSmallPriorityWriteFixture(t, handler, database)
-		fillPriorityMembers(t, database)
 		checkPriorityWrites(t, handler, database, true)
 	})
 	if os.Getenv("DISPATCH_PRIORITIES_HEAVY") == "1" {
@@ -98,20 +102,15 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 
 func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Store, small bool) {
 	t.Helper()
-	stored := newFieldsFillReader(t, database)
-	requirePriorityMembersRead(t, stored.server, true, true, "the fixture with its fills done")
-	if _, err := database.Pool.Exec(context.Background(), `update priority_members_fill set done = false`); err != nil {
-		t.Fatalf("write the membership fill's record not done: %v", err)
-	}
-	walking := newFieldsFillReader(t, database)
-	requirePriorityMembersRead(t, walking.server, false, false, "the fixture with the membership fill's record not done")
+	trace := &speedTrace{}
+	reader, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 	var raw prioritytest.RawRows
 	var members []prioritytest.Member
 	check := func(t *testing.T) {
 		t.Helper()
 		raw = prioritytest.ReadRawRows(t, database.Pool)
 		members = prioritytest.ExpectedMembers(raw)
-		comparePriorityWriteReads(t, stored, walking, prioritytest.ExpectedWork(raw, members, time.Now()))
+		comparePriorityWriteReads(t, database, reader, trace, prioritytest.ExpectedWork(raw, members, time.Now()))
 		prioritytest.CheckMembers(t, database.Pool, members)
 	}
 	t.Run("fixture", check)
@@ -195,20 +194,24 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 	}
 }
 
-func comparePriorityWriteReads(t *testing.T, stored, walking fieldsFillReader, want prioritytest.Work) {
+func comparePriorityWriteReads(t *testing.T, database *store.Store, reader http.Handler, trace *speedTrace, want prioritytest.Work) {
 	t.Helper()
 	bytesMatch, countsMatch := true, true
+	v1 := map[bool][]byte{}
 	for _, form := range prioritytest.RouteForms {
-		got := stored.read(t, form.Target, fieldsFillText(form.Summary, true))
-		walk := priorityReadWalkQuery
-		if form.Summary {
-			walk = prioritySummaryWalkQuery
-		}
-		walked := walking.read(t, form.Target, walk)
-		if !bytes.Equal(got, walked) {
-			t.Errorf("GET %s answers %d bytes over the stored membership and %d over the walk: %s",
-				form.Target, len(got), len(walked), firstJSONDifference(got, walked))
-			bytesMatch = false
+		got := readStoredPriorities(t, reader, trace, form)
+		if form.V2 {
+			if differing := v2PartsDiffering(got, v1[form.Summary], form.Summary); len(differing) > 0 {
+				t.Errorf("GET %s answers otherwise than /api/v1's same form: %s", form.Target, strings.Join(differing, "; "))
+				bytesMatch = false
+			}
+		} else {
+			v1[form.Summary] = got
+			if walked := walkedPrioritiesBytes(t, database, []string{}, form.Summary); !bytes.Equal(got, walked) {
+				t.Errorf("GET %s answers %d bytes over the stored membership and %d over the walk: %s",
+					form.Target, len(got), len(walked), firstJSONDifference(got, walked))
+				bytesMatch = false
+			}
 		}
 		if err := prioritytest.CheckReadCounts(got, form.V2, form.Summary, want); err != nil {
 			t.Errorf("GET %s counts: %v", form.Target, err)
@@ -216,11 +219,130 @@ func comparePriorityWriteReads(t *testing.T, stored, walking fieldsFillReader, w
 		}
 	}
 	if bytesMatch {
-		t.Log("all four forms: the stored membership answers the walk's bytes")
+		t.Log("both v1 forms: the stored membership answers the walk's bytes; both v2 forms: each part answers v1's bytes")
 	}
 	if countsMatch {
 		t.Log("all four forms: counts match the Go computation")
 	}
+}
+
+func readStoredPriorities(t *testing.T, reader http.Handler, trace *speedTrace, form prioritytest.RouteForm) []byte {
+	t.Helper()
+	trace.take()
+	response := listRead(t, reader, form.Target, listReadOptions{counted: true})
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%.300s", form.Target, response.Code, response.Body.String())
+	}
+	statements, _ := trace.take()
+	if len(statements) == 0 || statements[len(statements)-1].sql != storedPrioritiesText(form.Summary) {
+		t.Fatalf("read %s did not end with its statement over the stored membership, of the %d the trace saw", form.Target, len(statements))
+	}
+	return response.Body.Bytes()
+}
+
+func v2PartsDiffering(v2, v1 []byte, summary bool) []string {
+	var got, want map[string]json.RawMessage
+	if err := json.Unmarshal(v2, &got); err != nil {
+		return []string{fmt.Sprintf("decode the v2 answer: %v", err)}
+	}
+	if err := json.Unmarshal(v1, &want); err != nil {
+		return []string{fmt.Sprintf("decode the v1 answer: %v", err)}
+	}
+	var differing []string
+	same := func(path string, got, want json.RawMessage) {
+		if !bytes.Equal(got, want) {
+			differing = append(differing, fmt.Sprintf("%s holds %.200s, want %.200s", path, got, want))
+		}
+	}
+	same("items", got["items"], want["priorities"])
+	same("empty", got["empty"], want["empty"])
+	for _, fault := range []string{"work_under_no_priority", "priority_work_parked"} {
+		var gotParts, wantParts map[string]json.RawMessage
+		if err := json.Unmarshal(got[fault], &gotParts); err != nil {
+			differing = append(differing, fmt.Sprintf("decode %s of v2: %v", fault, err))
+			continue
+		}
+		if err := json.Unmarshal(want[fault], &wantParts); err != nil {
+			differing = append(differing, fmt.Sprintf("decode %s of v1: %v", fault, err))
+			continue
+		}
+		compared := map[string]json.RawMessage{"count": nil}
+		maps.Copy(compared, gotParts)
+		if !summary {
+			maps.Copy(compared, wantParts)
+		}
+		for _, part := range slices.Sorted(maps.Keys(compared)) {
+			same(fault+"."+part, gotParts[part], wantParts[part])
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(got)) {
+		switch key {
+		case "items", "empty", "work_under_no_priority", "priority_work_parked", "total", "limit", "offset":
+		default:
+			differing = append(differing, fmt.Sprintf("%s is a key this comparison does not know", key))
+		}
+	}
+	return differing
+}
+
+func firstJSONDifference(got, want []byte) string {
+	var a, b any
+	if err := json.Unmarshal(got, &a); err != nil {
+		return fmt.Sprintf("the answer is not JSON: %v", err)
+	}
+	if err := json.Unmarshal(want, &b); err != nil {
+		return fmt.Sprintf("the expected answer is not JSON: %v", err)
+	}
+	path, at, wanted := jsonDifference("$", a, b)
+	if path == "" {
+		return "the two answers hold the same values in other bytes"
+	}
+	describe := func(value any) string {
+		encoded, _ := json.Marshal(value)
+		return fmt.Sprintf("%.200s", encoded)
+	}
+	return fmt.Sprintf("%s (the server answers %s, want %s)", path, describe(at), describe(wanted))
+}
+
+func jsonDifference(path string, a, b any) (string, any, any) {
+	switch wanted := b.(type) {
+	case map[string]any:
+		got, isObject := a.(map[string]any)
+		if !isObject {
+			return path, a, b
+		}
+		keys := make([]string, 0, len(wanted)+len(got))
+		for key := range wanted {
+			keys = append(keys, key)
+		}
+		for key := range got {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		for _, key := range slices.Compact(keys) {
+			if differs, at, want := jsonDifference(path+"."+key, got[key], wanted[key]); differs != "" {
+				return differs, at, want
+			}
+		}
+	case []any:
+		got, isList := a.([]any)
+		if !isList {
+			return path, a, b
+		}
+		for index := range min(len(got), len(wanted)) {
+			if differs, at, want := jsonDifference(fmt.Sprintf("%s[%d]", path, index), got[index], wanted[index]); differs != "" {
+				return differs, at, want
+			}
+		}
+		if len(got) != len(wanted) {
+			return fmt.Sprintf("%s[%d]", path, min(len(got), len(wanted))), len(got), len(wanted)
+		}
+	default:
+		if !reflect.DeepEqual(a, b) {
+			return path, a, b
+		}
+	}
+	return "", nil, nil
 }
 
 func appendLeavingThePairBehind(t testing.TB, q store.Queryer, issue, what string) int {

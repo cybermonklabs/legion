@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -28,22 +30,20 @@ var priorityMembersReadIndexes = []string{
 // into a read of every row of the priority, which the plans of the corpus at ten times its members
 // show in time (TestThePrioritiesReadAtTenTimesTheMembers) and which a build Job alone runs.
 //
-// On the small fixture of TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite with its
-// fills done, each statement is planned with sequential scans off, under the generic plan a
-// prepared statement settles on (explaintest.AnalyzedGenericPlan) and under the plan made for its
+// On the small fixture of TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite, each
+// statement is planned with sequential scans off, under the generic plan a prepared statement
+// settles on (explaintest.AnalyzedGenericPlan) and under the plan made for its
 // values (explaintest.AnalyzedPlanUnder), with no project named and with one. The fixture's
 // priority_members is one page, which the planner reads whole with sequential scans on whatever
 // indexes exist, so with them off the plan shows which index each part's conditions reach. Every
 // read of priority_members must be an index scan of one of priorityMembersReadIndexes whose Index
 // Cond names priority_id, and the two statements must read each of them.
 //
-// Negative control: the read over the fields from issues (priorityReadIssuesQuery), whose
-// `members` reads every row of the live priorities through priority_members_pkey, fails the check.
+// Negative control: a statement that reads every row of the live priorities fails the check.
 func TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedSmallPriorityWriteFixture(t, handler, database)
-	fillPriorityMembers(t, database)
 	settleSpeedCorpus(t, database)
 	ctx := context.Background()
 	ids := livePriorityIDs(t, database)
@@ -60,7 +60,7 @@ func TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes(t *testi
 	}{
 		{"priorityReadQuery", priorityReadQuery, false},
 		{"prioritySummaryQuery", prioritySummaryQuery, false},
-		{"priorityReadIssuesQuery", priorityReadIssuesQuery, true},
+		{"a read of every row of the live priorities", `select count(*) from priority_members m where m.priority_id = any($1::text[]) and ` + priorityProjectFilterOn("m"), true},
 	} {
 		for scopeNumber, projects := range [][]string{{}, {"CORE"}} {
 			arguments := []any{ids, projects}
@@ -93,6 +93,19 @@ func TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes(t *testi
 			t.Errorf("no plan of priorityReadQuery or prioritySummaryQuery reads %s, so the read does not use the index its migration builds for it", index)
 		}
 	}
+}
+
+func livePriorityIDs(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	nodes, err := prioritystore.List(context.Background(), database.Pool)
+	if err != nil {
+		t.Fatalf("read the live priorities: %v", err)
+	}
+	ids := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		ids = append(ids, node.ID)
+	}
+	return ids
 }
 
 func requirePriorityMembersReadThroughItsIndexes(t testing.TB, plan json.RawMessage, subject string, read map[string]bool) {

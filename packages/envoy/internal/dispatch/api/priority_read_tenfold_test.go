@@ -42,7 +42,7 @@ func TestThePrioritiesReadAtTenTimesTheMembers(t *testing.T) {
 					target := form.target(nil)
 					answer, request := served.warm(t, target)
 					statements := request.own
-					stored := fieldsFillText(form.summary, true)
+					stored := storedPrioritiesText(form.summary)
 					if !slices.ContainsFunc(statements, func(s prioritiesReadStatement) bool { return s.sql == stored }) {
 						t.Fatalf("%s sends no statement over the stored membership and its fields", form.called)
 					}

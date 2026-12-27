@@ -2,7 +2,7 @@
 -- 20261218171513_priority_members_closed.up.sql
 --
 -- The index of the closed rows of `priority_members` by their close, behind the recent closes of
--- GET /api/v1/priorities once its fills are done (priorityReadQuery's `counts_by_state` in
+-- GET /api/v1/priorities (priorityReadQuery's `counts_by_state` in
 -- internal/dispatch/api/priority_queries.go): each live priority's rows that closed inside
 -- priorityClosedWindow, one priority at a time, counted by their status. The read takes the range
 -- of the window under each priority from the index alone, with no visit to the table where its

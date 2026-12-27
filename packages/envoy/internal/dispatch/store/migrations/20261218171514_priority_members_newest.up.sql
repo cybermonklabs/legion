@@ -2,7 +2,7 @@
 -- 20261218171514_priority_members_newest.up.sql
 --
 -- The index of the newest event of the rows of `priority_members` by project, behind the newest
--- event under each priority of GET /api/v1/priorities once its fills are done (priorityReadQuery's
+-- event under each priority of GET /api/v1/priorities (priorityReadQuery's
 -- `newest_by_project` in internal/dispatch/api/priority_queries.go). A row's time is its stored
 -- last_event_at where its stored pair names its last_seq (last_event_at_seq = last_seq), the time
 -- of the issue's event of last_seq that the statement which advanced last_seq wrote beside it

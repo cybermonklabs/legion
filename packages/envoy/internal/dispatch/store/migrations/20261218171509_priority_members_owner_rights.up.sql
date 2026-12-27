@@ -16,12 +16,11 @@
 -- Each of them also loses PUBLIC's EXECUTE, which `create function` grants: a function that runs
 -- as its owner and that any role may call runs the owner's rights for that role. A trigger runs
 -- its function whatever the writing role's EXECUTE, and a function that runs as its owner calls the
--- others with the owner's EXECUTE. Four callers name one of them as the writing role: the fills
--- (store/cursor_fill.go, store/priority_members_fill.go) call `priority_members_lock` and
--- `priority_members_recompute`, `issue_resolved_recompute` calls `priority_members_lock`, and
--- `events_session_title`, the trigger on events, calls `priority_members_lock_shared`. Each process
--- of this release connects as the owner, which keeps its own EXECUTE, so each of those calls works
--- as before; a role that is not the owner needs EXECUTE on those three functions.
+-- others with the owner's EXECUTE. Two other functions call one of them as the writing role:
+-- `issue_resolved_recompute` calls `priority_members_lock`, and `events_session_title`, the trigger
+-- on events, calls `priority_members_lock_shared`. Each process of this release connects as the
+-- owner, which keeps its own EXECUTE, so each of those calls works as before; a role that is not
+-- the owner needs EXECUTE on `priority_members_lock` and `priority_members_lock_shared`.
 -- TestThePriorityMembersKeepingFunctionsRunAsTheirOwner in internal/dispatch/api holds each of them
 -- to its owner's rights, its search_path and no EXECUTE for PUBLIC, and holds that no statement of
 -- the priorities read names a function that runs as its owner.
