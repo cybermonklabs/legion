@@ -513,11 +513,67 @@ export const MARK_END_SCRIPT = `(${installMarkEnd.toString()})(window, ${JSON.st
 
 const POST_SELECTOR = "[data-inbox-thread-turn], [data-inbox-ask-reply]";
 
+// The judge reads posts from geometry, not through the application's own in-view rule, which the
+// gate checks. A post's box crosses the pane's edge by its padding with none of its words in view.
+function postInView(post: Element): boolean {
+  const owner = post.ownerDocument;
+  const page = owner.defaultView;
+  if (page === null) return false;
+  type Box = { top: number; bottom: number; left: number; right: number };
+  // What the window and each clipping box above an element leave open to it.
+  const opens = new Map<Element, Box>();
+  const openTo = (element: Element | null): Box => {
+    if (element === null || element === owner.documentElement || element === owner.body) {
+      return { bottom: page.innerHeight, left: 0, right: page.innerWidth, top: 0 };
+    }
+    const known = opens.get(element);
+    if (known !== undefined) return known;
+    const open = { ...openTo(element.parentElement) };
+    const style = page.getComputedStyle(element);
+    const flows = style.display === "contents" || style.display === "inline";
+    const clipsX = !flows && style.overflowX !== "visible" && style.overflowX !== "";
+    const clipsY = !flows && style.overflowY !== "visible" && style.overflowY !== "";
+    if (clipsX || clipsY) {
+      const outer = element.getBoundingClientRect();
+      const left = outer.left + element.clientLeft;
+      const top = outer.top + element.clientTop;
+      if (clipsX) {
+        open.left = Math.max(open.left, left);
+        open.right = Math.min(open.right, left + element.clientWidth);
+      }
+      if (clipsY) {
+        open.top = Math.max(open.top, top);
+        open.bottom = Math.min(open.bottom, top + element.clientHeight);
+      }
+    }
+    opens.set(element, open);
+    return open;
+  };
+  const meets = (rect: Box, open: Box) =>
+    Math.min(rect.bottom, open.bottom) - Math.max(rect.top, open.top) >= 1 &&
+    Math.min(rect.right, open.right) - Math.max(rect.left, open.left) >= 1;
+  const words = owner.createTreeWalker(post, page.NodeFilter.SHOW_TEXT);
+  for (let text = words.nextNode(); text !== null; text = words.nextNode()) {
+    if ((text.nodeValue ?? "").trim() === "") continue;
+    const open = openTo(text.parentElement);
+    const line = owner.createRange();
+    line.selectNodeContents(text);
+    if ([...line.getClientRects()].some((rect) => meets(rect, open))) return true;
+  }
+  return [...post.querySelectorAll("img")].some(
+    (picture) =>
+      picture.complete &&
+      picture.naturalWidth > 0 &&
+      meets(picture.getBoundingClientRect(), openTo(picture.parentElement))
+  );
+}
+
 function installMarkHolders(
   page: Window & typeof globalThis,
   holders: readonly { readonly part: string; readonly selector: string }[],
   shown: (element: Element) => boolean,
   demanded: (element: Element) => boolean,
+  inView: (post: Element) => boolean,
   post: string
 ): void {
   const wordsOf = (element: Element) => (element.textContent ?? "").replace(/\s+/g, " ");
@@ -584,13 +640,11 @@ function installMarkHolders(
             words: words.trim(),
           };
         }),
-      posts: [...posts]
-        .filter((each) => shown(each))
-        .map((each) => ({
-          body: [...each.querySelectorAll(body)].filter((held) => shown(held) && demanded(held))
-            .length,
-          id: postOf(each) ?? "",
-        })),
+      posts: [...posts].filter(inView).map((each) => ({
+        body: [...each.querySelectorAll(body)].filter((held) => shown(held) && demanded(held))
+          .length,
+        id: postOf(each) ?? "",
+      })),
     };
   };
   Object.assign(page, { __markHolders: markHolders });
@@ -598,7 +652,7 @@ function installMarkHolders(
 
 export const MARK_HOLDERS_SCRIPT = `(${installMarkHolders.toString()})(window, ${JSON.stringify(
   INBOX_OPEN_HOLDER_KINDS.map(({ candidate, part }) => ({ part, selector: candidate }))
-)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()}, ${JSON.stringify(POST_SELECTOR)});`;
+)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()}, ${postInView.toString()}, ${JSON.stringify(POST_SELECTOR)});`;
 
 export interface BoundEvidence {
   readonly matches: readonly {

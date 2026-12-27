@@ -534,7 +534,10 @@ function readinessOf(
 
 const QUOTED_WORDS = 60;
 
-function wholeOf({ atMark, kind, row }: PressRecord, texts: JudgedSeed["texts"]): WholeJudgement {
+export function wholeOf(
+  { atMark, kind, row }: Pick<PressRecord, "atMark" | "kind" | "row">,
+  texts: JudgedSeed["texts"]
+): WholeJudgement {
   if (atMark?.holders === undefined || atMark.posts === undefined) {
     return { verdict: "unchecked", why: ["the record kept no holders at the mark"] };
   }
