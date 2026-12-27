@@ -23,7 +23,7 @@ from typing import NamedTuple
 from unittest import mock
 
 from inventory import build, compare, evidence, outcomes
-from inventory.testrun import Run, bazel_report, case_xml, go_report, write_run
+from inventory.testrun import Run, bazel_report, case_xml, go_report, run_files, write_run
 
 COMMIT = "c0ffee"
 GO, SPLIT = "//p:api_test", "//p:split_test"
@@ -317,13 +317,18 @@ class Scene:
         self.documents = {name: self.document(name, files) for name, files in self.files.items()}
 
     def laid_out(self, name, files):
-        """The directory of a run, in which only what differs from its last state is written."""
-        root, held = self.root / name, self.written.get(name, {})
-        for path in held.keys() - files.reports.keys():
-            (root / "testlogs" / path).unlink()
-        write_run(root, files.events, {path: text for path, text in files.reports.items()
-                                       if held.get(path) != text}, files.invocation)
-        self.written[name] = files.reports
+        """The directory of a run, in which only what differs from its last state is written: a
+        file operation is the dearest step of a loss, and a loss changes one file or two."""
+        root, now = self.root / name, run_files(*files)
+        if name not in self.written:
+            write_run(root, *files)
+        held = self.written.get(name, now)
+        for path in held.keys() - now.keys():
+            (root / path).unlink()
+        for path in now:
+            if held.get(path) != now[path]:
+                (root / path).write_text(now[path])
+        self.written[name] = now
         return root
 
     def document(self, name, files):
