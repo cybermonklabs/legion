@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -147,25 +146,6 @@ func listedClaim(t *testing.T, h *harness, token claim.Token) OperatorClaim {
 	}
 	t.Fatalf("the listing carries no %s: %s", token, recorder.Body)
 	return OperatorClaim{}
-}
-
-func TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	cause := "the shared public leak check could not be installed: the launcher answered \x00 reading " +
-		"https://codeload.example.test/legion/tar.gz/v3?token=" + plantedQueryToken + " for its slice"
-	const want = "the shared public leak check could not be installed: the launcher answered \uFFFD reading " +
-		"https://codeload.example.test/legion/tar.gz/v3 for its slice"
-	refusal := fmt.Errorf("start through its authenticated launcher: %w", runtime.LeakCheckRefusal{Cause: cause})
-
-	stored := refusedStart(t, h, "LEGION-209", refusal)
-
-	if stored.LeakCheckCause != want {
-		t.Errorf("the stored leak-check cause is %q, want %q", stored.LeakCheckCause, want)
-	}
-	if listed := listedClaim(t, h, stored.Token).LeakCheckCause; listed != stored.LeakCheckCause {
-		t.Errorf("the operator's listing answers the leak-check cause %q, want %q, the cause as stored", listed, stored.LeakCheckCause)
-	}
 }
 
 func TestADeathDetailWithNULAndAnInvalidByteIsStoredWithReplacementCharacters(t *testing.T) {

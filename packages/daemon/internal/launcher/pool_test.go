@@ -339,7 +339,7 @@ func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	defer cancel()
 	cfg := Config{
 		Connect: "tcp://" + d.listener.Addr().String(), Sandbox: "pool-legion-acme-widgets-0a1b2c3d-0", PodUID: "uid-pool",
-		RolesDir: dir, Roles: poolRoles, Pool: true, StopGrace: time.Second, LeakCheckDir: t.TempDir(), WatchmanDir: t.TempDir(),
+		RolesDir: dir, Roles: poolRoles, Pool: true, StopGrace: time.Second, WatchmanDir: t.TempDir(),
 	}
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg) }()

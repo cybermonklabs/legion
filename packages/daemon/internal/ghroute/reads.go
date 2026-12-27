@@ -6,11 +6,6 @@ import (
 	"strings"
 )
 
-const (
-	ReadsProvenCheckTag    = "leak-check-v72"
-	ReadsProvenCheckSHA256 = "923d8192858be6db12e0f91ac5997fecf1ee4edb7411e3e87f5a63ea7ddbbc15"
-)
-
 var readLeaves = map[string]map[string]bool{
 	"pr view": readOptions(
 		readRepo+readJSON,

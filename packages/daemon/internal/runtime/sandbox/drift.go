@@ -274,7 +274,6 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	built := builtRoles(pod.Spec)
 	lacking := lackedRoles(built, roles)
 	drifted = append(drifted, rolesDrift(built, lacking)...)
-	drifted = append(drifted, r.leakCheckDrift(recordedLeakChecker(annotations, u.GetAnnotations(), string(pod.UID)))...)
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
 	}

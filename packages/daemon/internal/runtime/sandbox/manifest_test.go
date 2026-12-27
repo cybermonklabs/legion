@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -463,9 +462,6 @@ func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extende
 	}
 	if extended {
 		want[safeToEvictAnnotation] = "false"
-	}
-	if r.leakCheck.Configured() {
-		want[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
 	}
 	if microVM != nil {
 		want[kataDefaultMemoryAnnotation] = "256"
@@ -1055,26 +1051,6 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	}
 }
 
-func TestEveryRoleIsToldTheLeakCheckItsPodInstalls(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(leakguard.InstalledCheck, scratchRoot+"/") {
-		t.Errorf("the install puts the check at %s, want it under the issue's scratch %s", leakguard.InstalledCheck, scratchRoot)
-	}
-	for name, tc := range manifestCases(t) {
-		main := workerOf(t, r, tc.spec)
-		if told := envOf(main)["PUBLIC_LEAK_CHECK"]; told != leakguard.InstalledCheck {
-			t.Errorf("%s is told PUBLIC_LEAK_CHECK=%q, want the installed check %q", name, told, leakguard.InstalledCheck)
-		}
-		if mount := mountHolding(main, leakguard.InstallDir); mount == nil || mount.Name != issueVolume || mount.SubPath != "" {
-			t.Errorf("%s: the install directory %q is on mount %+v, want the pod's own volume mounted at %s", name, leakguard.InstallDir, mount, TreeRoot)
-		}
-	}
-}
-
 func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1088,7 +1064,7 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 			t.Errorf("the shim makes %s, which the runtime sets to %q; want an absolute path under %s", name, dir, TreeRoot)
 		}
 	}
-	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK"}
+	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR"}
 	for name, value := range env {
 		if !strings.HasPrefix(value, TreeRoot+"/") || slices.Contains(made, name) || slices.Contains(theirOwn, name) {
 			continue
@@ -2685,7 +2661,7 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM(), false),
-		contractAnnotation: strconv.Itoa(testContracts.Daemon), gatewayClassSeqAnnotation: "0", leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
+		contractAnnotation: strconv.Itoa(testContracts.Daemon), gatewayClassSeqAnnotation: "0",
 		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)

@@ -266,7 +266,7 @@ func ghRelayStandInProgram(t *testing.T) string {
 
 func ghRelayRig(t *testing.T) (map[string]string, *captureProxy) {
 	t.Helper()
-	env, proxy := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env, proxy := ghCountRig(t)
 	proxy.mu.Lock()
 	clear(proxy.relayAnswers)
 	proxy.mu.Unlock()

@@ -13,7 +13,6 @@ const (
 	DriftSandbox                DriftKind = "sandbox"
 	DriftUnreadableShape        DriftKind = "unreadable_shape"
 	DriftRoles                  DriftKind = "roles"
-	DriftLeakCheck              DriftKind = "leak_check"
 	DriftAccount                DriftKind = "service_account"
 	DriftRoleOverlays           DriftKind = "role_overlays"
 	DriftEnrollment             DriftKind = "enrollment"
@@ -63,8 +62,6 @@ var driftDeclarations = []DriftDeclaration{
 		"nothing (AwaitsPodUpdate); neither writes anything. So the drift opens a round only where a start or a " +
 		"claim of such an agent waits, or where the plan names such an agent, and that round, whose read keeps a " +
 		"pod that holds work, asks each role to push first."},
-	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
-		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +
 		"so a pod on another account holds a grant the deployment has moved away from."},
 	{Kind: DriftRoleOverlays, Drains: true, Reason: "A role's overlays are files its Oh My Pi reads when it starts. No running " +

@@ -110,7 +110,6 @@
 ["TestALaterNoReaderReadOfAnObservedPodIsItsLastRead"]	300
 ["TestALaunchRowOfTheReleaseBeforeNamesNoProfile"]	300
 ["TestALaunchRowTakesTheProfileOfItsOwnLaunch"]	300
-["TestALeakCheckRefusedClaimCarriesItsCause"]	300
 ["TestALeftPodCloseDeclineRecordsWithNoMark"]	300
 ["TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision"]	300
 ["TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState"]	300
@@ -505,6 +504,7 @@
 ["TestTheLaunchProfileWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheLaunchTotalsMigrationLeavesEveryRowReadable"]	300
 ["TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads"]	300
+["TestTheLeakCheckCauseMigrationGivesEveryStoredClaimNoCause"]	300
 ["TestTheLegacyReviewerRunsMigrationKeepsClaimsAndRejectsRowsWithoutReviewerEntries"]	300
 ["TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision"]	300
 ["TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt"]	300

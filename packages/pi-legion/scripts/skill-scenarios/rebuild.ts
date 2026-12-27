@@ -897,7 +897,7 @@ async function main(): Promise<void> {
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
     repositoryId: githubRepositoryId,
     scan: (file) => {
-      required(process.env, "LEGION_LEAK_CHECKER_MANIFEST_SHA256");
+      required(process.env, "LEGION_PRIVATE_NAME_RULES_FILE");
       return scanWithLeakGuard(file);
     },
     scanCredentials: (file) =>

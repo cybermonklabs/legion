@@ -5,5 +5,5 @@ A child another test forks while the file is open for writing holds the write de
 `fork/exec …: text file busy` (ETXTBSY, Go issue 22315), which a serial run never meets.
 `execfile.Write` and `execfile.Append` are `programfile.Write` and `programfile.Append` (section "A file a test runs"), which hold `syscall.ForkLock` for reading from the open to the close, so no fork lands in between;
 `Write` gives the file its mode exactly, not less the umask.
-Code a test runs that writes such a file calls `programfile.Write` itself (`internal/runtime/workerbin`'s scripts, `internal/leakguard`'s private copy of the shared check).
+Code a test runs that writes such a file calls `programfile.Write` itself (`internal/runtime/workerbin`'s scripts, `internal/ghtool`'s gh wrapper).
 A file no program executes (a token, a configuration, a record) needs neither.

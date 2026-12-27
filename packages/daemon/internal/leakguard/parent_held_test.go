@@ -104,7 +104,6 @@ func (h *forkHarness) options(t *testing.T) Options {
 	t.Helper()
 	return Options{
 		Env:        withRules(t, h.fixture.With(pathWith(h.bin), "TMPDIR="+h.tmp, "GH_TOKEN="+forkReadToken).Env),
-		Check:      leakguardtest.Write(t, t.TempDir(), passes),
 		Visibility: answers(Public, nil),
 		Curl:       filepath.Join(h.bin, "curl"),
 	}

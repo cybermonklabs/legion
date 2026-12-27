@@ -65,7 +65,7 @@ type layoutCaptureRun struct {
 	kube                    kubernetes.Interface
 	apiSocket, streamSocket *os.File
 	apiPort, streamPort     int
-	github, leakCheck       string
+	github                  string
 	log                     *slog.Logger
 	d                       *daemon
 	cfg                     config.Config
@@ -219,7 +219,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}
 	}})
-	r.leakCheck = serveLiveLeakCheck(t)
 	r.cfg = r.configuration(layoutOlderImage)
 	if r.rc, err = kubeClient(*r.cfg.Runtime.Kubernetes); err != nil {
 		t.Fatal(err)
@@ -269,9 +268,6 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 	if err != nil {
 		r.t.Fatalf("load the capture's configuration: %v", err)
 	}
-	if cfg.LeakCheck, err = liveLeakCheckSetting(); err != nil {
-		r.t.Fatal(err)
-	}
 	return cfg
 }
 
@@ -292,7 +288,7 @@ func (r *layoutCaptureRun) boot(name, image string) {
 		runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 			held func() bool) (runtime.Runtime, error) {
-			rt, _, err := burstableLiveRuntime(ctx, cfg, r.rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
+			rt, _, err := burstableLiveRuntime(ctx, cfg, r.rc, listener, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
 				opts.Store, opts.StreamURL, opts.Agent = st, address, nil
 				opts.KeptPodStart = keptPodStart(st, opts.Project)
 				opts.ProjectReleaseHolds = held

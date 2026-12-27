@@ -213,7 +213,7 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 		{
 			name: "a column the schema has not got",
 			write: func(t *testing.T) error {
-				if _, err := st.Pool().Exec(ctx, `alter table claims drop column leak_check_cause`); err != nil {
+				if _, err := st.Pool().Exec(ctx, `alter table claims drop column death_charged`); err != nil {
 					t.Fatalf("take the column away: %v", err)
 				}
 				return claimWritten(st.PutClaim(ctx, seeded))

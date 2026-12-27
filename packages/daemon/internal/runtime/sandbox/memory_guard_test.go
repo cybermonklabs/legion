@@ -370,7 +370,7 @@ func TestMemoryGuardServeLauncherHandsAKillToTheReceiverWithTheSessionsOwnIssueR
 	t.Parallel()
 	var logs lockedLog
 	killed, calls := recordedMemoryKills()
-	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
+	launchers := newLaunchers(nil, killed, nil, nil, slogTo(&logs))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
 	w, done := serveLauncherPipe(t, session)
 
@@ -412,7 +412,7 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 	var logs lockedLog
 	issueKilled, issueCalls := recordedMemoryKills()
 	controllerKilled, controllerCalls := recordedControllerMemoryKills()
-	launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
+	launchers := newLaunchers(nil, issueKilled, controllerKilled, nil, slogTo(&logs))
 	session := launchers.accept(controllerToken, "", time.Time{}, shimwire.LauncherHello{PodUID: "pod-c", LauncherID: "l-c"})
 	w, done := serveLauncherPipe(t, session)
 
@@ -444,7 +444,7 @@ func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing
 	t.Parallel()
 	var logs lockedLog
 	killed, calls := recordedMemoryKills()
-	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
+	launchers := newLaunchers(nil, killed, nil, nil, slogTo(&logs))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
 	w, done := serveLauncherPipe(t, session)
 
@@ -501,7 +501,7 @@ func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 			} else {
 				controllerKilled, controllerCalls = recordedControllerMemoryKills()
 			}
-			launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
+			launchers := newLaunchers(nil, issueKilled, controllerKilled, nil, slogTo(&logs))
 			session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
 			w, done := serveLauncherPipe(t, session)
 

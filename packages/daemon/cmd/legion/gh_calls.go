@@ -278,8 +278,6 @@ func (c *ghCallRecord) guardRan(read leakguard.GhRead, err error) {
 	switch {
 	case err != nil:
 		c.guard = ghGuardRefused
-	case read == leakguard.GhReadCheckedOnly:
-		c.guard = ghCheckedOnlyVisibility
 	case read == leakguard.GhReadNoRules:
 		c.guard = ghNoRulesVisibility
 	default:
@@ -288,7 +286,7 @@ func (c *ghCallRecord) guardRan(read leakguard.GhRead, err error) {
 }
 
 func (c *ghCallRecord) visibility() string {
-	if c.guard == ghCheckedOnlyVisibility || c.guard == ghNoRulesVisibility {
+	if c.guard == ghNoRulesVisibility {
 		return c.guard
 	}
 	return c.guardSource

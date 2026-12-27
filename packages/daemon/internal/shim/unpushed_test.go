@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -259,8 +258,7 @@ func newUnpushedWorkspace(t *testing.T) *unpushedWorkspace {
 	f.env = append(fixtureenv.Isolated(f.home),
 		"JJ_USER=tester", "JJ_EMAIL=tester@example.test",
 		"GIT_AUTHOR_NAME=tester", "GIT_AUTHOR_EMAIL=tester@example.test",
-		"GIT_COMMITTER_NAME=tester", "GIT_COMMITTER_EMAIL=tester@example.test",
-		"PUBLIC_LEAK_CHECK="+leakguardtest.Write(t, root, leakguardtest.Passes))
+		"GIT_COMMITTER_NAME=tester", "GIT_COMMITTER_EMAIL=tester@example.test")
 	seed := filepath.Join(root, "seed")
 	for _, dir := range []string{f.remote, seed, f.home} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

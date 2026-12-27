@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The daemon's claim view and operator claim no longer name `leakCheckCause`. The daemon no longer
+  serves it (daemon API entry `leak-check-cause-removed`), and a reader of an older daemon's answer
+  drops the key as it drops any key the schema does not name.
+time: 2026-12-26T18:10:32Z
+custom:
+  Issue: shared-leak-check-removed

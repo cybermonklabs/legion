@@ -709,17 +709,13 @@ cat
 	if err := execfile.Write(stub, []byte(ghStandInPrefix(help)+record), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	check := ghCheckAt(t, ghCheckPasses)
 	return func(t *testing.T, env map[string]string, stdin string, args ...string) (int, string, string) {
 		t.Helper()
 		env["LEGION_GH_PATH"] = stub
 		env["GH_CONFIG_DIR"] = ghconfig.Dir(root, "cybermonklabs")
 		env["LEGION_GH_OWNERS_DIR"] = root
-		env["PUBLIC_LEAK_CHECK"] = check
-		dir := t.TempDir()
-		env["LEAK_CHECK_RECORD"] = filepath.Join(dir, "check")
 		if env["GH_STANDIN_NODE_RECORD"] == "" {
-			env["GH_STANDIN_NODE_RECORD"] = filepath.Join(dir, "lookup")
+			env["GH_STANDIN_NODE_RECORD"] = filepath.Join(t.TempDir(), "lookup")
 		}
 		if len(workingDir) != 0 {
 			return legionGhIn(t, workingDir[0], env, stdin, args...)

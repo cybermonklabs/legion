@@ -238,18 +238,17 @@ func indent(lines string) string {
 	return b.String()
 }
 
-func ghCountRig(t *testing.T, check string) (env map[string]string, proxy *captureProxy) {
+func ghCountRig(t *testing.T) (env map[string]string, proxy *captureProxy) {
 	t.Helper()
 	root, defaultDir := gitCredentialBundle(t)
 	records := t.TempDir()
 	proxy = startCaptureProxy(t)
 	env = map[string]string{
 		"LEGION_GH_PATH": ghCountingStandIn(t), "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-		"PUBLIC_LEAK_CHECK": check, leakguard.CheckerVar: ghManifestOf(t, check), testProvenCheckEnv: ghProvenProgramSHA256,
 		"GH_STANDIN_RECORD": filepath.Join(records, "gh"),
-		"LEAK_CHECK_RECORD": filepath.Join(records, "check"), "XDG_STATE_HOME": filepath.Join(records, "state"),
-		"XDG_CACHE_HOME": filepath.Join(records, "cache"),
-		"LEGION_ROLE":    "tester", "LEGION_ISSUE": "ACME-9", "LEAK_CHECK_STANDIN_TARGET": "acme/widgets",
+		"XDG_STATE_HOME":    filepath.Join(records, "state"),
+		"XDG_CACHE_HOME":    filepath.Join(records, "cache"),
+		"LEGION_ROLE":       "tester", "LEGION_ISSUE": "ACME-9",
 		"GIT_AUTHOR_NAME": "legion-reviewer[bot]",
 	}
 	env["HTTPS_PROXY"], env["https_proxy"] = proxy.url, proxy.url
@@ -300,7 +299,7 @@ func TestALegionGhCallEndsOnceGhsLeftoverProcessWritesNothing(t *testing.T) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
-	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env, _ := ghCountRig(t)
 	env["LEGION_GH_PATH"] = stub
 	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
 	ended := make(chan ghShimRun, 1)
@@ -326,7 +325,7 @@ func wantStandInCounts(t *testing.T, line map[string]any) {
 
 func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 	t.Parallel()
-	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env, _ := ghCountRig(t)
 	before := time.Now()
 	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
 	run := wait()
@@ -336,7 +335,7 @@ func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 	line := ghOneCallLine(t, run)
 	for key, want := range map[string]any{
 		"final": true, "counted": true, "role": "tester", "issue": "ACME-9", "app_slug": "legion-reviewer",
-		"owner": "acme", "repository": "acme/widgets", "command": "pr view", "guard": ghCheckedOnlyVisibility,
+		"owner": "acme", "repository": "acme/widgets", "command": "pr view", "guard": ghNoRulesVisibility,
 	} {
 		if line[key] != want {
 			t.Errorf("the line's %s is %v, want %v: %v", key, line[key], want, line)
@@ -363,7 +362,7 @@ func TestLegionGhCountsGhAPIVerboseAtTheRelay(t *testing.T) {
 	for _, merge := range []bool{false, true} {
 		t.Run(map[bool]string{false: "two files", true: "one file"}[merge], func(t *testing.T) {
 			t.Parallel()
-			env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+			env, _ := ghCountRig(t)
 			if merge {
 				env["LEGION_TEST_SHIM_MERGE"] = "1"
 			}
@@ -388,7 +387,7 @@ func TestLegionGhCountsGhAPIVerboseAtTheRelay(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 	t.Parallel()
-	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env, _ := ghCountRig(t)
 	release := filepath.Join(t.TempDir(), "release")
 	env["GH_STANDIN_RELEASE"], env[testGhCallReportEveryEnv] = release, "100ms"
 	log, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
@@ -446,14 +445,14 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 		guardREST     int
 	}{
 		{name: "a write guarded whole", args: write, guard: ghGuardWhole, source: "github", guardREST: 1},
-		{name: "a read the check alone cleared", args: []string{"pr", "view", "1", "-R", "acme/widgets"}, guard: ghCheckedOnlyVisibility},
+		{name: "a read guarded whole", args: []string{"pr", "view", "1", "-R", "acme/widgets"}, guard: ghGuardWhole, source: "github", guardREST: 1},
 		{name: "a write with no state directory", args: write, noState: true, guard: ghGuardWhole, source: "github", guardREST: 1},
 		{name: "a write with no XDG_STATE_HOME, under a HOME", args: write, noState: true, home: true, guard: ghGuardWhole, source: "github", guardREST: 1},
 		{name: "a write with a relative XDG_STATE_HOME, under a HOME", args: write, relativeState: "state", home: true, guard: ghGuardWhole, source: "github", guardREST: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+			env, _ := ghCountRig(t)
 			env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
 			if tc.noState {
 				delete(env, "XDG_STATE_HOME")
@@ -599,7 +598,6 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 		"GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1", "GH_TELEMETRY": "false",
 		"GH_CONFIG_DIR": ghconfig.Dir(root, "acme"), "LEGION_GH_OWNERS_DIR": root,
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
-		"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 		testGhChildEnv:         "SSL_CERT_FILE=" + proxy.caFile + "\nSSL_CERT_DIR=" + t.TempDir(),
 		"LEGION_ROLE":          "implementer",

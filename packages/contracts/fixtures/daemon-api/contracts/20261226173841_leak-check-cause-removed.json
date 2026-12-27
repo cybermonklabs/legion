@@ -1,0 +1,21 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "claims.*.claim.leakCheckCause",
+        "workers.*.claim.leakCheckCause"
+      ]
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.claims.*.claim.leakCheckCause",
+        "issues.*.workers.*.claim.leakCheckCause"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

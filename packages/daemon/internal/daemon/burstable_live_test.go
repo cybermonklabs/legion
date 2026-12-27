@@ -118,7 +118,6 @@ type liveRoots struct {
 	clients       *kubernetes.Clientset
 	restConfig    *rest.Config
 	listener      *stream.Listener
-	leakCheckAPI  string
 	stopRuntime   context.CancelFunc
 	prompt        string
 	mu            sync.Mutex
@@ -163,7 +162,7 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		for range listener.Events() {
 		}
 	}()
-	l.listener, l.leakCheckAPI = listener, serveLiveLeakCheck(t)
+	l.listener = listener
 	if err := l.startRuntime(cfg, log, options...); err != nil {
 		t.Fatalf("the Sandbox runtime: %v", err)
 	}
@@ -180,7 +179,7 @@ func (l *liveRoots) startRuntime(cfg config.Config, log *slog.Logger, options ..
 	}
 	ctx, cancel := context.WithCancel(l.ctx)
 	l.stopRuntime = cancel
-	rt, _, err := burstableLiveRuntime(ctx, cfg, l.restConfig, l.listener, l.leakCheckAPI, log, l.repo, options...)
+	rt, _, err := burstableLiveRuntime(ctx, cfg, l.restConfig, l.listener, log, l.repo, options...)
 	if err != nil {
 		cancel()
 		return err

@@ -29,7 +29,6 @@ const (
 	prepushStandInWrappers     = "PREPUSH_STANDIN_WRAPPERS"
 	prepushStandInLocal        = "PREPUSH_STANDIN_LOCAL"
 	prepushStandInClient       = "PREPUSH_STANDIN_CLIENT"
-	prepushCheckLog            = "PREPUSH_HARNESS_CHECK_LOG"
 	prepushPushMark            = "PREPUSH_PUSH_MARK"
 	prepushHarnessGit          = "PREPUSH_HARNESS_GIT"
 	prepushHarnessGitLog       = "PREPUSH_HARNESS_GIT_LOG"
@@ -51,10 +50,6 @@ var prepushAdded = []string{
 	"PREPUSH_STANDIN_COMMIT", "PREPUSH_STANDIN_REF", "PREPUSH_STANDIN_BASE",
 	"PWD", "OLDPWD", "SHLVL", "_",
 }
-
-const prepushCheck = "cat >>\"$" + prepushCheckLog + "\"\n"
-
-var prepushZero = strings.Repeat("0", 40)
 
 type prepushKit struct {
 	dir, legion, hooks, list, bin, git, jj string

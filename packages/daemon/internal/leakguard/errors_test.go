@@ -58,7 +58,7 @@ func TestNoAnswerPrintsACredentialThePushsNameCarries(t *testing.T) {
 	} {
 		what := PushName(tc.remote)
 		for _, answer := range []error{
-			&Refusal{What: what, By: bySharedCheck, Lines: []string{"the remote " + tc.remote + " refused"}},
+			&Refusal{What: what, By: byRules, Lines: []string{"the remote " + tc.remote + " refused"}},
 			&SetupFailure{What: what, Why: "--body-file " + tc.remote + " could not be read", Err: errors.New("fatal: unable to access '" + tc.remote + "/'")},
 			&NotFound{What: what, Repo: "acme/widgets"},
 		} {

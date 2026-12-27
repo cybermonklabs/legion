@@ -21,9 +21,9 @@ func TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt(t *testing.T) {
 		{"pr checks --watch whose repository cannot be resolved", []string{"pr", "checks", "https://github.com/sjawhar/legion/pull/1", "-R", "acme/widgets", "--watch"}, checksTopic},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := run(t, ghCheckAt(t, ghCheckPasses), "", tc.args...)
-			if got.code != 2 || got.gh != "" || got.checked != "" {
-				t.Errorf("legion gh %q = exit %d, gh %q, check %q; want exit 2 before the leak guard or gh runs", tc.args, got.code, got.gh, got.checked)
+			got := run(t, "", tc.args...)
+			if got.code != 2 || got.gh != "" {
+				t.Errorf("legion gh %q = exit %d, gh %q; want exit 2 before the leak guard or gh runs", tc.args, got.code, got.gh)
 			}
 			if !strings.Contains(got.stderr, tc.topic) || !strings.Contains(got.stderr, "so it sends nothing") {
 				t.Errorf("legion gh %q's refusal = %q; want it to name the Envoy topic %s", tc.args, got.stderr, tc.topic)
@@ -40,9 +40,9 @@ func TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt(t *testing.T) {
 		{"run view", []string{"run", "view", "42", "-R", "acme/widgets", "--json", "jobs"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := run(t, ghCheckAt(t, ghCheckPasses), "", tc.args...)
-			if got.code != 7 || strings.Count(got.gh, "gh "+strings.Join(tc.args, " ")+"\n") != 1 || got.checked == "" {
-				t.Errorf("legion gh %q = exit %d, gh %q, check %q, stderr %q; want the guard's check, then gh run once as written and its own exit 7", tc.args, got.code, got.gh, got.checked, got.stderr)
+			got := run(t, "", tc.args...)
+			if got.code != 7 || strings.Count(got.gh, "gh "+strings.Join(tc.args, " ")+"\n") != 1 {
+				t.Errorf("legion gh %q = exit %d, gh %q, stderr %q; want gh run once as written and its own exit 7", tc.args, got.code, got.gh, got.stderr)
 			}
 		})
 	}

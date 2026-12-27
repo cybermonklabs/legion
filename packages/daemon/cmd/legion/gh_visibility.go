@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"os/exec"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
@@ -26,14 +23,6 @@ func init() {
 	programbound.Register(&visibilityAnswerBound)
 }
 
-func sharedCheckVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, bool) {
-	repo, ok := visibilityReadRepository(env)
-	if !ok || !slices.Equal(argv, leakguard.VisibilityReadArgs(env[leakguard.VisibilityReadVar])) {
-		return ghrepo.Repository{}, false
-	}
-	return repo, true
-}
-
 func visibilityReadRepository(env map[string]string) (ghrepo.Repository, bool) {
 	slug := env[leakguard.VisibilityReadVar]
 	if slug == "" {
@@ -42,26 +31,6 @@ func visibilityReadRepository(env map[string]string) (ghrepo.Repository, bool) {
 	repo, err := ghrepo.Parse(leakguard.VisibilityReadVar, slug)
 	return repo, err == nil
 }
-
-var parentLookupUnset = []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", leakguard.VisibilityReadVar}
-
-func sharedCheckParentLookup(argv []string, env map[string]string) (ghrepo.Repository, bool) {
-	if len(argv) < 4 || env["GH_HOST"] != "github.com" {
-		return ghrepo.Repository{}, false
-	}
-	slug, ok := strings.CutPrefix(argv[3], "repos/")
-	if !ok || !slices.Equal(argv, leakguard.ParentLookupArgs(slug)) {
-		return ghrepo.Repository{}, false
-	}
-	for _, name := range parentLookupUnset {
-		if _, set := env[name]; set {
-			return ghrepo.Repository{}, false
-		}
-	}
-	repo, err := ghrepo.Parse("the shared check's parent lookup", slug)
-	return repo, err == nil
-}
-
 func ghVisibilityReadChild(environ []string, wrapper string, repo ghrepo.Repository, relays *ghRelays) (leakguard.GhReadChild, error) {
 	return ghRecordReadChild(ghGuardReadEnviron(environ), wrapper, repo, relays)
 }
@@ -168,85 +137,4 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 	c.repository = owner + "/" + repo.Name()
 	c.owner = ghCallOwner(read, ghRoutedDir(childEnv), owner)
 	c.appSlug = ghAppSlug(read)
-}
-
-func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Repository, stdout, stderr io.Writer, call *ghCallRecord) int {
-	call.guardReads(repo, ghGuardReadEnviron(environ))
-	if status, ok := signalled(ctx); ok {
-		return status
-	}
-	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&visibilityAnswerBound))
-	defer cancel()
-	var reading sync.Once
-	onRead := func(repo ghrepo.Repository, childEnv []string) {
-		reading.Do(func() {
-			call.guardRepository(repo, childEnv)
-			call.startReporting()
-		})
-	}
-	visibility, err := leakguard.New(leakguardOptions(leakguard.Options{
-		OnCurl: call.curlRead(ghKindGuardRead), GhRead: ghGuardRead(call.env, call.relays, onRead), Env: environ,
-	})).FreshVisibility(bounded, repo.String())
-	if status, ok := signalled(ctx); ok {
-		return status
-	}
-	if err != nil {
-		ghroute.PrintRefusal(stderr, err)
-		return 1
-	}
-	fmt.Fprintln(stdout, visibility)
-	return 0
-}
-
-func answerParentLookup(ctx context.Context, started time.Time, environ []string, wrapper string, argv []string, repo ghrepo.Repository, stdout, stderr io.Writer, call *ghCallRecord) int {
-	call.guardReads(repo, environ)
-	if status, ok := signalled(ctx); ok {
-		return status
-	}
-	read, err := ghRecordReadChild(environ, wrapper, repo, call.relays)
-	if err != nil {
-		ghroute.PrintRefusal(stderr, err)
-		return 1
-	}
-	call.guardRepository(repo, read.Env)
-	bound := programbound.Of(&visibilityAnswerBound)
-	bounded, cancel := context.WithDeadline(ctx, started.Add(bound))
-	defer cancel()
-	child := exec.CommandContext(bounded, read.Program, argv...)
-	child.Env = read.Env
-	child.Stdout, child.Stderr = stdout, stderr
-	killed := procgroup.Configure(child)
-	call.startReporting()
-	if err := child.Start(); err != nil {
-		if status, ok := signalled(ctx); ok {
-			return status
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			ghroute.PrintRefusal(stderr, parentLookupNotStarted(bound))
-			return 1
-		}
-		ghroute.PrintRefusal(stderr, ghRunError(read.Program, err))
-		return 1
-	}
-	err = child.Wait()
-	if status, ok := signalled(ctx); ok {
-		return status
-	}
-	if killed() {
-		ghroute.PrintRefusal(stderr, parentLookupStopped(bound))
-		return 1
-	}
-	status, err := ghRunStatus(read.Program, err)
-	if err != nil {
-		ghroute.PrintRefusal(stderr, err)
-	}
-	return status
-}
-
-func parentLookupNotStarted(bound time.Duration) error {
-	return fmt.Errorf("the shared check's parent lookup reached its bound of %d ms, counted from the start of this call, before gh started, so gh was not started and the lookup answers nothing", bound.Milliseconds())
-}
-
-func parentLookupStopped(bound time.Duration) error {
-	return fmt.Errorf("the shared check's parent lookup reached its bound of %d ms, counted from the start of this call, so its gh was stopped and the lookup answers nothing", bound.Milliseconds())
 }

@@ -51,7 +51,7 @@ func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
 				},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+					guard := guardWith(t, Public)
 					err := guard.Push(bound(t), mainPush(repo, base, tc.head, "origin", destination))
 					wantReport(t, err, tc.want...)
 				})
@@ -179,7 +179,7 @@ func TestAMergesFileAboveTheBoundRefusesThePush(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, base, head, destination := mergePushOf(t, tc.held, tc.side, tc.added)
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			guard.blobBound = 64
 			err := guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))
 			if tc.failure != nil {

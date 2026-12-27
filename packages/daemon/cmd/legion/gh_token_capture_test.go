@@ -85,7 +85,6 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		"GH_TOKEN=", "GITHUB_TOKEN=", "GH_HOST=",
 		"GH_CONFIG_DIR=" + ghconfig.Dir(root, "acme"), "LEGION_GH_OWNERS_DIR=" + root,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
-		"PUBLIC_LEAK_CHECK=" + leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 		leakguard.RulesFileVar + "=" + leakguardtest.WriteRules(t, t.TempDir()),
 		leakguard.PrivateNamesConfigVar + "=" + writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "private-names.toml"), "[[rules]]\nid = \"fixture-private-name\"\nregex = '''quillmoth[-]marker'''\n"),
 		testGhChildEnv + "=" + strings.Join([]string{"SSL_CERT_FILE=" + proxy.caFile, "SSL_CERT_DIR=" + t.TempDir(), "GIT_SSL_CAINFO=" + proxy.caFile}, "\n"),
@@ -580,7 +579,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		check(tc.dir, tc.env, tc.args, tc.owner, tc.refuse)
 	}
 
-	proven := []string{"PUBLIC_LEAK_CHECK=" + ghCheckAt(t, ghCheckPasses), testProvenCheckEnv + "=" + ghProvenProgramSHA256}
+	noRules := []string{leakguard.RulesFileVar + "="}
 	for _, tc := range []struct {
 		dir   string
 		env   []string
@@ -608,7 +607,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		{marked, nil, []string{"repo", "view", "octocat/hello", "--json", "nameWithOwner"}, "acme", "octocat"},
 	} {
 		what := "legion gh " + strings.Join(tc.args, " ")
-		code, out := runIn(tc.dir, slices.Concat(ghEnv, proven, tc.env), legionCopy(t), append([]string{"gh"}, tc.args...)...)
+		code, out := runIn(tc.dir, slices.Concat(ghEnv, noRules, tc.env), legionCopy(t), append([]string{"gh"}, tc.args...)...)
 		requests := proxy.take()
 		if len(requests) == 0 {
 			t.Errorf("%s = exit %d, %q, and sent GitHub nothing; want its requests sent with %s's token", what, code, out, tc.owner)
@@ -641,7 +640,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		{home, []string{"api", "graphql", "-f", "owner=octocat", "-f", "org=sjawhar", "-f", "query=query{viewer{login}}"}},
 		{outsideClone, []string{"api", "user"}},
 	} {
-		check(tc.dir, proven, tc.args, "", `the role's GitHub App is not installed on "octocat"`)
+		check(tc.dir, nil, tc.args, "", `the role's GitHub App is not installed on "octocat"`)
 	}
 
 	guardsRead := capturedRequest{host: "api.github.com", path: "/repos/acme/widgets", owner: "acme", auth: "token " + tokens["acme"]}

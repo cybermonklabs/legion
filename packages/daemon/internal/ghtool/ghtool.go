@@ -52,18 +52,16 @@ type Recorder interface {
 }
 
 type Host struct {
-	GH                      string
-	Git                     string
-	Legion                  string
-	StateDir                string
-	Credential              appauth.RoleCredential
-	Calls                   Recorder
-	Log                     *slog.Logger
-	Now                     func() time.Time
-	LeakCheck               LeakChecker
-	LeakCheckManifestSHA256 string
-	PrivateNameRules        string
-	Environ                 []string
+	GH               string
+	Git              string
+	Legion           string
+	StateDir         string
+	Credential       appauth.RoleCredential
+	Calls            Recorder
+	Log              *slog.Logger
+	Now              func() time.Time
+	PrivateNameRules string
+	Environ          []string
 }
 
 type Answer struct {
@@ -75,7 +73,6 @@ type Answer struct {
 	owners                                string
 	defaultDir                            string
 	home, config, cache, data, state, cwd string
-	copies                                string
 	rules                                 string
 	wrapper                               string
 	usage                                 string
@@ -93,13 +90,11 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 		return nil, fmt.Errorf("the gh tool's legion %q is not an absolute path", host.Legion)
 	case host.StateDir == "" || host.Credential == nil || host.Calls == nil || host.Log == nil || host.Now == nil:
 		return nil, errors.New("the gh tool's host lacks its state directory, credential, recorder, log or clock")
-	case host.LeakCheck == nil:
-		return nil, errors.New("the gh tool's host names no shared public leak check for its guard to run before every call")
 	case agent.Repository.IsZero():
 		return nil, fmt.Errorf("the gh tool for %s's %s: the issue's repository is unknown", agent.Issue, agent.Role)
 	}
 	dir, err := MakeAnswerDir(host.StateDir, question, "gh", "home", "work", filepath.Join("xdg", "config"), filepath.Join("xdg", "cache"),
-		filepath.Join("xdg", "data"), filepath.Join("xdg", "state"), "leak-check-copies", "bin")
+		filepath.Join("xdg", "data"), filepath.Join("xdg", "state"), "bin")
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +103,7 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	a.home, a.cwd = filepath.Join(a.dir, "home"), filepath.Join(a.dir, "work")
 	a.config, a.cache = filepath.Join(a.dir, "xdg", "config"), filepath.Join(a.dir, "xdg", "cache")
 	a.data, a.state = filepath.Join(a.dir, "xdg", "data"), filepath.Join(a.dir, "xdg", "state")
-	a.wrapper, a.copies = filepath.Join(a.dir, "bin", "gh"), filepath.Join(a.dir, "leak-check-copies")
+	a.wrapper = filepath.Join(a.dir, "bin", "gh")
 	opened := false
 	defer func() {
 		if !opened {
@@ -231,10 +226,6 @@ func Run(ctx context.Context, call Call) Result {
 	if why != "" {
 		return a.refuse(ctx, call, argv, started, why)
 	}
-	check, bytecodeEnv, err := a.host.LeakCheck.Check()
-	if err != nil {
-		return a.guardRefusal(ctx, call, run, started, "", err)
-	}
 	ctx, cancel := context.WithTimeout(ctx, call.Bounds.GHCall)
 	defer cancel()
 	if review {
@@ -252,7 +243,7 @@ func Run(ctx context.Context, call Call) Result {
 	if target.Watches {
 		return a.refuse(ctx, call, run, started, watchRefusal(target.Command))
 	}
-	if err := a.leakGuard(ctx, check, bytecodeEnv, run, target, dir); err != nil {
+	if err := a.leakGuard(ctx, run, target, dir); err != nil {
 		return a.guardRefusal(ctx, call, run, started, targetRepo(target), err)
 	}
 	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, owner, started)); err != nil {

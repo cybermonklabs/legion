@@ -437,7 +437,7 @@ func TestTheRelayKeepsSeparateTransportsForEachChildEnvironmentAndRoute(t *testi
 
 func TestEveryRelayEntryRejectsTheCallersTrustOverrides(t *testing.T) {
 	t.Parallel()
-	for _, entry := range []string{"caller", "shared visibility", "pre-push"} {
+	for _, entry := range []string{"caller", "pre-push"} {
 		t.Run(entry, func(t *testing.T) {
 			t.Parallel()
 			env, proxy := ghRelayRig(t)
@@ -453,9 +453,6 @@ func TestEveryRelayEntryRejectsTheCallersTrustOverrides(t *testing.T) {
 			switch entry {
 			case "caller":
 				_ = ghRelayRun(t, env, "api", "rate_limit")
-			case "shared visibility":
-				env[leakguard.VisibilityReadVar] = "acme/widgets"
-				_ = ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
 			case "pre-push":
 				dir, _, updates := aPushFixture(t, "a fixture commit")
 				env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())

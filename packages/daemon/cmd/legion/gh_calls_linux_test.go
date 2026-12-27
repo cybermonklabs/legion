@@ -31,7 +31,7 @@ func TestALegionGhCallWithATerminalForStandardErrorIsCounted(t *testing.T) {
 	t.Parallel()
 	master, slave := ghOpenPty(t)
 	go func() { _, _ = io.Copy(io.Discard, master) }()
-	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env, _ := ghCountRig(t)
 	_, wait := ghShim(t, t.TempDir(), slave, env, "", "pr", "view", "1", "-R", "acme/widgets")
 	run := wait()
 	if run.code != 7 {

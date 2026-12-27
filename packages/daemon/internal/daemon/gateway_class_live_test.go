@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1929,12 +1928,6 @@ func serveOnHost(t *testing.T, host string, handler http.Handler) string {
 
 func gatewayClassGitHub(t *testing.T) string {
 	t.Helper()
-	setting, err := liveLeakCheckSetting()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tarball := leakguardtest.GitHubTarball(t, liveLeakCheckMembers())
-	tarballs := "/repos/" + setting.Repository.String() + "/tarball/"
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		rest, isRepository := strings.CutPrefix(req.URL.Path, "/repos/")
 		parts := strings.Split(rest, "/")
@@ -1943,8 +1936,6 @@ func gatewayClassGitHub(t *testing.T) string {
 			branch = gatewayClassKindDefaultBranch
 		}
 		switch {
-		case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, tarballs):
-			_, _ = w.Write(tarball)
 		case req.Method == http.MethodPost && req.URL.Path == "/graphql":
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		case req.Method == http.MethodGet && isRepository && len(parts) == 2:

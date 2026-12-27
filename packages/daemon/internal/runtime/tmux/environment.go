@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -19,10 +18,6 @@ const legionPrefix = "LEGION_"
 var tmuxServerVariables = []string{"TMUX", "TMUX_PANE"}
 
 var gitIdentityNames = runtime.GitIdentity{}.Env()
-
-func resolveLeakCheck(environ []string) (string, error) {
-	return leakguard.New(leakguard.Options{Env: environ}).Resolve()
-}
 
 func readProviderKeyNames(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
@@ -69,8 +64,6 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 			return fmt.Errorf("tmux runtime: provider key %s: %s", name, why)
 		case carried(name):
 			return fmt.Errorf("tmux runtime: provider key %s is a variable every pane already carries", name)
-		case launcherOwned[name]:
-			return fmt.Errorf("tmux runtime: provider key %s is one only a pod's launcher sets, which no pane is told", name)
 		case carried(name + "_FILE"):
 			return fmt.Errorf("tmux runtime: provider key %s would not reach OMP: every pane carries %s_FILE", name, name)
 		}
@@ -85,8 +78,6 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 			return fmt.Errorf("tmux runtime: pane variable %s: %s", name, why)
 		case theRuntimeSets(name, account, broker):
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
-		case launcherOwned[name]:
-			return fmt.Errorf("tmux runtime: pane variable %s is one only a pod's launcher sets, which no pane is told", name)
 		case isIdentity:
 			return fmt.Errorf("tmux runtime: pane variable %s is part of the git identity each launch sets for its role", name)
 		case runtime.HoldsSecretValue(name):
@@ -236,7 +227,7 @@ func daemonClientEnvironment(paneEnv map[string]string, environ []string) []stri
 }
 
 var VariablesTheRuntimeSets = func() []string {
-	names := map[string]bool{leakguard.CheckVar: true, runtime.ClaudeConfigDirVariable: true, runtime.SessionExclusiveVariable: true}
+	names := map[string]bool{runtime.ClaudeConfigDirVariable: true, runtime.SessionExclusiveVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {
 		maps.Copy(names, set)
 	}

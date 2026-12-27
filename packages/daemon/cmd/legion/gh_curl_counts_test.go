@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
@@ -79,7 +77,7 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanTheExit(t *testing.T) {
 
 func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"shared visibility", "pre-push visibility", "pre-push parent", "credential", "direct credential helper"} {
+	for _, kind := range []string{"pre-push visibility", "pre-push parent", "credential", "direct credential helper"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			env, proxy := ghRelayRig(t)
@@ -88,10 +86,6 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 			charged, guardREST := 1, 0
 			var run ghShimRun
 			switch kind {
-			case "shared visibility":
-				env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
-				env[leakguard.VisibilityReadVar] = "acme/widgets"
-				run = ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
 			case "pre-push visibility", "pre-push parent":
 				dir, _, update := aPushFixture(t, "a fixture commit")
 				env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
@@ -145,51 +139,6 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 			}
 			if got := len(proxy.relayTake()); got != charged {
 				t.Errorf("proxy received %d requests, want %d", got, charged)
-			}
-		})
-	}
-}
-
-func TestACurlVisibilityReadHandsItsActualCountsToTheEnclosingGuard(t *testing.T) {
-	t.Parallel()
-	for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusNotModified} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			t.Parallel()
-			env, proxy := ghRelayRig(t)
-			path := filepath.Join(t.TempDir(), "guard-counts")
-			if err := os.WriteFile(path, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			env[ghGuardCountsVar] = path
-			env[leakguard.VisibilityReadVar] = "acme/widgets"
-			env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
-			env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
-			proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets", ghRelayReply{Status: status, Body: ghRelayBody})
-			run := ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
-			wantCode := 1
-			if status == http.StatusOK {
-				wantCode = 0
-			}
-			if run.code != wantCode {
-				t.Fatalf("exit %d, want %d: %q", run.code, wantCode, run.stderr)
-			}
-			if lines := run.lines(t); len(lines) != 0 {
-				t.Errorf("handed-over curl counts were also logged: %v", lines)
-			}
-			var counts ghRequests
-			if err := json.Unmarshal([]byte(readRecord(t, path)), &counts); err != nil {
-				t.Fatal(err)
-			}
-			want := ghRouteCounts{Charged: 1}
-			if status == http.StatusNotModified {
-				want = ghRouteCounts{Revalidated: 1}
-			}
-			if counts.REST != 1 || counts.Charged != want.Charged || counts.Revalidated != want.Revalidated ||
-				counts.Refused != 0 || len(counts.RESTPaths) != 1 || counts.RESTPaths["repo"] != want {
-				t.Errorf("curl handed over %+v, want one attempt with %+v", counts, want)
-			}
-			if got := len(proxy.relayTake()); got != 1 {
-				t.Errorf("proxy received %d requests, want one", got)
 			}
 		})
 	}

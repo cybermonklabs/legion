@@ -87,8 +87,7 @@
         "promptRetires": 0
       },
       "uncertainStreak": 0,
-      "pluginContract": 0,
-      "leakCheckCause": "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s"
+      "pluginContract": 0
     }
   ],
   "pod_update_rounds": {
