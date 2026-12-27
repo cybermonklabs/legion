@@ -207,3 +207,27 @@ func TestARoleOutsideEveryProjectNamesNone(t *testing.T) {
 		t.Errorf("the page = %+v, want one copy of no project", page)
 	}
 }
+
+// TestTheRecordOfACopyStandsInBase64 sends from a session whose id a header could not hold as plain text.
+func TestTheRecordOfACopyStandsInBase64(t *testing.T) {
+	s := plainScene(t)
+	a, dashed := agent(sessionA), agent("ses-with-dashes")
+	s.holds(a)
+	s.send(dashed, "m-1", nil)
+	s.read(a)
+	stored, err := s.world.Mail.Read(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+s.copies[0].Copy)
+	if err != nil || len(stored.Meta) != 1 {
+		t.Fatalf("the copy is stored with %v, %v", stored.Meta, err)
+	}
+	for name, value := range stored.Meta {
+		if strings.Contains(value, "-") {
+			t.Errorf("the header %s holds a text of the sender: %s", name, value)
+		}
+	}
+	if got := s.refuse(a); got.Result != native.RoleEndResultDone {
+		t.Fatalf("a refusal hears %+v", got)
+	}
+	if told := notices(s); len(told) != 1 || told[0].Subject != "notifications.envoy.notice.ACME.ses-with-dashes" {
+		t.Errorf("the notice goes to %+v", told)
+	}
+}

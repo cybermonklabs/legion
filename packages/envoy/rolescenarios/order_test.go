@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func (n losesPushes) Push(ctx context.Context, subject string, body []byte) erro
 // One replica dies in the middle of 1,000 messages, and every second push is lost. The holder reads as the
 // client libraries do: after its last copy when a push comes, and from the start once a minute.
 func TestARoleMailboxIsReadInOrder(t *testing.T) {
-	const messages, atWork = 1000, 600
+	const messages, atWork, atOnce = 1000, 600, 4
 	var pushes atomic.Int64
 	r := newRig(t, func(stores roleservice.Stores) roleservice.Stores {
 		stores.Notices = losesPushes{stores.Notices, &pushes}
@@ -42,19 +43,26 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		for i := range messages {
-			r.sent(sender, fmt.Sprintf("message-%04d", i))
-			if i == messages/2 {
-				r.replicas[0].down.Store(true)
-			}
+		var senders sync.WaitGroup
+		for first := range atOnce {
+			senders.Go(func() {
+				for i := first; i < messages; i += atOnce {
+					r.sent(sender, fmt.Sprintf("message-%04d", i))
+					if i == messages/2 {
+						r.replicas[0].down.Store(true)
+					}
+				}
+			})
 		}
+		senders.Wait()
 	}()
 
 	var handled []string
+	var order []uint64
 	read := func() {
 		for _, c := range a.reads() {
 			if a.receipt(c) == native.RoleEndResultDone {
-				handled = append(handled, textOf(t, c.Body))
+				handled, order = append(handled, textOf(t, c.Body)), append(order, c.Seq)
 			}
 		}
 	}
@@ -78,8 +86,12 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 		t.Errorf("a message after the claim is %+v", last)
 	}
 	handled = append(handled, b.handles()...)
-	if !slices.IsSorted(handled[:messages]) || len(slices.Compact(slices.Clone(handled))) != messages+1 {
-		t.Errorf("%d messages are handled, or not in the order in which they were stored", len(handled))
+	for _, c := range copies {
+		order = append(order, c.Seq)
+	}
+	slices.Sort(handled)
+	if !slices.IsSorted(order) || len(order) != messages+1 || len(slices.Compact(handled)) != messages+1 {
+		t.Errorf("%d messages are handled, or not in the order in which they were stored", len(order))
 	}
 	if n := r.inMailbox(); n != 0 {
 		t.Errorf("%d copies are left", n)

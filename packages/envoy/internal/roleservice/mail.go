@@ -1,6 +1,7 @@
 package roleservice
 
 import (
+	"encoding/base64"
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
@@ -8,7 +9,8 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// copyHeader holds the rolelease.CopyRecord of a copy.
+// copyHeader holds the rolelease.CopyRecord of a copy, in base64, so that no text of a sender stands in a
+// header.
 const copyHeader = "Envoy-Role-Copy"
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
@@ -20,11 +22,15 @@ func newMail(stores Stores, options Options) *rolemailbox.Box {
 
 func copyMeta(record rolelease.CopyRecord) (map[string]string, error) {
 	text, err := rolelease.EncodeCopy(record)
-	return map[string]string{copyHeader: string(text)}, err
+	return map[string]string{copyHeader: base64.StdEncoding.EncodeToString(text)}, err
 }
 
 func copyRecord(c rolemailbox.Copy) (rolelease.CopyRecord, error) {
-	record, err := rolelease.DecodeCopy([]byte(c.Meta[copyHeader]))
+	text, err := base64.StdEncoding.DecodeString(c.Meta[copyHeader])
+	var record rolelease.CopyRecord
+	if err == nil {
+		record, err = rolelease.DecodeCopy(text)
+	}
 	if err != nil {
 		return rolelease.CopyRecord{}, fmt.Errorf("%w: copy %s: %w", rolemailbox.ErrUnreadable, c.ID, err)
 	}

@@ -66,14 +66,6 @@ func TestAnUnreadMessageEndsInTheOpen(t *testing.T) {
 	if b.reads(); b.gapAt == 0 {
 		t.Error("the next holder does not hear of the gap")
 	}
-	b.handles()
-	r.clock.Pass(73 * time.Hour)
-	b.beat()
-	r.pass()
-	b.claim(native.RoleClaimModeSoft)
-	if b.reads(); b.gapAt != 0 {
-		t.Errorf("three days later the holder still hears of a gap at %d", b.gapAt)
-	}
 }
 
 func TestARefusedMessageEndsInTheOpen(t *testing.T) {

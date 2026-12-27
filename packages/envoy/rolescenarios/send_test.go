@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon-acme", Projects: []string{"ACME"}}
+	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "acme", Projects: []string{"ACME"}}
 	dispatch = rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}
 )
 

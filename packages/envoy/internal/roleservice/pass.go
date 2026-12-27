@@ -52,8 +52,10 @@ func (e *Engine) Pass(ctx context.Context) error {
 		return err
 	}
 	err = e.passMail(ctx)
+	// The marks are read first, so the leases have each role that a session claimed before its mark.
+	standing, marksErr := e.standingMarks(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err = errors.Join(err, e.passSuspended(ctx, held, heldErr, servesAll))
+	err = errors.Join(err, e.passSuspended(ctx, standing, held, errors.Join(marksErr, heldErr), servesAll))
 	if now := e.now(); now.Sub(e.pass.tidied) >= tidyEvery {
 		e.pass.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
