@@ -659,11 +659,13 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		if sourceKind != "" {
-			if err := readSnapshotTime(tx.QueryRow(ctx, askSnapshotV2Query)); err != nil {
+			var viewer model.Viewer
+			var opening pgx.Batch
+			opening.Queue(askSnapshotV2Query).QueryRow(readSnapshotTime)
+			if err := access.QueueResolve(&opening, actor, &viewer); err != nil {
 				return err
 			}
-			viewer, err := access.Resolve(ctx, tx, actor)
-			if err != nil {
+			if err := s.sendStage(ctx, tx, &opening).Close(); err != nil {
 				return err
 			}
 			mapped, err := s.readQuestionMap(ctx, tx, viewer, who, sourceKind, sourceID)
@@ -705,11 +707,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		threads, err = s.readAsksV2Details(ctx, tx, who, rows, include.thread, trees)
 		return err
 	})
-	if err != nil {
+	if err != nil && !threads.routeLookup().failed() {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	threads.resolveRoutes(s.askRouteReachReader(ctx))
+	threads.routeLookup().resolve(ctx, s)
 	if err := s.finishAsksV2Read(ctx, rows, threads, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

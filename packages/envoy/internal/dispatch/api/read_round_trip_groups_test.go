@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,6 +39,7 @@ const (
 	roundTripStoredRoster    roundTripExtra = "stored-roster"
 	roundTripLimitedMember   roundTripExtra = "limited-member"
 	roundTripNoReplies       roundTripExtra = "no-replies"
+	roundTripDeletedPosts    roundTripExtra = "deleted-posts"
 )
 
 type roundTripRead struct {
@@ -55,7 +57,7 @@ func roundTripReads(atCut bool) []roundTripRead {
 		reads = append(reads, roundTripRead{extra: roundTripDisplayTrees, row: row})
 	}
 	if !atCut {
-		reads = append(reads, roundTripRead{extra: roundTripMissingRoots}, roundTripRead{extra: roundTripStoredRoster})
+		reads = append(reads, roundTripRead{extra: roundTripMissingRoots}, roundTripRead{extra: roundTripStoredRoster}, roundTripRead{extra: roundTripDeletedPosts})
 	} else {
 		reads = append(reads, roundTripRead{extra: roundTripLimitedMember})
 	}
@@ -71,7 +73,7 @@ func roundTripGroupOf(read roundTripRead, atCut bool) roundTripGroup {
 		return roundTripAskGroup
 	case read.extra == roundTripDisplayTrees && inbox:
 		return roundTripInboxDisplayTreeGroup
-	case read.extra == roundTripDisplayTrees:
+	case read.extra == roundTripDisplayTrees, read.extra == roundTripDeletedPosts:
 		return roundTripDisplayTreeGroup
 	case read.extra == roundTripMissingRoots, read.extra == roundTripStoredRoster, read.extra == roundTripNoReplies:
 		return roundTripThreadGroup
@@ -307,6 +309,10 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 						seed, _, _ := newTestServer(t, testServerOptions{store: rig.database, settle: time.Hour})
 						testRoundTripAsksWithoutReplies(t, rig, seed, n, when, table, counts)
 					})
+				case roundTripDeletedPosts:
+					t.Run(string(read.extra), func(t *testing.T) {
+						testRoundTripDeletedPosts(t, rig, corpus, n, table, names, descriptions, counts)
+					})
 				default:
 					t.Fatalf("no reader for the round-trip read %q", read.extra)
 				}
@@ -362,23 +368,43 @@ func testRoundTripAsksWithoutReplies(t *testing.T, rig readWireRig, seed http.Ha
 		{inboxRoute, "project=RDOC", "/api/v1/inbox?project=RBARE"},
 		{v2AsksRoute, "project=RINB&state=open&include=thread", "/api/v2/asks?project=RBARE&state=open&include=thread"},
 	} {
-		at := slices.IndexFunc(roundTripRoutes, func(row roundTripRoute) bool {
-			return row.pattern == form.pattern && row.query == form.query
-		})
-		if at < 0 {
-			t.Fatalf("no round-trip row reads %s?%s", form.pattern, form.query)
-		}
 		listed := dispatchRequest(t, seed, http.MethodGet, form.target, nil, rig.login).Body.String()
 		if held := strings.Count(listed, "without a reply?"); held < n && form.pattern != v2AsksRoute {
 			t.Fatalf("%s holds %d of the %d asks: %.300s", form.target, held, n, listed)
 		}
-		row, target := roundTripRoutes[at], form.target
+		row, target := roundTripRowOf(t, form.pattern, form.query), form.target
 		if when == "cut" {
 			target = withAsOf(t, target, cut)
 		}
 		stages, status, code := row.expected(when)
 		t.Run(form.target, func(t *testing.T) {
 			runRoundTripRead(t, rig, table, row, "GET "+form.target+" (no ask has a reply)", sightGateStages, stages, status, code, target, n, when, names, descriptions, counts)
+		})
+	}
+}
+
+func testRoundTripDeletedPosts(t *testing.T, rig readWireRig, corpus threadCorpus, n int, table *strings.Builder,
+	names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
+	t.Helper()
+	deleted, err := rig.database.Pool.Exec(t.Context(), `
+		update comments
+		set body = '', suggestion = null, replies_to_block = null, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb
+		where $1 in (id, reply_to)
+	`, corpus.comment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSeedCount(t, "deleted posts of the comment thread", int(deleted.RowsAffected()), n+1)
+	for _, row := range []roundTripRoute{roundTripRowOf(t, v1CommentRoute, ""), roundTripRowOf(t, v2CommentRoute, "")} {
+		t.Run(row.label(), func(t *testing.T) {
+			pmdoc.ForgetDisplayTreesForTest()
+			stages, status, code := row.expected("present")
+			response, trips := rig.request(t, row.target(corpus), true)
+			measurement := measureRead(t, names, descriptions, trips)
+			label := row.label() + " (Dispatch-Trees: 1, every post deleted)"
+			reportReadResponse(t, table, label, n, "present", "cold", response, measurement, status, code)
+			row.requireStages(t, measurement, "present", status, stages)
+			compareRoundTripSizes(t, counts, label, n, measurement)
 		})
 	}
 }
