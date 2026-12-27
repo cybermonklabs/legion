@@ -1135,13 +1135,13 @@ describe.skipIf(skip)("a final workspace save", () => {
     expect(requests.some((request) => request.includes(Buffer.from("sub-write")))).toBe(true);
   });
 
-  test("shutdown reports an unacknowledged save before the worker grace expires", async () => {
+  test("shutdown reports an unacknowledged save within omp's 2 s handler limit", async () => {
     const { socket, requests, stop } = await recordSocket([enabled, null]);
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
     const finished = Promise.resolve(hook(pane.handlers, "session_shutdown")({}, pane.context));
-    // Use the platform clock: a silent Unix socket must not consume the shim's real grace.
+    // Use the platform clock: a silent Unix socket must not use up omp's real 2 s handler limit.
     const expired = Promise.withResolvers<null>();
-    const timer = setTimeout(() => expired.resolve(null), 4_500);
+    const timer = setTimeout(() => expired.resolve(null), 2_000);
     let reports: unknown;
     try {
       reports = await Promise.race([finished.then(() => finalReports(pane)), expired.promise]);
@@ -1163,11 +1163,12 @@ describe.skipIf(skip)("a final workspace save", () => {
   test("shutdown ends within omp's 2 s handler limit when vwsd and the daemon are slow", async () => {
     // omp stops waiting for a session_shutdown handler after 2 s (SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS).
     const ompShutdownLimitMs = 2_000;
-    // A status answer just inside its 500 ms bound, on the real clock: the plugin's socket deadlines
-    // and omp's limit are wall time, so fake timers cannot show the handler's real length.
+    // Boot finds saves off, so shutdown reads the status again. That answer comes just inside its
+    // 500 ms bound, on the real clock: the plugin's socket deadlines and omp's limit are wall time,
+    // so fake timers cannot show the handler's real length.
     const status = Promise.withResolvers<string>();
-    const { socket, requests, stop } = await recordSocket([status.promise, null], () => {
-      if (requests.length === 1) setTimeout(() => status.resolve(enabled), 450);
+    const { socket, requests, stop } = await recordSocket([disabled, status.promise, null], () => {
+      if (requests.length === 2) setTimeout(() => status.resolve(enabled), 450);
     });
     const daemon = answersNever();
     const pane = await bootPane({
@@ -1185,18 +1186,18 @@ describe.skipIf(skip)("a final workspace save", () => {
     const elapsed = performance.now() - started;
     stop();
     expect(elapsed).toBeLessThan(ompShutdownLimitMs);
-    expect(requests).toHaveLength(2);
-    expect(requests[1].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
+    expect(requests).toHaveLength(3);
+    expect(requests[2].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
     expect(daemon.signals).toHaveLength(1);
     expect(daemon.signals[0]?.aborted).toBe(true);
-    expect(warnings).toContainEqual(
-      expect.objectContaining({
-        context: expect.objectContaining({
-          state: "local",
-          error: expect.stringMatching(/no answer within \d+ms/),
-        }),
-      })
-    );
+    const notReported = "legion: the final workspace save report did not reach the daemon";
+    const unreported = warnings.find((warning) => warning.message === notReported);
+    expect(unreported?.context?.state).toBe("local");
+    const error = String(unreported?.context?.error);
+    expect(error).toMatch(/no answer within \d+ms/);
+    // The status read counts against the budget, and the daemon report keeps its 600 ms reserve:
+    // a reply wait that ignored either would leave the report about 350 ms.
+    expect(Number(/no answer within (\d+)ms/.exec(error)?.[1])).toBeGreaterThanOrEqual(450);
   }, 7_000);
 
   test("reports a recorded shutdown with an omitted workspace path as incomplete", async () => {

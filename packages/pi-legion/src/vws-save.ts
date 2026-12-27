@@ -22,6 +22,8 @@ export const FINAL_SAVE_BUDGET_MS = 1_800;
 const FINAL_SAVE_REPLY_MS = 1_000;
 /** The least of the budget left for the daemon report after the final save's reply. */
 const FINAL_REPORT_RESERVE_MS = 600;
+/** The least reply wait: a late final save request still gets time to connect and reach vwsd. */
+const FINAL_SAVE_SEND_MS = 100;
 const MAX_REPLY_BYTES = 256 << 20; // vwsd's record socket answer limit
 
 /** The tools that only read: a read causes no save (R4.1). Every other tool can write. */
@@ -356,7 +358,7 @@ export class WorkspaceSaves {
         shutdown: true,
         reportProgress: true,
       },
-      Math.max(1, replyMs)
+      Math.max(FINAL_SAVE_SEND_MS, replyMs)
     );
   }
 }
