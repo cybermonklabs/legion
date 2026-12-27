@@ -50,7 +50,7 @@ fi
 export LOCPATH="$TEST_SRCDIR/${locale_ctype%/C.utf8/LC_CTYPE}"
 cp "$(dirname "$0")/../compose/dispatch.compose.yml" "$compose/dispatch.compose.yml"
 unset ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_TOKEN_DIR DISPATCH_SERVER_URL DATABASE_URL \
-  DISPATCH_AGENT_TOKEN NATS_URLS ENVOY_IMAGE_TAG AUTODEPLOY_TEST_UNSET
+  DISPATCH_AGENT_TOKEN NATS_URLS ENVOY_MACHINE_ID ENVOY_IMAGE_TAG AUTODEPLOY_TEST_UNSET
 password='s@cret-canary'
 url_without_password='postgres://dispatch@db.test:5432/dispatch?sslmode=require'
 psql_run="^psql .*$url_without_password\$"
@@ -65,6 +65,7 @@ DISPATCH_SERVER_URL=http://browser.test:8766
 ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener
 DISPATCH_AGENT_TOKEN=agent-token
 NATS_URLS=nats://nats.test:4222
+ENVOY_MACHINE_ID=example-host
 EOF
   seq 1 112 >"$schema"
   rm -f "$schema.up" "$schema.running" "$schema.candidate" "$schema.held" "$schema.key"
@@ -259,6 +260,15 @@ case "$*" in
     nats=true
     if [[ -e "$AUTODEPLOY_TEST_SCHEMA.candidate" ]]; then
       nats="${AUTODEPLOY_TEST_CANDIDATE_NATS:-true}"
+      if [[ "${AUTODEPLOY_TEST_CANDIDATE_REFUSED:-}" == 1 ]]; then
+        for arg in "$@"; do
+          if [[ "$arg" == --fail || ("$arg" == -[!-]* && "$arg" == *f*) ]]; then
+            exit 22
+          fi
+        done
+        printf '{"ok":false,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox_refused":"refused"}'
+        exit 0
+      fi
     fi
     printf '{"ok":true,"db":true,"nats":%s}' "$nats"
     ;;
@@ -644,6 +654,15 @@ if [[ "$output" != *"OAuth redirect_uri"*"rolling back to old-image"* ]] || [[ "
   fail 'deployer did not pass the health check of an image with NATS turned off (nats null)'
 fi
 printf 'PASS: %s\n' 'an image with NATS turned off (nats null) passes the health check and goes on to the origin check'
+fresh_env
+if output=$(AUTODEPLOY_TEST_CANDIDATE_REFUSED=1 AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once); then
+  fail 'deployer kept an image whose /healthz answered 503'
+fi
+if [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]] ||
+  [[ $(<"$log") != *" pull "*$'\n'*" up "*$'\n'*" stop dispatch"$'\n'*" ps "*$'\n'*" up "* ]] || [[ $(wc -l <"$log") -ne 5 ]]; then
+  fail 'deployer did not stop an image whose /healthz answered 503 and roll back to old-image'
+fi
+printf 'PASS: %s\n' 'an image whose /healthz answers 503 with NATS connected, as while the server refuses its outbox inbox, fails the health check and is rolled back, though its origin check would pass'
 
 fresh_env
 if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then

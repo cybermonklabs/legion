@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
@@ -11,7 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
+
+var outboxSendBuckets = func() []float64 {
+	var bounds []float64
+	for bound := 0.001; bound < 0.05; bound *= 1.25 {
+		bounds = append(bounds, bound)
+	}
+	return append(bounds, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5, 5)
+}()
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	closeStream = func() {}
@@ -26,6 +36,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
 	var natsClient *bus.Client
+	var replyPath *bus.ReplyPath
 	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
@@ -46,9 +57,25 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
 		go presence.follow(state.ctx, natsClient, clk, logger)
+		sends := state.met.NewHistogram("envoy_dispatch_outbox_send_seconds",
+			"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
+		replyPath, err = dialOutbox(envoyConfig.Envoy.NatsURLs, env.lookup, boot.MachineID, func(d time.Duration) { sends.Observe(d.Seconds()) })
+		if err != nil {
+			slog.Error("dispatch: connect the outbox's reply path", "error", err)
+			natsClient.Close()
+			state.exitBoot()
+		}
+		closeNATS = func() {
+			outboxClosed := make(chan struct{})
+			go func() {
+				defer close(outboxClosed)
+				closeNATSOnExit(clk, "outbox", replyPath.Close)
+			}()
+			closeNATSOnExit(clk, "publisher", natsClient.Close)
+			<-outboxClosed
+		}
 	}
 
 	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
@@ -85,11 +112,17 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient
+	state.replyPath = replyPath
 	state.presence = presence
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
+}
+
+func dialOutbox(urls []string, lookup func(string) (string, bool), machineID string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
+	options := append(serverClient(bus.WithEnvironment(lookup), bus.WithName("dispatch-outbox")), extra...)
+	return bus.DialReplyPath(urls, natsgrant.DispatchOutboxInbox(machineID), observe, options...)
 }
 
 func serverBus() []bus.DialOption {

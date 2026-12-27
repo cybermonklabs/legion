@@ -374,6 +374,9 @@ func (a *leftAtRead) noteSet(affected leaseExec) {
 }
 
 func (a *leftAtRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.HasPrefix(sql, holdTake) {
+		return a.DurableLeases.QueryRow(ctx, sql, args...)
+	}
 	a.mu.Lock()
 	holder, left := a.holder, a.left
 	a.left = 0

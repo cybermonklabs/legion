@@ -391,7 +391,7 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 		}
 	}
 	if CutoverTestHooks && committed != nil && a.deps.TestCutoverHoldDirectory != "" {
-		if err := holdRankCutover(ctx, a.deps.TestCutoverHoldDirectory); err != nil {
+		if err := holdRankCutover(ctx, tx, a.deps.TestCutoverHoldDirectory); err != nil {
 			return announced{}, err
 		}
 	}

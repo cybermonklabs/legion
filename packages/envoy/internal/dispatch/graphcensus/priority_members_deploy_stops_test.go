@@ -62,6 +62,13 @@ func openDeployStop(t *testing.T, stop int) deployStop {
 	if err := database.MigrateThrough(ctx, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
 	}
+	if _, err := database.Pool.Exec(ctx, `create table if not exists event_message_ids (
+		event_id bigint primary key references events(id) on delete cascade,
+		message_id_value uuid not null,
+		message_id_form smallint check (message_id_form in (1, 2))
+	)`); err != nil {
+		t.Fatalf("create the companion the current event broker writes through %d: %v", stop, err)
+	}
 	rows, err := database.Pool.Query(ctx, `
 		select t.tgname
 		from pg_trigger t

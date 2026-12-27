@@ -138,6 +138,7 @@ claimant_settings=(
   ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
   ENVOY_URL="http://127.0.0.1:$envoy_port"
   NATS_URLS="$nats_url"
+  ENVOY_MACHINE_ID=dispatch-local
 )
 if [ -z "$dispatch_port" ]; then
   setting_flags "${claimant_settings[@]}"

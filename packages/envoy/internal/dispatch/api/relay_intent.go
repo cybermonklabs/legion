@@ -28,7 +28,17 @@ var (
 
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
-) (model.IntentOutcome, error) {
+) (relayed model.IntentOutcome, err error) {
+	sendMade := false
+	defer func() {
+		switch {
+		case sendMade:
+		case err != nil:
+			err = model.RelayUnsent(err)
+		default:
+			relayed.Unsent = true
+		}
+	}()
 	ctx = store.OnRelayPool(ctx)
 	attempt := s.relayedAttemptOf(intent)
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
@@ -88,6 +98,7 @@ func (s *server) relayIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
 	outcome := s.sendResolvedDelivery(ctx, send)
+	sendMade = outcome.sendMade
 	fence.Answered()
 
 	if intentMayRetry(outcome) {
@@ -104,6 +115,7 @@ func (s *server) relayIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
+	sendMade = sendMade || answer.outcome.sendMade
 	if answer.cutoff != nil {
 		settled, err := settle(relaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
 		if err != nil || settled.Settled {
