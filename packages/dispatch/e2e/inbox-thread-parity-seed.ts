@@ -15,6 +15,7 @@ import {
   getAsk,
   getComment,
   getInbox,
+  getIssue,
   getMessage,
   listAgentMessages,
   listMyReplies,
@@ -112,7 +113,10 @@ export async function seedThreadParity(
   baseURL: string
 ): Promise<ParitySeed> {
   const press = await seedInboxOpenPress(context, baseURL, "small");
-  const aliases: Record<string, string> = { [press.documentId]: "owner/document" };
+  const aliases: Record<string, string> = {
+    [press.documentId]: "owner/document",
+    [(await getIssue(press.issue)).primary_artifact_id]: "issue/document",
+  };
   const threads = {} as Record<SeedKind, ParityThread>;
   for (const [index, kind] of SEED_KINDS.entries()) {
     const row = press.rows[kind][0].row;
