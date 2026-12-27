@@ -1290,7 +1290,7 @@ func githubFilters(repositories []ghrepo.Repository) []string {
 	for _, repo := range repositories {
 		prefix := GitHubRepositoryPrefix(repo)
 		filters = append(filters, subjectforms.GithubFiltersWithoutNamedOnly(prefix)...)
-		filters = append(filters, prefix+"."+subjectforms.GithubEventStreamsKind+".>")
+		filters = append(filters, prefix+"."+subjectforms.GithubEventStreamsKind+".>", prefix+".body")
 	}
 	return filters
 }
