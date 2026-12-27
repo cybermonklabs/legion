@@ -346,6 +346,7 @@ exports_files(
         "testdata/dispatch/server-started.json",
     ],
     visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
     ],
 )
