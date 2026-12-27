@@ -11,6 +11,14 @@ diff --git a/go/def.bzl b/go/def.bzl
      _go_test = "go_test",
      _go_test_binary = "go_test_binary",
      _go_test_package = "go_test_package",
+@@ -188,6 +189,7 @@ go_binary = _go_binary_macro
+ go_test = _go_test
+ go_test_binary = _go_test_binary
+ go_test_package = _go_test_package
++GoTestPackage = _GoTestPackage
+ 
+ # See docs/go/core/rules.md#go_test for full documentation.
+ go_source = _go_source
 diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
 --- a/go/private/actions/archive.bzl
 +++ b/go/private/actions/archive.bzl
