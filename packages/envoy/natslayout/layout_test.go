@@ -1378,15 +1378,6 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		})
 	}
 
-	t.Run("the table's own mailbox capture", func(t *testing.T) {
-		t.Parallel()
-		call := CatchupStorageCall{Call: "notifications.envoy.mailbox.session.s1", Target: "ENVOY_MAILBOXES", Response: single}
-		for _, step := range declaredSteps {
-			_, err := Declared(step, Inputs{CatchupStorageCalls: []CatchupStorageCall{call}})
-			require.NoError(t, err, "%s refuses a call that the mailbox stream's row captures", step)
-		}
-	})
-
 	t.Run("control-leader-reads", func(t *testing.T) {
 		t.Parallel()
 		in := fixtureCatchupInputs()

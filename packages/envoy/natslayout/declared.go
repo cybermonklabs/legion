@@ -55,9 +55,10 @@ type store struct {
 // natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
 // them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the two mark stores or
-// the control store, from which CLIENTS takes Dispatch's two reads alone. Every store that today's
-// clients do not reach has its row before topology's table, so that a table row of the same stream
-// adds no row that they reach; the table's intake rows are left to the intake stores' own rows.
+// the control store, from which CLIENTS takes Dispatch's two reads alone. Topology's table comes
+// last and adds only a stream that has no row yet, since each row it adds is one that today's
+// clients reach. It never adds an intake store, so an intake store without its own row is missing
+// from the layout rather than reached by them.
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, true},
@@ -91,16 +92,17 @@ func stores() []store {
 	bucket(topology.FanoutLivenessBucket, StoreAccount, false)
 	bucket(native.PositionsBucket, StoreAccount, false)
 	bucket(native.ContextRecordsBucket, StoreAccount, false)
+	bucket(topology.CIEvidenceBucket, StoreAccount, false)
 	deliveries, bodies, _ := intakeStores()
+	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
+	for _, stream := range catchupStores() {
+		rows = append(rows, store{stream, StoreAccount, false})
+	}
 	for _, declared := range topology.Declared() {
 		name := declared.Name()
 		if name != deliveries && name != bodies && !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
 			rows = append(rows, store{name, StoreAccount, true})
 		}
-	}
-	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
-	for _, stream := range catchupStores() {
-		rows = append(rows, store{stream, StoreAccount, false})
 	}
 	return rows
 }
