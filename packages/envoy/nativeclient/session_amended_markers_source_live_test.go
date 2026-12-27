@@ -375,6 +375,7 @@ func TestGoVAmendedMarkersCase8EndedSessionMarkers(t *testing.T) {
 			s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 				tap.on(cfg)
 				cfg.Host = host
+				cfg.HostAnswer = 2 * sessionPeriods.Heartbeat
 			})
 
 			tails := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
