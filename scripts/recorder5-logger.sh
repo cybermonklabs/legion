@@ -67,6 +67,9 @@ for pair in "cistore //packages/envoy/internal/cistore cistore_test packages/env
     grep -E '^(FAIL|---|ok|panic|.*\.go:[0-9]+:|.*service.*)' "$out/$name.log" | cut -c1-300 | head -40
   fi
 done
+for name in cistore api; do
+  if [ -d "$out/$name" ]; then python3 scripts/recorder5-join.py "$name" "$out/$name" || status=1; fi
+done
 find "$out" -name '*.jsonl' -exec gzip -9 {} +
 echo "PROBE kept $(du -sh "$out" | cut -f1) in $out, verdict $status"
 exit "$status"
