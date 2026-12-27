@@ -131,7 +131,7 @@ func TestGitHubCallsCountOnlyChargedCalls(t *testing.T) {
 	refused := httptest.NewServer(http.NotFoundHandler())
 	refused.Close()
 	counter.Register("ghs_charged", "202")
-	client := &http.Client{Transport: counter.Transport("", nil)}
+	client := &http.Client{Transport: counter.Transport(github.URL, nil)}
 	call := func(base, path, etag string) error {
 		request, err := http.NewRequestWithContext(githubrate.WithCaller(context.Background(), "api"), http.MethodGet, base+path, nil)
 		if err != nil {
