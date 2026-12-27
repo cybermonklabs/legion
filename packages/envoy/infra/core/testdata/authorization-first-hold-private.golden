@@ -51,6 +51,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_presence.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.fanout.>"}
@@ -141,6 +142,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_private_projects.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_session_consumers.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_consumer_repairs.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_presence.>"}}
       {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}}
       {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}}
