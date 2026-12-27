@@ -47,8 +47,9 @@ type rowDigest struct {
 
 // runVaryingColumns names, by table, the columns whose values a migration fills with something
 // that changes at each run (now(), gen_random_uuid()): a comparison reads each as whether it is
-// null, never as its value. A table is named as its regclass prints it, unqualified where the
-// search path finds it (`t`, `issues`), as rowDigests names it.
+// null, never as its value. The graph tuple sequence is excluded because comparedRows applies
+// its predicate history rule. Tables use the regclass name, unqualified where the search path
+// finds them (`t`, `issues`), as rowDigests names them.
 type runVaryingColumns map[string]map[string]bool
 
 // rowDigests digests every table dbcompare.TableNames lists (rowDigest), each read by comparedRows
@@ -87,8 +88,10 @@ func rowDigests(ctx context.Context, q pgmigrate.Querier, varying runVaryingColu
 // now(), and without applied_checksum, the checksum of the text each database applied: a
 // prose-only edit with its replaces line gives the base's text and the head's two checksums under
 // one identity, so two databases can record two of them for one version, and the apply-order test
-// holds each database's to the text it applied instead (appliedChecksumMismatches). The text of
-// each row is then its composite text (t.*::text, which no column named t can stand in for).
+// holds each database's to the text it applied instead (appliedChecksumMismatches).
+// A graph predicate with only schema value facts and no source event uses positions in its
+// history in place of global sequence numbers. Other graph sequences are compared as stored.
+// Each resulting row is compared by its composite text (t.*::text).
 func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varying map[string]bool) (string, error) {
 	var schema, name string
 	var columns []string
@@ -105,6 +108,7 @@ func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varyin
 		}
 	}
 	selected := make([]string, 0, len(columns))
+	window := ""
 	for _, column := range columns {
 		quoted := pgx.Identifier{column}.Sanitize()
 		switch {
@@ -112,13 +116,21 @@ func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varyin
 			// Left out: the time each migration was recorded differs between any two databases,
 			// and the text each applied is held to that database's own files.
 			continue
+		case table == "graph_tuples" && column == "seq":
+			selected = append(selected, `case
+				when bool_and(from_kind in ('attribute', 'supertag') and to_kind = 'value' and source_event = 0)
+					over graph_history
+				then row_number() over (graph_history order by seq)
+				else seq
+			end as seq`)
+			window = " window graph_history as (partition by from_kind, from_id, kind)"
 		case varying[column]:
 			selected = append(selected, "("+quoted+" is null) as "+quoted)
 		default:
 			selected = append(selected, quoted)
 		}
 	}
-	return "select " + strings.Join(selected, ", ") + " from " + pgx.Identifier{schema, name}.Sanitize(), nil
+	return "select " + strings.Join(selected, ", ") + " from " + pgx.Identifier{schema, name}.Sanitize() + window, nil
 }
 
 // requireEveryTable fails the test when read, the tables a comparison digested, is not every table
@@ -127,19 +139,25 @@ func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varyin
 // query rowDigests lists its tables with, so a fault in that query fails here.
 func requireEveryTable(t *testing.T, ctx context.Context, q pgmigrate.Querier, read []string) {
 	t.Helper()
+	if err := checkEveryTable(ctx, q, read); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkEveryTable(ctx context.Context, q pgmigrate.Querier, read []string) error {
 	listed, err := q.Query(ctx, `select format('%I.%I', schemaname, tablename)::regclass::text from pg_tables
 		where schemaname <> 'information_schema' and schemaname !~ '^pg_'`)
 	if err != nil {
-		t.Fatalf("list the catalog's tables: %v", err)
+		return fmt.Errorf("list the catalog's tables: %w", err)
 	}
 	catalog, err := pgx.CollectRows(listed, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("list the catalog's tables: %v", err)
+		return fmt.Errorf("list the catalog's tables: %w", err)
 	}
 	slices.Sort(catalog)
 	compared := slices.Sorted(slices.Values(read))
 	if slices.Equal(compared, catalog) {
-		return
+		return nil
 	}
 	var missed, extra []string
 	for _, table := range catalog {
@@ -152,7 +170,7 @@ func requireEveryTable(t *testing.T, ctx context.Context, q pgmigrate.Querier, r
 			extra = append(extra, table)
 		}
 	}
-	t.Fatalf("the comparison read %d tables and the catalog holds %d: it passed over %q, and read %q, which the catalog does not list (pg_tables)",
+	return fmt.Errorf("the comparison read %d tables and the catalog holds %d: it passed over %q, and read %q, which the catalog does not list (pg_tables)",
 		len(compared), len(catalog), missed, extra)
 }
 
