@@ -182,6 +182,9 @@ func (r *runner) activity(phase, unit string, total int) *activity {
 }
 
 func (a *activity) advance(completed int) {
+	if a == nil {
+		return
+	}
 	a.completed.Store(int64(completed))
 	if completed == 1 {
 		a.log("progress")
@@ -197,6 +200,9 @@ func (a *activity) log(event string) {
 }
 
 func (a *activity) end() {
+	if a == nil {
+		return
+	}
 	close(a.stop)
 	<-a.ended
 	a.log("end")

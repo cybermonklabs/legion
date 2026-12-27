@@ -49,6 +49,7 @@ type state struct {
 	flowedInto map[*node]bool
 	work       []pending
 	track      *consulted
+	writes     writeIndex
 }
 
 type objectSet struct {
@@ -154,7 +155,7 @@ type filing struct {
 
 type pending struct {
 	n *node
-	o *object
+	o [1]*object
 	f *frozen
 }
 
@@ -242,23 +243,25 @@ func (s *state) takenElements() {
 
 func (s *state) has(n *node, o *object) bool {
 	for l := s; l != nil; l = l.parent {
-		if l.pts[n].has(o) || slices.ContainsFunc(l.shares[n], func(f *frozen) bool { return f.set.has(o) }) {
+		if l.pts[n].has(o) || inAny(l.shares[n], o) {
 			return true
 		}
 	}
 	return false
 }
 
-func (s *state) sourceObjects(srcs []source) []*object {
+func (s *state) sourceObjects(srcs []source) []*object { return s.onlyOf(srcs, everything) }
+
+func (s *state) onlyOf(srcs []source, k part) []*object {
 	if len(srcs) == 1 && srcs[0].obj == nil {
-		return s.objects(srcs[0].node)
+		return s.only(srcs[0].node, k)
 	}
 	var out []*object
 	for _, src := range srcs {
-		if src.obj != nil {
+		if src.obj == nil {
+			out = append(out, s.only(src.node, k)...)
+		} else if k.holds(src.obj) {
 			out = append(out, src.obj)
-		} else {
-			out = append(out, s.objects(src.node)...)
 		}
 	}
 	return out
@@ -273,7 +276,7 @@ func (s *state) add(n *node, o *object) {
 	}
 	s.pts[n].add(o)
 	s.held[n] = append(s.held[n], o)
-	s.work = append(s.work, pending{n: n, o: o})
+	s.work = append(s.work, pending{n: n, o: [1]*object{o}})
 }
 
 func (s *state) addFlow(from source, to *node) {
@@ -290,7 +293,7 @@ func (s *state) addFlow(from source, to *node) {
 		return
 	}
 	s.copies[from.node] = append(s.copies[from.node], to)
-	s.each(from.node, func(f *frozen) { s.share(to, f) }, func(o *object) { s.add(to, o) })
+	s.pour(from.node, to, everything)
 }
 
 func (s *state) addSockFlow(from source, to *node) {
@@ -305,15 +308,7 @@ func (s *state) addSockFlow(from source, to *node) {
 		return
 	}
 	s.sockFlows[from.node] = append(s.sockFlows[from.node], to)
-	s.each(from.node, func(f *frozen) {
-		if f.sockets != nil {
-			s.share(to, f.sockets)
-		}
-	}, func(o *object) {
-		if o.socketLike() {
-			s.add(to, o)
-		}
-	})
+	s.pour(from.node, to, sockets)
 }
 
 func (s *state) reached(fn *funcNode) bool {
@@ -481,7 +476,7 @@ func (s *state) callbackCandidates(site *callSite) []source {
 
 func (s *state) useBodies(use valueUse) []*funcNode {
 	var out []*funcNode
-	for _, o := range s.sourceObjects([]source{use.src}) {
+	for _, o := range s.onlyOf([]source{use.src}, funcs) {
 		if body := s.p.bodyOf(o); body != nil {
 			out = append(out, body)
 		}
@@ -626,7 +621,7 @@ func (s *state) recvUnseen(site *callSite) bool {
 	if site.iface == nil || !s.p.repoInterface(site.iface) {
 		return false
 	}
-	return slices.ContainsFunc(s.sourceObjects(site.recv), func(o *object) bool { return o.kind == objUnknown || o.kind == objMade })
+	return slices.ContainsFunc(s.onlyOf(site.recv, values), func(o *object) bool { return o.kind == objUnknown || o.kind == objMade })
 }
 
 func (s *state) isEmptied(site *callSite) bool {
@@ -714,10 +709,8 @@ func (s *state) addSite(site *callSite) {
 				continue
 			}
 			s.recvSites[src.node] = append(s.recvSites[src.node], site)
-			for _, o := range s.objects(src.node) {
-				if o.kind == objType {
-					s.ifaceDispatch(site, o.typ)
-				}
+			for _, o := range s.only(src.node, typed) {
+				s.ifaceDispatch(site, o.typ)
 			}
 		}
 	}
@@ -1055,7 +1048,9 @@ func (s *state) addEscape(src source, to escapeTo) {
 		return
 	}
 	s.escs[src.node] = append(s.escs[src.node], to)
-	s.each(src.node, func(f *frozen) { s.escapeAll(f, to) }, func(o *object) { s.escape(o, to) })
+	for _, o := range s.only(src.node, to.part()) {
+		s.escape(o, to)
+	}
 }
 
 func (s *state) escape(o *object, to escapeTo) {
@@ -1133,31 +1128,34 @@ func (s *state) solve() {
 	for len(s.work) > 0 {
 		w := s.work[len(s.work)-1]
 		s.work = s.work[:len(s.work)-1]
-		if w.f != nil {
-			s.spread(w.n, w.f)
+		if w.f != nil && !slices.Contains(s.shares[w.n], w.f) {
 			continue
 		}
 		for l := s; l != nil; l = l.parent {
 			for _, to := range l.copies[w.n] {
-				s.add(to, w.o)
+				s.move(w, to, everything)
 			}
-			if w.o.socketLike() {
-				for _, to := range l.sockFlows[w.n] {
-					s.add(to, w.o)
-				}
+			for _, to := range l.sockFlows[w.n] {
+				s.move(w, to, sockets)
 			}
 			for _, site := range l.sites[w.n] {
-				s.dispatch(site, w.o)
+				for _, o := range w.only(everything) {
+					s.dispatch(site, o)
+				}
 			}
 			for _, to := range l.escs[w.n] {
-				s.escape(w.o, to)
+				for _, o := range w.only(to.part()) {
+					s.escape(o, to)
+				}
 			}
 			for _, q := range l.quiets[w.n] {
-				s.quietObject(w.o, q)
+				for _, o := range w.only(everything) {
+					s.quietObject(o, q)
+				}
 			}
-			if w.o.kind == objType {
-				for _, site := range l.recvSites[w.n] {
-					s.ifaceDispatch(site, w.o.typ)
+			for _, site := range l.recvSites[w.n] {
+				for _, o := range w.only(typed) {
+					s.ifaceDispatch(site, o.typ)
 				}
 			}
 		}

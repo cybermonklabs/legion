@@ -10,13 +10,34 @@ import (
 
 const smallSet = 16
 
+type part int
+
+const (
+	everything part = iota
+	values
+	sockets
+	funcs
+	typed
+)
+
+func (k part) holds(o *object) bool {
+	switch k {
+	case values:
+		return o.kind != objType
+	case sockets:
+		return o.socketLike()
+	case funcs:
+		return o.kind == objFunc || o.kind == objLit
+	case typed:
+		return o.kind == objType
+	}
+	return true
+}
+
 type frozen struct {
 	set     *objectSet
 	objects []*object
-	funcs   []*object
-	typed   []*object
-	values  *frozen
-	sockets *frozen
+	parts   [typed + 1]*frozen
 }
 
 func (f *frozen) covers(g *frozen) bool {
@@ -25,10 +46,10 @@ func (f *frozen) covers(g *frozen) bool {
 
 func (f *frozen) into(n *node) *frozen {
 	if n.socketOnly {
-		f = f.sockets
+		f = f.parts[sockets]
 	}
 	if f != nil && !types.IsInterface(n.typ) {
-		f = f.values
+		f = f.parts[values]
 	}
 	return f
 }
@@ -77,23 +98,16 @@ func (sets frozenSets) of(set *objectSet, objects []*object) *frozen {
 	}
 	f := &frozen{set: set, objects: slices.Clip(objects)}
 	sets[h] = append(sets[h], f)
-	for _, o := range objects {
-		switch o.kind {
-		case objFunc, objLit:
-			f.funcs = append(f.funcs, o)
-		case objType:
-			f.typed = append(f.typed, o)
-		}
+	for k := range f.parts {
+		f.parts[k] = sets.part(f, part(k))
 	}
-	f.values = sets.part(f, func(o *object) bool { return o.kind != objType })
-	f.sockets = sets.part(f, (*object).socketLike)
 	return f
 }
 
-func (sets frozenSets) part(f *frozen, in func(o *object) bool) *frozen {
+func (sets frozenSets) part(f *frozen, k part) *frozen {
 	var objects []*object
 	for _, o := range f.objects {
-		if in(o) {
+		if k.holds(o) {
 			objects = append(objects, o)
 		}
 	}
@@ -137,67 +151,64 @@ func (s *state) share(n *node, f *frozen) {
 	s.work = append(s.work, pending{n: n, f: f})
 }
 
-func (s *state) spread(n *node, f *frozen) {
-	if !slices.Contains(s.shares[n], f) {
+func (s *state) pour(from, to *node, k part) {
+	for l := s; l != nil; l = l.parent {
+		for _, f := range slices.Clone(l.shares[from]) {
+			s.move(pending{f: f}, to, k)
+		}
+		for _, o := range slices.Clip(l.held[from]) {
+			s.move(pending{o: [1]*object{o}}, to, k)
+		}
+	}
+}
+
+func (s *state) move(w pending, to *node, k part) {
+	if w.f == nil {
+		if k.holds(w.o[0]) {
+			s.add(to, w.o[0])
+		}
 		return
 	}
-	for l := s; l != nil; l = l.parent {
-		for _, to := range l.copies[n] {
-			s.share(to, f)
-		}
-		if f.sockets != nil {
-			for _, to := range l.sockFlows[n] {
-				s.share(to, f.sockets)
-			}
-		}
-		for _, site := range l.sites[n] {
-			for _, o := range f.objects {
-				s.dispatch(site, o)
-			}
-		}
-		for _, to := range l.escs[n] {
-			s.escapeAll(f, to)
-		}
-		for _, q := range l.quiets[n] {
-			for _, o := range f.objects {
-				s.quietObject(o, q)
-			}
-		}
-		for _, site := range l.recvSites[n] {
-			for _, o := range f.typed {
-				s.ifaceDispatch(site, o.typ)
-			}
-		}
+	if f := w.f.parts[k]; f != nil {
+		s.share(to, f)
 	}
 }
 
-func (s *state) escapeAll(f *frozen, to escapeTo) {
-	escaping := f.funcs
+func (w *pending) only(k part) []*object {
+	switch {
+	case w.f != nil:
+		return w.f.only(k)
+	case k.holds(w.o[0]):
+		return w.o[:]
+	}
+	return nil
+}
+
+func (to escapeTo) part() part {
 	if to.iface != nil {
-		escaping = f.typed
+		return typed
 	}
-	for _, o := range escaping {
-		s.escape(o, to)
-	}
+	return funcs
 }
 
-func (s *state) each(n *node, shared func(f *frozen), own func(o *object)) {
-	for l := s; l != nil; l = l.parent {
-		for _, f := range slices.Clone(l.shares[n]) {
-			shared(f)
-		}
-		for _, o := range slices.Clip(l.held[n]) {
-			own(o)
-		}
+func (f *frozen) only(k part) []*object {
+	if f = f.parts[k]; f == nil {
+		return nil
 	}
+	return f.objects
 }
 
-func (s *state) objects(n *node) []*object {
+func (s *state) objects(n *node) []*object { return s.only(n, everything) }
+
+func (s *state) only(n *node, k part) []*object {
 	s.track.node(n)
 	var out []*object
 	var seen []*frozen
 	for l := s; l != nil; l = l.parent {
 		for _, f := range l.shares[n] {
+			if f = f.parts[k]; f == nil {
+				continue
+			}
 			if len(seen) == 0 {
 				out = f.objects
 			} else {
@@ -207,12 +218,15 @@ func (s *state) objects(n *node) []*object {
 		}
 	}
 	for l := s; l != nil; l = l.parent {
-		switch own := l.held[n]; {
-		case len(own) == 0:
-		case len(out) == 0:
+		own := l.held[n]
+		if len(out) == 0 && k == everything {
 			out = slices.Clip(own)
-		default:
-			out = appendUnseen(out, own, seen)
+			continue
+		}
+		for _, o := range own {
+			if k.holds(o) && !inAny(seen, o) {
+				out = append(out, o)
+			}
 		}
 	}
 	return out
@@ -220,9 +234,13 @@ func (s *state) objects(n *node) []*object {
 
 func appendUnseen(out, objects []*object, seen []*frozen) []*object {
 	for _, o := range objects {
-		if !slices.ContainsFunc(seen, func(f *frozen) bool { return f.set.has(o) }) {
+		if !inAny(seen, o) {
 			out = append(out, o)
 		}
 	}
 	return out
+}
+
+func inAny(sets []*frozen, o *object) bool {
+	return slices.ContainsFunc(sets, func(f *frozen) bool { return f.set.has(o) })
 }

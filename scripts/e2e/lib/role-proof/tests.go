@@ -485,7 +485,9 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	}
 	if len(refine) > 0 {
 		started := time.Now()
+		preparing := r.activity("seed", unit, 0)
 		b.prepareTestFixpoints()
+		preparing.end()
 		nodes := make([]*funcNode, len(refine))
 		for i, at := range refine {
 			nodes[i] = reads[at].node

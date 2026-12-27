@@ -153,6 +153,7 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 	b.state.solve()
 	b.findZero()
 	b.state.settle()
+	b.state.freeze()
 	b.wide = b.candidateState()
 	b.succ = map[*funcNode][]*funcNode{}
 	for from, tos := range b.state.edges {
@@ -295,12 +296,15 @@ func (b *binary) releaseOriginal() {
 }
 
 func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead {
-	reads := make(map[*funcNode]baseRead, len(bodies))
-	for _, fn := range bodies {
+	each := make([]baseRead, len(bodies))
+	parallel(len(bodies), nil, func() struct{} { return struct{}{} }, func(_, i int, _ struct{}) {
 		track := newConsulted()
 		view := &state{p: base.p, bin: b, parent: base, track: track}
-		read := newReader(view).body(fn)
-		reads[fn] = baseRead{read: read, base: base, track: track}
+		each[i] = baseRead{read: newReader(view).body(bodies[i]), base: base, track: track}
+	})
+	reads := make(map[*funcNode]baseRead, len(bodies))
+	for i, fn := range bodies {
+		reads[fn] = each[i]
 	}
 	return reads
 }

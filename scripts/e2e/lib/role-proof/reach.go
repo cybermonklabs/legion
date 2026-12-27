@@ -124,7 +124,7 @@ func (s *state) inProcess(conn *object) bool {
 }
 
 func (s *state) onRealConnection(srcs []source) bool {
-	for _, o := range s.sourceObjects(srcs) {
+	for _, o := range s.onlyOf(srcs, values) {
 		switch o.kind {
 		case objConn:
 			if !s.inProcess(o) {
@@ -682,10 +682,10 @@ func (r *reader) countedTarget(it item, st *state) string {
 	switch {
 	case it.callback:
 		if i := callbackIndex(st, it.call); i >= 0 {
-			lost = st.sourceObjects(it.call.args[i])
+			lost = st.onlyOf(it.call.args[i], values)
 		}
 	case it.call.iface != nil:
-		lost = append(st.sourceObjects(it.call.recv), st.siteCallees(it.call)...)
+		lost = append(st.onlyOf(it.call.recv, values), st.siteCallees(it.call)...)
 	default:
 		lost = st.siteCallees(it.call)
 	}
@@ -700,17 +700,61 @@ func (r *reader) countedTarget(it item, st *state) string {
 	if len(places) == 0 {
 		return ""
 	}
-	why := writesTo(st, places)
+	why := st.writes.first(st, places)
 	if r.bin != nil {
 		if shared := r.bin.sharedPlaces(places); len(shared) > 0 {
-			why = append(why, writesTo(r.bin.originalWrites, shared)...)
+			original := r.bin.originalWrites
+			why = firstText(why, original.writes.first(original, shared))
 		}
 	}
-	if len(why) == 0 {
-		return ""
+	return why
+}
+
+func firstText(x, y string) string {
+	if x == "" || y != "" && y < x {
+		return y
 	}
-	slices.Sort(why)
-	return why[0]
+	return x
+}
+
+type written struct {
+	by, through *funcNode
+	param       string
+}
+
+func (w written) text(p *program, pl place) string {
+	by, at := noPositions(w.by.describe(p.fset)), noPositions(p.placeText(pl))
+	if w.through == nil {
+		return fmt.Sprintf("%s assigns a value to %s, where the call reads the value it calls through", by, at)
+	}
+	return fmt.Sprintf("%s passes a value to %s's parameter %s, which flows to %s, where the call reads the value it calls through", by, noPositions(w.through.describe(p.fset)), w.param, at)
+}
+
+type writeIndex struct {
+	mu    sync.Mutex
+	by    map[place]map[written]bool
+	texts map[place]string
+}
+
+func (x *writeIndex) first(st writeFacts, places map[place]bool) string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.by == nil {
+		x.by, x.texts = writesOf(st), map[place]string{}
+	}
+	p, _ := st.writeContext()
+	why := ""
+	for pl := range places {
+		text, ok := x.texts[pl]
+		if !ok {
+			for w := range x.by[pl] {
+				text = firstText(text, w.text(p, pl))
+			}
+			x.texts[pl] = text
+		}
+		why = firstText(why, text)
+	}
+	return why
 }
 
 type writeFacts interface {
@@ -724,6 +768,7 @@ type originalWriteView struct {
 	bin     *binary
 	reach   map[*funcNode]bool
 	callees map[*callSite][]*object
+	writes  writeIndex
 }
 
 func (v *originalWriteView) writeContext() (*program, *binary) { return v.p, v.bin }
@@ -734,18 +779,22 @@ func (v *originalWriteView) siteCallees(site *callSite) []*object { return v.cal
 
 func (s *state) writeContext() (*program, *binary) { return s.p, s.bin }
 
-func writesTo(st writeFacts, places map[place]bool) []string {
+func writesOf(st writeFacts) map[place]map[written]bool {
 	p, _ := st.writeContext()
-	var why []string
+	writes := map[place]map[written]bool{}
+	add := func(pl place, w written) {
+		if writes[pl] == nil {
+			writes[pl] = map[written]bool{}
+		}
+		writes[pl][w] = true
+	}
 	for _, a := range p.altered {
 		if !st.reached(a) {
 			continue
 		}
 		t := p.template(a)
 		for _, pl := range writtenPlaces(st, t, nil) {
-			if places[pl] {
-				why = append(why, fmt.Sprintf("%s assigns a value to %s, where the call reads the value it calls through", noPositions(a.describe(p.fset)), noPositions(p.placeText(pl))))
-			}
+			add(pl, written{by: a})
 		}
 		for _, site := range t.calls {
 			for _, o := range st.siteCallees(site) {
@@ -770,15 +819,13 @@ func writesTo(st writeFacts, places map[place]bool) []string {
 						continue
 					}
 					for _, pl := range writtenPlaces(st, p.template(f), pn) {
-						if places[pl] {
-							why = append(why, fmt.Sprintf("%s passes a value to %s's parameter %s, which flows to %s, where the call reads the value it calls through", noPositions(a.describe(p.fset)), noPositions(f.describe(p.fset)), params.At(i).Name(), noPositions(p.placeText(pl))))
-						}
+						add(pl, written{a, f, params.At(i).Name()})
 					}
 				}
 			}
 		}
 	}
-	return why
+	return writes
 }
 
 func writtenPlaces(st writeFacts, t *template, from *node) []place {
@@ -1018,7 +1065,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 	}
 	if site.iface != nil && s.p.repoInterface(site.iface) {
 		onNATS := false
-		for _, o := range s.sourceObjects(site.recv) {
+		for _, o := range s.onlyOf(site.recv, values) {
 			switch o.kind {
 			case objUnknown:
 				unseen = append(unseen, "an interface value whose dynamic type the walk cannot see: "+o.why)
@@ -1114,7 +1161,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 			}
 		}
 		for i, arg := range site.argExprs {
-			for _, a := range s.sourceObjects(site.args[i]) {
+			for _, a := range s.onlyOf(site.args[i], funcs) {
 				if a.kind == objFunc && isSynctestStart(a.fn) {
 					to := outside
 					if o.kind == objFunc {
@@ -1150,7 +1197,7 @@ func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 		if isNATS(t) {
 			return
 		}
-		for _, o := range s.sourceObjects(srcs) {
+		for _, o := range s.onlyOf(srcs, sockets) {
 			if origin := s.socketOrigin(o); origin != "" {
 				origins[origin] = true
 			}
