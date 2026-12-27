@@ -10,7 +10,7 @@ def files(pkg, names):
     out = []
     for f in names:
         out += re.findall(r'^func (Test\w+)\(', g('show', f'HEAD:packages/envoy/{pkg}/{f}'), re.M)
-    return out
+    return [n for n in out if n != 'TestMain']
 OX, BUS, CD = 'internal/dispatch/outbox', 'internal/bus', 'cmd/dispatch'
 RACE = ['-race','-timeout','900s']; PLAIN = ['-timeout','1200s']
 BASE7 = 'TestABackedOffEventHoldsBackOnlyItsDestination TestABatchCutOffInFlightKeepsItsOrder TestABacklogPublishedAcrossANATSOutageKeepsItsOrder TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossThem TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest TestOnlyOneOutboxPublishesAtATime'.split()
@@ -52,7 +52,7 @@ for p in pos:
     for n in p['roots']:
         want = 'packages/envoy/'+(p.get('sub','')+'/' if p.get('sub') else '')+p['pkg']+'/'
         if not any(x.rsplit('/',1)[0]+'/' == want for x in idx.get(n,[])): bad.append((p['label'],n))
-ctl = [dict(label=m, mutant=m, pkg=k, roots=r, args=S if k != CD else PLAIN) for m,(k,r) in cases.items()]
+ctl = [dict(label=m, mutant=m, pkg=k, roots=r, args=S) for m,(k,r) in cases.items()]
 for c in ctl:
     for n in c['roots']:
         if not any(x.startswith('packages/envoy/'+c['pkg']+'/') for x in idx.get(n,[])): bad.append((c['label'],n))

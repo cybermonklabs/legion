@@ -33,3 +33,23 @@ Prepared on the implementer's unpushed `9d0199f2ee` (tree `2af9d449`). Nothing h
 - New: kill Dispatch with `SIGKILL` between a send and its mark, start it again, and read from the metric and the stream that the old events go alone, once, in order, and that new ones go in a batch.
 - New: two Dispatch processes on one database, with the holder stopped by `SIGSTOP` past the hold's 6 s, events committed meanwhile, then `SIGCONT`.
 - The parallel dial at start: NATS down, the outbox's inbox refused, and the stream missing, which must still refuse the start.
+
+## The c-burst pair: judgement from the source, `8df3c00b..865de3ed`
+
+On the path from a commit to the acknowledgement of a new event on a live connection:
+
+- Gone: `recordChainForms`, a transaction that wrote each event's form before every batch's sends, and the join on `event_message_ids` in the read.
+- Added: one subselect on `duty_holds` inside the statement that reads the waiting events, a map under an in-process mutex, and three parameters in the record's statement, which runs after the acknowledgement.
+- Only after a refusal, a stop or a read that found nothing: `pinLost` before a refusal is given, `CurrentLife` before a batch is closed, and the second read of the hold's row.
+- Before the commit, from main: the append also writes `issue_last_event`. The time counts from the commit, so it is outside the measure.
+
+So the pair counts for a head with this send path if its logs show: no lost outbox connection, no batch that stopped part-way, and no take of the publisher hold between the pass's commit and its last acknowledgement. The last condition is mine: at the new head the events that wait at a take go one at a time, and at `8df3c00b` they did not. Read the diff again at the pushed head.
+
+## After 865de3ed (reviewer's early read, PR comment 8128581890)
+
+`865de3ed` is not the pushed code. The implementer changes three parts of the rule: an event is noted just before its own send, the read tests the expiry with `now()`, and the read of the highest id gets a time limit and runs only with NATS on.
+
+- Write `c20` to `c24` and `c26` again on the new commit. `c23` must then leave out the note before a single publish.
+- Add a control of mine: note every planned send before the pass's first one, as at `865de3ed`. The case of events held back behind a failed single send must fail (`zz_tester_held_back_test.go`: 42 single publishes and no batch at `865de3ed`; 2 and one batch of 20 with the fix).
+- The read that stalls past the old expiry while the hold is renewed (item 2) is not reproduced. Look for a case of it in the new commit's tests.
+- Dry run at `865de3ed`, no result for a head: every named case passes, and controls 1 to 19 and 27 fail as v41 words them, 5, 7 and 19 after I corrected my edits.

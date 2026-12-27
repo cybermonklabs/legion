@@ -1,0 +1,18 @@
+base build exit=0 secs=277 395209e2e8b3b35709c22d268dd4bcc664aa9c0b
+eaa22a0b33a69f169a211640c6c204ad97d6c1483e271832fea57cbe579ad8a4  web/index.html
+3e2d1cb5c491892f36bada5b8699e26ecaf2d1e333e16a5596ca6265708e6e4e  web/assets/index-D2peeQOu.js
+roll at 865de3ed exit=0 secs=129 pass:TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold  database-skips.sh: -run takes an anchored alternation of test names, ^(Name|Name|...)$, not "^TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold$" (usage: database-skips.sh --report FILE --package IMPORT_PATH [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] [--selected FILE] [--excluded FILE] [--expected-skips FILE] [--result FILE])
+    twobuild_consumption_test.go:383: evidence twobuild-current-build-d91b9369-31bb-4d98-924a-9ecb7b6e3023.json sha256=41ee62233216e62854afce3588c106b2761a737297b60f4bee76cabfa5b3b254 bytes=682 base64=ewogICJzY2hlbWEiOiAxLAogICJraW5kIjogImN1cnJlbnQtYnVpbGQiLAogICJydW5faWQiOiAiNGYwMWQzZDUtNGJjYi00Zjk
+    twobuild_outbox_roll_test.go:165: solo template for /legion/scratch/tmp/infra9586-tester-v41-hAjXgJ/base-395209e2/envoy-dispatch is keyed solo 91204312050f07541741872cc8b9e5133ce32c324d06154499d8792b2411fdaf
+    twobuild_harness_test.go:172: seeded rows: artifact_version_counts 3
+    twobuild_harness_test.go:172: seeded rows: artifact_version_forms 3
+    twobuild_harness_test.go:172: seeded rows: artifact_versions 3
+    twobuild_harness_test.go:172: seeded rows: artifacts 3
+roll-c27 at 865de3ed exit=1 secs=99 fail:TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold  database-skips.sh: -run takes an anchored alternation of test names, ^(Name|Name|...)$, not "^TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold$" (usage: database-skips.sh --report FILE --package IMPORT_PATH [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] [--selected FILE] [--excluded FILE] [--expected-skips FILE] [--result FILE])
+    twobuild_consumption_test.go:383: evidence twobuild-current-build-a8e9e166-1df1-4f74-9948-de207394252d.json sha256=672adf680683e87395e762a4254845071297f236998721e553d65ef3b9640755 bytes=681 base64=ewogICJzY2hlbWEiOiAxLAogICJraW5kIjogImN1cnJlbnQtYnVpbGQiLAogICJydW5faWQiOiAiNDZjYWVjYzEtOTI1NS00ZjU
+    twobuild_outbox_roll_test.go:165: solo template for /legion/scratch/tmp/infra9586-tester-v41-hAjXgJ/base-395209e2/envoy-dispatch is keyed solo 91204312050f07541741872cc8b9e5133ce32c324d06154499d8792b2411fdaf
+    twobuild_harness_test.go:172: seeded rows: artifact_version_counts 3
+    twobuild_harness_test.go:172: seeded rows: artifact_version_forms 3
+    twobuild_harness_test.go:172: seeded rows: artifact_versions 3
+    twobuild_harness_test.go:172: seeded rows: artifacts 3
+TWOBUILD DONE
