@@ -391,3 +391,56 @@ func TestExecutorEvidenceNeedsCurrentCredential(t *testing.T) {
 		t.Fatalf("loss of the earlier incarnation must still await evidence: %+v, %v", head, err)
 	}
 }
+
+func TestNamespaceAcknowledgementNeedsCredentialAndNotifiesOnce(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	l := openLog(t, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "namespace-ack")
+	old := uuid.MustParse(start.ExecutorIncarnation)
+	epoch := acquire(t, l, sid, "driver")
+	start.CallID, start.Generation, start.CgroupID, start.Namespace = "namespace", 1, 42, true
+	mustWrite(t, l, sid, epoch,
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: start.CallID, Name: "bash", Placement: event.PlacementExecutor}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start),
+		mustEvent(t, event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{Turn: 1, Code: event.CodeCancelled, Killed: []string{start.CallID}}))
+	stop := ExecutorStop{Session: sid, Call: start.CallID, Epoch: epoch, Namespace: true}
+	current := testRegistration(Executor{ID: start.ExecutorID, URL: "http://executor", Token: "replacement-token"})
+	if _, err := l.RegisterExecutor(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	reporter := ExecutorCredential{ExecutorID: start.ExecutorID, Incarnation: current.Incarnation, Token: current.Token}
+	for _, bad := range []ExecutorCredential{
+		{ExecutorID: start.ExecutorID, Incarnation: old, Token: "test"},
+		{ExecutorID: start.ExecutorID, Incarnation: current.Incarnation, Token: "wrong"},
+		{ExecutorID: "other", Incarnation: current.Incarnation, Token: current.Token},
+	} {
+		if err := l.FinishExecutorStop(ctx, bad, stop); !errors.Is(err, ErrFenced) {
+			t.Fatalf("invalid reporter acknowledged a namespace obligation: %v", err)
+		}
+	}
+	owed, err := l.ExecutorStops(ctx, start.ExecutorID, current.Incarnation)
+	if err != nil || len(owed) != 1 || !owed[0].Namespace {
+		t.Fatalf("namespace obligation before acknowledgement: %v, %v", owed, err)
+	}
+	notices, err := l.Follow(ctx, "namespace-ack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.FinishExecutorStop(ctx, reporter, stop); err != nil {
+		t.Fatal(err)
+	}
+	notice := testwait.Receive(t, "namespace acknowledgement", notices)
+	if notice.Session != sid || notice.Seq != 0 || !notice.StateChanged {
+		t.Fatalf("namespace acknowledgement notice: %+v", notice)
+	}
+	if err := l.FinishExecutorStop(ctx, reporter, stop); err != nil {
+		t.Fatalf("acknowledgement retry: %v", err)
+	}
+	barrier, _ := mustAppend(t, l, sid, input(t, "after-ack", false, "barrier"), AppendOpts{})
+	notice = testwait.Receive(t, "post-ack barrier", notices)
+	if notice.Session != sid || notice.Seq != barrier || notice.StateChanged {
+		t.Fatalf("duplicate acknowledgement emitted a notice: %+v", notice)
+	}
+}

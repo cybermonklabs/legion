@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,6 +48,8 @@ type Config struct {
 	Operators            []string
 	DriverRevision       string
 	MaxActiveDescendants int
+	LegacyToolUsers      map[string]string
+	OnLegacyHolds        func([]LegacyHold)
 }
 
 // PG is the Log over Postgres. Its pool reaches the database directly, not through a transaction
@@ -57,6 +61,8 @@ type PG struct {
 	revision             string
 	maxActiveDescendants int
 	sweepPage            int
+	legacyToolUsers      map[string]string
+	onLegacyHolds        func([]LegacyHold)
 }
 
 var _ Log = (*PG)(nil)
@@ -85,7 +91,8 @@ func Open(ctx context.Context, dsn string, cfg Config) (*PG, error) {
 		revision = "unversioned"
 	}
 	return &PG{pool: pool, lease: cfg.Lease, operators: slices.Clone(cfg.Operators), revision: revision,
-		maxActiveDescendants: cfg.MaxActiveDescendants}, nil
+		maxActiveDescendants: cfg.MaxActiveDescendants, legacyToolUsers: maps.Clone(cfg.LegacyToolUsers),
+		onLegacyHolds: cfg.OnLegacyHolds}, nil
 }
 
 // Close releases the pool's connections.
@@ -166,7 +173,9 @@ func (l *PG) migrate(ctx context.Context, all []migration) (int, error) {
 var errRecorded = errors.New("sessionlog: migration already recorded")
 
 func (l *PG) apply(ctx context.Context, m migration) (bool, error) {
+	var holds []LegacyHold
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		holds = nil
 		if _, err := tx.Exec(ctx, pg.Lock(pg.KeyMigrate)); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
@@ -183,7 +192,31 @@ func (l *PG) apply(ctx context.Context, m migration) (bool, error) {
 				return errRecorded
 			}
 		}
-		if _, err := tx.Exec(ctx, pg.Write(m.sql)); err != nil {
+		before, after, upgrading := strings.Cut(m.sql, "-- agentsession-stop-upgrade")
+		if upgrading {
+			if err := checkUpgradeBlockers(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, pg.Write(`lock table public.sessions, public.events, public.executors in access exclusive mode`)); err != nil {
+				return err
+			}
+			if err := checkUpgradeBlockers(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, pg.Write(before)); err != nil {
+				return err
+			}
+			if err := upgradeStop(ctx, tx, l.legacyToolUsers); err != nil {
+				return err
+			}
+			holds, err = HoldReport(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, pg.Write(after)); err != nil {
+				return err
+			}
+		} else if _, err := tx.Exec(ctx, pg.Write(m.sql)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, pg.Write(`insert into schema_version (version) values ($1)`, m.version)); err != nil {
@@ -193,6 +226,9 @@ func (l *PG) apply(ctx context.Context, m migration) (bool, error) {
 	})
 	if errors.Is(err, errRecorded) {
 		return false, nil
+	}
+	if err == nil && l.onLegacyHolds != nil && holds != nil {
+		l.onLegacyHolds(holds)
 	}
 	return err == nil, err
 }

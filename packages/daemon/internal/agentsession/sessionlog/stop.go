@@ -16,6 +16,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
+// ModelAttempt reads the durable outcome of a model attempt without loading its raw provider data.
+func (l *PG) ModelAttempt(ctx context.Context, sid uuid.UUID, turn int, attemptID string) (event.Event, error) {
+	if turn <= 0 || attemptID == "" {
+		return event.Event{}, ErrWriter
+	}
+	var result event.Event
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		events, _, err := queryEvents(ctx, tx, `kind in ('model_reply', 'model_charge')
+			and body ->> 'turn' = $2 and body ->> 'attempt_id' = $3`, sid, fmt.Sprint(turn), attemptID)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			return ErrNoAttempt
+		}
+		if len(events) != 1 {
+			return fmt.Errorf("%w: duplicate model attempt", ErrHistory)
+		}
+		result = events[0]
+		return nil
+	})
+	return result, err
+}
+
 // Activities reads each named session's activity and kept-input count in one query.
 func (l *PG) Activities(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]Activity, error) {
 	result := make(map[uuid.UUID]Activity)

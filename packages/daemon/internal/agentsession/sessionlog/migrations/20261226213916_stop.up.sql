@@ -59,20 +59,35 @@ alter table public.sessions
     add column active_children uuid[] not null default '{}',
     add column reapers jsonb not null default '{}',
     add column evidence_round bigint not null default 0,
+    add column auto_compact_id uuid,
+    add column auto_compact_epoch bigint not null default 0,
+    add column auto_compact_head bigint not null default 0,
+    add column auto_compact_covers bigint not null default 0,
+    add column auto_compact_methods text[] not null default '{}',
+    add column auto_compact_digest text not null default '',
+    add column auto_compact_last_id uuid,
+    add column auto_compact_last_seq bigint not null default 0,
     add column compact_seq bigint not null default 0,
     add column workspace_inherited boolean not null default false,
     add column tool_user text,
     add column stopped_seq bigint,
-    add column kept_inputs integer not null default 0,
-    drop column state,
-    drop column close_pending,
-    drop column child_end_published,
-    drop column detached;
+    add column kept_inputs integer not null default 0;
+update public.sessions s set compact_seq = coalesce((
+    select max(e.seq) from public.events e
+    where e.session_id = s.id and e.kind = 'compact_requested'
+), 0) where s.compact_pending;
+do $$
+begin
+    if exists (select 1 from public.sessions where compact_pending and compact_seq = 0) then
+        raise exception 'pending compaction has no durable request';
+    end if;
+end
+$$;
 alter table public.sessions add column awaiting_evidence boolean generated always as (
     jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff) && @.fenced == false)')
 ) stored;
 alter table public.sessions add column unfinished boolean generated always as (
-    open_turn > 0 or cardinality(open_calls) > 0 or compact_pending
+    open_turn > 0 or cardinality(open_calls) > 0 or compact_pending or auto_compact_id is not null
     or (cardinality(stop_pending) = 0 and cardinality(held_by) = 0 and cardinality(pending_wake) > 0)
     or (cardinality(stop_pending) > 0 and stop_awaiting = 0
         and (not jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff) && @.fenced == false)')
@@ -88,25 +103,30 @@ grant update (stop_pending, stop_cut, stop_last, stop_awaiting, held_by, active_
     on public.sessions to agentsession_gateway, agentsession_executor;
 
 alter table public.events add column migrated_from_kind text;
+alter table public.events add column batch_length integer not null default 1 check (batch_length > 0);
+revoke update, delete on public.events from agentsession_gateway, agentsession_driver, agentsession_executor;
 alter table public.events alter column delivery_id set expression as (
     case when kind in ('input', 'cancel_requested', 'compact_requested', 'stop_requested', 'workspace_set')
         then body ->> 'delivery_id' end
 );
 alter table public.events drop constraint events_kind_check;
 alter table public.events add constraint events_kind_check check (kind in (
-    'input', 'turn_started', 'model_reply', 'tool_planned', 'tool_started', 'tool_result',
+    'input', 'turn_started', 'model_reply', 'model_charge', 'tool_planned', 'tool_started', 'tool_result',
     'cancel_requested', 'compact_requested', 'workspace_set', 'cancel_applied', 'compaction_failed',
     'turn_ended', 'checkpoint', 'doc_revision', 'stop_requested', 'stop_children', 'stop_complete',
     'child_stopped', 'hold_set', 'hold_released', 'processes_ended', 'processes_lost',
     'cgroup_retired', 'evidence_asked', 'calls_fenced', 'migrated'
-));
+)) not valid;
 alter table public.events drop constraint events_actor;
 alter table public.events add constraint events_actor check (
     (actor is not null) = (kind in ('input', 'cancel_requested', 'compact_requested', 'stop_requested', 'workspace_set', 'calls_fenced'))
     and (actor is null or actor ~ '^person:[^@[:space:]A-Z]+@[^@[:space:]A-Z]+$' or actor ~ '^service:.+$'
         or actor ~ '^session:[0-9a-f-]{36}$')
     and (actor_via is null or (actor is not null and actor ~ '^(person|session):' and actor_via <> ''))
-);
+) not valid;
+create unique index events_model_attempt on public.events (session_id, (body ->> 'turn'), (body ->> 'attempt_id'))
+    where kind in ('model_reply', 'model_charge') and coalesce(body ->> 'attempt_id', '') <> '';
+create index events_replay_checkpoint on public.events (session_id, seq desc) where kind = 'checkpoint';
 
 create table public.executor_incarnations (
     incarnation uuid primary key,
@@ -451,6 +471,67 @@ $$;
 revoke execute on function public.agentsession_blocked(uuid) from public;
 grant execute on function public.agentsession_blocked(uuid) to agentsession_gateway, agentsession_driver, agentsession_executor;
 
+-- A charge records only the cost of a refused in-flight reply. Check the driver lease and stop
+-- boundary at the database boundary as well as in the Go writer.
+create function public.agentsession_guard_model_outcome() returns trigger
+language plpgsql set search_path = pg_catalog, public as $$
+declare
+    session_turn integer;
+    session_epoch bigint;
+    expires timestamptz;
+begin
+    if tg_op = 'UPDATE' and (
+        old.kind = 'model_charge' or new.kind = 'model_charge'
+        or (old.kind = 'model_reply' and coalesce(old.body ->> 'attempt_id', '') <> '')
+        or (new.kind = 'model_reply' and coalesce(new.body ->> 'attempt_id', '') <> '')
+    ) then
+        raise exception 'model attempt outcomes are immutable' using errcode = '42501';
+    end if;
+    if new.kind = 'model_reply' and coalesce(new.body ->> 'attempt_id', '') <> ''
+        and coalesce(new.body ->> 'turn', '') !~ '^[1-9][0-9]*$' then
+        raise sqlstate 'P1001' using message = 'model attempt needs a positive turn';
+    end if;
+    if new.kind <> 'model_charge' then
+        return new;
+    end if;
+    if not pg_has_role(session_user, 'agentsession_driver', 'MEMBER') or new.author <> 'driver' then
+        raise sqlstate 'P1001' using message = 'model charge requires the driver';
+    end if;
+    if jsonb_typeof(new.body) <> 'object'
+        or new.body - array['turn', 'step', 'attempt_id', 'usage']::text[] <> '{}'::jsonb
+        or coalesce(new.body ->> 'attempt_id', '') = ''
+        or coalesce(new.body ->> 'turn', '') !~ '^[1-9][0-9]*$'
+        or coalesce(new.body ->> 'step', '') !~ '^[1-9][0-9]*$'
+        or jsonb_typeof(new.body -> 'usage') is distinct from 'object'
+        or (new.body -> 'usage') - array['input', 'output', 'cache_write', 'cache_read', 'reasoning', 'cost_usd', 'metered', 'estimated']::text[] <> '{}'::jsonb
+        or new.body #> '{usage,metered}' is distinct from 'true'::jsonb
+        or (coalesce((new.body #>> '{usage,input}')::numeric, 0) = 0
+            and coalesce((new.body #>> '{usage,output}')::numeric, 0) = 0
+            and coalesce((new.body #>> '{usage,cache_write}')::numeric, 0) = 0
+            and coalesce((new.body #>> '{usage,cache_read}')::numeric, 0) = 0
+            and coalesce((new.body #>> '{usage,reasoning}')::numeric, 0) = 0
+            and coalesce((new.body #>> '{usage,cost_usd}')::numeric, 0) = 0)
+        or new.batch_length <> 1 or new.raw is not null then
+        raise sqlstate 'P1001' using message = 'invalid or unmetered model charge';
+    end if;
+    select open_turn, lease_epoch, lease_expires_at into session_turn, session_epoch, expires
+    from public.sessions where id = new.session_id for no key update;
+    if not found or expires is null or expires <= clock_timestamp() or session_epoch <> new.epoch then
+        raise sqlstate 'P1007' using message = 'model charge lease is not live';
+    end if;
+    if session_turn = 0 or session_turn::text <> new.body ->> 'turn'
+        or not public.agentsession_blocked(new.session_id) then
+        raise sqlstate 'P1001' using message = 'model charge requires the open stopping turn';
+    end if;
+    return new;
+end
+$$;
+revoke execute on function public.agentsession_guard_model_outcome() from public;
+create trigger events_guard_model_outcome_insert before insert on public.events
+    for each row execute function public.agentsession_guard_model_outcome();
+create trigger events_guard_model_outcome_update before update on public.events
+    for each row execute function public.agentsession_guard_model_outcome();
+
 create function public.agentsession_call_fenced(sid uuid, target_call text) returns boolean
 language sql stable security definer set search_path = public, pg_temp as $$
     select exists (select 1 from public.events started join public.executor_fences f
@@ -629,8 +710,25 @@ declare
     placement text;
     started boolean;
     result_seq bigint;
+    prior_kind text;
+    prior_seq bigint;
+    prior_body jsonb;
+    prior_raw bytea;
+    prior_batch_length integer;
     holder text;
 begin
+    if event_kind = 'model_reply' and coalesce(event_body ->> 'attempt_id', '') <> '' then
+        select kind, seq, body, raw, batch_length into prior_kind, prior_seq, prior_body, prior_raw, prior_batch_length
+        from public.events where session_id = sid and kind in ('model_reply', 'model_charge')
+            and body ->> 'turn' = event_body ->> 'turn' and body ->> 'attempt_id' = event_body ->> 'attempt_id';
+        if found then
+            if prior_kind = 'model_reply' and prior_body = event_body and prior_raw is not distinct from event_raw
+                and (notify_channel is null or prior_batch_length = 1) then
+                return prior_seq;
+            end if;
+            raise sqlstate 'P1014' using message = 'model attempt already has a different outcome or batch';
+        end if;
+    end if;
     if event_kind in ('tool_started', 'model_reply') and public.agentsession_blocked(sid) then
         raise sqlstate 'P1006' using message = format('a stop of session %s or an ancestor is pending', sid);
     end if;
@@ -685,6 +783,70 @@ revoke execute on function public.agentsession_append_event_v2(uuid, bigint, tex
 grant execute on function public.agentsession_append_event_v2(uuid, bigint, text, text, bigint, jsonb, bytea, text, text)
     to agentsession_driver, agentsession_executor;
 
+-- Check a lost acknowledgement before the head and stop boundary: the exact committed batch is
+-- still the answer, but a different plan or a charged attempt is never replayed as fresh work.
+create function public.agentsession_append_reply_plan_v2(
+    p_sid uuid, p_epoch bigint, p_expected_head bigint, p_reply jsonb, p_reply_raw bytea,
+    p_plan jsonb, p_plan_raw bytea, p_call text, p_channel text
+) returns table(reply_seq bigint, plan_seq bigint)
+language plpgsql security invoker set search_path = pg_catalog, public as $$
+declare
+    head bigint;
+    current_epoch bigint;
+    expires timestamptz;
+    prior_kind text;
+    prior_body jsonb;
+    prior_raw bytea;
+    prior_batch_length integer;
+    prior_seq bigint;
+    prior_plan_body jsonb;
+    prior_plan_raw bytea;
+    first_seq bigint;
+    second_seq bigint;
+begin
+    select head_seq, lease_epoch, lease_expires_at into head, current_epoch, expires
+    from public.sessions where id = p_sid for no key update;
+    if not found then
+        raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    if current_epoch <> p_epoch or expires is null or expires <= clock_timestamp() then
+        raise sqlstate 'P1007' using message = 'reply-plan lease is not live';
+    end if;
+    if coalesce(p_reply ->> 'attempt_id', '') <> '' then
+        select kind, seq, body, raw, batch_length into prior_kind, prior_seq, prior_body, prior_raw, prior_batch_length
+        from public.events where session_id = p_sid and kind in ('model_reply', 'model_charge')
+            and body ->> 'turn' = p_reply ->> 'turn' and body ->> 'attempt_id' = p_reply ->> 'attempt_id';
+        if found then
+            if prior_kind <> 'model_reply' or prior_body <> p_reply or prior_raw is distinct from p_reply_raw
+                or prior_batch_length <> 2 then
+                raise sqlstate 'P1014' using message = 'model attempt already has a different outcome or batch';
+            end if;
+            select body, raw into prior_plan_body, prior_plan_raw from public.events
+            where session_id = p_sid and seq = prior_seq + 1 and kind = 'tool_planned' and author = 'driver';
+            if not found or prior_plan_body <> p_plan or prior_plan_raw is distinct from p_plan_raw then
+                raise sqlstate 'P1014' using message = 'model attempt retry has a different plan';
+            end if;
+            return query select prior_seq, prior_seq + 1;
+            return;
+        end if;
+    end if;
+    if head <> p_expected_head then
+        raise sqlstate 'P1013' using message = 'session head moved after the model request';
+    end if;
+    if public.agentsession_blocked(p_sid) then
+        raise sqlstate 'P1006' using message = 'a stop of the session or an ancestor is pending';
+    end if;
+    first_seq := head + 1;
+    insert into public.events (session_id, seq, kind, author, epoch, body, raw, batch_length)
+        values (p_sid, first_seq, 'model_reply', 'driver', p_epoch, p_reply, p_reply_raw, 2);
+    second_seq := public.agentsession_append_event_v2(
+        p_sid, first_seq + 1, 'tool_planned', 'driver', p_epoch, p_plan, p_plan_raw, p_call, p_channel);
+    return query select first_seq, second_seq;
+end
+$$;
+revoke execute on function public.agentsession_append_reply_plan_v2(uuid, bigint, bigint, jsonb, bytea, jsonb, bytea, text, text) from public;
+grant execute on function public.agentsession_append_reply_plan_v2(uuid, bigint, bigint, jsonb, bytea, jsonb, bytea, text, text) to agentsession_driver;
+
 -- The row lock is held until the evidence transaction commits, so registration replacement
 -- cannot race a successful credential check. The token is a bound argument and is never returned.
 create function public.agentsession_authorize_executor(
@@ -705,6 +867,30 @@ begin
 end
 $$;
 revoke execute on function public.agentsession_authorize_executor(text, uuid, text, uuid) from public;
+
+drop function public.agentsession_finish_executor_stop(text, uuid, uuid, text);
+create function public.agentsession_finish_executor_stop_v2(
+    p_id text, p_reporter uuid, p_token text, p_sid uuid, p_call text
+) returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    holder text;
+begin
+    if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
+        return false;
+    end if;
+    delete from public.executor_stops
+    where executor_id = p_id and session_id = p_sid and call_id = p_call;
+    if found then
+        select case when lease_expires_at > clock_timestamp() then lease_owner end
+        into holder from public.sessions where id = p_sid;
+        perform pg_notify('agentsession', json_strip_nulls(json_build_object(
+            'session', p_sid, 'seq', 0, 'state_changed', true, 'owner', holder))::text);
+    end if;
+    return true;
+end
+$$;
+revoke execute on function public.agentsession_finish_executor_stop_v2(text, uuid, text, uuid, text) from public;
+grant execute on function public.agentsession_finish_executor_stop_v2(text, uuid, text, uuid, text) to agentsession_executor;
 
 -- Reaper evidence is not an ordinary event write. Only these definer paths can change the
 -- materialized reaper state; callers keep the update privileges needed for the rest of the head.
@@ -786,3 +972,9 @@ end
 $$;
 revoke execute on function public.agentsession_append_evidence(uuid, text, uuid, text, text, jsonb) from public;
 grant execute on function public.agentsession_append_evidence(uuid, text, uuid, text, text, jsonb) to agentsession_executor;
+
+-- agentsession-stop-upgrade
+alter table public.sessions drop column state, drop column close_pending,
+    drop column child_end_published, drop column detached;
+alter table public.events validate constraint events_kind_check;
+alter table public.events validate constraint events_actor;

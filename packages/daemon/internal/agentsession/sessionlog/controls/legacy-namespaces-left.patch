@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
+@@ -99,7 +99,7 @@
+ 		`insert into public.executor_stops (executor_id, session_id, call_id, epoch)
+ 			select e.body ->> 'executor_id', e.session_id, e.call_id, e.epoch
+ 			from public.events e join public.sessions s on s.id = e.session_id
+-			where s.state <> 'ended' and e.kind = 'tool_started' and e.author = 'executor'
++			where false and s.state <> 'ended' and e.kind = 'tool_started' and e.author = 'executor'
+ 			and e.body ->> 'namespace' = 'true' and e.body ->> 'executor_id' <> ''
+ 			on conflict (executor_id, session_id, call_id) do nothing`,
+ 	} {
