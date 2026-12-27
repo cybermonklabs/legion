@@ -1,12 +1,18 @@
 kind: Fixed
 body: |-
-  The going catalogue's rows send each tool argument where its route reads it. An issue update's
-  `before` and `after` go in `rank`, on `/api/v1` and `/api/v2`. On `/api/v2`, an architecture
-  sync's `repo` goes as the one item of `repos`; a comment's quote, occurrence and document, and an
-  issue ask's document, go in `anchor`; a suggestion's replacement goes in `suggestion`; and a
-  reply to an ask goes as `ask_id`. Each was sent at the top level, where its route ignored it. An
-  argument that a route takes in no member is now sent nowhere, and the capability check names it
-  as an input that no step reads.
+  The going catalogue, which lists the writes that an agent may propose, now sends these arguments
+  in the part of the request body where the route reads them. Before, each one was sent at the top
+  level of the body, where the route ignored it.
+
+  - On `/api/v1` and `/api/v2`, an issue update's `before` and `after` go in `rank`.
+  - On `/api/v2`, an architecture sync's `repo` goes as the one item of `repos`.
+  - On `/api/v2`, a comment's quote, occurrence and document go in `anchor`, and so does the
+    document of an ask on an issue.
+  - On `/api/v2`, a suggestion's replacement goes in `suggestion`.
+  - On `/api/v2`, a reply to an ask names the ask in `ask_id`.
+
+  On `/api/v2`, an argument that the route does not read is no longer sent. The capability check
+  names it as an input that no step reads.
 time: 2026-12-19T12:30:00Z
 custom:
     Issue: INFRA-7640

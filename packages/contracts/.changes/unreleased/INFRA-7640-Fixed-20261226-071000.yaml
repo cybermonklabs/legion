@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  Caller-introspection operations omit the deploy-token refusal that their
-  admission gate no longer returns. Deploy recording retains its separate
-  repository-and-program grant refusal.
+  The Dispatch OpenAPI document no longer lists `403 DEPLOYS_ONLY_TOKEN` for caller-introspection
+  operations such as `GET /api/v2/openapi`, because Dispatch now admits deploys-only tokens there.
+  `POST /api/v2/deploys` still lists that code: it refuses a deploy token that is not granted the
+  repository and program it tries to record.
 time: 2026-12-26T07:10:00Z
 custom:
     Issue: INFRA-7640

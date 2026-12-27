@@ -1,8 +1,11 @@
 kind: Fixed
 body: |-
-  Dispatch returns missing-row answers when a caller's credential cannot read
-  a comment, message, ask or result it tries to change, including on keyed
-  retries. Callers who may read the row keep their existing answers.
+  When a write to a comment, a message, an ask or a check result is repeated under its
+  `Idempotency-Key`, Dispatch now checks that the caller's credential may still read the row before
+  it replays the first answer. A caller that may not read the row instead gets the route's answer for
+  an id that no row has. A refusal that Dispatch gave before it checked whether the caller may
+  read the row can still be replayed, because it tells nothing about the row. Callers who may read
+  the row keep their existing answers.
 time: 2026-12-25T22:23:00Z
 custom:
     Issue: INFRA-7640
