@@ -367,21 +367,27 @@ func newCapabilityMatrixRig(t *testing.T, fill storetest.Filled, family capabili
 	return capabilityMatrixRig{capabilityRig: rig, class: rig.class(t, name)}
 }
 
-func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
+func matrixTargets(t *testing.T, check *brokerTokenRig, each capabilityMatrixCase) map[string]string {
 	t.Helper()
-	what := each.tool + " on " + each.state + " as " + rig.class.name
-	want := matrixWantOf(each, rig.class)
 	targets := maps.Clone(each.targets)
 	for name, statement := range each.lookup {
 		if targets == nil {
 			targets = map[string]string{}
 		}
 		var id string
-		if err := rig.check.database.Pool.QueryRow(t.Context(), statement).Scan(&id); err != nil {
-			t.Fatalf("%s: look up the target %s: %v", what, name, err)
+		if err := check.database.Pool.QueryRow(t.Context(), statement).Scan(&id); err != nil {
+			t.Fatalf("%s on %s: look up the target %s: %v", each.tool, each.state, name, err)
 		}
 		targets[name] = id
 	}
+	return targets
+}
+
+func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
+	t.Helper()
+	what := each.tool + " on " + each.state + " as " + rig.class.name
+	want := matrixWantOf(each, rig.class)
+	targets := matrixTargets(t, rig.check, each)
 	body := capabilityRequest(rig.class, each.tool, targets, each.policy)
 	var response *httptest.ResponseRecorder
 	if each.traced || each.route == "POST /api/v2/issues/{key}/result-carries" {

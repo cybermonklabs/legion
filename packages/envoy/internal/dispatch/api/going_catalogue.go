@@ -684,6 +684,12 @@ func goingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]
 		}
 	}
 	body := map[string]any{}
+	for _, field := range entry.Request {
+		parent, _, nested := strings.Cut(route.members[field.Name].To, ".")
+		if _, given := arguments[field.Name]; field.Required && nested && !given {
+			body[parent] = map[string]any{}
+		}
+	}
 	var joining []string
 	for name, value := range arguments {
 		member, mapped := route.members[name]

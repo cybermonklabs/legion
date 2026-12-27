@@ -415,9 +415,6 @@ func uploadKind(input artifactUploadInput, target artifactTarget) (kind, storedT
 	}
 	if input.precondition != nil {
 		if refusal := docs.ValidateUploadPrecondition(*input.precondition); refusal != nil {
-			if input.precondition.Blocks == nil {
-				return "", "", inputErrorf("precondition.document", apicode.InvalidPrecondition, "%s", refusal)
-			}
 			return "", "", refusal
 		}
 	}

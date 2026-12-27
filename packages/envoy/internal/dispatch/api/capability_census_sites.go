@@ -33,11 +33,11 @@ var walkStops = map[string]WalkStop{
 	"api.server.readThroughPullRequests": {Kind: Drops, Reason: "it stores what GitHub says about a commit's pull requests after the result's own transaction committed " +
 		"(delivery.Attributor.ReadThroughCommitPulls), and a failure is only logged: its writes are the pull requests, their heads and former heads, their link " +
 		"and commit reads, the branch's commits, the check states it moves to a head's new key, the effects it applies once (applied_deliveries), and the " +
-		"owner locks and events that record them", UnreadWrites: map[string]string{
+		"owner locks and events that record them, with the newest event of each issue (issue_last_event)", UnreadWrites: map[string]string{
 		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
 		"delivery.upsertHeadRow":                                              "bc37efe27c946194",
 		"delivery.upsertPullRequestHeadInTx":                                  "6692d9e71829dd28",
-		"events.Broker.QueueAppendWithLogins":                                 "672cb24eaa3d6606",
+		"events.Broker.QueueAppendWithLogins":                                 "751c1c4b672b86de",
 		"events.lockEventOwner":                                               "1ab14c505aee1f65",
 		"store.QueueLockWait":                                                 "575a5370f31c4a60",
 		"store.WriteBatch.QueueLockWait":                                      "04a0d4d1a87a9b75",
@@ -104,7 +104,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"CLAIM_CONTENDED": {Count: 1, Reason: "a bounded retry whose claim holder another writer moved at every attempt, which no read can judge"},
 	},
 	"api.server.recordResultWithFreshWords": {"CHECK_CONTENDED": {Count: 1, Reason: "a bounded retry whose check another writer reworded at every attempt, which no read can judge"}},
-	"api.server.writeComment":               {"ROUTE_CHANGED": {Count: 1, Reason: "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"}, "": {Count: 20, Reason: unreadOriginsReason}},
+	"api.server.writeComment":               {"ROUTE_CHANGED": {Count: 1, Reason: "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"}, "": {Count: 21, Reason: unreadOriginsReason}},
 	"api.server.writeIssueWithRank":         {"RANK_CONTENDED": {Count: 1, Reason: "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"}},
 	"api.server.writeIssueAttempt": {
 		"ISSUE_CLOSE_BASIS_CHANGED": {Count: 1, Reason: "the close's recheck after its own transaction writes the links, repository or parent " +
@@ -723,6 +723,8 @@ var oneRowStops = map[string]map[string]OneRowStop{
 		"that insert returns no row only where a row of the id exists and its update's WHERE refused, and no statement deletes a near_copy_checks row"}},
 	"api.threadRootDelivery": {"f7325e21a1fb6fd1": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +
 		"so it answers one row, a missing thread reading as null"}},
+	"api.readThreadFollowState": {"0000000000000000": {Reason: "it selects from (select 1) with only a left join on the primary key of comment_thread_follows, beside a scalar subselect, " +
+		"so it answers that one row, a session with no place in the thread reading as null"}},
 	"asks.PlanFollowAuthor":                   {"64547c5c638ba776": {Reason: "it selects from (select 1) with only a left join, so it answers that one row"}},
 	"api.server.insertMessageDeliveryAttempt": {"1f99403242075852": {Reason: oneValuesRow, Insert: "message_deliveries"}},
 	"docs.Service.admitConditionalEdit": {"9f887d903c9da826": {Reason: "its WITH only deletes, and its select over the queue is " +

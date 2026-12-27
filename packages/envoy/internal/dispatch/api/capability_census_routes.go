@@ -192,10 +192,10 @@ const architectureImportReason = "the import of the project's sources (architect
 	"(logUnrecordedImport) and answered 500, a failed write and no refusal; and a source it found gone the handler refuses itself, through sourceHeldRefusal, " +
 	"which the judge reaches (namedArchitectureSources), or with syncProjectSources' own 404. Its writes are the source's rows, its snapshots, the " +
 	"components, their dependencies and facts, the repository's CI checks map its .dispatch/ci-checks.yaml states (writeCIChecksMap: ci_check_maps " +
-	"and ci_check_map_heads), and the owner locks, events and display trees that record them, whose failure it records or logs as above"
+	"and ci_check_map_heads), and the owner locks, events (with the newest event of an issue, issue_last_event) and display trees that record them, whose failure it records or logs as above"
 
 var architectureImportUnread = map[string]string{
-	"events.Broker.QueueAppendWithLogins":                           "672cb24eaa3d6606",
+	"events.Broker.QueueAppendWithLogins":                           "751c1c4b672b86de",
 	"events.lockEventOwner":                                         "1ab14c505aee1f65",
 	"store.WriteBatch.QueueLockWait":                                "04a0d4d1a87a9b75",
 	"store.WriteBatch.Send":                                         "e1fbc8c3fdcdfc9a",

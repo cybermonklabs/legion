@@ -715,7 +715,7 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	return tokens
 }
 
-func validateEditPrecondition(precondition model.EditPrecondition) error {
+func ValidateEditPrecondition(precondition model.EditPrecondition) error {
 	hasDocument := precondition.Document != ""
 	hasBlocks := len(precondition.Blocks) > 0
 	if hasDocument == hasBlocks {
@@ -748,7 +748,7 @@ func ValidateUploadPrecondition(precondition model.EditPrecondition) error {
 }
 
 func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition) (string, error) {
-	if err := validateEditPrecondition(precondition); err != nil {
+	if err := ValidateEditPrecondition(precondition); err != nil {
 		return "", err
 	}
 	if precondition.Document != "" {

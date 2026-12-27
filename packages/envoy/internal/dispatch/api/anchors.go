@@ -79,7 +79,11 @@ func (s *server) anchorDocument(ctx context.Context, q queryer, owner owner, inp
 	quotePath := input.Quote != nil && input.MarkID == nil
 	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
 	if !quotePath && !markPath {
-		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
+		refusal := errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
+		if input.Quote == nil && input.MarkID == nil {
+			refusal.input = "anchor.quote"
+		}
+		return model.Artifact{}, refusal
 	}
 	if input.Quote != nil && *input.Quote == "" {
 		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor quote must not be empty")

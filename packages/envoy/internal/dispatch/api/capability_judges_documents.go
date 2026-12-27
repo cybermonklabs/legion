@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -38,6 +39,9 @@ func (s *server) judgeDocumentEdit(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	if input.Precondition != nil {
+		if err := docs.ValidateEditPrecondition(*input.Precondition); err != nil {
+			return nil, err
+		}
 		return ruleAtCallOf(apicode.PreconditionFailed,
 			"the document service holds the precondition to the live document's tokens, which only the call itself reads"), nil
 	}
@@ -90,8 +94,13 @@ func (s *server) judgeApprovalRequest(ctx context.Context, q queryer, caller rul
 		return nil, err
 	}
 	if open != nil {
-		if _, err := readApprovalRenewal(ctx, q, open, documents, summary); err != nil {
+		renewal, err := readApprovalRenewal(ctx, q, open, documents, summary)
+		if err != nil {
 			return nil, err
+		}
+		if renewal.waitingOn == "human" && !step.memberSent("summary") {
+			return ruleAtCallOf(apicode.ApprovalWaitsOnHuman,
+				"the approval request already waits on the human, and the call refuses a summary other than the one they are reading, which the check leaves out"), nil
 		}
 	}
 	return nil, nil

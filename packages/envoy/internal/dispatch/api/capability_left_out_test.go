@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -117,6 +118,81 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 	})
 }
 
+var assumedArguments = map[string][]string{
+	"dispatch_ask":              {"question"},
+	"dispatch_comment":          {"body"},
+	"dispatch_edit_comment":     {"body"},
+	"dispatch_edit_message":     {"body"},
+	"dispatch_handoff_write":    {"body"},
+	"dispatch_message":          {"body"},
+	"dispatch_plan_approve":     {"issue"},
+	"dispatch_project":          {"name"},
+	"dispatch_request_approval": {"summary"},
+	"dispatch_resolve_ask":      {"reason"},
+	"dispatch_send_to_agent":    {"body"},
+}
+
+func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires(t *testing.T) {
+	t.Parallel()
+	rig, session := newHiddenPairRig(t, capabilityMatrixFixture(t), "person-broker")
+	leftOut := map[string]map[string]bool{}
+	for _, action := range rig.check.served.goingV2.Actions() {
+		var inPath []string
+		judged := false
+		for _, route := range action.Routes {
+			if _, held := judgedRoutes[route.Method+" "+route.Pattern]; held {
+				judged = true
+				inPath = slices.AppendSeq(inPath, maps.Values(route.path))
+			}
+		}
+		for _, field := range action.Request {
+			if !judged || !field.Required || slices.Contains(inPath, field.Name) || slices.Contains(assumedArguments[action.Action], field.Name) {
+				continue
+			}
+			if leftOut[action.Action] == nil {
+				leftOut[action.Action] = map[string]bool{}
+			}
+			leftOut[action.Action][field.Name] = false
+		}
+	}
+	classes := []credentialClass{session, rig.class(t, "browser")}
+	for _, name := range slices.Sorted(maps.Keys(capabilityMatrixFamilies)) {
+		for _, each := range capabilityMatrixFamilies[name].cases {
+			if len(leftOut[each.tool]) == 0 {
+				continue
+			}
+			whole := matrixTargets(t, rig.check, each)
+			for _, argument := range slices.Sorted(maps.Keys(leftOut[each.tool])) {
+				_, targeted := whole[argument]
+				if _, given := each.policy[argument]; !targeted && !given {
+					continue
+				}
+				targets, policy := maps.Clone(whole), maps.Clone(each.policy)
+				delete(targets, argument)
+				delete(policy, argument)
+				for _, class := range classes {
+					if matrixWantOf(each, class).verdict == "denied" {
+						continue
+					}
+					leftOut[each.tool][argument] = true
+					for _, step := range rig.ask(t, class, each.tool, targets, policy).answer.Steps {
+						if step.Verdict == "allowed" {
+							t.Errorf("%s on %s as %s is allowed without %s, which its tool requires: %+v", each.tool, each.state, class.name, argument, step)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, tool := range slices.Sorted(maps.Keys(leftOut)) {
+		for _, argument := range slices.Sorted(maps.Keys(leftOut[tool])) {
+			if !leftOut[tool][argument] {
+				t.Errorf("%s requires %s, and no matrix case that its call can pass leaves it out", tool, argument)
+			}
+		}
+	}
+}
+
 func requiredMembers(body any) []string {
 	if body == nil {
 		return nil
@@ -171,6 +247,8 @@ func leftOutDrives(t *testing.T, rig capabilityRig) []leftOutDrive {
 			body: map[string]any{"components": map[string]any{"mode": "explicit", "ids": []any{"left-out-no-such-component"}}}},
 		{route: "POST /api/v2/issues/{key}/comments", class: "delegated", values: issue, defers: []string{"anchor.artifact"}, refused: "DELEGATION_ONLY_TOKEN",
 			body: map[string]any{"body": "A comment.", "anchor": map[string]any{"artifact": "left-out-no-such-document", "quote": "A passage."}}},
+		{route: "POST /api/v2/issues/{key}/comments", values: stepPath{"key": matrixCommentsIssue(matrixAnchorIssue)}, defers: []string{"anchor.quote"},
+			body: map[string]any{"body": "A comment.", "anchor": map[string]any{"artifact": read(matrixIssueDocumentID), "quote": matrixPendingQuote}}},
 		{route: "POST /api/v2/artifacts/{id}/edits", values: stepPath{"id": read(matrixDocument(matrixEdited)["artifact"])},
 			defers: []string{"ops.*.with", "precondition.document"},
 			body: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha", "with": "beta"}},
@@ -202,8 +280,6 @@ func leftOutDrives(t *testing.T, rig capabilityRig) []leftOutDrive {
 		{route: "POST /api/v2/issues/{key}/lenses", values: stepPath{"key": matrixRecord(matrixLenses)},
 			body: map[string]any{"on": matrixLensSpec, "kind": "trade-off"}, defers: []string{"on", "kind"}},
 		{route: "POST /api/v2/issues/{key}/artifacts", values: issue, body: upload, defers: []string{"name"}},
-		{route: "POST /api/v2/issues/{key}/artifacts", values: issue, defers: []string{"precondition.document"}, refused: "PRECONDITION_FAILED",
-			body: map[string]any{"name": "left-out.md", "content": "", "precondition": map[string]any{"document": matrixStaleToken}}},
 		{route: "POST /api/v2/projects/{key}/artifacts", values: stepPath{"key": brokerTestProject}, body: upload, defers: []string{"name"}},
 		{route: "POST /api/v2/agents/{session_id}/artifacts", values: stepPath{"session_id": brokerTestSession}, body: upload,
 			defers: []string{"name"}, refused: "ARTIFACT_INPUT"},
