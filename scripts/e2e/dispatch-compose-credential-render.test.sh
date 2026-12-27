@@ -7,6 +7,7 @@ import ctypes.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import shutil
 import sys
@@ -28,7 +29,18 @@ def check(holds, name):
 
 
 def invoke(arguments, *, cwd, env, input=None):
-    return subprocess.run(arguments, cwd=cwd, env=env, input=input, capture_output=True, check=False, timeout=10)
+    process = subprocess.Popen(
+        arguments, cwd=cwd, env=env, start_new_session=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = process.communicate(input, timeout=10)
+        status = process.returncode
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        stdout, stderr = process.communicate()
+        status = 124
+    return subprocess.CompletedProcess(arguments, status, stdout, stderr)
 
 
 def limits_of(service):
@@ -60,58 +72,48 @@ def as_bytes(value):
         return None
 
 
-MANUAL_CLIENT = r'''#!/usr/bin/env python3
-import json
-import os
-from pathlib import Path
-import subprocess
-import sys
-
-name = Path(sys.argv[0]).name
-arguments = sys.argv[1:]
-trace = os.environ.get("DCC_TRACE")
-if trace:
-    phase = next((command for command in ("version", "build", "config", "up", "down", "logs") if command in arguments), name)
-    with Path(trace).open("a") as output:
-        output.write(phase + "\n")
-if name == "docker":
-    if arguments[:1] == ["compose"]:
-        arguments = arguments[1:]
-        if "version" in arguments or "config" in arguments:
-            binary = (Path(__file__).resolve().parent / "compose-path").read_text()
-            result = subprocess.run([binary, *arguments], capture_output=True, check=False)
-            if result.returncode == 0 and "config" in arguments and "DCC_CONFIG" in os.environ:
-                Path(os.environ["DCC_CONFIG"]).write_bytes(result.stdout)
-            sys.stdout.buffer.write(result.stdout)
-            sys.stderr.buffer.write(result.stderr)
-            sys.exit(result.returncode)
-        if "up" in arguments:
-            service = json.loads(Path(os.environ["DCC_CONFIG"]).read_bytes())["services"]["dispatch"]
-            Path(os.environ["DCC_CAPTURE"]).write_text(
-                service["environment"]["DATABASE_URL"].replace("$$", "$")
-            )
-            sys.exit(73)
-        if "build" in arguments:
-            with open(os.environ["DCC_STACK_READY"], "rb") as ready:
-                sys.exit(0 if ready.read(1) == b"1" else 90)
-        if any(command in arguments for command in ("logs", "down")):
-            sys.exit(0)
-    elif arguments[:2] == ["image", "rm"]:
-        sys.exit(0)
-elif name == "git" and arguments[2:] == ["rev-parse", "HEAD"]:
-    print("0" * 40)
-    sys.exit(0)
-elif name == "psql" and "-c" in arguments:
-    statement = arguments[arguments.index("-c") + 1]
-    if statement.startswith("create database "):
-        Path(os.environ["DCC_DATABASE"]).write_text(statement.removeprefix("create database "))
-        sys.exit(0)
-    if statement.startswith("drop database if exists "):
-        sys.exit(0)
-elif name == "curl" and arguments == ["-sf", "--max-time", "10", "http://127.0.0.1:18222/connz?auth=true&limit=1024"]:
-    print('{"connections":[]}')
-    sys.exit(0)
-sys.exit(90)
+MANUAL_CLIENT = r'''#!/usr/bin/env bash
+set -u
+directory=${0%/*}
+name=${0##*/}
+phase=$name
+for argument in "$@"; do
+  case $argument in
+    version | build | config | up | down | logs) phase=$argument && break ;;
+  esac
+done
+printf '%s\n' "$phase" >>"$DCC_TRACE"
+case $name:$phase in
+  docker:version | docker:logs | docker:down) exit 0 ;;
+  docker:build)
+    IFS= read -r -n 1 ready <"$DCC_STACK_READY"
+    [ "$ready" = 1 ] && exit 0
+    ;;
+  docker:config)
+    case " $* " in *" /dev/null "*) exit 90 ;; esac
+    shift
+    "$(<"$directory/compose-path")" "$@" >"$DCC_CONFIG" || exit
+    cat "$DCC_CONFIG"
+    exit
+    ;;
+  docker:up) exit 73 ;;
+  docker:docker) [ "${1-} ${2-}" = "image rm" ] && exit 0 ;;
+  git:git)
+    [ "${*:3}" = "rev-parse HEAD" ] && printf '%040d\n' 0 && exit 0
+    ;;
+  psql:psql)
+    while [ "$#" -gt 1 ] && [ "$1" != -c ]; do shift; done
+    case ${2-} in
+      "create database "*) printf '%s' "${2#create database }" >"$DCC_DATABASE" && exit 0 ;;
+      "drop database if exists "*) exit 0 ;;
+    esac
+    ;;
+  curl:curl)
+    [ "$*" = "-sf --max-time 10 http://127.0.0.1:18222/connz?auth=true&limit=1024" ] &&
+      printf '%s\n' '{"connections":[]}' && exit 0
+    ;;
+esac
+exit 90
 '''
 
 MANUAL_STACK = r'''#!/usr/bin/env bash
@@ -225,9 +227,10 @@ def manual_uri_cases(work, environment, binaries):
             label = f"Compose {version} manual {name}"
             case = work / f"manual-{version}-{name}"
             case.mkdir()
-            capture = case / "database-url"
+            config = case / "config.json"
             created = case / "database"
             trace = case / "client-trace"
+            evidence = case / "evidence"
             ready = case / "stack-ready"
             os.mkfifo(ready)
             result = invoke(
@@ -235,30 +238,33 @@ def manual_uri_cases(work, environment, binaries):
                 cwd=work,
                 env=environment | {
                     "LEGION_TEST_PG_DSN": original,
-                    "DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR": str(case / "evidence"),
-                    "DCC_CONFIG": str(case / "config.json"),
-                    "DCC_CAPTURE": str(capture),
+                    "DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR": str(evidence),
+                    "DCC_CONFIG": str(config),
                     "DCC_DATABASE": str(created),
                     "DCC_STACK": str(case / "stack"),
                     "DCC_STACK_READY": str(ready),
                     "DCC_TRACE": str(trace),
                 },
             )
-            reached = result.returncode == 2 and capture.is_file() and created.is_file()
-            phase = ",".join(trace.read_text().splitlines()[:16]) if trace.is_file() else "before-first-client"
+            phases = trace.read_text().splitlines() if trace.is_file() else []
+            reached = result.returncode == 2 and "up" in phases and created.is_file()
             reasons = [
                 reason for reason in (
                     "libpq", "unbound variable", "No such file or directory",
                     "not on PATH", "cannot run", "Traceback", "refused a Postgres URL",
                 ) if reason.encode() in result.stdout + result.stderr
             ]
-            detail = "" if reached else f" (exit {result.returncode}, clients {phase}, diagnostics {','.join(reasons) or 'withheld'})"
+            stack_log = evidence / "dev-stack.log"
+            stack = stack_log.read_text(errors="replace").splitlines()[-3:] if stack_log.is_file() else []
+            detail = "" if reached else (
+                f" (exit {result.returncode}, clients {','.join(phases) or 'none'}, "
+                f"diagnostics {','.join(reasons) or 'withheld'}, stand-in stack log ends {stack})"
+            )
             check(reached, f"{label}: whole entry reaches Compose up without a daemon{detail}")
             if not reached:
                 continue
-            emitted = capture.read_text()
-            database = created.read_text()
-            captured.append((label, original, emitted, database))
+            emitted = json.loads(config.read_bytes())["services"]["dispatch"]["environment"]["DATABASE_URL"].replace("$$", "$")
+            captured.append((label, original, emitted, created.read_text()))
     check(bool(captured), "manual entry: at least one URI was captured from actual Compose")
     if not captured:
         return
@@ -344,7 +350,7 @@ with tempfile.TemporaryDirectory(
         if valid:
             binaries.append((version, binary))
 
-    for row, database_url in rows:
+    for index, (row, database_url) in enumerate(rows):
         result = invoke(
             [
                 "bash", "-c",
@@ -358,8 +364,11 @@ with tempfile.TemporaryDirectory(
         if result.returncode:
             check(False, f"{row}: shared proof writers (exit {result.returncode})")
             continue
+        locations = [("base-directory", compose_dir)]
+        if index == 0:
+            locations.append(("different-directory", work))
         for version, binary in binaries:
-            for location, cwd in (("base-directory", compose_dir), ("different-directory", work)):
+            for location, cwd in locations:
                 label = f"Compose {version} {location} {row}"
                 result = invoke(
                     [

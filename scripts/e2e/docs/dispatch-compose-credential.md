@@ -35,7 +35,7 @@ The confirmed staging helper attempts marker-checked path removal before helper 
 The staging parent is created exclusively; path removal refuses a symbolic link or a mismatched ownership marker.
 Inspection and cleanup errors remain failures even when other owned resources are removed.
 An interrupted run, such as Ctrl-C, can leave its containers and volumes behind: the service wrapper kills the driver before it can clean up.
-Bazel's own timeout does not cause this, because the driver ends its work and cleans up before that limit.
+Bazel's own timeout should not do this: the driver gives itself an earlier deadline, which leaves time to clean up.
 The containers and volumes carry the label `dev.legion.dispatch-credential-proof`.
 The staging directory, `/tmp/dcc-<16 hex digits>` on the Docker host, can stay too, and it holds copies of both identity tokens.
 Remove them only while no other proof runs on that Docker host.
