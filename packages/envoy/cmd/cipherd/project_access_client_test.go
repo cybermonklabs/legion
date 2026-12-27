@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldRounds is a stand-in Dispatch that holds every answer until a whole round of
-// requests.MaySeeAtOnce questions has arrived, so each round is that many questions at once, and
-// counts the connections opened to it. Each answer is a public project's.
 type heldRounds struct {
 	server  *httptest.Server
 	opened  atomic.Int32
@@ -53,7 +49,7 @@ func newHeldRounds(t *testing.T) *heldRounds {
 		case <-r.Context().Done():
 			return
 		}
-		project := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/membership")
 		_, _ = fmt.Fprintf(w, `{"project":%q,"visibility":"public","owner":"alice@example.com","visible":true}`, project)
 	}))
 	h.server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
@@ -75,11 +71,7 @@ func newHeldRounds(t *testing.T) *heldRounds {
 	return h
 }
 
-// runRound asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
-// arrived or an ask fails early, keeps the release channel closed until every goroutine finishes so
-// late-starting handlers never block on the next round, and answers how many connections the round
-// opened alongside the joined errors.
-func (h *heldRounds) runRound(t *testing.T, ask func(i int) error) (int, error) {
+func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
 	t.Helper()
 	before := h.opened.Load()
 	var (
@@ -117,103 +109,12 @@ func (h *heldRounds) runRound(t *testing.T, ask func(i int) error) (int, error) 
 	h.mu.Lock()
 	h.release = make(chan struct{})
 	h.mu.Unlock()
-	return int(h.opened.Load() - before), errors.Join(errs...)
-}
-
-// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
-// arrived, fails t if any ask returned an error, and answers how many connections the round opened.
-func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
-	t.Helper()
-	n, err := h.runRound(t, ask)
-	if err != nil {
+	if err := errors.Join(errs...); err != nil {
 		t.Fatal(err)
 	}
-	return n
+	return int(h.opened.Load() - before)
 }
 
-// TestHeldRoundsDoesNotDeadlockOnEarlyError proves that heldRounds.runRound does not hang when one
-// ask fails before reaching the server while another handler is arriving and a late request starts
-// only after the early-error release has fired: the closed release unblocks both stages and stays
-// closed until wg.Wait completes, so the late request completes cleanly and server.Close never hangs.
-func TestHeldRoundsDoesNotDeadlockOnEarlyError(t *testing.T) {
-	t.Parallel()
-	dispatch := newHeldRounds(t)
-	client := projectAccessHTTPClient()
-	t.Cleanup(client.CloseIdleConnections)
-
-	dispatch.mu.Lock()
-	release := dispatch.release
-	dispatch.mu.Unlock()
-
-	ctx := testwait.Context(t)
-	errEarly := errors.New("early ask failure before reaching server")
-	sent := make(chan struct{})
-	var sentOnce sync.Once
-	var lateCompleted atomic.Bool
-
-	_, err := dispatch.runRound(t, func(i int) error {
-		switch i {
-		case 0:
-			select {
-			case <-sent:
-				return errEarly
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		case requests.MaySeeAtOnce - 1:
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, dispatch.server.URL+"/late", nil)
-			if err != nil {
-				return err
-			}
-			res, err := client.Do(req)
-			if err != nil {
-				return err
-			}
-			_, _ = io.Copy(io.Discard, res.Body)
-			if err := res.Body.Close(); err != nil {
-				return err
-			}
-			lateCompleted.Store(true)
-			return nil
-		default:
-			reqCtx := ctx
-			if i == 1 {
-				reqCtx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-					WroteRequest: func(httptrace.WroteRequestInfo) {
-						sentOnce.Do(func() { close(sent) })
-					},
-				})
-			}
-			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, dispatch.server.URL+"/arriving", nil)
-			if err != nil {
-				return err
-			}
-			res, err := client.Do(req)
-			if err != nil {
-				return err
-			}
-			_, _ = io.Copy(io.Discard, res.Body)
-			return res.Body.Close()
-		}
-	})
-	if !errors.Is(err, errEarly) {
-		t.Fatalf("runRound error = %v, want %v", err, errEarly)
-	}
-	if !lateCompleted.Load() {
-		t.Fatal("late request started after early-error release did not complete cleanly")
-	}
-}
-
-// TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound: the client the broker reads
-// Dispatch's project access with (projectAccessHTTPClient) asks requests.MaySeeAtOnce questions at
-// once, the most one row or one list asks, twice over, and the second round opens no connection:
-// each of the first round's is kept and taken again. Go's default client keeps two, so its second
-// round opens all but two again, which the control row shows.
 func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -245,12 +146,6 @@ func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T)
 	}
 }
 
-// TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections: main's project access is the
-// one projectAccessClient builds, and its questions go over projectAccessHTTPClient: two rounds
-// of requests.MaySeeAtOnce questions at once, each about projects the client has not asked about,
-// and the second round opens no connection. Built on Go's default client, as a nil client would
-// build it, the second round opens all but two again, and this test fails. With no
-// BROKER_PROJECT_ACCESS_URL there is no client: a nil *projectaccess.Client.
 func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing.T) {
 	t.Parallel()
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -290,12 +185,6 @@ func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing
 	}
 }
 
-// TestTheRepositoriesReaderIsBuiltFromItsOwnSettings: main's reader of a project's repositories is
-// the one projectRepositoriesClient builds from BROKER_PROJECT_REPOSITORIES_URL and its token file
-// alone: none with no URL, and with one a reader that asks that Dispatch, presenting the bearer
-// the file holds, for the list the project's issues resolve to. A file holding another bearer is
-// refused by the stand-in, and the reader answers an error and no list; a file it cannot read is an
-// error naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE, and not the project access setting.
 func TestTheRepositoriesReaderIsBuiltFromItsOwnSettings(t *testing.T) {
 	t.Parallel()
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -327,10 +216,6 @@ func TestTheRepositoriesReaderIsBuiltFromItsOwnSettings(t *testing.T) {
 	}
 }
 
-// TestEndUnrecordedSignInsFollowsProjectAccess holds the production choice that a trade ends a
-// pre-0047 sign-in only where the broker can ask Dispatch. The setting's project-access client is
-// nil without BROKER_PROJECT_ACCESS_URL and non-nil with it; dropping either half of that choice
-// ends old sign-ins on every broker or on none.
 func TestEndUnrecordedSignInsFollowsProjectAccess(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

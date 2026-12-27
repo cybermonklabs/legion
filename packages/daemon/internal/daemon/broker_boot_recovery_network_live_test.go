@@ -3,6 +3,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,11 +15,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
-// bootHopRoutes routes nginx's bridge source address to its own cipherd. Setup adds each
-// route before the readiness poll; no request can supply or override the route with a header.
 type bootHopRoutes struct {
 	mu          sync.RWMutex
 	handlers    map[string]http.Handler
@@ -44,8 +45,6 @@ func (r *bootHopRoutes) ServeHTTP(w http.ResponseWriter, request *http.Request) 
 	handler.ServeHTTP(w, request)
 }
 
-// bridge creates the case's network before its one gateway-bound hop. Their cleanup is
-// registered before containers, so the hop closes after the containers and before the network.
 func (b *bootInfrastructure) bridge(t *testing.T, owner *bootDockerOwner, prefix string) (networkID, gateway, hopPort string, routes *bootHopRoutes) {
 	t.Helper()
 	networkID, err := owner.createNetwork(bootDockerName(prefix, "network"), "--driver", "bridge")
@@ -82,12 +81,6 @@ func (b *bootInfrastructure) bridge(t *testing.T, owner *bootDockerOwner, prefix
 	return networkID, gateway, hopPort, routes
 }
 
-// nginx starts sidecar i in the case's Docker bridge network, with the run's CPU quota and
-// worker count (BROKER_BOOT_RECOVERY_NGINX_CPU and _WORKERS) on the pinned image (_IMAGE).
-// It listens with TLS on TCP port 8443 and proxies to the hop on the bridge gateway, and returns
-// its container ID and TCP address. It closes each client connection after its answer
-// (keepalive_timeout 0) and passes X-Forwarded-For through as the caller sent it, as the deployed
-// sidecar's trusted listener does. The test's end keeps its log and removes it.
 func (b *bootInfrastructure) nginx(t *testing.T, dir, work string, i int, owner *bootDockerOwner, prefix, networkID, gateway, hopPort string) (string, string) {
 	t.Helper()
 	cpu, workers, image := os.Getenv("BROKER_BOOT_RECOVERY_NGINX_CPU"), os.Getenv("BROKER_BOOT_RECOVERY_NGINX_WORKERS"), os.Getenv("BROKER_BOOT_RECOVERY_NGINX_IMAGE")
@@ -154,8 +147,6 @@ http {
 	return container, net.JoinHostPort(host, "8443")
 }
 
-// sampler starts a reader in sidecar i's network namespace after all sidecars were created,
-// so normal cleanup and the reaper remove every sampler before any sidecar.
 func (b *bootInfrastructure) sampler(t *testing.T, i int, owner *bootDockerOwner, prefix, container string) {
 	t.Helper()
 	image := os.Getenv("BROKER_BOOT_RECOVERY_NGINX_IMAGE")
@@ -173,4 +164,56 @@ func (b *bootInfrastructure) sampler(t *testing.T, i int, owner *bootDockerOwner
 		t.Fatalf("setup: start sidecar %d sampler: %v", i, err)
 	}
 	b.samplers = append(b.samplers, sampler)
+}
+
+type bootOriginGuard struct {
+	front       net.Listener
+	diagnostics *bootDiagnostics
+	closing     atomic.Bool
+	closeOnce   sync.Once
+	drained     chan struct{}
+}
+
+func newBootOriginGuard(front net.Listener, diagnostics *bootDiagnostics) *bootOriginGuard {
+	g := &bootOriginGuard{front: front, diagnostics: diagnostics, drained: make(chan struct{})}
+	go func() {
+		defer close(g.drained)
+		g.accept()
+	}()
+	return g
+}
+
+func (g *bootOriginGuard) accept() {
+	for {
+		connection, err := g.front.Accept()
+		if err != nil {
+			intentional := g.closing.Load() && errors.Is(err, net.ErrClosed)
+			g.diagnostics.record(bootDiagnostic{Component: "origin-guard", Operation: "accept", Side: "harness",
+				Direction: "caller-to-origin", Intentional: intentional}, err)
+			if !intentional {
+				g.diagnostics.drainFailed()
+			}
+			return
+		}
+		g.diagnostics.bypassed()
+		g.diagnostics.record(bootDiagnostic{Component: "origin-guard", Operation: "bypass", Side: "harness",
+			Direction: "caller-to-origin", RemoteTCPPort: bootTCPPort(connection.RemoteAddr())}, nil)
+		_ = connection.Close()
+	}
+}
+
+func (g *bootOriginGuard) closeAndWait(ctx context.Context) bool {
+	g.closeOnce.Do(func() {
+		g.closing.Store(true)
+		if err := g.front.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			g.diagnostics.drainFailed()
+		}
+	})
+	select {
+	case <-g.drained:
+		return true
+	case <-ctx.Done():
+		g.diagnostics.drainFailed()
+		return false
+	}
 }

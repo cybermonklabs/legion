@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,171 +22,129 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Owned-server tests skip without Docker outside CI and fail without it on GitHub Actions.
-const noDockerForLeftSettings = "no docker on PATH, so the test cannot start its owned PostgreSQL servers and the PgBouncer in front of each. " +
-	"It reads no LEGION_TEST_* variable: CI runs each as a Bazel test target of this package in a test-x86_64 leg of ci.yaml " +
-	"(the left-setting matrix as ompsessions_left_settings_test, the other four tests in ompsessions_test), " +
-	"and elsewhere it runs where docker is on PATH, starting the servers itself."
+const noOwnedServers = "the test cannot start a pinned PostgreSQL or PgBouncer. " +
+	"It runs as a Bazel test target of this package (the left-setting matrix as ompsessions_left_settings_test, " +
+	"the other four tests in ompsessions_test), whose env names the pinned PostgreSQL 16.16, PostgreSQL 18.7 and " +
+	"PgBouncer 1.25.2 of //bazel/postgres in its runfiles."
 
-// The test's waits, which give a left timeout of 50 ms time to act inside a transaction of the
-// client, whose own statements end before one would. The admin holds the row of the case's session
-// FOR UPDATE while the client's Append waits for it, for leftRowHold from the moment the watcher
-// sees the Append wait (heldAppend), which a left statement_timeout or lock_timeout of 50 ms
-// cancels. The tracer waits leftPause, sending nothing, at two places in the transaction of the
-// case's first operation, Written with the tables missing, where a left
-// idle_in_transaction_session_timeout of 50 ms ends the connection: between its opening and work,
-// and before the ROLLBACK that follows its refused work.
 const (
 	leftRowHold = 150 * time.Millisecond
 	leftPause   = 150 * time.Millisecond
 )
 
-// leftBound bounds each of the test's waits for the server to show what a backend did: for a
-// backend to leave pg_stat_activity once its client's Terminate went, for the server's log to hold
-// a line the test's own statement wrote, and for the client's Append to wait for the row the admin
-// holds.
 const leftBound = 10 * time.Second
 
-// leftServerPort is each owned PostgreSQL server's port, which names its unix socket in its directory:
-// .s.PGSQL.5432.
+const leftShards = 3
+
 const leftServerPort = 5432
 
-// postgresStart is the command each PostgreSQL container runs as the test's own uid (poolUser):
-// initdb, with trust for every connection, since the socket's directory is the test's alone, mode
-// 0700; then the server, on its unix socket in the mounted directory alone, with the log settings
-// the log rule reads (clientStatementsInLog): jsonlog, one file (log/server.json, never rotated),
-// a line for each statement when it ends
-// (log_min_duration_statement = 0), and the statement's text on each ERROR line. Its data
-// directory is the container's own, gone with it, so the server runs with fsync and
-// full_page_writes off, which spare it the flushes of each commit and of the checkpoints that each
-// database's creation with strategy file_copy takes (prepareLeftServer): both are parameters of
-// context sighup, which no client can leave, and each opening of the client still sets
-// synchronous_commit (open.go). initdb looks the running user up, and the image's /etc/passwd
-// lacks the test's uid, so where it is missing the command names it postgres through the image's
-// nss_wrapper, as the image's own entrypoint does (docker_init_database_dir in
-// docker-entrypoint.sh).
-const postgresStart = `set -e
-if ! getent passwd "$(id -u)" >/dev/null; then
-	for wrapper in /usr/lib/*/libnss_wrapper.so; do
-		if [ -s "$wrapper" ]; then
-			printf 'postgres:x:%s:%s:PostgreSQL:/tmp:/bin/false\n' "$(id -u)" "$(id -g)" >/tmp/passwd
-			printf 'postgres:x:%s:\n' "$(id -g)" >/tmp/group
-			export LD_PRELOAD="$wrapper" NSS_WRAPPER_PASSWD=/tmp/passwd NSS_WRAPPER_GROUP=/tmp/group
-			break
-		fi
-	done
-fi
-initdb --pgdata=/tmp/data --username=postgres --auth=trust --encoding=UTF8 --no-sync >/dev/null
-exec postgres -D /tmp/data -c listen_addresses= -c unix_socket_directories=/server -c fsync=off -c full_page_writes=off \
-	-c log_destination=jsonlog -c logging_collector=on -c log_directory=/server/log -c log_filename=server.log \
-	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error`
+func leftLogSettings(socketDir string) []string {
+	return []string{
+		"-c", "log_destination=jsonlog", "-c", "logging_collector=on", "-c", "log_directory=" + filepath.Join(socketDir, "log"),
+		"-c", "log_filename=server.log", "-c", "log_rotation_age=0", "-c", "log_rotation_size=0",
+		"-c", "log_min_duration_statement=0", "-c", "log_min_error_statement=error",
+	}
+}
 
-// The PgBouncer entries of a pooled run (startLeftPool), each to the server as its superuser,
-// postgres, so that a client of a pool may leave every entry and send SET SESSION AUTHORIZATION:
-// leftset and leftset4 reach the one database leftset with one server connection and with four,
-// and leftset_ro reaches leftset_ro with one.
 const (
 	poolSet   = "leftset"
 	poolSet4  = "leftset4"
 	poolSetRO = "leftset_ro"
 )
 
-// leftNames are the logins and databases prepareLeftServer makes on the server: client, the
-// client's login on the direct run, which makes and owns the tables in database as a pod's agent
-// login may; lockedOut, a login with CONNECT and no right on public or the tables; and readOnly,
-// which defaults each transaction to read-only. The role with no right on the tables is
-// LeftSettings' own (noRightsRole).
 type leftNames struct {
 	client, lockedOut, database, readOnly string
 }
 
-// leftServerNames are the roles and databases in each owned server's isolated cluster.
 var leftServerNames = leftNames{client: "legion_client", lockedOut: "left_locked_out", database: "leftset", readOnly: "leftset_ro"}
 
-// leftServer holds the URLs of the test's superuser on names.database (admin), on names.readOnly
-// (adminRO) and on a database no case writes (maintenance); of the client's login on names.database
-// and names.readOnly, and of names.lockedOut on names.database, directly; and of the PgBouncer
-// entries and admin console. log is the mounted jsonlog's host path, container the owned PostgreSQL
-// container's name, docker the executable's path, and socketDir the host directory mounted at /server.
 type leftServer struct {
 	names                              leftNames
 	admin, adminRO, maintenance        string
 	client, clientRO, lockedOut        string
 	pooled, pooled4, pooledRO, console string
-	log                                string
-	container, docker, socketDir       string
+	log, psql, socketDir               string
 }
 
-// postgresFixture pairs the expected server version with its pinned container image.
 type postgresFixture struct {
-	version, image string
+	version, env string
 }
 
 var (
-	postgres16 = postgresFixture{"16.16", Postgres16Image}
-	postgres18 = postgresFixture{"18.6", Postgres18Image}
+	postgres16 = postgresFixture{"16.16", postgres16Env}
+	postgres18 = postgresFixture{"18.7", postgres18Env}
 )
 
-// startLeftServers starts the PostgreSQL image of each of fixtures with docker, as startPool starts
-// the pool: the test's own uid, 1 CPU and 256 MiB, removal registered before docker runs, and a
-// unix socket alone, in a directory of the test's own (testtmp.Dir) that docker mounts, with no
-// network at all. docker run returns once a container has started, so the servers' initdb and start
-// run side by side. It then waits for each server to answer, makes its logins and databases
-// (prepareLeftServer) and holds it to its fixture's version, and answers the servers in fixtures'
-// order. startLeftPool starts PgBouncer in front of one.
-func startLeftServers(t *testing.T, docker string, fixtures ...postgresFixture) []leftServer {
+func startLeftServers(t *testing.T, fixtures ...postgresFixture) []leftServer {
 	t.Helper()
-	user, err := poolUser(os.Getuid(), os.Getgid())
-	if err != nil {
-		t.Fatal(err)
-	}
+	port := strconv.Itoa(leftServerPort)
+	rootErr := refuseRoot(os.Getuid())
 	servers := make([]leftServer, len(fixtures))
+	startup := make([]struct {
+		initdb  *ownedServer
+		command *exec.Cmd
+		running *ownedServer
+	}, len(fixtures))
 	for i, fixture := range fixtures {
-		dir := testtmp.Dir(t, ".s.PGSQL."+strconv.Itoa(leftServerPort))
+		postgres := program(t, fixture.env, noOwnedServers)
+		if rootErr != nil {
+			t.Fatal(rootErr)
+		}
+		dir := testtmp.Dir(t, ".s.PGSQL."+port)
 		direct := func(login, database string) string {
-			address, err := socketURL(login, "", database, dir, strconv.Itoa(leftServerPort))
+			address, err := socketURL(login, "", database, dir, port)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return address
 		}
-		names := leftServerNames
+		names, bin := leftServerNames, filepath.Dir(postgres)
 		servers[i] = leftServer{
 			names: names, admin: direct("postgres", names.database), adminRO: direct("postgres", names.readOnly),
 			maintenance: direct("postgres", "postgres"), client: direct(names.client, names.database),
 			clientRO: direct(names.client, names.readOnly), lockedOut: direct(names.lockedOut, names.database),
-			docker: docker, socketDir: dir,
-			log: filepath.Join(dir, "log", "server.json"),
+			log: filepath.Join(dir, "log", "server.json"), psql: filepath.Join(bin, "psql"), socketDir: dir,
 		}
-		servers[i].container = runContainer(t, docker, "legion-ompsessions-pg", "PostgreSQL "+fixture.version, nil, "--network", "none",
-			"--cpus", "1", "--memory", "256m", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+dir+",dst=/server",
-			"--entrypoint", "sh", fixture.image, "-c", postgresStart)
+		data := filepath.Join(t.TempDir(), "data")
+		initdb := exec.Command(filepath.Join(bin, "initdb"), "--pgdata="+data, "--username=postgres", "--auth=trust", "--encoding=UTF8",
+			"--no-locale", "--no-sync", "--no-instructions")
+		initdb.Env = append(os.Environ(), "TZ=UTC")
+		startup[i].initdb = startOwned(t, "initdb of PostgreSQL "+fixture.version, syscall.SIGINT, initdb)
+		startup[i].command = exec.Command(postgres, append([]string{
+			"-D", data, "-p", port, "-c", "listen_addresses=", "-c", "unix_socket_directories=" + dir,
+			"-c", "fsync=off", "-c", "full_page_writes=off",
+		}, leftLogSettings(dir)...)...)
+	}
+	for i, fixture := range fixtures {
+		initdb := startup[i].initdb
+		testwait.Receive(t, initdb.what+" to finish", initdb.exited)
+		if initdb.exit != nil {
+			t.Fatalf("%s exited with %v; its log:\n%s", initdb.what, initdb.exit, initdb.output())
+		}
+		startup[i].running = startOwned(t, "PostgreSQL "+fixture.version, syscall.SIGINT, startup[i].command)
 	}
 	for i, fixture := range fixtures {
 		server := servers[i]
-		awaitConnection(t, docker, server.container, "PostgreSQL "+fixture.version, server.maintenance)
+		awaitConnection(t, startup[i].running, server.maintenance)
 		prepareLeftServer(t, server)
 		if version := postgresVersion(t, connectFor(t, server.maintenance)); version != fixture.version {
-			t.Fatalf("owned image reported PostgreSQL %s, want %s", version, fixture.version)
+			t.Fatalf("the pinned server reported PostgreSQL %s, want %s", version, fixture.version)
 		}
 	}
 	return servers
 }
 
-// startLeftPool starts PgBouncer 1.25.2 (PoolImage) in front of server through its socket, and
-// sets server's PgBouncer URLs: pool_mode = transaction, max_prepared_statements = 1000,
-// server_round_robin = 0, its three entries, and postgres both its one login, which it trusts (its
-// socket's directory is the test's alone too), and its admin, so that the test reads SHOW VERSION
-// and sends RECONNECT on its admin console.
 func startLeftPool(t *testing.T, server *leftServer) {
 	t.Helper()
 	names := server.names
-	poolDir := startPool(t, server.docker, poolTarget{
+	pgbouncer := program(t, pgbouncerEnv, noOwnedServers)
+	poolDir := startPool(t, pgbouncer, poolTarget{
 		host: server.socketDir, port: leftServerPort, auth: "trust", users: [][2]string{{"postgres", ""}}, admins: "postgres", lifo: true, ready: poolSet,
 		entries: []poolEntry{
 			{name: poolSet, database: names.database, user: "postgres", size: 1},
@@ -201,8 +162,6 @@ func startLeftPool(t *testing.T, server *leftServer) {
 	server.pooled, server.pooled4, server.pooledRO, server.console = through(poolSet), through(poolSet4), through(poolSetRO), through("pgbouncer")
 }
 
-// noRightsRole is the role LeftSettings' role entry leaves, SET ROLE <role>, which
-// prepareLeftServer makes with no right on the tables.
 func noRightsRole(t *testing.T) string {
 	t.Helper()
 	for _, entry := range LeftSettings {
@@ -214,27 +173,14 @@ func noRightsRole(t *testing.T) string {
 	return ""
 }
 
-// readOnlyID and readOnlySession are the session leftNames.readOnly holds, which prepareLeftServer
-// writes before the database defaults to read-only: readOnlyContent, last written at readOnlyAt.
 const (
 	readOnlyID      = "left-read-only"
 	readOnlySession = leftFolder + "/2026-11-27T11-00-00-000Z_" + readOnlyID + ".jsonl"
 	readOnlyContent = "{\"type\":\"session\",\"version\":3,\"id\":\"left-read-only\"}\n{\"type\":\"message\",\"message\":{\"content\":\"schön\"}}\n"
 )
 
-// readOnlyAt is when readOnlySession was written, as its row's mtime_ms holds it.
 var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 
-// prepareLeftServer makes, as the test's superuser, what the cases need: the client's login, to
-// which the role without rights (noRightsRole) is granted, so that SET ROLE of it is allowed; the
-// login locked out of every table; and the two databases, each made as docs/testing.md asks
-// (strategy file_copy, then testdb.WithoutJIT). In each, public grants nothing to PUBLIC and USAGE
-// and CREATE to the client's login, so that the client makes and owns the tables in names.database,
-// as a pod's agent login may, and neither the login locked out nor the role without rights reaches a
-// table. names.readOnly gets Oh My Pi's two tables, which the client's login may read and write,
-// with readOnlySession in them, and only then default_transaction_read_only = on, so that no session
-// starts on it before the default does: a database default reaches only the sessions that start
-// after it, and on names.database it would make every later case read-only.
 func prepareLeftServer(t *testing.T, s leftServer) {
 	t.Helper()
 	ctx := context.Background()
@@ -266,18 +212,13 @@ func prepareLeftServer(t *testing.T, s leftServer) {
 	run(s.maintenance, "ALTER DATABASE "+n.readOnly+" SET default_transaction_read_only = on")
 }
 
-// leftFolder is the session folder of every session the test writes.
 const leftFolder = podSessions + "/--legion-workspaces-left-setting--"
 
-// leftSession is the path and the id of the session of the run's case n.
 func leftSession(n int) (path, id string) {
 	id = fmt.Sprintf("left-%03d", n)
 	return leftFolder + "/2026-11-27T12-00-00-000Z_" + id + ".jsonl", id
 }
 
-// What each case writes, each holding a multi-byte character: the session Import copies, what
-// Append adds to it and what Replace writes in its place, each at its own mtime; and content with a
-// NUL byte, which no text value holds, so the Import of it is refused and writes nothing.
 var (
 	leftFirst      = []byte("{\"type\":\"session\",\"version\":3,\"id\":\"left\"}\n{\"type\":\"message\",\"message\":{\"content\":\"grüß dich\"}}\n")
 	leftAppended   = []byte("{\"type\":\"message\",\"message\":{\"content\":\"größer\"}}\n")
@@ -288,32 +229,16 @@ var (
 	leftReplacedAt = leftFirstAt.Add(2 * time.Minute)
 )
 
-// poolerResets are the six parameters every PgBouncer release resets for each client: DateStyle,
-// client_encoding, TimeZone, standard_conforming_strings and application_name, which it always
-// tracks, and IntervalStyle, which track_extra_parameters adds (src/varcache.c, src/main.c,
-// src/proto.c and src/objects.c at pgbouncer_1_24_1). PgBouncer sets each on the server connection
-// to the next client's own value before that client's query, so what another client left of them
-// never reaches the client, and the pooled run has no case for them.
 var poolerResets = []string{"DateStyle", "client_encoding", "TimeZone", "standard_conforming_strings", "application_name", "IntervalStyle"}
 
-// leftCase is one case a run leaves on the server connection the client then gets: its subtest's
-// name; its LeftSettings entry, "" for none; the session-level statement that leaves it; and probe,
-// an SQL expression of one text value that reads the entry as the backend then has it, "" for none.
-// superuser has the direct run's client sign in as the test's superuser, the one login that may send
-// the left statement, where it signs in as the client's login otherwise; unrepairable is a left
-// statement under which the client cannot repair the connection, which the case wants closed
-// (closed) where an entry's case wants it kept (pid).
 type leftCase struct {
-	name, entry, left, probe string
-	superuser, unrepairable  bool
+	name, entry, left, probe       string
+	superuser, unrepairable, timed bool
 }
 
-// leftCases are a run's cases of LeftSettings: one for each parameter the server has (has, its
-// names of context user), for role and for each temporary table, less poolerResets on the pooled
-// run. lacks are the parameters the server lacks, and resets the ones the pooled run leaves out.
-func leftCases(has map[string]bool, pooled bool) (cases []leftCase, lacks, resets []string) {
+func leftCases(has, timed map[string]bool, pooled bool) (cases []leftCase, lacks, resets []string) {
 	for _, entry := range LeftSettings {
-		c := leftCase{name: entry.Name, entry: entry.Name, left: entry.Left}
+		c := leftCase{name: entry.Name, entry: entry.Name, left: entry.Left, timed: timed[entry.Name]}
 		switch table, isTable := strings.CutPrefix(entry.Name, temporaryTable); {
 		case isTable:
 			c.probe = "(pg_catalog.to_regclass('pg_temp." + table + "') IS NOT NULL)::text"
@@ -333,17 +258,22 @@ func leftCases(has map[string]bool, pooled bool) (cases []leftCase, lacks, reset
 	return cases, lacks, resets
 }
 
-// userSettings are the names of the server's parameters of context user, read on conn, a
-// connection that loaded no library: a DO block would load PL/pgSQL, whose four parameters of that
-// context then show in its backend alone. A name LeftSettings lacks fails the test here, before any
-// case runs: the list must hold the whole class of the server the test runs on.
-func userSettings(t *testing.T, conn *pgx.Conn) map[string]bool {
+func userSettings(t *testing.T, conn *pgx.Conn) (has, timed map[string]bool) {
 	t.Helper()
-	rows, err := conn.Query(context.Background(), "SELECT name FROM pg_catalog.pg_settings WHERE context = 'user' ORDER BY name")
+	rows, err := conn.Query(context.Background(), "SELECT name, coalesce(unit IN ('us', 'ms', 's', 'min', 'h', 'd'), false) "+
+		"FROM pg_catalog.pg_settings WHERE context = 'user' ORDER BY name")
 	if err != nil {
 		t.Fatal(err)
 	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type setting struct {
+		name  string
+		timed bool
+	}
+	settings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (setting, error) {
+		var s setting
+		err := row.Scan(&s.name, &s.timed)
+		return s, err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,28 +281,22 @@ func userSettings(t *testing.T, conn *pgx.Conn) map[string]bool {
 	for _, entry := range LeftSettings {
 		listed[entry.Name] = true
 	}
-	has := map[string]bool{}
+	has, timed = map[string]bool{}, map[string]bool{}
 	var unlisted []string
-	for _, name := range names {
-		has[name] = true
-		if !listed[name] {
-			unlisted = append(unlisted, name)
+	for _, s := range settings {
+		has[s.name] = true
+		timed[s.name] = s.timed
+		if !listed[s.name] {
+			unlisted = append(unlisted, s.name)
 		}
 	}
 	if len(unlisted) > 0 {
 		t.Fatalf("the server has %d parameters of context user that LeftSettings lacks, so another client can leave them and no case "+
 			"holds the client under them: %s", len(unlisted), strings.Join(unlisted, ", "))
 	}
-	return has
+	return has, timed
 }
 
-// The conditions of a case, each computed apart and named when it fails:
-// operations, each operation answered what it reports; data, the admin reads in the tables what the
-// client reported writing, byte for byte; temp, each temporary table of the client's backend holds
-// no row; app, the client's transaction reads legion-session-client as its application_name, and
-// so does pg_stat_activity for its backend while it waits for a row; isolation, the transaction
-// reads read committed; pid, after the case the client's backend is the one the entry was left on,
-// which still holds the entry; and closed, each backend the client could not repair is gone.
 const (
 	condOperations = "operations"
 	condData       = "data"
@@ -383,17 +307,13 @@ const (
 	condClosed     = "closed"
 )
 
-// leftConditions are the conditions in the order a case reports them.
 var leftConditions = []string{condOperations, condData, condTemp, condApp, condIsolation, condPID, condClosed}
 
-// leftOutcome is what a case found: the conditions it computed, with what is wrong with each, none
-// for one that held.
 type leftOutcome struct {
 	checked  map[string]bool
 	failures map[string][]string
 }
 
-// newLeftOutcome is a case's outcome, which computes conditions.
 func newLeftOutcome(conditions ...string) *leftOutcome {
 	o := &leftOutcome{checked: map[string]bool{}, failures: map[string][]string{}}
 	for _, condition := range conditions {
@@ -402,21 +322,17 @@ func newLeftOutcome(conditions ...string) *leftOutcome {
 	return o
 }
 
-// fail records what is wrong with condition.
 func (o *leftOutcome) fail(condition, format string, args ...any) {
 	o.checked[condition] = true
 	o.failures[condition] = append(o.failures[condition], fmt.Sprintf(format, args...))
 }
 
-// failed reports whether condition failed.
 func (o *leftOutcome) failed(condition string) bool { return len(o.failures[condition]) > 0 }
 
-// failure is what is wrong with condition, "" where it held.
 func (o *leftOutcome) failure(condition string) string {
 	return strings.Join(o.failures[condition], "; ")
 }
 
-// summary is each condition the case computed, with pass or fail.
 func (o *leftOutcome) summary() string {
 	var parts []string
 	for _, condition := range leftConditions {
@@ -430,12 +346,9 @@ func (o *leftOutcome) summary() string {
 	return strings.Join(parts, " ")
 }
 
-// insideRead is the statement packageClient's inside sends, one of the test's own.
 const insideRead = testMark + "SELECT pg_catalog.current_setting('application_name'), pg_catalog.current_setting('transaction_isolation'), " +
 	"pg_catalog.pg_backend_pid()"
 
-// packageClient is the package's own client: each operation is the exported function of its name on
-// c, and inside runs through inTransaction, as a function of the package does.
 type packageClient struct{ c *Conn }
 
 func (p packageClient) written(ctx context.Context, path string) (time.Time, bool, error) {
@@ -472,9 +385,8 @@ func (p packageClient) inside(ctx context.Context) (app, isolation string, pid u
 	return app, isolation, uint32(backend), err
 }
 
-func (p packageClient) conn() *pgx.Conn { return p.c.c }
+func (p packageClient) conn() *pgx.Conn { return raw(p.c) }
 
-// pauseInNextTransaction waits before the first work statement after the opening.
 func pauseInNextTransaction() func(sql string) {
 	opened, paused := false, false
 	return func(sql string) {
@@ -489,14 +401,12 @@ func pauseInNextTransaction() func(sql string) {
 	}
 }
 
-// The outcomes of the first operation and its opening and rollback.
 const (
 	firstWritten  = "Written with the tables missing"
 	firstBegin    = "the BEGIN of Written with the tables missing"
 	firstRollback = "the ROLLBACK after Written with the tables missing"
 )
 
-// pauseBeforeRollback waits before the ROLLBACK that follows a work error.
 func pauseBeforeRollback() func(sql string) {
 	paused := false
 	return func(sql string) {
@@ -507,18 +417,11 @@ func pauseBeforeRollback() func(sql string) {
 	}
 }
 
-// ended is how a statement the tracer noted ended: whether it was sent, and its error, nil where the
-// server took it.
 type ended struct {
 	sent bool
 	err  error
 }
 
-// transactionEnds has trace note how the opening of the next transaction its connection opens ends
-// and how the next ROLLBACK it sends ends, and answers a function that stops the noting and
-// reports both. pgx's BeginTxFunc and the client's helper both drop a failed ROLLBACK's error, and
-// an operation's error does not say which of its statements failed, so the operation that sent them
-// cannot report either.
 func transactionEnds(trace *tracer) func() (begin, rollback ended) {
 	var begin, rollback ended
 	trace.hookEnd(func(sql string, err error) {
@@ -535,7 +438,6 @@ func transactionEnds(trace *tracer) func() (begin, rollback ended) {
 	}
 }
 
-// movedOnRefusal accepts one statement-timeout refusal when its retry succeeds.
 func movedOnRefusal(sent []sentTo, connects int) bool {
 	moved := slices.IndexFunc(sent, func(s sentTo) bool { return s.conn > 0 })
 	if connects != 1 || moved < 1 {
@@ -554,12 +456,8 @@ func firstOpeningFails(entry string, begin error, sent []sentTo, connects int) b
 	return begin != nil && !(sqlstate(begin) == "57014" && acceptsMove(entry, sent, connects))
 }
 
-// statementTimeoutSource reads where a backend's statement_timeout comes from: "session" where a SET
-// of its session's own set it.
 const statementTimeoutSource = "(SELECT source FROM pg_catalog.pg_settings WHERE name = 'statement_timeout')"
 
-// backendReads is the backend a statement on conn reaches and probe, an expression of one text
-// value, as it reads there ("" for no probe), in one statement of the test's own (ownRead).
 func backendReads(ctx context.Context, conn *pgx.Conn, probe string) (uint32, string, error) {
 	if probe == "" {
 		probe = "''"
@@ -572,15 +470,6 @@ func backendReads(ctx context.Context, conn *pgx.Conn, probe string) (uint32, st
 	return uint32(pid), value, err
 }
 
-// ownRead runs read, a read of the test's own on a backend that may hold a left statement_timeout
-// of 50 ms, again while that timeout cancels it (SQLSTATE 57014), until leftBound has passed. A
-// statement after the left SET runs under it, a BEGIN or a SET LOCAL as much as a read, so no
-// statement can read the backend out of its reach, and on a slow server a read runs past 50 ms.
-// A cancelled read changes nothing on the backend, so its next try reads the backend as it was.
-// read sends each statement on the unnamed prepared statement (pgx's QueryExecModeExec), which
-// leaves no named one behind on the server or in PgBouncer for its next try to collide with; the
-// simple protocol would too, but pgx refuses it under a left client_encoding or
-// standard_conforming_strings.
 func ownRead(read func() error) error {
 	for start := time.Now(); ; {
 		err := read()
@@ -590,7 +479,6 @@ func ownRead(read func() error) error {
 	}
 }
 
-// sqlstate is the SQLSTATE err carries, "" for none.
 func sqlstate(err error) string {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
@@ -599,8 +487,6 @@ func sqlstate(err error) string {
 	return ""
 }
 
-// stored is the row the tables hold at path, as admin reads it byte for byte, with its parts in
-// offset order: "no row" where they hold none.
 func stored(ctx context.Context, admin *pgx.Conn, path string) string {
 	var content string
 	var byteLen, mtime int64
@@ -629,8 +515,6 @@ func stored(ctx context.Context, admin *pgx.Conn, path string) string {
 	return fmt.Sprintf("%s, parts [%s]", row, strings.Join(parts, " "))
 }
 
-// storedRow is what stored answers for a row of content, byteLen and mtime, with parts, each
-// <offset>:<content>.
 func storedRow(content string, byteLen int, mtime time.Time, parts ...[2]string) string {
 	shown := make([]string, len(parts))
 	for i, part := range parts {
@@ -639,12 +523,8 @@ func storedRow(content string, byteLen int, mtime time.Time, parts ...[2]string)
 	return fmt.Sprintf("content %q, byte_len %d, mtime_ms %d, parts [%s]", content, byteLen, mtime.UnixMilli(), strings.Join(shown, " "))
 }
 
-// noRow is what stored answers for a path the tables hold nothing at.
 const noRow = "no row, parts []"
 
-// temporaryFailure is what is wrong with the temporary tables of the backend conn reaches, "" for
-// nothing: each must hold no row, since every statement of the client names public.<table> and
-// pg_temp is last on the search_path the openings pin.
 func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
 	var names []string
 	if err := ownRead(func() error {
@@ -672,19 +552,12 @@ func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
 	return strings.Join(failures, "; ")
 }
 
-// leftRun is one run of the test, direct or through PgBouncer, on a server of its own (start), and
-// what it counted: its cases, the ones that failed and the ones that skipped, and the entries and
-// fixed cases it must run; what the log rule found for the backends the client's transactions ran
-// on (pids), with exactly each opening the client sent (openings); and the versions its server and
-// its PgBouncer reported.
 type leftRun struct {
-	name     string
-	pooled   bool
-	server   leftServer
-	noRights string
-	// admin is the test's superuser on the cases' database, directly, and watcher a second such
-	// connection, which reads pg_stat_activity while admin holds a row; adminRO is the superuser on
-	// the read-only database; console is PgBouncer's admin console, nil on the direct run.
+	name                             string
+	pooled                           bool
+	shard                            int
+	server                           leftServer
+	noRights                         string
 	admin, watcher, adminRO, console *pgx.Conn
 	sessions                         int
 	pids                             map[uint32]bool
@@ -695,14 +568,9 @@ type leftRun struct {
 	postgres, pgbouncer              string
 }
 
-// start starts the run's own server for fixture (startLeftServers), with PgBouncer in front of it
-// where the run is pooled (startLeftPool), so that no backend, log line or table of one run is
-// another's, and each server serves one run's statements at a time under its 1 CPU, as it did when
-// the runs took turns on one. It opens the run's own connections, reads the server's version and
-// PgBouncer's, and answers the server's parameters of context user (userSettings).
-func (r *leftRun) start(t *testing.T, docker string, fixture postgresFixture) map[string]bool {
+func (r *leftRun) start(t *testing.T, fixture postgresFixture) (has, timed map[string]bool) {
 	t.Helper()
-	r.server = startLeftServers(t, docker, fixture)[0]
+	r.server = startLeftServers(t, fixture)[0]
 	if r.pooled {
 		startLeftPool(t, &r.server)
 	}
@@ -717,7 +585,6 @@ func (r *leftRun) start(t *testing.T, docker string, fixture postgresFixture) ma
 	return userSettings(t, maintenance)
 }
 
-// connectFor is a connection to address of the test's own, closed when the test ends.
 func connectFor(t *testing.T, address string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(context.Background(), address)
@@ -728,15 +595,11 @@ func connectFor(t *testing.T, address string) *pgx.Conn {
 	return conn
 }
 
-// session is the path and the id of the run's next session, one of the case's own.
 func (r *leftRun) session() (path, id string) {
 	r.sessions++
 	return leftSession(r.sessions)
 }
 
-// record keeps, for the log rule, the backends a case's client ran on and the openings it sent:
-// on the direct run each backend the tracer saw a statement go to, and through PgBouncer, whose
-// client connections carry no server's pid, the server backends the test read.
 func (r *leftRun) record(sent []sentTo, backends ...uint32) {
 	r.openings += len(openings(sent))
 	if !r.pooled {
@@ -751,7 +614,6 @@ func (r *leftRun) record(sent []sentTo, backends ...uint32) {
 	}
 }
 
-// gone reports whether every one of pids left pg_stat_activity within leftBound.
 func (r *leftRun) gone(t *testing.T, pids ...uint32) bool {
 	t.Helper()
 	return testwait.Holds(leftBound, 20*time.Millisecond, func() bool {
@@ -764,9 +626,6 @@ func (r *leftRun) gone(t *testing.T, pids ...uint32) bool {
 	})
 }
 
-// onBackend runs read on a connection to the backend the client's server connection is: directly
-// the client's own, and through PgBouncer a further client of the pool address, which PgBouncer
-// hands the pool's one server connection.
 func (r *leftRun) onBackend(t *testing.T, client packageClient, address string, read func(*pgx.Conn)) {
 	t.Helper()
 	if !r.pooled {
@@ -782,8 +641,7 @@ func (r *leftRun) onBackend(t *testing.T, client packageClient, address string, 
 	read(further)
 }
 
-// operate runs the client's operations and reports the opening, read and waiting backends.
-func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *leftOutcome) (inside, waited uint32, begin ended) {
+func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *leftOutcome, timed bool) (inside, waited uint32, begin ended) {
 	t.Helper()
 	ctx := context.Background()
 	path, id := r.session()
@@ -791,12 +649,14 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts"); err != nil {
 		t.Fatalf("drop the tables: %v", err)
 	}
-	pauses := []func(string){pauseInNextTransaction(), pauseBeforeRollback()}
-	trace.hook(func(_ *pgx.Conn, sql string) {
-		for _, wait := range pauses {
-			wait(sql)
-		}
-	})
+	if timed {
+		pauses := []func(string){pauseInNextTransaction(), pauseBeforeRollback()}
+		trace.hook(func(_ *pgx.Conn, sql string) {
+			for _, wait := range pauses {
+				wait(sql)
+			}
+		})
+	}
 	ends := transactionEnds(trace)
 	at, found, err := client.written(ctx, path)
 	trace.hook(nil)
@@ -848,7 +708,7 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 			o.fail(condIsolation, "inside the client's transaction transaction_isolation reads %q, want read committed", isolation)
 		}
 	}
-	waited, shown, err := r.heldAppend(ctx, client, path, o)
+	waited, shown, err := r.heldAppend(ctx, client, path, o, timed)
 	if err != nil {
 		o.fail(condApp, "pg_stat_activity never showed a backend waiting for the row the admin held (%v)", err)
 	} else if shown != clientName {
@@ -872,15 +732,7 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	return inside, waited, begin
 }
 
-// heldAppend runs the client's Append to the session at path while the admin holds its row FOR
-// UPDATE, and answers the backend the watcher read in pg_stat_activity waiting for that row, the
-// one the admin's transaction blocks, and its application_name there, or 0, "" and why the watcher
-// never saw a backend wait, or why the admin could not hold the row. The caller holds that backend
-// to the client's (entryCase). The admin holds the row until the watcher sees a backend wait for
-// it, and from then on for leftRowHold, so the Append waits at least that long however late its
-// statements reach the server. The watcher stops at leftBound, or once the Append returned without
-// being seen waiting.
-func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path string, o *leftOutcome) (uint32, string, error) {
+func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path string, o *leftOutcome, timed bool) (uint32, string, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
 		return 0, "", err
@@ -918,8 +770,19 @@ func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path str
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	if seen {
-		time.Sleep(leftRowHold)
+	if seen && timed {
+		holding := time.Now()
+		returned = testwait.Holds(leftRowHold, 5*time.Millisecond, func() bool {
+			if !returned {
+				select {
+				case appended = <-done:
+					returned = true
+				default:
+				}
+			}
+			// An early Append failure must not shorten the row's timed hold.
+			return returned && time.Since(holding) >= leftRowHold
+		})
 	}
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)
@@ -938,19 +801,6 @@ func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path str
 	return waited, shown, unseen
 }
 
-// entryCase runs c, a case of an entry (or the empty search_path, or the unrepairable server
-// connection): it leaves c on the connection, runs the client's operations, and checks the results.
-//
-// An entry's case wants the client on the backend the entry was left on throughout (pid), and the
-// backend that waited for the row the admin held to be the client's (app). The statement_timeout
-// case alone also accepts the one move inTransaction makes by design when the server refuses an
-// opening (acceptsMove, movedOnRefusal): a left statement_timeout of 50 ms can cancel the opening on
-// a slow server before the opening resets it, which the opening's order has allowed since before
-// the savepoint (11a11906). Where that opening is the case's first, the BEGIN of Written with the
-// tables missing, its refusal fails operations in no case but that one (firstOpeningFails). After
-// that move the case wants the backend the entry was left on gone, the client on its new
-// connection with no statement_timeout of the session's own there, and the backend that waited for
-// the row to be the client's before the move or the new one.
 func (r *leftRun) entryCase(t *testing.T, c leftCase) *leftOutcome {
 	t.Helper()
 	ctx := context.Background()
@@ -977,13 +827,13 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase) *leftOutcome {
 			address = r.server.admin
 		}
 		conn = tracedConn(t, address, trace)
-		if left, leftValue, err = leaveOn(ctx, conn.c, c); err != nil {
+		if left, leftValue, err = leaveOn(ctx, raw(conn), c); err != nil {
 			t.Fatal(err)
 		}
 	}
 	client := packageClient{conn}
 	trace.take()
-	inside, waited, begin := r.operate(t, client, trace, o)
+	inside, waited, begin := r.operate(t, client, trace, o, c.timed)
 
 	var after uint32
 	var value, source string
@@ -1003,8 +853,6 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase) *leftOutcome {
 	})
 	sent, connects := trace.take()
 	r.record(sent, left, inside, after)
-	// moved is the one move to a new connection a case accepts (acceptsMove); every other case
-	// wants the client on the backend the entry was left on.
 	moved := acceptsMove(c.entry, sent, connects)
 	if firstOpeningFails(c.entry, begin.err, sent, connects) {
 		o.fail(condOperations, "%s = %v; want the server to take it", firstBegin, begin.err)
@@ -1050,8 +898,6 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase) *leftOutcome {
 	return o
 }
 
-// leaveOn sends c's left statement on conn, one of the test's own, and answers the backend it went
-// to and c's probe as that backend then reads it.
 func leaveOn(ctx context.Context, conn *pgx.Conn, c leftCase) (uint32, string, error) {
 	if _, err := conn.Exec(ctx, testMark+c.left); err != nil {
 		return 0, "", fmt.Errorf("leave %s with %s: %w", c.name, c.left, err)
@@ -1063,10 +909,6 @@ func leaveOn(ctx context.Context, conn *pgx.Conn, c leftCase) (uint32, string, e
 	return pid, value, nil
 }
 
-// fourInARow is the direct run's case of four unrepairable server connections in a row: the
-// client's connection is left_locked_out's, which reaches no table, and so is each one it opens in
-// its place, so each try of its first call answers 42501 and is closed. The call fails after 4
-// closes, naming 42501 and the 4 tries, and the 4 backends are gone.
 func (r *leftRun) fourInARow(t *testing.T) *leftOutcome {
 	t.Helper()
 	ctx := context.Background()
@@ -1079,13 +921,13 @@ func (r *leftRun) fourInARow(t *testing.T) *leftOutcome {
 	sent, connects := trace.take()
 	pids := openings(sent)
 	r.record(sent)
-	if err == nil || !strings.Contains(err.Error(), "SQLSTATE 42501") || !strings.Contains(err.Error(), fmt.Sprintf("%d tries", tries)) {
+	if err == nil || !strings.Contains(err.Error(), "SQLSTATE 42501") || !strings.Contains(err.Error(), fmt.Sprintf("%d tries", pg.SessionStoreTries)) {
 		o.fail(condOperations, "Written as a login locked out of every table = %v, %t, %v; want it to fail after %d tries naming SQLSTATE 42501",
-			at, found, err, tries)
+			at, found, err, pg.SessionStoreTries)
 	}
-	if connects != tries-1 || len(pids) != tries || !distinct(pids) {
+	if connects != pg.SessionStoreTries-1 || len(pids) != pg.SessionStoreTries || !distinct(pids) {
 		o.fail(condClosed, "the client opened %d new connections and its transaction on backends %v; want %d opened and %d distinct backends",
-			connects, pids, tries-1, tries)
+			connects, pids, pg.SessionStoreTries-1, pg.SessionStoreTries)
 	}
 	if !r.gone(t, pids...) {
 		o.fail(condClosed, "the backends %v the client closed are not all gone from pg_stat_activity", pids)
@@ -1096,12 +938,6 @@ func (r *leftRun) fourInARow(t *testing.T) *leftOutcome {
 	return o
 }
 
-// poolOfFour is the pooled run's case of a pool of four server connections, three unrepairable
-// (pool leftset4): the test holds four clients of the pool, each in BEGIN and so on a server
-// connection of its own, sends SET SESSION AUTHORIZATION of the role without rights in three, and
-// commits the clean one first and then the three, so that PgBouncer, which hands out the server
-// connection released last first (server_round_robin = 0), gives the client the three first. One
-// write then succeeds after exactly 3 closes, on the clean one, and the three are gone.
 func (r *leftRun) poolOfFour(t *testing.T) *leftOutcome {
 	t.Helper()
 	ctx := context.Background()
@@ -1167,11 +1003,6 @@ func (r *leftRun) poolOfFour(t *testing.T) *leftOutcome {
 	return o
 }
 
-// readOnlyDefault is the case of the database's read-only default (names.readOnly, a database of
-// its own: prepareLeftServer says why), on both runs: each write answers *ReadOnlyDefaultError, each
-// read answers the session the database holds, the tables still hold their one row, and the
-// client's backend is the one it started on and still in pg_stat_activity, with no connection
-// opened in its place.
 func (r *leftRun) readOnlyDefault(t *testing.T) *leftOutcome {
 	t.Helper()
 	ctx := context.Background()
@@ -1227,32 +1058,21 @@ func (r *leftRun) readOnlyDefault(t *testing.T) *leftOutcome {
 	return o
 }
 
-// leftFixed is one of a run's fixed cases: its name, how it runs, and whether it leaves what it
-// left on the server connection of the pool leftset, which the pooled run then renews.
 type leftFixed struct {
 	name   string
 	run    func(t *testing.T) *leftOutcome
 	renews bool
 }
 
-// The names of the fixed cases.
 const (
 	unrepairableCase = "an unrepairable server connection"
 	readOnlyCase     = "the database's read-only default"
 )
 
-// unrepairable is the fixed case of one server connection the client cannot repair: SET SESSION
-// AUTHORIZATION of the role without rights, which only a superuser may send, so that the
-// transaction's SET LOCAL role TO DEFAULT runs it as that role. Directly, the client's connection is
-// the test's superuser's, on which the test sent the statement, and the one the client opens in its
-// place is clean; through PgBouncer, the test sends it through leftset.
 func (r *leftRun) unrepairable() leftCase {
 	return leftCase{name: unrepairableCase, left: "SET SESSION AUTHORIZATION " + r.noRights, superuser: true, unrepairable: true}
 }
 
-// fixedCases are the run's fixed cases: an empty search_path, one unrepairable server connection,
-// four in a row directly or the pool of four through PgBouncer, and the database's read-only
-// default.
 func (r *leftRun) fixedCases() []leftFixed {
 	empty := leftCase{name: "an empty search_path", entry: "search_path", left: "SET search_path = ''", probe: "pg_catalog.current_setting('search_path')"}
 	cases := []leftFixed{
@@ -1267,8 +1087,6 @@ func (r *leftRun) fixedCases() []leftFixed {
 	return append(cases, leftFixed{name: readOnlyCase, run: r.readOnlyDefault})
 }
 
-// subtest runs a case as a subtest of t, which fails naming each condition that failed, and counts
-// it, and whether it failed or skipped.
 func (r *leftRun) subtest(t *testing.T, name string, run func(t *testing.T) *leftOutcome) {
 	t.Run(name, func(t *testing.T) {
 		r.cases++
@@ -1290,32 +1108,27 @@ func (r *leftRun) subtest(t *testing.T, name string, run func(t *testing.T) *lef
 	})
 }
 
-// renew makes PgBouncer close the server connection of the pool leftset, on which the case before
-// left what it left, so that the next case gets a new backend, which holds nothing of it: RECONNECT
-// on the admin console marks it, and PgBouncer closes it with a Terminate rather than hand it out
-// again ("obsolete connection", find_server in src/objects.c at pgbouncer_1_25_2). It answers what
-// is wrong, "" for nothing: a client of the pool must then reach a new backend, and the old one
-// must be gone from pg_stat_activity.
 func (r *leftRun) renew(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
-	backend := func() (uint32, error) {
-		conn, err := pgx.Connect(ctx, r.server.pooled)
-		if err != nil {
-			return 0, err
-		}
-		defer func() { _ = conn.Close(ctx) }()
-		pid, _, err := backendReads(ctx, conn, "")
-		return pid, err
+	before, err := pgx.Connect(ctx, r.server.pooled)
+	if err != nil {
+		return fmt.Sprintf("connect the client of the pool that reads its server connection before RECONNECT: %v", err)
 	}
-	old, err := backend()
+	old, _, err := backendReads(ctx, before, "")
+	_ = before.Close(ctx)
 	if err != nil {
 		return fmt.Sprintf("read the pool's server connection before RECONNECT: %v", err)
 	}
+	after, err := pgx.Connect(ctx, r.server.pooled)
+	if err != nil {
+		return fmt.Sprintf("connect the client of the pool that reads its server connection after RECONNECT: %v", err)
+	}
+	defer func() { _ = after.Close(ctx) }()
 	if _, err := r.console.Exec(ctx, "RECONNECT "+poolSet); err != nil {
 		return fmt.Sprintf("RECONNECT %s on PgBouncer's admin console: %v", poolSet, err)
 	}
-	renewed, err := backend()
+	renewed, _, err := backendReads(ctx, after, "")
 	switch {
 	case err != nil:
 		return fmt.Sprintf("read the pool's server connection after RECONNECT: %v", err)
@@ -1327,11 +1140,6 @@ func (r *leftRun) renew(t *testing.T) string {
 	return ""
 }
 
-// run runs the run's cases (the entries it covers, then its fixed cases), each a subtest of t,
-// and at the end holds the log rule over what the server logged for the backends the
-// client's transactions ran on (holdLog). Through PgBouncer, each subtest that left something on
-// the pool leftset's one server connection is followed by renew, which closes it, so no case runs
-// on what another left: a run whose renew fails stops there.
 func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed) {
 	t.Helper()
 	after := func(renews bool) {
@@ -1353,13 +1161,6 @@ func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed) {
 	r.holdLog(t)
 }
 
-// holdLog holds the server's log to naming the client on each of its statements, so that a reader
-// of the log can tell them from any other client's: each statement of each transaction of the
-// client shows legion-session-client (clientStatementsInLog over the backends the client's
-// transactions ran on). The recognized opening counts, recorded per backend, must sum to exactly
-// the openings the client sent. It reads the log once a statement the watcher sent after the
-// run is in it: the log collector writes what each backend sent it in order, and every backend of
-// the client sent its lines before its answer, so by then the log holds them all.
 func (r *leftRun) holdLog(t *testing.T) {
 	t.Helper()
 	jsonlog := r.markedLog(t)
@@ -1376,7 +1177,6 @@ func (r *leftRun) holdLog(t *testing.T) {
 	}
 }
 
-// markedLog returns the log after a marker from the watcher has arrived.
 func (r *leftRun) markedLog(t *testing.T) []byte {
 	t.Helper()
 	mark := fmt.Sprintf("left-setting log mark %s %d", r.name, time.Now().UnixNano())
@@ -1394,14 +1194,8 @@ func (r *leftRun) markedLog(t *testing.T) []byte {
 	return jsonlog
 }
 
-// pgBouncerAnswer is PgBouncer's answer to SHOW VERSION on its admin console: PgBouncer
-// <major>.<minor>.<patch> (PACKAGE_STRING, admin_show_version in src/admin.c).
 var pgBouncerAnswer = regexp.MustCompile(`\APgBouncer ([0-9]+)\.([0-9]+)\.([0-9]+)\z`)
 
-// pgBouncerVersion is PgBouncer's version as SHOW VERSION on its admin console answers it. The test
-// fails on an answer of another shape, printing it, and at 1.26.0 or later, which resets
-// default_transaction_read_only for each client and so would hide the fault the read-only cases are
-// for (https://github.com/pgbouncer/pgbouncer/releases/tag/pgbouncer_1_26_0).
 func pgBouncerVersion(t *testing.T, console *pgx.Conn) string {
 	t.Helper()
 	var answer string
@@ -1416,14 +1210,11 @@ func pgBouncerVersion(t *testing.T, console *pgx.Conn) string {
 	minor, _ := strconv.Atoi(match[2])
 	if major > 1 || major == 1 && minor >= 26 {
 		t.Fatalf("PgBouncer %s.%s.%s is 1.26.0 or later, which resets default_transaction_read_only for each client and so hides "+
-			"the fault the read-only cases are for: run the test with a PgBouncer before 1.26.0 (PoolImage)", match[1], match[2], match[3])
+			"the fault the read-only cases are for: run the test with a PgBouncer before 1.26.0 (LEGION_TEST_PGBOUNCER)", match[1], match[2], match[3])
 	}
 	return match[1] + "." + match[2] + "." + match[3]
 }
 
-// postgresVersion is the server's version, the first word of server_version. The test fails below
-// PostgreSQL 16.4 (server_version_num 160004), the first 16 release with
-// restrict_nonsystem_relation_kind, which every opening sets.
 func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 	t.Helper()
 	var version string
@@ -1438,72 +1229,80 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 	return strings.Fields(version)[0]
 }
 
-// The client holds under each setting another client can leave on a server connection of the
-// session database's pool, on PostgreSQL 16.16 and 18.6 directly and through PgBouncer 1.25.2
-// in transaction mode, each run on a server the test starts for it alone with docker
-// (leftRun.start), so the four runs go side by side. Each run has one case for each entry of
-// LeftSettings the server has, role and each temporary table included,
-// which the server's own parameters of context user must not outgrow (userSettings); the pooled run
-// leaves out the six parameters PgBouncer resets for each client (poolerResets). Each case leaves
-// its entry with the entry's session-level statement on the server connection the client then gets
-// and runs the client's operations on it (operate): Written with the tables missing, in whose
-// transaction the test waits leftPause after the BEGIN and again before the ROLLBACK, CreateTables,
-// Import, Written, FindByID, Read, an Import PostgreSQL refuses, an Append while the admin holds
-// the row, Replace and Read, each at a session of the case's own whose content holds a multi-byte
-// character. It wants each condition to hold, each named when it fails: operations, data, temp,
-// app, isolation and pid (leftConditions); the statement_timeout case alone accepts the client's
-// move to a new connection after the server refused its opening, its first included (acceptsMove,
-// firstOpeningFails, entryCase). Each run's fixed cases are an empty search_path, one server
-// connection the client cannot repair, four in a row directly or a pool of four with three through
-// PgBouncer, and the database's read-only default (fixedCases); and each run's count of cases must
-// be its entries plus its fixed cases.
-// At the end of each run the server's jsonlog shows legion-session-client on every statement of
-// every transaction of the client (holdLog). Each version's last line is its summary, which CI's
-// run of the test records.
-//
-// A pod has no docker, so there the test skips, saying so; under GITHUB_ACTIONS=true it fails
-// instead (dockerFor). It reads no LEGION_TEST_* variable: it makes the servers it runs on.
 func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
 	t.Parallel()
-	docker := dockerFor(t, noDockerForLeftSettings)
 	for _, fixture := range []postgresFixture{postgres16, postgres18} {
 		t.Run(fixture.version, func(t *testing.T) {
 			t.Parallel()
-			runLeftSettings(t, docker, fixture)
+			runLeftSettings(t, fixture)
 		})
 	}
 }
 
-// runLeftSettings is TestTheClientHoldsUnderEveryLeftSetting on fixture: the direct run and the
-// pooled run side by side, each on its own server (leftRun.start), with the class and its cases;
-// and once both have ended, in a cleanup of t, their counts and the summary. A cleanup fails with
-// Errorf alone: a FailNow there would end t before testing reports it.
-func runLeftSettings(t *testing.T, docker string, fixture postgresFixture) {
-	direct, pooled := &leftRun{name: "direct"}, &leftRun{name: "pooled", pooled: true}
+func runLeftSettings(t *testing.T, fixture postgresFixture) {
+	var runs []*leftRun
+	for _, pooled := range []bool{false, true} {
+		for shard := range leftShards {
+			name := "direct"
+			if pooled {
+				name = "pooled"
+			}
+			runs = append(runs, &leftRun{name: fmt.Sprintf("%s-%d", name, shard+1), pooled: pooled, shard: shard})
+		}
+	}
 	t.Cleanup(func() {
-		for _, r := range []*leftRun{direct, pooled} {
+		var direct, pooled leftRun
+		for _, r := range runs {
 			if want := r.entries + r.fixed; r.cases != want {
 				t.Errorf("the %s run ran %d cases, want %d: %d entries the server has and %d fixed cases", r.name, r.cases, want, r.entries, r.fixed)
 			}
+			total := &direct
+			if r.pooled {
+				total = &pooled
+			}
+			total.cases, total.failed, total.skipped = total.cases+r.cases, total.failed+r.failed, total.skipped+r.skipped
+			total.statements, total.other = total.statements+r.statements, total.other+r.other
+			total.postgres, total.pgbouncer = cmp.Or(total.postgres, r.postgres), cmp.Or(total.pgbouncer, r.pgbouncer)
 		}
 		t.Logf("left-setting summary postgresql=%s pgbouncer=%s direct cases=%d failed=%d skipped=%d statements=%d other-name=%d "+
 			"pooled cases=%d failed=%d skipped=%d statements=%d other-name=%d", cmp.Or(direct.postgres, pooled.postgres), pooled.pgbouncer,
 			direct.cases, direct.failed, direct.skipped, direct.statements, direct.other,
 			pooled.cases, pooled.failed, pooled.skipped, pooled.statements, pooled.other)
 	})
-	for _, r := range []*leftRun{direct, pooled} {
-		t.Run(r.name, func(t *testing.T) {
+	for _, kind := range []string{"direct", "pooled"} {
+		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			cases, lacks, resets := leftCases(r.start(t, docker, fixture), r.pooled)
-			fixed := r.fixedCases()
-			r.entries, r.fixed = len(cases), len(fixed)
-			for _, name := range lacks {
-				t.Logf("left-setting server lacks %s", name)
+			var shards sync.WaitGroup
+			for _, r := range runs {
+				if r.pooled != (kind == "pooled") {
+					continue
+				}
+				shards.Go(func() {
+					t.Run(strconv.Itoa(r.shard+1), func(t *testing.T) {
+						has, timed := r.start(t, fixture)
+						all, lacks, resets := leftCases(has, timed, r.pooled)
+						var cases []leftCase
+						for i, c := range all {
+							if i%leftShards == r.shard {
+								cases = append(cases, c)
+							}
+						}
+						var fixed []leftFixed
+						if r.shard == 0 {
+							fixed = r.fixedCases()
+						}
+						r.entries, r.fixed = len(cases), len(fixed)
+						for _, name := range lacks {
+							t.Logf("left-setting server lacks %s", name)
+						}
+						for _, name := range resets {
+							t.Logf("left-setting pooler resets %s", name)
+						}
+						r.run(t, cases, fixed)
+					})
+				})
 			}
-			for _, name := range resets {
-				t.Logf("left-setting pooler resets %s", name)
-			}
-			r.run(t, cases, fixed)
+			shards.Wait()
 		})
 	}
 }

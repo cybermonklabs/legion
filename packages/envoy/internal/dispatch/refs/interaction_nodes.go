@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes))
+
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
 // run's own uuid and written by the going POST (api's recordGoingRequest). A run stands under no
@@ -25,11 +27,8 @@ import (
 // at excerptRunes as every edge's excerpt is, and a read of the run's own address answers every
 // word of them as the node's Text (Node, resolvedNode's wholeText), through the same predicate.
 //
-// A run is reserved for its author, and its kind's predicate compares the whole credential
-// (credentialAuthoredKind), so a run is answered to the credential that asked it and to no other:
-// the same person's cookie reads none of what their personal token asked, and a run whose author
-// proves nobody is answered to nobody. One the store holds gone is absent, as a node that does
-// not exist is.
+// A short answer is visible only to the credential that asked it. A command-bar run is visible
+// to credentials that prove its own person and hold the person scope. A gone node is absent.
 //
 // The loader reads no frame of a run: an edge whose far end is a run - the authored_by of every
 // run a person asked, the changed_by_run of every node a run changed - carries the run's excerpt
@@ -37,7 +36,7 @@ import (
 // paging. Only a read of the run's own address answers them (Node, interactionFrames). A run is
 // readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
 // read here answers it as absent.
-func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
@@ -122,7 +121,9 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 		select (`+interactionFramesOf+`)::text
 		from graph_nodes held
 		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id) run
-		where held.kind = $1 and held.id = $2 and held.state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"),
+		where held.kind = $1 and held.id = $2 and held.state <> $3
+			and held.attributes->>'`+graphstore.AttributeSource+`' is distinct from '`+graphstore.InteractionSourceAgentRun+`'
+			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"),
 		graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
 		graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData).Scan(&frames)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -12,7 +12,6 @@ import { settledState } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The display-only corpus keeps the short row that Go's Markdown reader would pad on seed.
 const SHORT = readFileSync(
   new URL(
     "../../envoy/internal/dispatch/pmdoc/testdata/corpus-display/table-short-row-then-full-table.md",
@@ -63,7 +62,6 @@ interface DecodedCell {
   text: string;
 }
 
-/** The raw attribute of every cell, preserving the distinction between absent and null. */
 function rawAlignments(doc: Y.Doc): RawAlignment[][][] {
   const elements = (parent: Y.XmlFragment) =>
     parent.toArray().filter((child): child is Y.XmlElement => child instanceof Y.XmlElement);
@@ -79,9 +77,6 @@ function rawAlignments(doc: Y.Doc): RawAlignment[][][] {
     );
 }
 
-/** Judge a sync update or step-2 reply against a copy, never by its byte length. Yjs records an
- *  attribute change by its key, and a text or children change by null; a newly inserted cell
- *  changes its parent's children, so loading a whole table is not an alignment-only write. */
 function classifyUpdate(shadow: Y.Doc, update: Uint8Array): UpdateChange {
   const copy = new Y.Doc();
   try {
@@ -115,11 +110,6 @@ function classifyUpdate(shadow: Y.Doc, update: Uint8Array): UpdateChange {
 
 function watchFrames(documentId: string) {
   const frames: Frame[] = [];
-  // One observation copy per page: what that page's editor has been sent and has sent. A page's
-  // frame is judged against its own copy, since Playwright reports the two pages' frames in the
-  // order their events reach this process, so a page's own send can arrive after the other page
-  // received it. bobServer follows only what the server sent bob, for the raw attributes and the
-  // state vector. No copy writes to a page or to the server.
   const bobServer = new Y.Doc();
   const shadows: Record<Person, Y.Doc> = { alice: new Y.Doc(), bob: new Y.Doc() };
   let lastSyncAt = 0;
@@ -138,7 +128,6 @@ function watchFrames(documentId: string) {
         frames.push(frame);
         try {
           const message = syncMessage(bytes);
-          // Awareness, authentication and acknowledgements are not Yjs sync messages.
           if (message === undefined) return;
           lastSyncAt = frame.at;
           frame.sync = { document: message.document, subtype: message.subtype };
@@ -197,7 +186,6 @@ function watchFrames(documentId: string) {
   };
 }
 
-/** Read the editor's decoded attributes, not CSS's visual fallback for an unset alignment. */
 function decodedTables(page: Page) {
   return documentEditor(page).evaluate((dom) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -226,7 +214,6 @@ function changingFrames(frames: readonly Frame[]) {
 }
 
 // SLOW(>=2s): two authenticated pages load different ways, wait for socket and stored-version
-// quiet intervals, click without editing, then type, save, Undo and Redo across both pages.
 test("Markdown and Yjs table loaders agree; clicks write nothing and typing preserves alignment", async ({
   browser,
 }, testInfo) => {
@@ -247,8 +234,6 @@ test("Markdown and Yjs table loaders agree; clicks write nothing and typing pres
         });
         wire.watch(page, person);
       }
-      // No supported shared-document page loads through setMarkdown. The init-script map reaches
-      // that real loader on alice's live handle; bob's page stays on its normal Yjs loader.
       await openDocument(bob, document, "Second paragraph.");
       await expect(documentEditor(bob).locator("table"), "bob's seed has tables").toHaveCount(0);
       await openDocument(alice, document, "Second paragraph.");
@@ -295,13 +280,10 @@ test("Markdown and Yjs table loaders agree; clicks write nothing and typing pres
         ),
         contentType: "application/json",
       });
-      // Evidence for a reader of the report, compared with nothing.
       await testInfo.attach("alice-unaligned-table", {
         body: await documentEditor(alice).locator("table").nth(1).screenshot(),
         contentType: "image/png",
       });
-      // Soft, so a build whose readers disagree still fails here but goes on through the clicks
-      // and the typing, and its frame log shows the alignment write the disagreement causes.
       expect
         .soft(decoded.bob, "the loaders decode different cells or alignments")
         .toEqual(decoded.alice);
@@ -337,8 +319,6 @@ test("Markdown and Yjs table loaders agree; clicks write nothing and typing pres
           []
         );
       }
-      // A peer's cursor label is an awareness decoration drawn inside the cell; the editor's own
-      // node holds only the document text.
       const headerText = async (page: Page) => (await decodedTables(page))[1]?.[0]?.[0]?.text;
       await expect.poll(() => headerText(bob)).toBe("Plain");
       await placeCaret(bob, "after", "Plain", header(bob));
@@ -365,7 +345,6 @@ test("Markdown and Yjs table loaders agree; clicks write nothing and typing pres
         "the explicit columns lost their alignments"
       ).toContain("| Left | Center | Right |\n| :--- | :---: | ---: |");
 
-      // This spec's history is shared Undo, independent of the alignment and click assertions.
       await bob.keyboard.press("ControlOrMeta+z");
       for (const page of [alice, bob]) {
         await expect.poll(() => headerText(page)).toBe("Plain");

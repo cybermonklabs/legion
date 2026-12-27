@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Sessions can receive NATS messages over a verified `wss://` connection as well as TCP.
+time: 2026-12-20T22:49:32Z
+custom:
+    Issue: INFRA-7057

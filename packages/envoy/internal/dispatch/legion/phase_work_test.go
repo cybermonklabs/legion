@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// phaseWorkDay is the fixture's first moment.
 var phaseWorkDay = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
 
-// seedTitledIssueEvent seeds a root issue and one comment event a session wrote on it, stamping the
-// given session title, which the phase-work read resolves.
 func seedTitledIssueEvent(t *testing.T, database *store.Store, issue string, number int, session, title string) {
 	t.Helper()
 	ctx := context.Background()
@@ -29,13 +26,6 @@ func seedTitledIssueEvent(t *testing.T, database *store.Store, issue string, num
 	}
 }
 
-// TestPhaseWorkKeysIgnoresTheLegionDaemonsOwnEvents: PhaseWorkKeys counts an issue as Legion phase
-// work when a session titled `Legion <role> · <that issue>` wrote on it. The Legion daemon's own
-// session (`legion-daemon:<PROJECT>`) stamps no title, so resolving it would read every event it
-// wrote for nothing; readSessionIssues leaves it out before the title read (DaemonSession). This
-// seeds the daemon an event carrying a role title for its issue, which the old code would have
-// counted, and holds that PhaseWorkKeys does not. Its control is an ordinary session carrying the
-// same shape of title on another issue, which PhaseWorkKeys does count.
 func TestPhaseWorkKeysIgnoresTheLegionDaemonsOwnEvents(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

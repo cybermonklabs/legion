@@ -16,16 +16,13 @@ import (
 	"time"
 )
 
-// openDocsSeriesSchema is the schema version of series.json.
 const openDocsSeriesSchema = 1
 
-// openDocsKindDay and openDocsKindRun are the two series kinds open-docs-judge accepts.
 const (
 	openDocsKindDay = "day"
 	openDocsKindRun = "run"
 )
 
-// Process end reasons recorded in series.json.
 const (
 	openDocsEndedRunning   = "running"
 	openDocsEndedRollout   = "rollout"
@@ -34,8 +31,6 @@ const (
 	openDocsEndedGone      = "gone"
 )
 
-// openDocsSeries is the recorded series form (series.json, schema 1) written by
-// open-docs-day and open-docs-series and read by open-docs-judge.
 type openDocsSeries struct {
 	Schema    int                       `json:"schema"`
 	Kind      string                    `json:"kind"`
@@ -48,21 +43,16 @@ type openDocsSeries struct {
 	Processes []openDocsProcessSeries   `json:"processes"`
 }
 
-// openDocsSeriesCadence holds the sampling cadences in seconds for memory and open documents.
 type openDocsSeriesCadence struct {
 	Memory    int `json:"memory"`
 	Documents int `json:"documents"`
 }
 
-// openDocsSeriesWindow is an inclusive RFC 3339 UTC time range.
 type openDocsSeriesWindow struct {
 	From string `json:"from"`
 	To   string `json:"to"`
 }
 
-// openDocsSeriesDrive records the drive metadata for a run series; nil for a day series.
-// CallerPrefix is the drive report's person_prefix as given: an access line is the drive's when
-// its caller is the prefix itself or starts with the prefix and "-" (openDocsDriveCaller).
 type openDocsSeriesDrive struct {
 	CallerPrefix string  `json:"caller_prefix"`
 	SeededAt     string  `json:"seeded_at"`
@@ -73,17 +63,12 @@ type openDocsSeriesDrive struct {
 	LinesMissing int     `json:"lines_missing"`
 }
 
-// openDocsDocumentReading is one reading of concurrently open documents at instant At.
-// For a day series, Drive is nil.
 type openDocsDocumentReading struct {
 	At    string `json:"at"`
 	All   int    `json:"all"`
 	Drive *int   `json:"drive"`
 }
 
-// openDocsProcessSeries holds one Dispatch process's memory readings over its observed life. First
-// and Last are its first and last good sample in a run (its first and last point in a day), "" for
-// a run's process of which cgroup.jsonl holds no good sample.
 type openDocsProcessSeries struct {
 	Name     string                  `json:"name"`
 	First    string                  `json:"first"`
@@ -92,9 +77,6 @@ type openDocsProcessSeries struct {
 	Readings []openDocsMemoryReading `json:"readings"`
 }
 
-// openDocsMemoryReading is one memory reading for a Dispatch process. WorkingSet and Limit
-// are nil when missing; LimitText is cgroup memory.max's text when it is not a number of bytes:
-// "max" for no limit.
 type openDocsMemoryReading struct {
 	At         string `json:"at"`
 	WorkingSet *int64 `json:"working_set"`
@@ -102,8 +84,6 @@ type openDocsMemoryReading struct {
 	LimitText  string `json:"limit_text,omitempty"`
 }
 
-// openDocsMarshalIndented encodes v as two-space indented JSON with HTML escaping disabled
-// and a single trailing newline.
 func openDocsMarshalIndented(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -115,7 +95,6 @@ func openDocsMarshalIndented(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// openDocsWriteJSON writes v to path as indented JSON with mode 0644.
 func openDocsWriteJSON(path string, v any) error {
 	b, err := openDocsMarshalIndented(v)
 	if err != nil {
@@ -124,7 +103,6 @@ func openDocsWriteJSON(path string, v any) error {
 	return os.WriteFile(path, b, 0o644)
 }
 
-// openDocsWriteSeries writes s to path as indented JSON.
 func openDocsWriteSeries(path string, s openDocsSeries) error {
 	if s.Documents == nil {
 		s.Documents = []openDocsDocumentReading{}
@@ -135,7 +113,6 @@ func openDocsWriteSeries(path string, s openDocsSeries) error {
 	return openDocsWriteJSON(path, s)
 }
 
-// openDocsReadSeries reads a series.json file from path (readJSONFile).
 func openDocsReadSeries(path string) (openDocsSeries, error) {
 	var s openDocsSeries
 	if err := readJSONFile(path, &s); err != nil {
@@ -145,43 +122,24 @@ func openDocsReadSeries(path string) (openDocsSeries, error) {
 }
 
 const (
-	// openDocsRunCadence is a run's cadence of readings, of memory and of documents alike (R3).
-	openDocsRunCadence = 15 * time.Second
-	// openDocsRunLogSettle is -log-settle's default: how long after the drive's end Cloud Logging is
-	// read, so that the lines of its last sockets, which Dispatch writes at their close, have arrived.
-	openDocsRunLogSettle = 2 * time.Minute
-	// openDocsRunLineMatch is how far an access line's close may be from the closed time of a drive's
-	// socket record for the line to be that socket's (the completeness gate).
-	openDocsRunLineMatch = 30 * time.Second
-	// openDocsRunGoneAfter is how long before the drive's end a process's good samples may stop with
-	// the process still running; samples that stop earlier make it gone.
-	openDocsRunGoneAfter = 30 * time.Second
-	// openDocsRunContainer is Dispatch's container in the copy, whose access lines Cloud Logging holds.
-	openDocsRunContainer = "envoy-dispatch"
-	// openDocsReasonOOMKilled is lastState.terminated.reason of a container the kernel killed for
-	// its memory.
+	openDocsRunCadence      = 15 * time.Second
+	openDocsRunLogSettle    = 2 * time.Minute
+	openDocsRunLineMatch    = 30 * time.Second
+	openDocsRunGoneAfter    = 30 * time.Second
+	openDocsRunContainer    = "envoy-dispatch"
 	openDocsReasonOOMKilled = "OOMKilled"
 )
 
-// openDocsSeriesDeps are where open-docs-series prints (its summary on stdout, its wait for Cloud
-// Logging on stderr) and how it reads Cloud Logging, so that a test gives a fake server no pacing.
 type openDocsSeriesDeps struct {
 	stdout, stderr io.Writer
 	loggingPace    time.Duration
 }
 
-// openDocsAccessLogs is -access-log's values, each <process>=<file>.
 type openDocsAccessLogs []string
 
 func (a *openDocsAccessLogs) String() string     { return strings.Join(*a, ",") }
 func (a *openDocsAccessLogs) Set(v string) error { *a = append(*a, v); return nil }
 
-// openDocsSeriesRun is `loadgen open-docs-series`: one run of the drive (open-docs) as the series
-// form of kind run that open-docs-judge reads. Each 15 s from the drive's started to its ended, it
-// gives each Dispatch process's working set and memory.max from the run's cgroup.jsonl, and the
-// documents open by R1's rule from the run's own access lines: every document (all) and the drive's
-// own (drive, by the caller of each line). The drive's report gives the window, the target and its
-// socket records, each of which must have an access line (the completeness gate).
 func openDocsSeriesRun(args []string) error {
 	return openDocsSeriesRunWith(context.Background(), args, openDocsSeriesDeps{
 		stdout: os.Stdout, stderr: os.Stderr, loggingPace: openDocsLoggingDefaultPace,
@@ -289,7 +247,6 @@ func openDocsSeriesRunWith(ctx context.Context, args []string, deps openDocsSeri
 		}
 	}
 
-	// The access lines, and for each line's pod the file or log it came from, which a refusal names.
 	var lines openDocsLineReadResult
 	var lineSource string
 	var sourceOf func(pod string) string
@@ -435,8 +392,6 @@ func openDocsSeriesRunWith(ctx context.Context, args []string, deps openDocsSeri
 	return nil
 }
 
-// openDocsReportTime is the time `name` of the drive's report at path, which the series needs; a
-// report whose drive never got that far has it null.
 func openDocsReportTime(path, name string, text *string) (time.Time, error) {
 	if text == nil {
 		return time.Time{}, fmt.Errorf("%s has no %s: the drive did not get that far", path, name)
@@ -448,17 +403,10 @@ func openDocsReportTime(path, name string, text *string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-// openDocsDriveCaller says whether an access line's caller is one of the drive's sockets: the
-// drive logs socket k of document d in as <person_prefix>-<d>-<k>, so a caller that is
-// person_prefix itself or starts with person_prefix and "-" is the drive's, and person-10 is not
-// person-1's.
 func openDocsDriveCaller(caller, prefix string) bool {
 	return caller == prefix || strings.HasPrefix(caller, prefix+"-")
 }
 
-// openDocsRequireCallers refuses socket lines that carry no caller, naming the source of each
-// (sourceOf, by the line's pod): the drive's count tells its lines from another load's by the
-// caller alone.
 func openDocsRequireCallers(sockets []openDocsSocket, sourceOf func(pod string) string) error {
 	without, total := map[string]int{}, map[string]int{}
 	for _, s := range sockets {
@@ -479,12 +427,6 @@ func openDocsRequireCallers(sockets []openDocsSocket, sourceOf func(pod string) 
 		strings.Join(named, ", "))
 }
 
-// openDocsLinesMissing is the completeness gate: how many of the drive's socket records have no
-// access line. A record's line is a 101 line of its room (doc) and caller whose close is within
-// openDocsRunLineMatch of the record's closed, and each line is the line of one record at most; a
-// record that never closed has none. Within one room and caller, the records in order of their
-// close each take the earliest line not yet taken that is in their reach, which matches as many
-// records as any assignment can, since every record's reach is as wide.
 func openDocsLinesMissing(records []openDocsReportSocket, sockets []openDocsSocket) (int, error) {
 	type roomCaller struct{ room, caller string }
 	lineCloses := map[roomCaller][]time.Time{}
@@ -525,16 +467,11 @@ func openDocsLinesMissing(records []openDocsReportSocket, sockets []openDocsSock
 	return missing, nil
 }
 
-// openDocsContainerState is one container's line of cluster.sh's container_snapshot: its
-// restartCount and lastState.terminated.reason ("" for none, which the snapshot writes as "-").
 type openDocsContainerState struct {
 	restarts int
 	reason   string
 }
 
-// openDocsReadSnapshot reads the containers of role, by pod, from a file of cluster.sh's
-// container_snapshot: one tab-separated line a container of role, pod, container, restartCount and
-// lastState.terminated.reason.
 func openDocsReadSnapshot(path, role string) (map[string]openDocsContainerState, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -569,20 +506,6 @@ func openDocsReadSnapshot(path, role string) (map[string]openDocsContainerState,
 	return pods, nil
 }
 
-// openDocsRunProcesses is each process of the run by name, with before and after the container
-// snapshots (nil without them). With them, the processes are each pod with a good sample of the
-// run (one in (times[0] − 15 s, ended]) and each pod that a snapshot names. Its life runs from
-// times[0] when before names its pod (it was there when the drive started), else from its first good
-// sample, to the last of times when after names its pod (it was there when the drive ended), else
-// to its last good sample; a pod with no good sample lives at times[0] alone when only before names
-// it, and at the last of times alone when only after does. Without them, as on a VM, where nothing
-// but the sampler says which processes ran, the processes are each pod that a sample of the run
-// names, good or the sampler's error line (a line naming no pod says the sampler found none, and
-// names no process), and each lives over the whole run, so a read the sampler missed is a missing
-// reading; its end is still openDocsRunEnd's, from its good samples alone. Its
-// readings are at each of times whose interval (t − 15 s, t] overlaps its life: the highest working
-// set of the interval's good samples, with that sample's memory.max as the limit, or null for both
-// when the interval holds none.
 func openDocsRunProcesses(samples []cgroupSample, times []time.Time, ended time.Time, before, after map[string]openDocsContainerState) []openDocsProcessSeries {
 	runFrom := times[0].Add(-openDocsRunCadence)
 	byPod := map[string][]cgroupSample{}
@@ -664,9 +587,6 @@ func openDocsRunProcesses(samples []cgroupSample, times []time.Time, ended time.
 	return procs
 }
 
-// openDocsMemoryLimit is a sample's memory.max text as a reading's limit: digits are the limit in
-// bytes; any other text ("max", no limit) is no limit, with the text kept for the judge to name;
-// "" (a line without memory_max) is no limit and no text.
 func openDocsMemoryLimit(text string) (*int64, string) {
 	if text == "" {
 		return nil, ""
@@ -677,12 +597,6 @@ func openDocsMemoryLimit(text string) (*int64, string) {
 	return nil, text
 }
 
-// openDocsRunEnd is how the process of pod, its last good sample at last (the zero time for none),
-// ended in the run that ended at ended. With the container snapshots (before and after, nil without
-// them): a restartCount that rose is oom_killed when the after reason is OOMKilled and restart
-// otherwise (a pod missing from before started during the run, at 0), and a pod in before that is
-// not in after is gone. Then a process whose good samples stop more than openDocsRunGoneAfter before
-// ended is gone, and any other, one with no good sample too, is running.
 func openDocsRunEnd(pod string, last, ended time.Time, before, after map[string]openDocsContainerState) string {
 	if before != nil {
 		b, inBefore := before[pod]

@@ -1,10 +1,5 @@
 package appauth
 
-// The token exchange: POST /app/installations/{id}/access_tokens, the one call that mints a
-// lease in key mode. Every request carries a body naming the repositories the token reaches and
-// the permissions it holds, and the answer is held against both before a lease is served
-// (narrowedTo, heldTo).
-
 import (
 	"bytes"
 	"context"
@@ -17,122 +12,56 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
-// accessTokensBody is GitHub's POST /app/installations/{id}/access_tokens body: the repositories
-// the token reaches, by their names under the installation's account, and the permissions it
-// holds, which every mint names, and nothing else. GitHub reads a body naming no repository as
-// every repository the installation holds, so no mint sends one (Manager.lease).
 type accessTokensBody struct {
-	Repositories []string          `json:"repositories"`
-	Permissions  map[string]string `json:"permissions"`
+	Permissions map[string]string `json:"permissions"`
 }
 
-// mintedToken is GitHub's answer to a token exchange: the token, its expiry, the permissions
-// GitHub says the token holds and the repositories it says the token reaches, which the mint
-// holds against what it asked for (narrowedTo, heldTo).
 type mintedToken struct {
-	Token               string            `json:"token"`
-	ExpiresAt           string            `json:"expires_at"`
-	Permissions         map[string]string `json:"permissions"`
-	RepositorySelection string            `json:"repository_selection"`
-	Repositories        []struct {
-		Name string `json:"name"`
-	} `json:"repositories"`
+	Token       string            `json:"token"`
+	ExpiresAt   string            `json:"expires_at"`
+	Permissions map[string]string `json:"permissions"`
 }
 
-// narrowedTo reports that GitHub's answer describes a token holding no more than permissions
-// does: no permission the request did not ask for, nor one above the access it asked at. GitHub
-// applies the body and refuses what it cannot grant, so an answer past it means the body was
-// dropped or widened between the daemon and GitHub, leaving a lease wider than the one asked
-// for; it is refused rather than served, as the secrets broker refuses one its narrowing does
-// not hold (heldBy). The refusal names what was asked for and the permission the answer named,
-// never a value the answer carries that a request did not, which for this answer is the token.
-//
-// An answer naming no permission at all is refused too: GitHub names every permission a token
-// holds, and the token it mints for a request whose permissions were dropped on the way holds
-// every permission the installation is granted — the token at the installation's full strength
-// that this package exists to stop — which no later read of the answer could tell from a
-// narrowed one.
-//
-// An access the answer names that this daemon cannot order (accessOrder) is refused as well: it
-// cannot be held to be no wider than the one asked for, and an answer naming it is no answer
-// GitHub makes to a request that asked for a word of its own.
-func (t mintedToken) narrowedTo(permissions map[string]string, repositories []string) error {
+func (t mintedToken) narrowedTo(permissions map[string]string) error {
 	if len(t.Permissions) == 0 {
 		return fmt.Errorf("GitHub App token exchange returned a token wider than the permissions asked for (%s): it names no permission",
-			askedFor(permissions, repositories))
+			askedFor(permissions))
 	}
 	for _, permission := range slices.Sorted(maps.Keys(t.Permissions)) {
 		access := t.Permissions[permission]
 		if rank := accessOrder[access]; rank == 0 || rank > accessOrder[permissions[permission]] {
 			return fmt.Errorf("GitHub App token exchange returned a token wider than the permissions asked for (%s): it holds %s: %s",
-				askedFor(permissions, repositories), permission, access)
+				askedFor(permissions), permission, access)
 		}
 	}
 	return nil
 }
 
-// heldTo reports that GitHub's answer describes a token reaching no repository the request did
-// not name: a selection of the repositories named (repository_selection `selected`), each one it
-// lists among them, compared without case as GitHub compares a repository's name. GitHub applies
-// the body and refuses a repository the installation does not hold, so an answer past it means
-// the body was dropped or widened between the daemon and GitHub; it is refused rather than served,
-// as the secrets broker refuses one its narrowing does not hold (heldBy). An answer of every
-// repository (`all`), or one naming no selection at all, is the token a body naming no repository
-// gets, the installation's whole reach, and is refused too. A list shorter than the request names
-// a narrower token, and is served.
-func (t mintedToken) heldTo(permissions map[string]string, repositories []string) error {
-	if t.RepositorySelection != "selected" {
-		return fmt.Errorf("GitHub App token exchange returned a token wider than the repositories asked for (%s): its repository selection is %q, not the repositories named",
-			askedFor(permissions, repositories), t.RepositorySelection)
-	}
-	for _, answered := range t.Repositories {
-		if !slices.ContainsFunc(repositories, func(name string) bool { return strings.EqualFold(name, answered.Name) }) {
-			return fmt.Errorf("GitHub App token exchange returned a token wider than the repositories asked for (%s): it reaches %q",
-				askedFor(permissions, repositories), answered.Name)
-		}
-	}
-	return nil
-}
-
-// askedFor is what a token request carried, for a refusal to say what GitHub turned down: its
-// permissions, named in a fixed order so one refusal reads like the next, and the repositories it
-// named, in the order a request names them. A request body carries no token, so neither does
-// this.
-func askedFor(permissions map[string]string, repositories []string) string {
+func askedFor(permissions map[string]string) string {
 	named := make([]string, 0, len(permissions))
 	for _, permission := range slices.Sorted(maps.Keys(permissions)) {
 		named = append(named, permission+": "+permissions[permission])
 	}
-	return "permissions " + strings.Join(named, ", ") + " on the repositories " + strings.Join(repositories, ", ")
+	return "permissions " + strings.Join(named, ", ")
 }
 
-// exchange asks GitHub for installation's token with permissions on repositories, the names under
-// the installation's account the access_tokens body names beside them. GitHub reads a request
-// naming no permission as every permission the installation is granted, and one naming no
-// repository as every repository it holds, which are tokens no caller here asks for, so a request
-// naming both is no proof of a token held to them: what GitHub says it minted is held against what
-// was asked (narrowedTo, heldTo) and a wider lease is refused rather than served.
-//
-// A 403 says nothing here about a suspension. The read before the exchange finds a suspended
-// installation from the installation's own suspended_at, never from the words of this answer
-// (grantedPermissions). So a 403 is GitHub's secondary rate limit, which transient reads off the
-// headers and the body, or a refusal like any other. An account that suspends the installation
-// between that read and this request fails this one mint, and the next mint's read finds the
-// suspension.
-func (m *Manager) exchange(ctx context.Context, jwt, installation string, permissions map[string]string, repositories []string) (Lease, error) {
-	encoded, err := json.Marshal(accessTokensBody{Repositories: repositories, Permissions: permissions})
+const TokenMintCaller = "token_mint"
+
+func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string) (Lease, error) {
+	encoded, err := json.Marshal(accessTokensBody{Permissions: permissions})
 	if err != nil {
 		return Lease{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	request, err := m.appRequest(githubrate.WithCaller(ctx, TokenMintCaller), appID, jwt, http.MethodPost,
 		m.baseURL+"/app/installations/"+url.PathEscape(installation)+"/access_tokens", bytes.NewReader(encoded))
 	if err != nil {
 		return Lease{}, err
 	}
-	m.appHeaders(request, jwt)
 	request.Header.Set("Accept", "application/vnd.github+v3+json")
 	request.Header.Set("Content-Type", "application/json")
 	response, err := m.client.Do(request)
@@ -147,23 +76,14 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 		}
 		refused := m.transient(response, body, failed)
 		if response.StatusCode == http.StatusUnprocessableEntity {
-			// GitHub documents its rate limits on a 429 and a 403 (githubrest.RateLimited), but
-			// the headers or the secondary-limit text of a limit on a 422 are that limit too,
-			// and no verdict on what the request asked for: the same request may pass later, so
-			// it is GitHub's trouble and never the installation's grant. githubrest names
-			// no rate limit in it (RateLimited is false), so it is made a TransientError here,
-			// alone, which a mint's callers read as GitHub's trouble and never as a refusal of
-			// the narrowing (NarrowingRefused).
 			if githubrest.RateLimitSignals(response, body) {
+				if answered, ok := refused.(*AnswerError); ok {
+					answered.Answer.RateLimited = true
+					answered.Answer.RetryAfter, _ = answered.Answer.Limit.WaitAt(time.Now())
+				}
 				return Lease{}, &TransientError{Err: refused}
 			}
-			// Every other 422 is the narrowing this request carried: a repository it names that
-			// the installation does not hold, or the installation being granted less than the
-			// request asked for of a permission — which a mint asks for as the installation was
-			// granted it a moment before (exchangeGranted), so that is a grant that changed
-			// between the two calls. GitHub's text is never quoted as a cause, so the refusal
-			// names what was asked for and an operator reads what it was.
-			return Lease{}, fmt.Errorf("%w (%s): %w", ErrNarrowingRefused, askedFor(permissions, repositories), refused)
+			return Lease{}, fmt.Errorf("%w (%s): %w", ErrNarrowingRefused, askedFor(permissions), refused)
 		}
 		return Lease{}, refused
 	}
@@ -179,10 +99,7 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 	if err != nil || payload.Token == "" {
 		return Lease{}, fmt.Errorf("GitHub App token exchange returned an invalid response")
 	}
-	if err := payload.narrowedTo(permissions, repositories); err != nil {
-		return Lease{}, err
-	}
-	if err := payload.heldTo(permissions, repositories); err != nil {
+	if err := payload.narrowedTo(permissions); err != nil {
 		return Lease{}, err
 	}
 	m.register(payload.Token, installation)

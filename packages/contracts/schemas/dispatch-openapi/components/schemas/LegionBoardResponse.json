@@ -16,15 +16,6 @@
     "header": {
       "$ref": "#/components/schemas/LegionBoardHeader"
     },
-    "issues": {
-      "additionalProperties": {
-        "$ref": "#/components/schemas/LegionBoardFacts"
-      },
-      "type": [
-        "object",
-        "null"
-      ]
-    },
     "project": {
       "type": "string"
     },
@@ -34,13 +25,16 @@
         "object",
         "null"
       ]
+    },
+    "telemetry": {
+      "$ref": "#/components/schemas/LegionBoardTelemetry"
     }
   },
   "required": [
     "project",
     "header",
     "columns",
-    "issues",
+    "telemetry",
     "settings",
     "computed_at"
   ],

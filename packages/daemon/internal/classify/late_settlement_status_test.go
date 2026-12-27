@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The listener settles a head again when one of its commit statuses changes state, with the same
-// check runs: an earlier settlement of the head can differ from a later one in a status alone.
-// While the fence stands at the head, its lower generation and its older status make it stale.
-// Once the fence is reset - a reopen, or a new generation's clear - an earlier settlement of the
-// same runs and checks, delivered late or replayed from a give-up, must still leave the head's
-// statuses as the later settlement left them: here, deploy's success must not go back to the
-// failure it replaced.
 func TestALateSettlementWithAnOlderStatusOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
 	earlier := SettlementCandidate{Head: "head", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 5}}, Generation: 1,
 		Snapshot: "head-1", Failing: []string{}, Cancelled: []string{},

@@ -1,0 +1,21 @@
+kind: Fixed
+body: >-
+  A completion is judged on the run whose start raised the entry its claim serves, where that run is
+  of another task or step than the claim's open run: one claim's open run can be another task's, of
+  an entry whose task has not reached the claim, and the completion it sends is the work of the
+  entry it serves. Before, it was judged on the open run's task, and taken there as a completion
+  behind that run's entry. The owed answer and the claimed record read the same run, and a review
+  submission that names no pull request is posted to the own pull request of that run's task. At an
+  attesting step, a completion behind its own step's run at the pull request's head is taken when
+  the ancestry read matches that run and the earlier completion rules admit it. The attestation
+  rule refuses an earlier entry known to belong to another step with `ATTESTATION_STALE_READ`,
+  unspent, when both entries are above 0. The current-step rule takes precedence: a report of the
+  task's current phase from another task's or step's run is refused `HANDOFF_NOT_CURRENT_STEP`,
+  unspent. The earlier entry rule still refuses an entry above the run's with `HANDOFF_STALE_ENTRY`.
+  A claim that serves no entry and a run whose start raised none are not compared by entry. The
+  ancestry read names entry 0 for the restored, uncounted run, so its completion is no longer
+  refused on every try. The stale-read refusal names the first difference and both values.
+  Where another step's run raised the entry, it names that run.
+time: 2026-12-20T07:51:37Z
+custom:
+    Issue: behind-attesting-read

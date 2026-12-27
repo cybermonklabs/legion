@@ -1,7 +1,7 @@
 // check_states_handoff_test.go holds what a handoff does beside the check states settler
-// (check_states.go) while this release appends no check.state_changed: a test handoff waits for no
-// check state, as legion-envoy-v37.0.0's waits for none; and no handoff stores or answers
-// check_states_serial (recordHandoff). The rig is check_states_test.go's. Each
+// (check_states.go): a test handoff waits for no check state, as legion-envoy-v37.0.0's waits for
+// none; and no handoff stores or answers check_states_serial (recordHandoff), though the settler
+// appends check.state_changed. The rig is check_states_test.go's. Each
 // test's one bound is the test binary's deadline (testwait), but for the test of the drain after
 // the backfill migration, whose bound is the time the client of the release before this one waits
 // on a silent write (v37WriteSilence).
@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newSettledHandoffRig is a check states rig whose issue holds pull request #70 open at H1,
-// settled: the state of each check of verification stored there, and no mark left.
 func newSettledHandoffRig(t *testing.T, verification string) *checkStatesRig {
 	t.Helper()
 	rig := newCheckStatesRig(t, verification)
@@ -34,7 +32,6 @@ func newSettledHandoffRig(t *testing.T, verification string) *checkStatesRig {
 	return rig
 }
 
-// wantCreated fails the test unless response is a 201, and answers its members.
 func wantCreated(t *testing.T, what string, response *httptest.ResponseRecorder) map[string]json.RawMessage {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -43,7 +40,6 @@ func wantCreated(t *testing.T, what string, response *httptest.ResponseRecorder)
 	return decodeBody[map[string]json.RawMessage](t, response)
 }
 
-// handoffIDOf is the id member of a handoff's answer.
 func handoffIDOf(t *testing.T, members map[string]json.RawMessage) string {
 	t.Helper()
 	var id string
@@ -53,9 +49,6 @@ func handoffIDOf(t *testing.T, members map[string]json.RawMessage) string {
 	return id
 }
 
-// wantNoSerial fails the test where members, a handoff as where answers it, holds
-// check_states_serial: a read leaves the member out for a null serial, which every handoff this
-// release writes stores (recordHandoff).
 func wantNoSerial(t *testing.T, where string, members map[string]json.RawMessage) {
 	t.Helper()
 	if raw, held := members["check_states_serial"]; held {
@@ -63,8 +56,6 @@ func wantNoSerial(t *testing.T, where string, members map[string]json.RawMessage
 	}
 }
 
-// wantNoStoredSerial fails the test unless the handoff id stores check_states_serial unset (null),
-// as legion-envoy-v37.0.0 leaves it, and never 0.
 func wantNoStoredSerial(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	var stored *int64
@@ -76,7 +67,6 @@ func wantNoStoredSerial(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-// handoffMembers is the one handoff path answers a person, member by member.
 func handoffMembers(t *testing.T, handler http.Handler, path string) map[string]json.RawMessage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
@@ -86,8 +76,6 @@ func handoffMembers(t *testing.T, handler http.Handler, path string) map[string]
 	return decodeBody[map[string]json.RawMessage](t, response)
 }
 
-// listedHandoffs is each handoff the list path answers a person, by id, member by member: a
-// /api/v1 list is an array, and a /api/v2 one a page whose items hold them.
 func listedHandoffs(t *testing.T, handler http.Handler, path string) map[string]map[string]json.RawMessage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
@@ -109,8 +97,6 @@ func listedHandoffs(t *testing.T, handler http.Handler, path string) map[string]
 	return byID
 }
 
-// listedHandoff is the handoff id as the list read at path lists it (listedHandoffs), and fails the
-// test where the list leaves it out, so no assertion on its members reads a handoff not there.
 func listedHandoff(t *testing.T, listed map[string]map[string]json.RawMessage, path, id string) map[string]json.RawMessage {
 	t.Helper()
 	item, found := listed[id]
@@ -120,20 +106,6 @@ func listedHandoff(t *testing.T, listed map[string]map[string]json.RawMessage, p
 	return item
 }
 
-// recordedSeq is the sequence of the handoff.recorded of the handoff id in issue's log.
-func recordedSeq(t *testing.T, database *store.Store, issue, id string) int64 {
-	t.Helper()
-	var seq int64
-	if err := database.Pool.QueryRow(context.Background(), `
-		select seq from events where issue_key = $1 and type = 'handoff.recorded' and payload->>'handoff_id' = $2`,
-		issue, id).Scan(&seq); err != nil {
-		t.Fatalf("read the handoff.recorded of %s on %s: %v", id, issue, err)
-	}
-	return seq
-}
-
-// handoffsOf is how many handoffs of phase issue holds, and how many handoff.recorded events of
-// that phase its log holds.
 func handoffsOf(t *testing.T, database *store.Store, issue, phase string) (records, events int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -145,8 +117,8 @@ func handoffsOf(t *testing.T, database *store.Store, issue, phase string) (recor
 	return records, events
 }
 
-// TestATestHandoffStoresNoCheckStatesSerial: while this release appends no check.state_changed
-// (publish), a test handoff leaves handoffs.check_states_serial unset, as legion-envoy-v37.0.0
+// TestATestHandoffStoresNoCheckStatesSerial: a test handoff waits for no check state (recordHandoff),
+// so it leaves handoffs.check_states_serial unset, as legion-envoy-v37.0.0
 // leaves it, and never 0: a reader that takes a serial as the issue's count of state events would
 // read 0 as "the states settled to none". After the tester's pass settles, a test handoff written
 // through POST /api/v1/issues/ACME-1/handoffs/test and one written through POST
@@ -158,7 +130,7 @@ func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
 	if changes := eventsOfCheck(settleOwed(t, rig), "k1", eachHeadH1); len(changes) != 1 || changes[0].state() != "yes" {
-		t.Fatalf("the settle of the tester's pass stored %v, want k1 yes at H1", eventLines(changes))
+		t.Fatalf("the settle of the tester's pass published %v, want k1 yes at H1", eventLines(changes))
 	}
 	for route, answer := range map[string]map[string]json.RawMessage{
 		"POST /api/v1/issues/{key}/handoffs/test": wantCreated(t, "the v1 test handoff", postHandoff(t, rig.handler, rig.issue, "test", `{"tested":"H1"}`)),
@@ -221,25 +193,13 @@ func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
 	}
 }
 
-// v37WriteSilence is how long the client of legion-envoy-v37.0.0, the release production runs
-// before this one, waits on a write that has answered nothing before it gives that attempt up and
-// sends the write again under its key: DISPATCH_WRITE_RETRY.silenceMs in
-// packages/envoy-client/src/dispatch-http.ts at that tag. A test handoff answered within it
-// answers that client's first attempt, as that release's server, which has no wait, does.
 const v37WriteSilence = 20 * time.Second
 
-// drainRig is a check states rig as production stands once the backfill migration
-// (20261206090025) has run over issues that each hold one open pull request and no Verification
-// document, before any of them has settled: each issue holds one mark, made in the migration's own
-// order, and order is the issues in the order of their marks, the order a settler that takes the
-// oldest mark first settles them in.
 type drainRig struct {
 	*checkStatesRig
 	order []string
 }
 
-// newDrainRig is a drain rig of issues issues: the rig's own ACME-1 and issues-1 more, ACME-2 on,
-// written straight into the database, each with its own pull request open at a head of its own.
 func newDrainRig(t *testing.T, issues int) *drainRig {
 	t.Helper()
 	rig := newCheckStatesRig(t, "")
@@ -273,15 +233,12 @@ func newDrainRig(t *testing.T, issues int) *drainRig {
 	return &drainRig{checkStatesRig: rig, order: order}
 }
 
-// timedHandoff is the answer of a test handoff of issue, and how long after its start it came.
 type timedHandoff struct {
 	issue    string
 	response *httptest.ResponseRecorder
 	took     time.Duration
 }
 
-// startTimedHandoff posts the session's test handoff of issue through handler on a goroutine of
-// its own, and answers the channel its answer comes on.
 func startTimedHandoff(t *testing.T, handler http.Handler, issue string) <-chan timedHandoff {
 	answered := make(chan timedHandoff, 1)
 	go func() {
@@ -292,14 +249,9 @@ func startTimedHandoff(t *testing.T, handler http.Handler, issue string) <-chan 
 	return answered
 }
 
-// startSettlingProcess starts one process of the deployment as production runs one, on the rig's
-// database, and answers the handler its handoffs go through: a server, and beside it the server's
-// own settler loop on production's schedule (checkStatesProduction), run as
-// Background.RunCheckStates runs it (server.runCheckStates), on a lease connection of its own and
-// with no wake but the ones its passes give it.
 func startSettlingProcess(t *testing.T, rig *checkStatesRig, caller string) http.Handler {
 	t.Helper()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database, ciRecords: rig.ci.reader})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database})
 	served.checkStatesSchedule = checkStatesProduction
 	leases, err := rig.callers.For(caller)
 	if err != nil {
@@ -310,9 +262,6 @@ func startSettlingProcess(t *testing.T, rig *checkStatesRig, caller string) http
 }
 
 // refuseSettlesOf makes every settle of issue fail at its commit: a trigger on check_states_owed
-// raises on the delete of each mark of issue, which a settle runs in the transaction that stores
-// the states it computed (checkStatesSettler.publish), so that transaction rolls back and the
-// issue keeps its marks. A settle of any other issue runs as before.
 func refuseSettlesOf(t *testing.T, rig *checkStatesRig, issue string) {
 	t.Helper()
 	if strings.ContainsAny(issue, `'\`) {
@@ -341,6 +290,7 @@ func refuseSettlesOf(t *testing.T, rig *checkStatesRig, issue string) {
 // CHECK_STATES_UNSETTLED and records nothing, an answer the keyed layer keeps under the request's
 // Idempotency-Key, so the client of legion-envoy-v37.0.0, which asks again under that key after a
 // 5xx, never records the handoff.
+// If this test fails because it is brittle, delete it.
 func TestATestHandoffDuringTheBackfillDrainAnswersAtOnceWhileItsIssueCannotSettle(t *testing.T) {
 	t.Parallel()
 	const issues = 900

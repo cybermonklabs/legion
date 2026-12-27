@@ -39,11 +39,10 @@ func TestDayTreeChecksReadsTheWholeStateWithinTheUTCDay(t *testing.T) {
 			t.Fatalf("day/order/repository: %+v", got)
 		}
 		row := got[0]
-		if row.Repo != "acme/widgets" || row.Kind != "merge_group" || row.HeadSHA != ids[0].String() || row.HeadRef != "refs/heads/queue" || row.BaseSHA != "base" || row.Verdict != "runs_ci" || row.Staging != staging || row.State != mergebot.TreeCIRunning || row.CheckRun != 501 || row.CIRun != 601 || row.CISends != 2 || row.Conclusion != "failure" || !row.IntendedAt.Equal(day) || !row.SendingAt.Equal(day) || !reflect.DeepEqual(row.Members, []mergebot.QueueEntry{{Number: 7, Head: "head", Position: 1}}) {
+		if row.Repo != "acme/widgets" || row.Kind != "merge_group" || row.HeadSHA != ids[0].String() || row.HeadRef != "refs/heads/queue" || row.BaseSHA != "base" || row.Verdict != "runs_ci" || row.Staging != staging || row.State != "ci_running" || row.CheckRun != 501 || row.CIRun != 601 || row.CISends != 2 || row.Conclusion != "failure" || !row.IntendedAt.Equal(day) || !row.SendingAt.Equal(day) || !reflect.DeepEqual(row.Members, []mergebot.QueueEntry{{Number: 7, Head: "head", Position: 1}}) {
 			t.Fatalf("state lost: %+v", row)
 		}
 	}
-	// Unbound rows have null members, verdict, staging, run ids and sending time.
 	_, err := pool.Exec(t.Context(), `insert into merge_bot_tree_checks (repo,id,kind,head_sha,head_ref,base_sha,state,intended_at) values ('acme/bare',$1,'merge_group','head','ref','base','binding',$2)`, newID(t), day)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +79,6 @@ func TestDayStagingLeftReadsTellStateForTheExactHeadAndStaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Wrong repository, head or staging must not attach this comment to the untold first row.
 	for _, r := range []struct {
 		repo, head string
 		staging    uuid.UUID

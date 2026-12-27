@@ -19,27 +19,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// noOpenRuns is a record.Store of an issue with no open runs, so each step's holder is the claim
-// its start will run it on (record.PlaceAgents), the role's own for an issue with no plan rows. It
-// answers that one read alone.
 type noOpenRuns struct{ record.Store }
 
 func (noOpenRuns) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
 	return nil, nil
 }
 
-// A phase worker holds a member's phase, and only a phase worker does (record.PhaseHolder):
-// admitted, which the tree's architect works, has no phase holder, since a member
-// there has not started its work and its first phase's start carries its news; accepting, which
-// the owning architect holds, is named through record.NewsClaims.HolderOf and not here; a phase no
-// role works names none. A member in reviewing names its reviewer's claim, the claim its step's
-// start runs on where no run of the step is open. Each member is read as the store reads an issue
-// whose run has no plan rows, with the one running step of the task default at its phase
-// (record.IssueStanding), which is how every member reaches record.PhaseHolder
-// (record.NewsClaims.Member).
 func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -70,8 +59,6 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	}
 }
 
-// Two agents of one member read its open runs once, and each holder is the actual claim of its
-// own step, including a claim whose name belongs to another role.
 func TestPhaseHoldersOfTwoAgentsReadTheirMembersOpenRunsOnce(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -105,18 +92,12 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersOpenRunsOnce(t *testing.T) {
 	}
 }
 
-// The holder of a member's phase is named from the member's record (record.NewsClaims.Member). A caller
-// that read none of the tree's issues hands none over (record.NewNewsClaims), and a member is then read
-// from the record with the rest of the tree, so the tester's claim is named for a member in
-// testing, and that claim is told by a task now. Without that read the member would be the zero
-// issue, in no phase, which names no holder and reads as told at its next start. A key the record
-// holds no issue of in the tree is an error, never a member told at its next start.
 func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Testing)
-	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
+	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, 1)
 	child := record.ToldKey{Issue: reconcileChild, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}
 
 	var holders map[record.ToldKey]record.OwedHolder
@@ -145,9 +126,6 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	}
 }
 
-// readsByIssue is a record.Store that counts its reads of each issue's open runs
-// (record.Store.OpenRuns) and phases rows (record.Store.Phases), by issue, and its reads of entry
-// runs (record.Store.EntryRuns), by read.
 type readsByIssue struct {
 	record.Store
 	openRuns, phases map[string]int
@@ -175,24 +153,13 @@ func (s *readsByIssue) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string
 	return s.Store.EntryRuns(ctx, tx, issues)
 }
 
-// A phase worker that holds a told row owed news is named, with its entry, in the read of who is
-// told each such row (record.ReadOwedHolders), which a settlement runs under the fact lock
-// (settleNews): its claim by one read of its member's open runs (record.PhaseHolder), and its
-// entry by the one read of the entry runs of every holder's issue (record.Store.EntryRuns,
-// record.RoleEntryRun). The root's architect is named from no rows
-// (record.NewsClaims.RootArchitect), so the root's phases rows are read for its entry
-// (record.ArchitectRow). Here the member's tester stands at entry 1 and the root's architect,
-// which holds one told row, at entry 2; the member's open runs, the entry runs and the root's
-// phases rows are each read once. The two are each other's control: a read that took each
-// holder's entry from a second read reads twice, and one that read no rows for the architect's
-// entry names it at entry 0.
 func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Testing)
-	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
-	architect := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 2)
+	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, 1)
+	architect := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 2)
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleArchitect, Claim: architect, Entry: 2,
 			EntryTask: "Coordinate the tree.", EntryRaisedAt: time.Now().UTC()})
@@ -223,21 +190,14 @@ func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns(t *tes
 	}
 }
 
-// The owner walk of a member in accepting reads every issue of the tree (record.NewsClaims' owner walk),
-// since a caller hands over the facts it read of the tree, whole, or nothing (record.NewNewsClaims). So a
-// member in accepting whose parent's own architect holds its role is held by that architect, never
-// by the root's, whether the walk reads the tree itself, asked first with nothing handed over, or
-// reads the facts its caller handed over. The member is read from the store, which gives its running
-// steps, and the agent asked is the agent of its acceptance step, as OwedNews names the agent of
-// each step's news.
 func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Implementing)
 	r.member(reconcileGrandchild, reconcileChild, phase.Accepting)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
-	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
+	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	for _, handed := range []bool{false, true} {
 		var holder record.NewsHolder
@@ -269,9 +229,6 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 	}
 }
 
-// runOn starts the open run of role's step of issue again under token, as a start of that step on
-// another claim does: the run ends and its place starts at the next count under token, keeping the
-// record the run kept, renamed for the new run, and raising no entry.
 func (r *newsReconcileRig) runOn(issue string, role claim.Role, token claim.Token) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -290,15 +247,6 @@ func (r *newsReconcileRig) runOn(issue string, role claim.Role, token claim.Toke
 	})
 }
 
-// The claim that holds a member's phase is the claim of the open run of the step of the phase's
-// role (record.PhaseHolder, record.Run.ClaimOf), not that role's own claim. Here the run of the
-// tester's step is on the claim of the agent of a key, started as the implementer (runOn), and
-// the tester's own claim of an earlier version of the plan stands beside it, given the same entry.
-// The member is owed the spec's news on the record of the agent that claim names: the keyed
-// agent's claim is named its holder, the reconcile queues the member's news-only start naming
-// that claim and the run's task, since a start naming none reads back as the tester's own token
-// (record.SuperviseRequest.ClaimOf), and that start hands the news to the keyed agent's claim. The
-// tester's own claim is told nothing.
 func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -306,13 +254,11 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	keyed := mustClaimToken(t, reconcileRoot, claim.RoleImplementer)
 	r.runOn(reconcileRoot, claim.RoleTester, keyed)
-	// The tester's entry 1 is raised on the run of its step, under that run's claim, the keyed
-	// agent's (seedEntryRun); the tester's own claim is given that entry too.
-	own := r.holder(reconcileRoot, claim.RoleTester, supervise.StateIdle, "", 1)
+	own := r.holder(reconcileRoot, claim.RoleTester, supervise.StateIdle, 1)
 	r.inTx(func(tx pgx.Tx) error {
 		_, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-			values ($1, 'legion', $2, $3, $4, 1, 'ses-keyed', '/sessions/keyed.jsonl', $5, 1, 0, 0, 0, 0, 1, '')`,
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+			values ($1, 'legion', $2, $3, $4, 1, 'ses-keyed', '/sessions/keyed.jsonl', $5, 1, 0, 0, 0, 0, 1)`,
 			string(keyed), reconcileRoot, reconcileRoot, string(claim.RoleTester), string(supervise.StateIdle))
 		return err
 	})
@@ -344,10 +290,10 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		t.Fatalf("the news-only starts = %+v, want one %+v on %s", starts, want, reconcileRoot)
 	}
 
-	ownMachine := r.machine(reconcileRoot, claim.RoleTester, supervise.StateIdle, "", 1)
-	keyedMachine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+	ownMachine := r.machine(reconcileRoot, claim.RoleTester, supervise.StateIdle, 1)
+	keyedMachine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 		Role: claim.RoleTester, State: supervise.StateIdle, Generation: 1, Session: "ses-keyed", SessionFile: "/tmp/keyed.jsonl",
-		GivenEntry: 1}, "")
+		GivenEntry: 1})
 	if err != nil {
 		t.Fatalf("create the keyed agent's claim: %v", err)
 	}
@@ -358,7 +304,7 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		!reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
 		t.Fatalf("the keyed agent's task carries %+v, want the news-only item of the spec from 4 to 5", news)
 	}
-	ownMachine.Wait()
+	testwait.Returns(t, "the tester's own machine's decisions in flight to end", ownMachine.Wait)
 	if pending := ownMachine.Claim().Pending; pending != nil {
 		t.Fatalf("the tester's own claim holds %+v, want nothing: the keyed agent works the tester's step", pending)
 	}
@@ -406,9 +352,6 @@ func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) 
 	}
 }
 
-// A member in accepting that no sub-architect owns is held by the tree's root architect, which
-// answers its news itself: the root architect's summary says so (workflow.NewsYouAnswer), and never
-// that a task tells it or that its next start carries it.
 func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -416,7 +359,7 @@ func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testin
 	r.member(reconcileChild, reconcileRoot, phase.Accepting)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	var drafts []memberDraft
 	r.inTx(func(tx pgx.Tx) error {
@@ -438,19 +381,12 @@ func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testin
 	t.Fatalf("the summary's members = %+v, want a line for %s", drafts, reconcileChild)
 }
 
-// runningTask is one task of a plan runningPlan writes: its id, its steps as a plan writes them
-// (`tester+reviewer` joins two), and the step place it runs at.
 type runningTask struct {
 	id    string
 	steps string
 	at    int
 }
 
-// runningPlan writes the plan the owner gave the rig's root for generation 1 in place of the
-// default plan the root's seed wrote: each of tasks, in order, running at its place. Each step has
-// the type plan.BuiltinRoles gives its role and keeps its join (record.PlanStep.Together).
-// record.NameAgents names the agents as it names a given plan's. It answers the named steps of each
-// task, by task id, in place order.
 func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record.PlanStep {
 	r.t.Helper()
 	version := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -493,8 +429,6 @@ func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record
 	return named
 }
 
-// stepRow writes a step's run and its phases row. A worker's entry belongs to its run, not the row.
-// A row of no step represents an older cleared row and starts no run.
 func (r *newsReconcileRig) stepRow(role claim.Role, token claim.Token, task string, place int, entry int64) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -514,14 +448,11 @@ func (r *newsReconcileRig) stepRow(role claim.Role, token claim.Token, task stri
 	})
 }
 
-// planAgent is the claim agent a planned step starts with.
 func planAgent(step record.PlanStep) claim.Agent {
 	_, agent := record.PlaceAgents(step, true, claim.Role(step.Role))
 	return agent
 }
 
-// owedHoldersOf is the holder of each told row of agents on the rig's root (record.ReadOwedHolders),
-// by agent, read in one transaction. An agent whose holder cannot be named is absent.
 func (r *newsReconcileRig) owedHoldersOf(root record.Issue, agents ...claim.Agent) map[claim.Agent]record.OwedHolder {
 	r.t.Helper()
 	keys := make([]record.ToldKey, 0, len(agents))
@@ -543,7 +474,6 @@ func (r *newsReconcileRig) owedHoldersOf(root record.Issue, agents ...claim.Agen
 	return byAgent
 }
 
-// agentToken is the claim token of agent on the rig's root, as record.PlaceClaim builds it.
 func agentToken(t *testing.T, agent claim.Agent) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", reconcileRoot, agent)
@@ -553,9 +483,6 @@ func agentToken(t *testing.T, agent claim.Agent) claim.Token {
 	return token
 }
 
-// Joined steps stand at the first place, but each has its own run at its own place. Its holder is
-// the claim on that run, or its assigned claim before it starts; an old row supplies neither the
-// holder nor its entry. Exercise both join orders and report each step independently.
 func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 	t.Parallel()
 	for _, join := range []struct {
@@ -606,7 +533,6 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 					_, laterAgent, _ = override.Cut()
 				case "cleared row":
 					r.stepRow(join.later, override, "", 0, 3)
-					// The cleared row supplies no run entry.
 				}
 				holdsAt := func(when string, holder record.OwedHolder, held bool, role claim.Role, token claim.Token, entry int64, task string) {
 					t.Helper()
@@ -689,19 +615,6 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 	}
 }
 
-// Two tasks of one plan each run a step of one role on a claim of its own. Task a's tester runs on
-// the tester's own claim at entry 1, and task b's runs on tester-2's claim at entry 2. Each holder
-// takes the entry and task of its own run (record.ReadOwedHolders). The reconcile queues each
-// claim's news-only start for its task. Each start runs through the outbox on an idle claim that
-// was given its own entry and reads the claim's run again (outbox.startEntry), so each is handed the
-// spec from 4 to 5 on its own agent's record, by its own start, on its own task. Task a's start
-// tells task b's claim nothing, and the credit of task a's turn raises task a's record alone, so
-// task b's start still tells task b.
-//
-// The fault, at the queue: each holder read its role's row now, the row with the highest entry. So
-// the claim of task a was weighed at task b's entry and named task b, and it received no news-only
-// start. The fault, at the start: the executor read its role's row now too. So task a's start
-// weighed task a's claim at task b's entry and finished without telling it.
 func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -719,8 +632,8 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 		r.stepRow(claim.RoleTester, token, task, 2, entry)
 		r.inTx(func(tx pgx.Tx) error {
 			_, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/tester.jsonl', $5, 1, 0, 0, 0, 0, $6, '')`,
+				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/tester.jsonl', $5, 1, 0, 0, 0, 0, $6)`,
 				string(token), reconcileRoot, string(claim.RoleTester), "ses-"+string(agent), string(supervise.StateIdle), entry)
 			return err
 		})
@@ -762,9 +675,9 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 
 	machines := map[string]*supervise.Machine{}
 	for task, claimed := range held {
-		machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: claimed.token, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+		machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: claimed.token, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: claim.RoleTester, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(claimed.agent),
-			SessionFile: "/tmp/" + string(claimed.agent) + ".jsonl", GivenEntry: claimed.entry}, "")
+			SessionFile: "/tmp/" + string(claimed.agent) + ".jsonl", GivenEntry: claimed.entry})
 		if err != nil {
 			t.Fatalf("create the claim of task %s's tester: %v", task, err)
 		}
@@ -787,7 +700,7 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 		}
 	}
 	tells("a")
-	machines["b"].Wait()
+	testwait.Returns(t, "the task b tester's machine's decisions in flight to end", machines["b"].Wait)
 	if pending := machines["b"].Claim().Pending; pending != nil {
 		t.Fatalf("task a's news-only start left task b's claim %s holding %+v, want nothing: it tells its own claim alone", held["b"].token, pending)
 	}

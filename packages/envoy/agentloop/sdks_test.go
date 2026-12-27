@@ -10,23 +10,14 @@ import (
 	"github.com/sjawhar/envoy/agentloop/responsessdk"
 )
 
-// init registers, for every test of the package, the SDKs agentloop/protocols registers for a
-// binary. The package's own tests cannot import agentloop/protocols, which imports agentloop, so
-// they register the two packages it registers, which import no part of agentloop.
 func init() {
 	UseAnthropic(anthropicsdk.SDK{})
 	UseResponses(responsessdk.SDK{})
 }
 
-// A request on a protocol whose SDK no package registered is an error naming the protocol and
-// agentloop/protocols, the package that registers it, and nothing reaches the endpoint: Run
-// refuses it before it converts a message. Control: openai-chat, which runs on neither SDK, runs
-// in the same binary, and its call reaches the endpoint.
+// If this test fails because it is brittle, delete it.
 //
-// Not parallel, nor are its rows: it takes out the SDKs init registered and puts them back when
-// it ends, and every other row on anthropic-messages, azure-anthropic or openai-responses needs
-// them. go test starts the body of a test that calls t.Parallel only once every test that does
-// not has returned, so none of those rows runs beside it.
+//nolint:paralleltest // nor are its rows: it takes out the SDKs init registered and puts them back when it ends, and every other row on anthropic-messages, azure-anthropic or openai-responses needs them. go test starts the body of a test that calls t.Parallel only once every test that does not has returned, so none of those rows runs beside it.
 func TestARequestOnAProtocolWhoseSDKNoPackageRegisteredIsRefused(t *testing.T) {
 	anthropic, responses := anthropicUsed.Load(), responsesUsed.Load()
 	t.Cleanup(func() {
@@ -64,4 +55,27 @@ func TestARequestOnAProtocolWhoseSDKNoPackageRegisteredIsRefused(t *testing.T) {
 			t.Errorf("%d requests reached the endpoint, want the run's one call", n)
 		}
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheModelsThatRefuseAForcedToolChoiceAreAnthropicsList(t *testing.T) {
+	t.Parallel()
+	for id, refuses := range map[string]bool{
+		"claude-opus-5-5":          true,
+		"claude-opus-5-5-20261101": true,
+		"claude-sonnet-5-5":        true,
+		"claude-fable-5-1":         true,
+		"claude-mythos-5-2":        true,
+		"claude-fable-5":           false,
+		"claude-fable-5-10":        false,
+		"claude-mythos-5":          false,
+		"claude-opus-4-8":          false,
+	} {
+		if got := refusesForcedToolUse(AnthropicMessages, id); got != refuses {
+			t.Errorf("refusesForcedToolUse(%q) = %t, want %t", id, got, refuses)
+		}
+	}
+	if refusesForcedToolUse(OpenAIChat, "claude-opus-5-5") {
+		t.Error("a model on openai-chat is held to Anthropic's list")
+	}
 }

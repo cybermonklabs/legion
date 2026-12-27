@@ -6,16 +6,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
 			"as an issue's spec (checked as the title, a "+
-			"newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or "+
-			"related_checks record - and waiting at most 5 seconds. A title over %d characters is 400 CAP_EXCEEDED, "+
+			"newline and the text; either alone is enough), writing no issue, ask, suggestion or related_checks "+
+			"record and waiting at most 5 seconds. A check whose text holds a word to weigh, of a project that has "+
+			"no term statistics yet, starts the refresh that writes them, as every related-item check does. "+
+			"A title over %d characters is 400 CAP_EXCEEDED, "+
 			"and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and "+
 			"everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to "+
 			"%d issues of the project out of the results alone (400 EXCLUDE_ISSUE_INPUT for a key the project does not "+
@@ -34,7 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "related-searches", Kind: kindComputation,
 		Query: relatedSearchV2Query{},
 		Body:  requestBody{Kind: bodyJSON, Type: relatedRequest{}},
-		Shape: routeShape{Status: http.StatusOK, Response: model.Suggestions{}},
+		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.Suggestions{}},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, valuePastBoundRefusal, excludeIssueInvalidRefusal},
 	}

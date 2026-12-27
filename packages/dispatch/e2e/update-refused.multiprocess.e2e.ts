@@ -2,8 +2,6 @@
  *  what builds on it, keeps its other edits and tells the person: the mounted document page
  *  restores each pending row in IndexedDB, Dispatch A judges it, and the page admits again and
  *  reloads, on two processes over one Postgres */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
@@ -48,29 +46,11 @@ import {
   seedPendingEdits,
 } from "./kept-edits";
 import { paragraphTexts, yjsStateOn } from "./process-hooks";
-import { type Browser, expect, type Page, type TestInfo, test } from "./test";
-
-/**
- * The document page's pending rows under the page-update check. Each row opens one document as
- * alice in a context pinned to Dispatch A, with the page's document sockets routed
- * (`documentTransport`) and its mounted editor exposed, and puts the edits of earlier pages of the
- * same browser into IndexedDB (`seedPendingEdits`) before the page admits, so the page's own
- * restore sends each row in an Update frame of its own. A refused row and the rows built on it are
- * set aside: kept in the store, marked so that no page sends them, and listed in the kept-edits
- * panel. Every row's update is built in Node with yjs from the document's stored state
- * (`GET .../_test/yjs-state`), as the page that made it would have.
- *
- * The document is pmdoc's `editor-frames-requirement` corpus file: a requirement holding a
- * paragraph, then the paragraphs `Before insertion.`, `Insertion slot.` and `After insertion.`.
- * It runs in two-process mode alone (`bun run e2e:multiprocess`): it reads Dispatch A's log
- * (`processLogLines`) and its rooms (`yjsStateOn`).
- */
+import { type Browser, type BrowserContext, expect, type Page, type TestInfo, test } from "./test";
 
 const SEED = fixture("editor-frames-requirement").markdown;
 const REQUIREMENT_BODY = "Edit the requirement body.";
 
-/** The words each row of `caseOneRows` and the rows after it add, so the stored text, the page
- *  and the kept-edits panel say which landed and which were set aside. */
 const WORDS = {
   a: " A was kept.",
   b: " B was refused.",
@@ -81,9 +61,6 @@ const WORDS = {
   second: "A second listed line.",
 } as const;
 
-/** The connection dot's name once the page admitted again after a refusal that cost `dropped` of
- *  the person's edits, each kept in the browser: its state, then the refusal's notice
- *  (`web/src/features/doc/connection.ts`, `refusedNotice` and `connectionLabel`). */
 function refusedLabel(dropped: number): string {
   const first = "Your last edit was not saved: it holds content this document does not take.";
   const later = dropped - 1;
@@ -102,47 +79,36 @@ function refusedLabel(dropped: number): string {
   return `connected · ${first}${rest}${kept}`;
 }
 
-/** The page's connection dot, whose name is its state and any pending-edit notice
- *  (`ConnectionDot.tsx`). */
 function connectionStatus(page: Page) {
   return page.getByRole("status", { name: /^(connected|offline|Connecting to the document…)/u });
 }
 
-/** A Yjs client id for an earlier page of this browser, below 2^31 so the next one is too. */
 function earlierClient(): number {
   return 0x100000 + Math.floor(Math.random() * 0x40000000);
 }
 
-/** A Yjs client id below 256, under each one a page draws (`random.uint32`) but about one in 16
- *  million, so the store, which restores rows in key order, restores its rows before a page's
- *  own. */
 function firstClient(): number {
   return 1 + Math.floor(Math.random() * 255);
 }
 
-/** `depth` arrays, one inside another, around `inner`. */
 function nested(depth: number, inner: unknown): unknown {
   let value = inner;
   for (let level = 0; level < depth; level++) value = [value];
   return value;
 }
 
-/** The refusal message the server sends for `seed`, each refused client at its smallest refused
- *  clock. */
 function refusalMessage(seed: readonly (readonly [number, number])[]): string {
   return `${DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX}${JSON.stringify(seed)}`;
 }
 
-/** The document `artifactId` as a fresh load of its stored history decodes it on Dispatch A. */
 async function storedState(artifactId: string): Promise<Uint8Array> {
   const { stored } = await yjsStateOn("a", artifactId);
   if (stored === null) throw new Error(`document ${artifactId} has no stored history`);
   return stored;
 }
 
-/** A fresh issue of the corpus document, and its document's stored state. */
 async function seededDocument(title: string) {
-  const issue = await createIssue({ project: "REFUSE", spec: SEED, title });
+  const issue = await createIssue({ force: true, project: "REFUSE", spec: SEED, title });
   return {
     id: issue.primary_artifact_id,
     key: issue.key,
@@ -150,12 +116,6 @@ async function seededDocument(title: string) {
   };
 }
 
-/** Puts each client's rows into the browser's store of unsent document edits, in order, and then
- *  opens the document. ProofDocument mounts no editor until its socket has synced (`onSynced`),
- *  and that sync's restore (`pending-sync.ts`, `admit`) is what reads the store, so the rows go in
- *  first, from a page on the dashboard's origin (`/healthz`), whose IndexedDB the document page
- *  shares. A routed page that waited for the editor with its socket held would wait for ever.
- *  Give the clients in ascending order, the store's. Answers the rows' keys. */
 async function openWithPendingRows(
   page: Page,
   document: { readonly id: string; readonly key: string },
@@ -174,10 +134,6 @@ async function openWithPendingRows(
   return keys;
 }
 
-/** One pending row: the update, the clocks of its client it takes, and the text it inserts, which
- *  the server stores once it keeps the row and the kept-edits panel shows once it is set aside.
- *  `drawn` marks a row whose text the editor shows while the page holds it: a list inside a
- *  requirement or a paragraph, which the editor draws nowhere, is not. */
 interface Row {
   readonly update: Uint8Array;
   readonly range: ClientClockRange;
@@ -185,7 +141,6 @@ interface Row {
   readonly drawn?: true;
 }
 
-/** The text of the paragraph of the first list item of the first bullet list `doc` holds. */
 function listedText(doc: Y.Doc): Y.XmlText {
   const [list] = elementsNamed(doc, "bullet_list");
   const text = (list?.get(0) as Y.XmlElement | undefined)?.get(0);
@@ -194,8 +149,6 @@ function listedText(doc: Y.Doc): Y.XmlText {
   return words;
 }
 
-/** A bullet list of one item holding `words`, inserted at the end of `parent`'s children: what no
- *  requirement and no paragraph admits. */
 function insertList(parent: Y.XmlElement, words: string): void {
   const list = new Y.XmlElement("bullet_list");
   parent.insert(parent.length, [list]);
@@ -208,11 +161,6 @@ function insertList(parent: Y.XmlElement, words: string): void {
   listed.insert(0, words);
 }
 
-/** Five pending rows, built from `state`: A, an ordinary edit of client `x`; the invalid update, a
- *  bullet list inside the requirement, by `x` after A; B, client `z`'s text in the list's item,
- *  made on what `x` had made through the invalid update; C, `x`'s text in another block after the
- *  invalid update; and D, client `y`'s edit after all of them of a block that stood before the
- *  invalid update. */
 function caseOneRows(state: Uint8Array, x: number, y: number, z: number) {
   const first = clientDoc(x, state);
   const a = changeOf(first, () => {
@@ -247,8 +195,6 @@ function caseOneRows(state: Uint8Array, x: number, y: number, z: number) {
   };
 }
 
-/** A second invalid pending row of client `w`, built from `state`: a bullet list inside the
- *  paragraph `Insertion slot.`, another block than the requirement. */
 function secondInvalidRow(state: Uint8Array, w: number): Row {
   const doc = clientDoc(w, state);
   const row = changeOf(doc, () => {
@@ -259,7 +205,6 @@ function secondInvalidRow(state: Uint8Array, w: number): Row {
   return { ...row, words: WORDS.second };
 }
 
-/** The first paragraph of the document in document order, and its text. */
 function firstParagraph(doc: Y.Doc): { paragraph: Y.XmlElement; text: Y.XmlText } {
   const [paragraph] = elementsNamed(doc, "paragraph");
   const text = paragraph?.get(0);
@@ -269,31 +214,17 @@ function firstParagraph(doc: Y.Doc): { paragraph: Y.XmlElement; text: Y.XmlText 
   return { paragraph, text };
 }
 
-/** A pending row of client `x` past one of the read's nesting bounds, built from `state` as the Go
- *  row whose name starts with `kind` builds it (`checkedPageRefusalRows` in
- *  `cmd/dispatch/page_update_check_multiprocess_test.go`): a node attribute of 101 arrays around a
- *  scalar, which ygo's decoder cannot read; a node attribute nested 101 deep; a mark attribute
- *  nested 100 deep; a node 1,001 levels deep. For each refused kind, a dependent row of client
- *  `x + 1`, made on the row, builds on what it inserts, so only the page's refusal closure sets it
- *  aside. `refusedAt` is the smallest clock the server refuses: for the deep-node update, the 999
- *  quotes and the paragraph stand within the depth bound, and the text, at level 1,001, is the
- *  first node past it.
- */
 function depthRows(kind: "6" | "7" | "8" | "9", state: Uint8Array, x: number) {
   const doc = clientDoc(x, state);
   const other = () => clientDoc(x + 1, Y.encodeStateAsUpdate(doc));
   switch (kind) {
     case "6": {
-      // A node attribute of 101 arrays around a scalar: ygo's decoder refuses it. yjs types an
-      // element's attribute as a string unless told otherwise; a page may write any value.
       const row = changeOf(doc, () =>
         firstParagraph(doc).paragraph.setAttribute("nested", nested(101, "x") as string)
       );
       return { dependent: undefined, refusedAt: undefined, row };
     }
     case "7": {
-      // A node attribute of 101 arrays whose innermost is empty: it decodes, and nests past the
-      // read's bound of 100.
       const row = changeOf(doc, () =>
         firstParagraph(doc).paragraph.setAttribute("nested", nested(100, []) as string)
       );
@@ -304,7 +235,6 @@ function depthRows(kind: "6" | "7" | "8" | "9", state: Uint8Array, x: number) {
       return { dependent, refusedAt: row.range.from, row };
     }
     case "8": {
-      // A mark attribute nested 100 deep, past the read's bound of 99 for a mark.
       const row = changeOf(doc, () => {
         const { text } = firstParagraph(doc);
         text.format(0, text.length, {
@@ -316,8 +246,6 @@ function depthRows(kind: "6" | "7" | "8" | "9", state: Uint8Array, x: number) {
       return { dependent, refusedAt: row.range.from, row };
     }
     case "9": {
-      // 999 quotes, one inside another, at the start of the document, a paragraph inside the last
-      // at level 1,000 and its text at level 1,001, past MaxTreeDepth.
       const row = changeOf(doc, () => {
         let parent: Y.XmlFragment | Y.XmlElement = doc.getXmlFragment("prosemirror");
         for (let level = 1; level <= 999; level++) {
@@ -333,7 +261,6 @@ function depthRows(kind: "6" | "7" | "8" | "9", state: Uint8Array, x: number) {
       });
       const next = other();
       const dependent = changeOf(next, () => {
-        // From the outermost quote, 998 steps down reach the last quote and one more its paragraph.
         let node = next.getXmlFragment("prosemirror").get(0);
         for (let step = 0; step < 999; step++) node = (node as Y.XmlElement).get(0);
         const deep = (node as Y.XmlElement).get(0);
@@ -345,7 +272,6 @@ function depthRows(kind: "6" | "7" | "8" | "9", state: Uint8Array, x: number) {
   }
 }
 
-/** The cause each refused case's log line names (`pmdoc`'s error, after the check's prefix). */
 const CAUSES = {
   "1": "bullet_list",
   "7": "nests more than 100 arrays and objects",
@@ -353,8 +279,6 @@ const CAUSES = {
   "9": "a node 1001 levels deep",
 } as const;
 
-/** Waits for the `count`th refusal log line of `room` on Dispatch A and checks it names the room,
- *  a connection, the refused client and `cause`; answers it. */
 async function refusalLogLine(
   room: string,
   client: number,
@@ -381,8 +305,6 @@ async function refusalLogLine(
   return line;
 }
 
-/** The refusal's close, as the page's transport acts on it: the server closes the socket with code
- *  4413 and reason `DOC_UPDATE_REFUSED`. */
 function expectRefusalClose(transport: DocumentTransport, socket: number): void {
   expect(
     transport.closes().filter((close) => close.socket === socket),
@@ -390,8 +312,6 @@ function expectRefusalClose(transport: DocumentTransport, socket: number): void 
   ).toEqual([{ by: "server", code: 4413, reason: "DOC_UPDATE_REFUSED", socket }]);
 }
 
-/** Checks that every row of `setAside` is in the page's store as a set-aside row: at least one
- *  stored row holds it, and each stored row that holds it is marked as one that parks. */
 async function storedSetAside(
   page: Page,
   artifactId: string,
@@ -408,9 +328,6 @@ async function storedSetAside(
   }
 }
 
-/** Opens the kept-edits panel of document `artifactId` from the Inbox's line in a new tab of
- *  `page`'s context, so the Inbox lists the document, and checks that an entry of it shows the
- *  text each row of `setAside` inserts; answers the tab and the panel. */
 async function listedSetAside(page: Page, artifactId: string, setAside: readonly Row[]) {
   const tab = await page.context().newPage();
   const panel = await openKeptEditsFromInbox(tab, artifactId);
@@ -424,18 +341,25 @@ async function listedSetAside(page: Page, artifactId: string, setAside: readonly
   return { panel, tab };
 }
 
-/** Checks that what the page holds in memory, in its document's text and in its pending store, and
- *  what it sends, keeps `kept` and sets aside each of `setAside`, for `QUIET_MS` after the frame
- *  numbered `after`; that the server stores the text of each of `kept`; and that the page shows
- *  what Dispatch A's room holds. */
+async function clockedPage(
+  context: BrowserContext
+): Promise<{ readonly page: Page; readonly transport: DocumentTransport }> {
+  const routed = await routedPage(context);
+  await routed.page.clock.install();
+  return routed;
+}
+
+async function runPageTimers(...pages: Page[]): Promise<void> {
+  const contexts = new Set(pages.map((page) => page.context()));
+  await Promise.all([...contexts].map((context) => context.clock.runFor(QUIET_MS)));
+}
+
 async function holdsWhatTheServerKept(
   page: Page,
   transport: DocumentTransport,
   artifactId: string,
   { after, kept, setAside }: { after: number; kept: readonly Row[]; setAside: readonly Row[] }
 ): Promise<void> {
-  // The editor the refusal replaced held the set-aside rows: only the editor of the admission
-  // after it can pass this.
   await expect
     .poll(
       async () => {
@@ -481,9 +405,7 @@ async function holdsWhatTheServerKept(
       { message: "the page shows what Dispatch A's room holds", timeout: 30_000 }
     )
     .toBe(true);
-  // The page has settled on what the server kept; what it must not do now is send any of
-  // the set-aside rows, which only a watch of this length shows.
-  await sleep(QUIET_MS);
+  await runPageTimers(page);
   for (const row of setAside) {
     expect(
       transport.clientSendCounts(row.range, after),
@@ -495,14 +417,6 @@ async function holdsWhatTheServerKept(
   await storedSetAside(page, artifactId, setAside);
 }
 
-/**
- * Runs the refusal of a pending row that puts a bullet list inside the requirement, with rows A,
- * B, C and D around it (`caseOneRows`). `update`: the restore sends each row in an Update frame of
- * its own and D's frame is held until the refusal. `step2`: the restore's five frames are held, the
- * socket is severed and the held frames dropped with it, so the reconnect's SyncStep2 carries all
- * five together. The update mode goes on to a second refusal and a Discard
- * (`secondRefusalAndDiscard`).
- */
 async function refusedRow(
   browser: Browser,
   testInfo: TestInfo,
@@ -515,10 +429,6 @@ async function refusedRow(
   const rows = caseOneRows(document.state, x, y, z);
   const all = [rows.a, rows.invalid, rows.b, rows.c, rows.d];
   const setAside = [rows.invalid, rows.b, rows.c];
-  // The page's editor cannot build a requirement that holds a list, so once the invalid row is
-  // restored it deletes the requirement (y-prosemirror's `createNodeFromYElement`). The page's
-  // pending sync keeps that repair off the socket while the rows are unanswered: no frame the page
-  // writes deletes the requirement, or a refusal would leave Dispatch A without it.
   const requirement = elementsNamed(clientDoc(x, document.state), "requirement")[0]?._item?.id;
   if (requirement === undefined) throw new Error("the corpus document holds no requirement");
   const deletesRequirement = (frame: DocumentFrame) =>
@@ -529,8 +439,6 @@ async function refusedRow(
         requirement.clock < range.to
     );
 
-  // Before anything is sent: B, another client's edit, builds on the invalid update, A and D do
-  // not, and C is the invalid update's client continuing after it in another block.
   expect(buildsOn(rows.b.update, rows.invalid.range), "B builds on the invalid update").toBe(true);
   expect(parksOn(document.state, [rows.a.update, rows.b.update]), "B waits for it").toBe(true);
   expect(buildsOn(rows.a.update, rows.invalid.range), "A builds on nothing new").toBe(false);
@@ -551,7 +459,7 @@ async function refusedRow(
 
   const context = await contextOn(browser, "a");
   try {
-    const { page, transport } = await routedPage(context);
+    const { page, transport } = await clockedPage(context);
     const refused = () => refusalCloses(transport).length > 0;
     if (mode === "update") {
       transport.holdClientFrames((frame) => !refused() && carriesClocks(frame, rows.d.range));
@@ -575,8 +483,6 @@ async function refusedRow(
         })
         .toBe(1);
       refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
-      // Each row went in an Update frame of its own, as the bytes it was stored as, once: D's
-      // was held.
       for (const row of [rows.a, rows.invalid, rows.b, rows.c]) {
         const frames = transport
           .clientFrames()
@@ -615,8 +521,6 @@ async function refusedRow(
       }
       transport.hold();
       await transport.sever();
-      // Stops holding the rows' frames, so the reconnect's go out; the held ones went with the
-      // severed socket.
       await transport.releaseClientFrames();
       await transport.release();
       await expect
@@ -652,8 +556,6 @@ async function refusedRow(
     ]);
     const line = await refusalLogLine(document.id, x, CAUSES["1"]);
 
-    // The page admits again by itself, says what the refusal cost and that it keeps it, and
-    // offers its kept-edits panel.
     await admittedSocket(transport, refusedSocket);
     const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
     await expect(connectionStatus(page)).toHaveAccessibleName(refusedLabel(3));
@@ -670,7 +572,6 @@ async function refusedRow(
     const markdown = await storedMarkdown(document.id);
     for (const words of [WORDS.b, WORDS.c, WORDS.listed])
       expect(markdown).not.toContain(words.trim());
-    // The requirement the editor's repair deleted in the page stands on the server.
     expect(markdown).toContain(REQUIREMENT_BODY);
     expect(
       transport.clientFrames().filter(deletesRequirement),
@@ -688,7 +589,6 @@ async function refusedRow(
     });
     await readmittedPanel.tab.close();
 
-    // A reload restores nothing of the set-aside rows and sends none of them either.
     const beforeReload = lastFrameIndex(transport);
     const socketBeforeReload = lastSocket(transport);
     await page.reload();
@@ -716,14 +616,6 @@ async function refusedRow(
   }
 }
 
-/**
- * After `refusedRow`'s first refusal, on the same page: an edit E, typed and held unsent, and a
- * second refusal, of another invalid row on another block, at the reload that restores E. E is held
- * through that refusal and reaches the server after it, and once the server has acknowledged it
- * the first refusal's rows are still set aside and listed. Last, the Discard of the panel's entry
- * that holds the refused update's text removes that entry's rows alone, and the page still sends
- * nothing it set aside.
- */
 async function secondRefusalAndDiscard(
   page: Page,
   transport: DocumentTransport,
@@ -737,8 +629,6 @@ async function secondRefusalAndDiscard(
   const client = memory.clientID;
   const from = memory.state.get(client) ?? 0;
   const refusals = refusalCloses(transport).length;
-  // E's frames are held until the second refusal's close, on this page and on the reloaded one,
-  // so E is unsent through that refusal and the page sends it again only from its store.
   transport.holdClientFrames(
     (frame) =>
       refusalCloses(transport).length === refusals &&
@@ -771,7 +661,6 @@ async function secondRefusalAndDiscard(
     "E's frames are held, unsent"
   ).toBe(true);
 
-  // w's row is restored before E's, so the held E comes after it on the reloaded page's socket.
   const w = firstClient();
   const second = secondInvalidRow(await storedState(document.id), w);
   expect(buildsOn(typed.update, second.range), "E builds on nothing of the second row").toBe(false);
@@ -811,7 +700,6 @@ async function secondRefusalAndDiscard(
   });
   expect(await storedMarkdown(document.id)).not.toContain(WORDS.second);
 
-  // The server's acknowledgement of E leaves the first refusal's rows set aside and listed.
   await expect
     .poll(
       async () =>
@@ -838,9 +726,6 @@ async function secondRefusalAndDiscard(
   expect(refusalLogLines("a", document.id), "two refusal lines").toEqual([first.line, line]);
   await testInfo.attach("second-refusal.log", { body: line, contentType: "text/plain" });
 
-  // Discard of the entry that holds the refused update's text: the rows of x left in the store,
-  // the invalid update's and C's, follow each other, so they are one entry (`kept-text.ts`,
-  // `entriesOf`); B's and the second row's are entries of their own.
   const x = rows.invalid.range.client;
   const { panel, tab } = await listedSetAside(page, document.id, setAside);
   const entries = panel.getByTestId("kept-edit");
@@ -873,9 +758,7 @@ async function secondRefusalAndDiscard(
     "Discard removed the entry's rows from the store, and only those"
   ).toEqual(storedBefore.filter((row) => row.key[1] !== x).map((row) => row.key));
   await storedSetAside(page, document.id, [rows.b, second]);
-  // What the page must not do after the Discard is send a row it still sets aside, which only a
-  // watch of this length shows.
-  await sleep(QUIET_MS);
+  await runPageTimers(page);
   for (const row of setAside) {
     expect(
       transport.clientSendCounts(row.range, beforeDiscard),
@@ -889,7 +772,6 @@ test.beforeEach(async () => {
 });
 
 // SLOW(>=2s): two pages refused, each admitted again and reloaded, one of them refused a second
-// time and reloaded again, each watched for 30 s after each for any send of what it set aside.
 test("a refused pending row and the rows built on it are set aside and listed, the rest kept and sent, through a second refusal and a Discard", async ({
   browser,
 }, testInfo) => {
@@ -904,7 +786,7 @@ test("a refused pending row and the rows built on it are set aside and listed, t
   ]);
 });
 
-// SLOW(>=2s): two tabs, two refusals and a 30 s watch of both for any send of the refused row.
+// SLOW(>=2s): two tabs, two refusals, and both tabs' timers run 30 s on before their sends are read.
 test("a second tab restores the first tab's stored refused row, sends it once, sets it aside and sends nothing more; the open tab receives nothing of it", async ({
   browser,
 }, testInfo) => {
@@ -912,7 +794,7 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
   const document = await seededDocument("A refused row restored by a second tab");
   const context = await contextOn(browser, "a");
   try {
-    const first = await routedPage(context);
+    const first = await clockedPage(context);
     await first.page.goto(`/issues/${document.key}/spec`);
     await expect(documentEditor(first.page)).toContainText(REQUIREMENT_BODY);
     await expect(connectionStatus(first.page)).toHaveAccessibleName("connected");
@@ -929,24 +811,11 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
     const before = await editorMemory(first.page);
     const client = before.clientID;
     const from = before.state.get(client) ?? 0;
-    // The first tab's own update stays unsent: its frame is held, its row stored. Its editor
-    // cannot build a requirement that holds a list, so as it draws the edit its binding deletes
-    // the requirement (y-prosemirror's `createNodeFromYElement`), in a transaction of deletions
-    // alone. The tab's pending sync keeps that repair off the socket while the edit is unanswered
-    // (`PendingSync.filterOutgoing`): sent, it would delete the requirement on Dispatch A and
-    // leave the second tab's restored list in a deleted parent, which the check does not judge
-    // (`page_update_check.go`, `membershipLocations.of`). The hold below covers any frame of the
-    // edit's clocks or deletions all the same. Once Dispatch A refuses the first tab's update it
-    // reads nothing more from that socket, so what is released behind it lands nowhere.
     first.transport.holdClientFrames((frame) =>
       [...frame.clocks, ...frame.deletes].some(
         (clocks) => clocks.client === client && clocks.to > from
       )
     );
-    // The first tab's editor takes an invalid update, a list inside the requirement, into its
-    // document as an edit of its own: the editor's schema draws no list in a requirement, so the
-    // edit is made on the editor's Yjs document, which the page's pending sync records and its
-    // provider sends.
     const to = await documentEditor(first.page).evaluate((dom, text) => {
       const handle = window.__dispatchEditorHandles?.get(dom);
       const state = handle?.view.state as unknown as
@@ -964,7 +833,6 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
       if (requirement === undefined || paragraph === undefined || words === undefined) {
         throw new Error("the document holds no requirement paragraph");
       }
-      // The page loads no yjs of the suite's: its own classes come from what its document holds.
       const Element = paragraph.constructor as new (name: string) => Y.XmlElement;
       const Text = words.constructor as new () => Y.XmlText;
       sync.doc.transact(() => {
@@ -1036,8 +904,6 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
       "the open tab received nothing of the refused update"
     ).toBe(false);
 
-    // The first tab's own frame goes out now on its socket, and is refused there too: no tab
-    // sends the row a third time.
     const firstRefusals = refusalCloses(first.transport).length;
     const released = await first.transport.releaseClientFrames();
     expect(released.sent.some((frame) => carriesClocks(frame, range))).toBe(true);
@@ -1048,9 +914,7 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
     await admittedSocket(first.transport, firstRefused);
     const afterFirst = lastFrameIndex(first.transport);
     await expect.poll(() => refusalLogLines("a", document.id).length, { timeout: 15_000 }).toBe(2);
-    // Both tabs have handled the refusal; only a watch of this length shows that neither
-    // tab sends the refused row a third time.
-    await sleep(QUIET_MS);
+    await runPageTimers(first.page, second.page);
     expect(second.transport.clientSendCounts(range, afterSecond), "the second tab, after").toEqual({
       step2: 0,
       update: 0,
@@ -1087,9 +951,6 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
   }
 });
 
-/** One depth case refused as one pending row with one dependent row of another client after it:
- *  the refusal message, the close, the log line with its cause, the set-aside of both rows, and no
- *  send of either after the re-admission and after a reload. */
 async function refusedDepthRow(
   browser: Browser,
   testInfo: TestInfo,
@@ -1106,7 +967,7 @@ async function refusedDepthRow(
   ).toBe(true);
   const context = await contextOn(browser, "a");
   try {
-    const { page, transport } = await routedPage(context);
+    const { page, transport } = await clockedPage(context);
     await openWithPendingRows(page, document, [
       [x, [row.update]],
       [x + 1, [dependent.update]],
@@ -1163,8 +1024,7 @@ async function refusedDepthRow(
   }
 }
 
-// SLOW(>=2s): three documents refused at once, each admitted again and reloaded, each watched for
-// 30 s after both.
+// SLOW(>=2s): three documents refused at once, each admitted again and reloaded, each page's
 test("a pending row past a depth bound (a node attribute nested 101 deep, a mark attribute nested 100 deep or a node 1,001 levels deep) is refused, and it and the row built on it are set aside and never sent again", async ({
   browser,
 }, testInfo) => {
@@ -1175,7 +1035,6 @@ test("a pending row past a depth bound (a node attribute nested 101 deep, a mark
 });
 
 // SLOW(>=2s): one document's row sent three times: by the restore, by a reconnect's SyncStep2 and
-// by the restore after a reload.
 test("a pending row the decoder cannot read (a node attribute of 101 arrays around a scalar) gets SyncStatus(0), no refusal message and no close, and is kept, through a reconnect and a reload", async ({
   browser,
 }, testInfo) => {
@@ -1188,8 +1047,6 @@ test("a pending row the decoder cannot read (a node attribute of 101 arrays arou
     const { page, transport } = await routedPage(context);
     await openWithPendingRows(page, document, [[x, [row.update]]]);
 
-    /** The status the server answered the last frame on `socket` that carries the row, once it
-     *  has. */
     const answered = async (socket: number, sync: "update" | "step2") => {
       let status: number | undefined;
       await expect
@@ -1205,9 +1062,6 @@ test("a pending row the decoder cannot read (a node attribute of 101 arrays arou
         .toBeDefined();
       return status;
     };
-    /** The row is still the page's: in its store with the same bytes and not set aside, and in the
-     *  memory of its editor, once one is mounted: the provider can restore the row, and the server
-     *  answer it, before the page mounts its editor. */
     const kept = async () => {
       const rows = await pendingEditRows(page, document.id);
       expect(
@@ -1237,7 +1091,6 @@ test("a pending row the decoder cannot read (a node attribute of 101 arrays arou
     expect(Buffer.from(sentFirst[0]?.update ?? []).equals(Buffer.from(row.update))).toBe(true);
     await kept();
 
-    // A reconnect sends what the server lacks in its SyncStep2: the row's same bytes.
     await transport.sever();
     const reconnected = await admittedSocket(transport, first);
     expect(await answered(reconnected, "step2"), "the reconnect's SyncStep2: SyncStatus(0)").toBe(
@@ -1256,7 +1109,6 @@ test("a pending row the decoder cannot read (a node attribute of 101 arrays arou
     ).toBe(true);
     await kept();
 
-    // A reload restores the row and sends its stored bytes again.
     const socketBeforeReload = lastSocket(transport);
     await page.reload();
     const reloaded = await admittedSocket(transport, socketBeforeReload);
@@ -1268,8 +1120,6 @@ test("a pending row the decoder cannot read (a node attribute of 101 arrays arou
     expect(Buffer.from(resent[0]?.update ?? []).equals(Buffer.from(row.update))).toBe(true);
     await kept();
 
-    // The answer to an update the decoder cannot read: SyncStatus(0) above, and no refusal
-    // message, no close and no refusal line.
     expect(refusalCloses(transport), "no close names a refusal").toEqual([]);
     expect(
       transport.closes().filter((close) => close.by === "server"),

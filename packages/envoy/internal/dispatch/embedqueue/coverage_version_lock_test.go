@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A holds the issue row before its first triggering write, while B inserts a primary-document
-// version and queues behind A.
-// A's title update must finish without waiting for embedding or coverage state B already holds.
-// The vector is of the final title and spec, so the coverage row is current only after both writes.
 func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -31,7 +27,6 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	fillCounts(t, database)
 	requireMainsAnswer(t, database, "before the writes")
 
-	// Keep PostgreSQL's detail and SQL context whichever transaction it chooses as the victim.
 	requireWrite := func(what string, err error) {
 		t.Helper()
 		if err != nil {
@@ -62,7 +57,6 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	insertCtx, cancelInsert := context.WithCancel(ctx)
 	inserted := make(chan error, 1)
 	defer func() {
-		// Release the holder before joining B, and never roll B back while its Exec is running.
 		_ = a.Rollback(ctx)
 		cancelInsert()
 		testwait.Receive(t, "B's version insert to finish during cleanup", inserted)

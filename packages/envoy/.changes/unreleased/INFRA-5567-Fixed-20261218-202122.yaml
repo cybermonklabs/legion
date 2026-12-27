@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A delete whose reject of a pending insert suggestion is refused
+  `409 EDIT_LOST_TO_CONCURRENT_CHANGE` now names the text that rejecting the suggestion wrote
+  again, not "the accepted suggestion's text". The reject was already checked for a lost edit: a
+  reject that joins two blocks, or rewrites text between separate marked runs, writes kept text
+  again under the write's client ID, and a concurrent browser deletion of that text refuses the
+  delete. `DELETE /api/v1/comments/{id}`, `DELETE /api/v2/comments/{id}` and
+  `POST /api/v1/comments/{id}/accept`, which already answered it, now declare that 409.
+time: 2026-12-18T20:21:22Z
+custom:
+  Issue: INFRA-5567

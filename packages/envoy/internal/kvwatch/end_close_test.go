@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A watcher's stop at End whose consumer delete the close of a running client's
-// connection cut off is a lost connection, logged at WARN as a consumer left to the server, and
-// never an ERROR: the server deletes a consumer whose interest is gone on its own. The watcher's
-// stop takes the connection's watch (bus.KeyWatcher.Stop), so the close answers
-// bus.ErrRequestLostWithConnection rather than nats.go's nats.ErrConnectionClosed; without the loss
-// in lostConnection, End logs the stop as a failed end, at ERROR. The hold withholds the delete's
-// reply, so the close comes while the stop waits for it.
 func TestAStopARunningClientsCloseCutOffIsLeftToTheServer(t *testing.T) {
 	const bucket = "kvwatch-close-stop"
 	hold := testnats.StartReplyHold(t, testnats.URL(t))

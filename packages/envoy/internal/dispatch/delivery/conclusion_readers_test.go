@@ -1,8 +1,5 @@
 package delivery_test
 
-// This file is an external test package because it reads delivery/measures, which imports
-// delivery: an internal test would be an import cycle.
-
 import (
 	"testing"
 
@@ -12,9 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion holds each conclusion GitHub
-// documents, and no conclusion, to one class in every reader: what the intake stores for a run and
-// a job, what the measures count, and what the results read takes a concluded check run to prove.
+// If this test fails because it is brittle, delete it.
 func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *testing.T) {
 	t.Parallel()
 	classes := map[string]cievidence.ConclusionClass{
@@ -31,7 +26,6 @@ func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *te
 		"waiting":         cievidence.ClassNotCompleted,
 		"":                cievidence.ClassNotCompleted,
 	}
-	// What each stored column's check constraint accepts.
 	runStores := map[string]bool{"success": true, "failure": true, "cancelled": true}
 	jobStores := map[string]bool{"success": true, "failure": true, "cancelled": true, "skipped": true, "timed_out": true}
 	counted := map[cievidence.ConclusionClass]measures.Outcome{

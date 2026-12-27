@@ -14,5 +14,6 @@ go_binary(
     visibility = [
         "//packages/envoy:__subpackages__",
         "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
     ],
 )

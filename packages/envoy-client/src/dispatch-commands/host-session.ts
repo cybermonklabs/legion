@@ -1,11 +1,3 @@
-// packages/envoy-client/src/dispatch-commands/host-session.ts
-//
-// The session a `dispatch` command acts as under the host that runs it, with the session's state
-// directory, and the Dispatch it reads there (`hostSessionDirectory`, `hostedDispatch`), or, where
-// no host runs `dispatch api`, the Dispatch it reads from the environment alone
-// (`unhostedDispatch`); `dispatch-cli.ts` takes each from here. Neither `dispatch-cli.ts` nor
-// `api.ts` is imported here, so neither import is a cycle.
-
 import { brokerRouteConfigured } from "../broker-credential";
 import {
   type ActiveDispatchConfig,
@@ -15,7 +7,8 @@ import {
 } from "../dispatch-config";
 import type { DispatchHost } from "../dispatch-cwd";
 import { sessionDirectory } from "../dispatch-session-directory";
-import type { EnvoyConfig } from "../envoy-config";
+import { formatDispatchWarning } from "../dispatch-warning";
+import type { EnvoyConfig, SectionOff } from "../envoy-config";
 import { messageFor } from "../errors";
 import {
   handedConfigFile,
@@ -26,13 +19,9 @@ import {
 
 const HOSTS = ["omp", "claude", "codex"] as const satisfies readonly DispatchHost[];
 
-/** What `dispatch api` refuses with, where it has no host, when the environment names no
- *  Dispatch or no credential for it. */
 const NO_DISPATCH =
   "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";
 
-/** The configuration a command with no host reads: no envoy.json at all, so no file under HOME
- *  speaks for a job that no session runs, and Dispatch is read from the environment alone. */
 const NO_FILE: EnvoyConfig = {
   kind: "read",
   path: "",
@@ -43,8 +32,6 @@ const NO_FILE: EnvoyConfig = {
   warnings: [],
 };
 
-/** The host a command runs under and the session it acts as there, with the envoy.json that
- *  host's plugin chose, or the usage error a command refuses the absence of either with. */
 export type HostSession =
   | {
       readonly host: DispatchHost;
@@ -53,13 +40,6 @@ export type HostSession =
     }
   | { readonly problem: string };
 
-/**
- * The session a command acts as under the host `hostName` names (`commandHost`): Claude Code's
- * session, Codex's `CODEX_THREAD_ID`, else `DISPATCH_SESSION_ID`; and the file the session's
- * plugin handed its shell (each plugin sets `DISPATCH_HOST` and `ENVOY_CONFIG_FILE` together),
- * else the host's own rule. A host that is none of `HOSTS`, or a session id that is not set, is
- * the usage error every command refuses with.
- */
 function hostSession(
   hostName: string | undefined,
   env: Readonly<Record<string, string>>
@@ -73,8 +53,6 @@ function hostSession(
           : `dispatch: DISPATCH_HOST is ${JSON.stringify(hostName)}, not omp, claude or codex.`,
     };
   }
-  // Under Claude Code the session is the one claude-envoy registers and claims under: its QA
-  // override ENVOY_SESSION_ID, else CLAUDE_CODE_SESSION_ID (`claudeSessionId` in claude-envoy).
   const [sessionId, sessionVariable] =
     host === "claude"
       ? [
@@ -95,17 +73,10 @@ function hostSession(
   return { host, sessionId, file };
 }
 
-/** A {@link HostSession} with the state directory of its session, or the usage error a command
- *  refuses with. */
 export type HostSessionDirectory =
   | (Exclude<HostSession, { readonly problem: string }> & { readonly dir: string })
   | { readonly problem: string };
 
-/**
- * The session a command acts as under the host `hostName` names ({@link hostSession}), and that
- * session's state directory (`sessionDirectory`). The problem is `hostSession`'s, else the
- * refusal of a session id that is not one plain path segment, as `messageFor` prints it.
- */
 export function hostSessionDirectory(
   hostName: string | undefined,
   env: Readonly<Record<string, string>>
@@ -119,22 +90,11 @@ export function hostSessionDirectory(
   }
 }
 
-/** Dispatch as a command under a host reads it, or the usage error the command refuses with;
- *  either way with the lines the read prints first, each `dispatch: ` and a file the read found
- *  and did not read (a checkout's OpenCode-era file). */
 export type HostedDispatch = { readonly warnings: readonly string[] } & (
   | { readonly config: ActiveDispatchConfig }
   | { readonly problem: string }
 );
 
-/**
- * Dispatch from `file`, the envoy.json `hostSession` found, read now under `options.session`, the
- * session the command acts as: a broker trade writes under it, so the token the command presents
- * names it rather than naming none or another of this machine's. The command is the one caller
- * that takes the token files (`tokenFilesTarget`, dispatch-config.ts). A file whose location could
- * not be worked out, and a Dispatch that is off, are the usage error the command refuses with.
- * Each caller prints the lines to its own stream.
- */
 export async function hostedDispatch(
   file: SessionConfigFile,
   env: DispatchEnvironment,
@@ -145,7 +105,7 @@ export async function hostedDispatch(
     ...options,
     tokenFiles: true,
   });
-  const lines = warnings.map((warning) => `dispatch: ${warning}`);
+  const lines = warnings.map(formatDispatchWarning);
   if (!resolution.enabled) {
     return {
       problem:
@@ -158,8 +118,6 @@ export async function hostedDispatch(
   return { config: resolution, warnings: lines };
 }
 
-/** Whether the environment names no Dispatch credential: no bearer variable, and no broker and
- *  identity to trade. A broker setting that cannot be read names one, whose problem is said. */
 function namesNoCredential(env: DispatchEnvironment): boolean {
   if (env.DISPATCH_TOKEN !== undefined || env.DISPATCH_TOKEN_FILE !== undefined) return false;
   try {
@@ -169,27 +127,80 @@ function namesNoCredential(env: DispatchEnvironment): boolean {
   }
 }
 
-/**
- * Dispatch as `dispatch api` reads it where no host is found (`commandHost`), as in a GitHub
- * Actions job: from the environment alone, reading no envoy.json, its broker trade naming the
- * session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION, else the session the job entry
- * fixes; or the usage error the command refuses with, each word of it the command's own.
- */
 export async function unhostedDispatch(
-  env: DispatchEnvironment
+  env: DispatchEnvironment,
+  command: string
 ): Promise<{ readonly config: ActiveDispatchConfig } | { readonly problem: string }> {
   const resolution = await dispatchSettings(env, NO_FILE, {
     session: env.DISPATCH_SESSION_ID,
     tokenFiles: true,
   });
   if (resolution.enabled) return { config: resolution };
-  // The off texts of an unset Dispatch or credential name an envoy.json, which a command with no
-  // host does not read; any other says what was wrong with what is set, the token files' refusal
-  // among them, which names DISPATCH_URL where it is unset beside them.
   return {
     problem:
       tokenFilesSet(env) === undefined && (env.DISPATCH_URL === undefined || namesNoCredential(env))
-        ? `dispatch api was not called: ${NO_DISPATCH}`
-        : `dispatch api was not called: dispatch config: ${resolution.error ?? resolution.notice}`,
+        ? `dispatch ${command} was not called: ${NO_DISPATCH}`
+        : `dispatch ${command} was not called: dispatch config: ${resolution.error ?? resolution.notice}`,
   };
+}
+
+export type CallSession =
+  | Exclude<HostSessionDirectory, { readonly problem: string }>
+  | {
+      readonly host: undefined;
+      readonly sessionId: string | undefined;
+      readonly file: undefined;
+      readonly dir: undefined;
+    };
+
+export function callSession(
+  hostless: boolean,
+  hostName: string | undefined,
+  env: Readonly<Record<string, string>>
+): CallSession | { readonly problem: string } {
+  if (!hostless) return hostSessionDirectory(hostName, env);
+  return { host: undefined, sessionId: env.DISPATCH_SESSION_ID, file: undefined, dir: undefined };
+}
+
+export async function callDispatch(
+  session: CallSession,
+  env: DispatchEnvironment,
+  options: { readonly cwd: string; readonly command: string }
+): Promise<HostedDispatch> {
+  return session.file === undefined
+    ? { warnings: [], ...(await unhostedDispatch(env, options.command)) }
+    : await hostedDispatch(session.file, env, { cwd: options.cwd, session: session.sessionId });
+}
+
+function dispatchOffText(off: SectionOff): string {
+  return off.error === null ? off.notice : `dispatch config: ${off.error}`;
+}
+
+export async function dryRunDispatch(
+  session: CallSession,
+  env: DispatchEnvironment,
+  options: { readonly cwd: string; readonly command: string }
+): Promise<
+  { readonly warnings: readonly string[] } & (
+    | { readonly config: ActiveDispatchConfig }
+    | { readonly off: string }
+  )
+> {
+  if (session.file === undefined) {
+    const resolved = await unhostedDispatch(env, options.command);
+    return "problem" in resolved
+      ? { warnings: [], off: resolved.problem }
+      : { warnings: [], config: resolved.config };
+  }
+  const { file } = session;
+  const resolved = await sessionDispatchSettings(file, env, {
+    cwd: options.cwd,
+    session: session.sessionId,
+    tokenFiles: true,
+  });
+  const settings = resolved.dispatch;
+  const warnings = resolved.warnings.map(formatDispatchWarning);
+  return settings.enabled
+    ? { warnings, config: settings }
+    : { warnings, off: file.path === null ? file.error : dispatchOffText(settings) };
 }

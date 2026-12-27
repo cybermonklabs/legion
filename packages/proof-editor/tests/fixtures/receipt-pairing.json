@@ -1,0 +1,7 @@
+{
+  "about": "The SyncStatus messages a read-only document socket received from envoy-dispatch, in order: the answer to an Update it sent while the room held an edit the store did not hold yet, then the answer to the empty SyncStep2 it sent once the store held that edit. Written by TestAReceiptFollowsTheStore (packages/envoy/internal/dispatch/docs/receipt_test.go) with DISPATCH_CAPTURE_RECEIPT_PAIRING naming this file.",
+  "received": [
+    "2462333430303762332d393031642d343930382d393934372d3330336561363266643130380800",
+    "2462333430303762332d393031642d343930382d393934372d3330336561363266643130380801"
+  ]
+}

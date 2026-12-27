@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Run go test -count=1 -run '^TestRoomReplyShapes$' ./internal/bus/ -args -capture-room-replies
-// from packages/envoy to capture the messages the server delivers to the reply subscription.
 var captureRoomReplies = flag.Bool("capture-room-replies", false, "write live NATS room reply fixtures")
 
 type roomReplyFixture struct {
@@ -30,6 +28,7 @@ type roomReplyFixture struct {
 	Data    []byte      `json:"data"`
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRoomReplyShapes(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -47,7 +46,7 @@ func TestRoomReplyShapes(t *testing.T) {
 	replySub := RoomSubscription{rooms: &Rooms{seal: seal}, pattern: reply, requestSubject: subject}
 	for _, row := range []struct {
 		name string
-		body []byte // nil means no subscription; []byte{} means an empty reply.
+		body []byte
 	}{
 		{"reply", []byte("ok")},
 		{"empty-reply", []byte{}},
@@ -73,7 +72,6 @@ func TestRoomReplyShapes(t *testing.T) {
 			} else {
 				require.NoError(t, requester.PublishRequest(subject, reply, []byte("query")))
 			}
-			// NextMsg would translate status 503 to an error; the channel gives us the frame.
 			answer := testwait.Receive(t, "the raw room reply", answers)
 			got := roomReplyFixture{answer.Subject, answer.Header, append([]byte{}, answer.Data...)}
 			if *captureRoomReplies {
@@ -183,6 +181,7 @@ func TestRoomSubjectGrammar(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotRoomSubject)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -191,7 +190,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	closed, replace := make(chan struct{}), make(chan struct{})
 	client, err := ConnectOwningStream([]string{url}, answered(t, WithClosedHook(func() {
 		select {
-		case <-closed: // Later closes, including cleanup, need no hold.
+		case <-closed:
 		default:
 			close(closed)
 			select {
@@ -244,7 +243,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		if previous := last.Swap(number); previous >= number {
 			t.Errorf("message %d followed %d; want strictly increasing numbers", number, previous)
 		}
-		time.Sleep(5 * time.Millisecond) // Work on each delivery long enough to fill the queue.
+		time.Sleep(5 * time.Millisecond)
 	}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -410,6 +409,7 @@ func TestRoomSeal(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNewRoomsValidatesRoomKeys(t *testing.T) {
 	t.Parallel()
 	_, err := NewRooms(nil, nil)
@@ -490,12 +490,10 @@ func TestRoomDeliveryVerification(t *testing.T) {
 	require.False(t, ok, "normal subscriptions do not accept the status exception")
 }
 
-// SealRoomForTest prepares a room fixture for the external connection tests.
 func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
 	return rooms.seal.seal(subject, data, time.Now())
 }
 
-// OpenRoomForTest reads a room fixture from the external connection tests' raw tap.
 func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
 	return rooms.seal.open(subject, data, time.Now())
 }

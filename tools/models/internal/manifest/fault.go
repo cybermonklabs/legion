@@ -11,12 +11,6 @@ import (
 	"strings"
 )
 
-// PatchRemovals names the paths a fault's patch deletes or renames away, from
-// the output of git apply --summary -p1 <patch>. It writes " delete [mode
-// <mode>] <path>" for a deletion and " rename <old> => <new> (<score>%)" for a
-// rename, with the leading directories the two share written once, as
-// "<dir>/{<old> => <new>}". The runner's fault tree and FaultWorkspace both
-// leave these paths out of what they fill from the checkout.
 func PatchRemovals(summary string) map[string]bool {
 	removed := map[string]bool{}
 	for line := range Lines(summary) {
@@ -42,14 +36,6 @@ func PatchRemovals(summary string) map[string]bool {
 	return removed
 }
 
-// FaultWorkspace reads the workspace a fault's patch, a repository-relative
-// path, makes of w, by the rule the runner reads a fault's Go tree with:
-// InTree over a tree that holds w's copy with the patch applied, filling each
-// module it reaches that w did not from the checkout, without a path the
-// patch removes (PatchRemovals). The walk reads nothing of a module but its
-// go.mod and the links on the way, so this tree holds only those, the root
-// go.work and the files the patch changes, and each fill copies of a
-// directory only its go.mod and go.sum.
 func (w GoWorkspace) FaultWorkspace(ctx context.Context, patch string) (GoWorkspace, error) {
 	tree, err := os.MkdirTemp("", "model-fault-workspace-")
 	if err != nil {
@@ -60,7 +46,7 @@ func (w GoWorkspace) FaultWorkspace(ctx context.Context, patch string) (GoWorksp
 	if err != nil {
 		return GoWorkspace{}, err
 	}
-	removed := map[string]bool{} // filled in once the patch is applied
+	removed := map[string]bool{}
 	fill := pinFill(w.root, tree, removed)
 	base := w
 	paths := []string{"go.work"}
@@ -117,11 +103,6 @@ func gitApply(ctx context.Context, dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// pinFill copies a path from root into tree as the walk reads it: a link as a
-// link, which it returns for the walk to follow, a file as a file, and of a
-// directory only its go.mod and go.sum. It replaces nothing the tree holds
-// and copies no path in skip, which names the paths a fault's patch removed
-// once it is applied.
 func pinFill(root, tree string, skip map[string]bool) func(string) ([]string, error) {
 	var fill func(name string) ([]string, error)
 	fill = func(name string) ([]string, error) {

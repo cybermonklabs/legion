@@ -1,7 +1,7 @@
 -- 20261125125701_graph_supertags_check_subject.up.sql
---
--- It sorts below 20261125125703_btree_gin on purpose: a pending `create extension` takes the
--- census's size exemptions from every later pending migration, and this one needs them.
+-- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:62571a5dda3b5be584c7ffc092a1403686b5d8a0cd047c34f1aa2dff80547c2d
+-- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:631287242fe76770f4ed3794e10ecd6b970b04610ce42393dcf515f0f09fc7c0
+-- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:6d6eaa92e4a0a45857f51519b4b162d568bc133dacf7030720449da1f96ab183
 --
 -- The block schema moves to version 6. `pmdoc/schema/blocks.json` gave the `check` type two
 -- attributes after `ci_check`: `subject`, an enum of `code`, `production` and `graph` that says
@@ -16,12 +16,11 @@
 --
 -- It is a type migration written after the store's backfill, as 20261123080000 is, the first of
 -- them: a deployment may have run `backfill-graph-store`, which fills graph_nodes and graph_tuples
--- with a node and its tuples for every comment, block and block reference it holds, and above the
--- migration census's table limit the census admits a write of either table only as a bounded
--- write. So this migration writes nothing else: each node and its tuples as literal rows, with no
--- `on conflict`, and each block type's supertag node by an update of its primary key to a literal.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after
--- a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
+-- with a node and its tuples for every comment, block and block reference it holds.
+-- This migration inserts literal node and tuple rows without ON CONFLICT and updates each type's
+-- supertag by primary key to a literal, preserving the backfill's other facts.
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after a backfill
+-- and holds the resulting schema to the file.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
@@ -50,11 +49,14 @@
 -- transaction's start, so every row below carries one time. The migration records no event, so
 -- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
 -- own, so a reader of the store can tell them from the seed's and from 20261123080000's.
+--
+-- Apply `20261123080000` first; the type nodes it leaves at version 5 are the ones this
+-- migration moves to version 6.
 
 -- The attribute nodes. Each id is `<supertag>/<store name>`, and each node's attributes are what
 -- the seed builds for an attribute of the file: the attribute's own JSON, with its name, its store
 -- name and its position beside it. Neither `subject` nor `program` is the name of a base
--- attribute, so each store name is its own name (pmdoc/schemanodes/schemanodestest.StoreName). The
+-- attribute, so each store name is its own name (pmdoc/schemanodes.StoreName). The
 -- position is the attribute's place among the type's attributes, counted from 0: serves, surface,
 -- run, when, negative_control and ci_check hold 0 to 5, so subject holds 6 and program 7.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)

@@ -1,3 +1,4 @@
+-- replaces: 20261206090013_pull_request_heads_ci_record_expires_at.up.sql sha256:a9a1c35bee068c158c7254953a33522c33f1205307787935a342254c21c31eb6
 -- 20261206090013_pull_request_heads_ci_record_expires_at.up.sql
 --
 -- Gives each pull request's head row when the listener's CI record of its head expires, and the
@@ -38,9 +39,9 @@
 --
 -- Two added nullable columns, a function and a trigger: the release before this one neither
 -- reads nor writes the columns, and a push it writes clears the time through the trigger, so it
--- serves beside this one unchanged (cmd/dispatch/README.md, "Database migrations"). The columns
--- take no default, so the alter writes no row; it holds the ACCESS EXCLUSIVE lock it takes to the
--- commit, and no statement here scans the table. `create function` locks no table, and
+-- serves beside this one unchanged (internal/dispatch/store/README.md, "Rolling releases"). The
+-- columns take no default, so the alter writes no row; it holds the ACCESS EXCLUSIVE lock it takes
+-- to the commit, and no statement here scans the table. `create function` locks no table, and
 -- `create trigger` takes SHARE ROW EXCLUSIVE on pull_request_heads, a weaker lock than the
 -- ACCESS EXCLUSIVE one the transaction already holds; neither reads a row.
 alter table pull_request_heads

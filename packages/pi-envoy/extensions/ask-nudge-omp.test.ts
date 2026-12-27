@@ -26,10 +26,22 @@ const PROMPT = "Reply with one short sentence about the task.";
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 });
 
-/** One typed turn, including the hidden check and its continuation when the switch is on. */
 async function runSession(binary: string, disabled?: "environment" | "file"): Promise<Request[]> {
   const { home, workspace, sessions, root } = await ompRoot(binary, "ask-nudge-omp-", cleanup);
   const expectedTurns = disabled === undefined ? 2 : 1;
@@ -94,10 +106,6 @@ async function runSession(binary: string, disabled?: "environment" | "file"): Pr
     })
   );
 
-  // This observer changes no product handler, context or model call. The real host dispatches
-  // handlers in extension order. Its managed timer runs after pi-envoy's agent_end handler and
-  // any zero-delay timer that handler armed. A terminal frame alone can precede that work.
-  // A fake clock cannot drive another process's host-managed timers, so this uses its real timer.
   const observer = path.join(root, "settle-observer.ts");
   await Bun.write(
     observer,
@@ -131,9 +139,6 @@ async function runSession(binary: string, disabled?: "environment" | "file"): Pr
         DISPATCH_TOKEN,
         DISPATCH_STATE_DIR: path.join(root, "dispatch-state"),
         ...(disabled === "environment" ? { ENVOY_ASK_NUDGE: "off" } : {}),
-        // The turn-end stale-ask check (`../src/stale-asks-stop`) reads the same open asks at the
-        // stop, under a switch of its own, which these switches do not reach: it is off here, so
-        // each open-asks read counted below is the self-check's.
         ENVOY_STALE_ASK_HOURS: "0",
       },
       onFrame: (frame) => {
@@ -186,7 +191,6 @@ for (const [name, disabled] of [
       const requests = await runSession(omp, disabled);
       const openAsks = requests.filter((request) => request.path === "/api/v1/asks/open");
       const messages = requests.filter((request) => request.path === "/anthropic/v1/messages");
-      // Only the newest message identifies a request, never a prompt in its older history.
       const checks = messages.filter((request) => newestMessage(request.body).includes(SELF_CHECK));
       const reminders = messages.filter((request) =>
         newestMessage(request.body).includes(REMINDER)

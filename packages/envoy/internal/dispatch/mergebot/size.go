@@ -7,17 +7,37 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // GroupSizes holds each repository's configured maximum group size N.
 // ParseGroupSizes requires an entry for every repository whose bot is enabled.
 type GroupSizes map[string]int
 
+// MaxStagedGroupSize is the largest N of a repository that stages: a stack's unit takes a group
+// to N plus half of N (Build), which then stays within the staging worker's 64 members.
+const MaxStagedGroupSize = 43
+
 // ParseGroupSizes reads comma-separated owner/name=<N> entries. Names are trimmed,
 // lowercased, in repos and unique; N is from 1 through PostgreSQL integer's maximum,
-// 2147483647. Stage and land sizes are at most 64, the staging worker's bound.
+// 2147483647. Stage, drain and land sizes are at most MaxStagedGroupSize.
 // A blank setting is allowed only when every repository's bot is off.
 func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error) {
+	return parseGroupSizes(raw, repos, modes, true)
+}
+
+// CheckGroupSizes checks explicit sizes' entry syntax, values, ranges, GitHub owner/name shapes
+// and duplicate names while the repository list is refused. It judges neither repository
+// membership nor which print-mode repositories require a size.
+func CheckGroupSizes(raw string) error {
+	_, err := parseGroupSizes(raw, nil, nil, false)
+	return err
+}
+
+// parseGroupSizes holds names to the configured list only when listed, and otherwise checks
+// their GitHub owner/name shape. Only accepted modes can require a missing print-mode size.
+func parseGroupSizes(raw string, repos []string, modes Modes, listed bool) (GroupSizes, error) {
 	var sizes GroupSizes
 	if strings.TrimSpace(raw) != "" {
 		sizes = GroupSizes{}
@@ -30,15 +50,17 @@ func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error
 			repo := strings.ToLower(strings.TrimSpace(name))
 			n, err := strconv.Atoi(strings.TrimSpace(value))
 			mode := modes.Of(repo)
-			if (mode == ModeStage || mode == ModeLand) && (err != nil || n < 1 || n > 64) {
-				return nil, fmt.Errorf("%s is in %s mode: N must be a whole number from 1 through 64", repo, mode)
+			if (mode == ModeStage || finishesLanding(mode)) && (err != nil || n < 1 || n > MaxStagedGroupSize) {
+				return nil, fmt.Errorf("%s is in %s mode: N must be a whole number from 1 through %d", repo, mode, MaxStagedGroupSize)
 			}
 			switch {
 			case err != nil || n < 1:
 				return nil, fmt.Errorf("entry %q: N must be a whole number of at least 1", entry)
 			case n > math.MaxInt32:
 				return nil, fmt.Errorf("entry %q: N must be at most %d", entry, math.MaxInt32)
-			case !slices.Contains(repos, repo):
+			case !listed && conflicts.CheckRepo(repo) != nil:
+				return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
+			case listed && !slices.Contains(repos, repo):
 				return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
 			}
 			if _, named := sizes[repo]; named {

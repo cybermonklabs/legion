@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
@@ -40,8 +41,6 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	assertClaimTarget(t, lookEndsChild, rows[0], worker, worker)
 }
 
-// The task stop must use the claim recorded when the task stopped, not the claim on the
-// role's phase row when the outbox runs it after a restart.
 func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -65,8 +64,8 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	}
 	seedStepWorker(t, pool, key, role, worker)
 	for _, token := range []claim.Token{worker, other} {
-		m, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
-			State: supervise.StateQueued}, "")
+		m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
+			State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +74,7 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 		}
 		readyClaimAs(t, sup, token, role, "ses-"+string(token))
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(ctx, pool, "test", "stop", intake.TaskStopped{Issue: key, Task: "a", By: architect}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("stop task = %+v, %v; want applied", result.Refusal, err)
@@ -93,8 +92,8 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	}
 	stopped, _ := sup.Machine(worker)
 	untouched, _ := sup.Machine(other)
-	if got := stopped.Claim().State; got != supervise.StateSuspended {
-		t.Fatalf("the agent that ran the stopped step = %s, want suspended", got)
+	if got := stopped.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("the agent that ran the stopped step = %s, want queued, its session ended", got)
 	}
 	if got := untouched.Claim().State; got != supervise.StateReady {
 		t.Fatalf("the agent in the later phase row = %s, want ready", got)

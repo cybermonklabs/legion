@@ -1,8 +1,3 @@
-/** The production mounts the task-comment drawing rows open, each opened as a reader reaches it
- *  and read at the element that mount draws into: one place for each, so the one-process rows
- *  and the pinned-build rows open the same thing the same way on either build. Every selector here
- *  is one the suite's own rows already use for that mount at the pinned baseline. */
-
 import { connectedDot, documentEditor } from "../editor";
 import { askCard, inboxRow } from "../inbox-pane";
 import { commentField, openFresh } from "../ref-picker";
@@ -11,12 +6,8 @@ import { settledValue } from "../settled";
 import { expect, type Locator, type Page } from "../test";
 import { type EditorState, keepEditor, settledEditor, VERSION_EDITOR } from "./surfaces";
 
-/** How a rendered body or preview finished: drawn from its parse or tree, still holding its own
- *  source while a parse is owed (`data-markdown-pending`), or holding its literal source because
- *  its drawing failed (`data-markdown-fallback`). */
 export type RenderMode = "completed" | "pending-source" | "failed-source";
 
-/** The render mode `root` is in now, read off the marks `useRenderedMarkdown`'s surfaces carry. */
 export function renderMode(root: Locator): Promise<RenderMode> {
   return root.evaluate((element) =>
     element.hasAttribute("data-markdown-pending")
@@ -27,9 +18,6 @@ export function renderMode(root: Locator): Promise<RenderMode> {
   );
 }
 
-/** Waits until `root` has finished drawing from its tree or its parse: neither mark of a source
- *  fallback, and words drawn. A completed row that fell back to its literal source fails here,
- *  whatever its text. */
 export async function expectCompleted(root: Locator, what: string): Promise<void> {
   await expect(root, `${what} is drawn`).not.toHaveText("");
   await expect(root, `${what} owes no parse`).not.toHaveAttribute("data-markdown-pending");
@@ -39,7 +27,6 @@ export async function expectCompleted(root: Locator, what: string): Promise<void
   expect(await settledValue(`${what}'s render mode`, () => renderMode(root))).toBe("completed");
 }
 
-/** The live document of `issueKey`, connected, with its editor's state. */
 export async function openLiveDocument(
   page: Page,
   issueKey: string
@@ -52,8 +39,6 @@ export async function openLiveDocument(
   return { root, state: await settledEditor(page, "document") };
 }
 
-/** The current document of a closed issue, which its page draws in an editor that takes no edit
- *  (`editorAccess`, `ProofDocument.tsx`), with its editor's state. */
 export async function openReadOnlyDocument(
   page: Page,
   issueKey: string
@@ -66,8 +51,6 @@ export async function openReadOnlyDocument(
   return { root, state: await settledEditor(page, "document") };
 }
 
-/** Version `version` of the issue's spec in its read-only version view (`VersionView`), with that
- *  editor's state. */
 export async function openVersion(
   page: Page,
   issueKey: string,
@@ -82,8 +65,6 @@ export async function openVersion(
   return { root, state: await settledEditor(page, "version") };
 }
 
-/** The question body of the ask's card in the Inbox's reading column the page shows, picked from
- *  its row: `AskBody`'s `ask-card-question`, a block `MarkdownBody` (`reading-inbox-asks.e2e.ts`). */
 export async function askCardQuestion(page: Page, askId: string): Promise<Locator> {
   const card = await askCard(page, askId);
   const body = card.locator(RENDERED_BODY).first();
@@ -91,8 +72,6 @@ export async function askCardQuestion(page: Page, askId: string): Promise<Locato
   return body;
 }
 
-/** The ask's short row in the Inbox list the page shows, and the `MarkdownPreview` its question
- *  draws in, once that preview has finished drawing from its tree. */
 export async function inboxQuestion(
   page: Page,
   askId: string
@@ -104,9 +83,6 @@ export async function inboxQuestion(
   return { preview, row };
 }
 
-/** What the Inbox's short row names its question by beside its words: the preview's `title`, the
- *  whole projected question a pointer reader hovers for, and the name of the row's mark
- *  checkbox (`useControlName`). */
 export async function inboxProjection(
   row: Locator,
   preview: Locator
@@ -119,9 +95,6 @@ export async function inboxProjection(
   }));
 }
 
-/** The hover card of the reference to `targetKey` in the Conversation the page shows, and the
- *  `MarkdownPreview` it draws the target's spec in (`RefPreview`'s `reference-hover-card`). The
- *  card of the reference hovered before is closed first, as a reader moves off it. */
 export async function hoverPreview(page: Page, targetKey: string): Promise<Locator> {
   await page.mouse.move(0, 0);
   await page.keyboard.press("Escape");
@@ -141,10 +114,6 @@ export async function hoverPreview(page: Page, targetKey: string): Promise<Locat
   return preview;
 }
 
-/** The search palette, opened from the rail of the settings page with `query` in its box. The
- *  settings page draws no ask, comment or document text, so each tree the probed functions are
- *  handed after it is one the palette drew: the Inbox, where `openSearchFromRail` opens it, draws
- *  each open ask's question from its own Markdown. */
 export async function openSearch(page: Page, query: string): Promise<Locator> {
   await page.goto("/settings");
   await page.getByRole("button", { name: /^search/i }).click();
@@ -153,8 +122,6 @@ export async function openSearch(page: Page, query: string): Promise<Locator> {
   return dialog;
 }
 
-/** The palette's option for the hit of `kind` and `id` (`optionId`), and the `MarkdownPreview`
- *  its snippet draws in: the option's first, since an ask hit's answer draws a second. */
 export async function searchOption(
   dialog: Locator,
   kind: string,
@@ -167,9 +134,6 @@ export async function searchOption(
   return { option, preview };
 }
 
-/** The reference picker's rows for asks in the Comment box of the issue's Conversation, opened
- *  with `[[` and `query`, and the label of the row of the ask whose words hold `words`
- *  (`RefRowLabel`, drawn through `PlainText`). */
 export async function openPickerAskRow(
   page: Page,
   issueKey: string,
@@ -177,7 +141,6 @@ export async function openPickerAskRow(
   words: string
 ): Promise<{ readonly row: Locator; readonly label: Locator }> {
   await page.goto(`/issues/${issueKey}/conversation`);
-  // The Comment box keeps an unsent draft across loads, so the door is opened in an emptied box.
   const list = await openFresh(commentField(page), `[[${query}`);
   const row = list.locator('[role="option"][data-ref-kind="ask"]').filter({ hasText: words });
   await expect(row).toHaveCount(1);

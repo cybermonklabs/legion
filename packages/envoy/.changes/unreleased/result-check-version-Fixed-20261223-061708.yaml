@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch result` and its dry run refuse a check reference pinned to a missing document version or to different check words.
+  If the check's block index still holds different words after one retry, Dispatch returns `BLOCK_INDEX_OWED` and writes nothing.
+  A reference without a version still names the current check.
+time: 2026-12-23T06:17:08Z
+custom:
+  Issue: result-check-version

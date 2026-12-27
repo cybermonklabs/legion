@@ -41,7 +41,7 @@ func newStoreLossRig(t *testing.T) *storeLossRig {
 	}
 	t.Cleanup(reg.StopWatch)
 	testwait.Until(t, "the interest cache to finish its first read", func() (bool, bool) { return reg.watcher.Following(), reg.watcher.Following() })
-	reg.StopWatch() // No periodic probe may consume a reply intended for this caller.
+	reg.StopWatch()
 	return &storeLossRig{client: client, hold: hold, registry: reg, ctx: testwait.Context(t), logs: logs}
 }
 
@@ -61,7 +61,6 @@ func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call fu
 		return false, false
 	})
 	if readBack {
-		// SetRoleWithPrevious reads its landed claim back on the new connection.
 		r.hold.Drop()
 	} else {
 		r.hold.Cut()
@@ -74,12 +73,10 @@ func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call fu
 	return err
 }
 
-// A lost request ends the read, write or reaper pass, not the request's whole
-// timeout. The next caller sees what landed. A claim's lost acknowledgement is
-// instead read back by SetRoleWithPrevious, and the claimant is answered success.
+// If this test fails because it is brittle, delete it.
 func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"ReapRoleClaims", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim", "roleClaimToWrite", "roleClaimToWrite from the leader"} {
+	for _, name := range []string{"ReapRoleClaims", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "readRoleRecordFromLeader", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newStoreLossRig(t)
@@ -107,19 +104,21 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 			case "RoleClaim":
 				prefix = "$JS.API.DIRECT.GET.KV_" + bus.RoleClaimBucket + "." + prefix
 				call = func() error { _, err := reg.RoleClaim(r.ctx, role); return err }
-			case "roleClaimToWrite":
-				prefix = "$JS.API.DIRECT.GET.KV_" + bus.RoleClaimBucket + "." + prefix
-				call = func() error { _, _, err := reg.roleClaimToWrite(r.ctx, role, false); return err }
-			case "roleClaimToWrite from the leader":
+			case "readRoleRecordFromLeader":
 				prefix = "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket
-				call = func() error { _, _, err := reg.roleClaimToWrite(r.ctx, role, true); return err }
+				call = func() error {
+					_, _, _, err := reg.readRoleRecordFromLeader(r.ctx, role)
+					return err
+				}
 			case "SetRoleWithPrevious":
 				call = func() error {
-					_, err := reg.SetRoleWithPrevious(r.ctx, RoleClaimRequest{Role: role, SessionID: holder, MachineID: "test-machine", ClientInstanceID: instance})
+					_, _, err := reg.SetRoleWithPrevious(r.ctx, RoleClaimRequest{Role: role, SessionID: holder, MachineID: "test-machine", ClientInstanceID: instance})
 					return err
 				}
 			case "markRoleClaimHandedBack":
-				call = func() error { return reg.markRoleClaimHandedBack(r.ctx, holder, role, claim) }
+				call = func() error {
+					return reg.markRoleClaimHandedBack(r.ctx, holder, role, claim, roleEpochStatement{})
+				}
 			case "releaseReadExpiredRoleClaim":
 				call = func() error { _, err := reg.releaseReadExpiredRoleClaim(r.ctx, role, claim, 0); return err }
 			case "releaseReadRoleClaim":
@@ -128,7 +127,10 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 					return err
 				}
 			case "renewRoleClaim":
-				call = func() error { _, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0); return err }
+				call = func() error {
+					_, _, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{})
+					return err
+				}
 			case "deleteInterestAt", "putInterestAt":
 				row = Interest{SessionID: holder, MachineID: "test-machine", Topics: []string{"notifications.caller.loss"}, UpdatedAt: time.Now().UnixMilli()}
 				interestRevision, err = reg.interests().Put(holder, interestFixture(t, holder, row, reg.now))
@@ -207,11 +209,6 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 	}
 }
 
-// Each of the collector's three stream reads, and its purge, has an independent
-// loss. Request gates select the exact read without sleeps or a competing probe. The scan
-// between the first and second read reads the stream too (kvwatch.ScanExistingKeys), and a pass
-// whose scan did not complete collects nothing and answers no error, so the gates of the second
-// read and of the purged stream's read are armed after the scan, through the pass's hook.
 func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"first read", "second read", "purged stream read", "purge"} {

@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// conflictAt is the phase a confirmed conflict of a pull request read on s (pullRequestScopeIn) is
-// told and fenced at: where s's task stands (TaskScope.standsAt), never the issue's phase, which
-// names the least finished task of a plan of several. That holds for the task's own pull request
-// and for a link of the issue, which is read on the scope of the task that merges, whose agent
-// works the issue's links (ofAgentTask). A run with no plan rows reads where the issue stands
-// (record.StandsAt), its one task's standing.
 func conflictAt(s TaskScope) phase.Phase {
 	if s.walk.Stored {
 		return s.standsAt()
@@ -26,14 +20,11 @@ func conflictAt(s TaskScope) phase.Phase {
 	return record.StandsAt(s.issue)
 }
 
-// conflictNoticePayload is the notice of pr's confirmed conflict: s's issue's generation and the
-// phase the conflict is told at (conflictAt).
 func conflictNoticePayload(s TaskScope, pr *record.PullRequest) record.ConflictDelivery {
 	return record.ConflictDelivery{Generation: s.issue.Generation, Phase: conflictAt(s),
 		Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}
 }
 
-// conflictNoticeOf ignores an assignment once the pull request leaves its head or generation.
 func conflictNoticeOf(pr *record.PullRequest, generation uint64) *record.ConflictNoticeState {
 	state := pr.ConflictNotice
 	if state == nil || state.Head != pr.HeadSHA || state.Generation != generation {
@@ -42,22 +33,18 @@ func conflictNoticeOf(pr *record.PullRequest, generation uint64) *record.Conflic
 	return state
 }
 
-// conflictNoticeOwed says whether pr's confirmed conflict is owed a notice at the phase it is told
-// at (conflictAt): no merge forward owed there stands open.
 func conflictNoticeOwed(s TaskScope, pr *record.PullRequest) bool {
-	if pr == nil || pr.State != record.PullRequestOpen || !record.InWorkflow(s.issue) || !classify.ConflictRound(*pr) {
-		return false
-	}
-	_, asked := record.OwedMergeForward(*pr, s.issue, nil, conflictAt(s))
-	return !asked
+	return pr != nil && pr.State == record.PullRequestOpen && record.InWorkflow(s.issue) && classify.ConflictRound(*pr)
 }
 
-// conflictStepLeft checks the addressee against this pull request's task. Custom steps share one
-// phase, so the phase alone cannot fence a notice after the task changes roles.
 func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
 	if at != phase.Step {
 		return false, nil
 	}
+	return conflictWorkerLeft(s, at, owner, runs)
+}
+
+func conflictWorkerLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
 	role := s.walk.endingRole(at)
 	if role == "" || role == claim.RoleArchitect {
 		slot, _ := owner.Slot()
@@ -67,8 +54,6 @@ func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []rec
 	return err == nil && owner != worker, err
 }
 
-// tellConfirmedConflict keeps a delivered notice with its owner. Before delivery a move between
-// custom steps can reassign it, even though both steps run as phase.Step.
 func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	if !conflictNoticeOwed(s, pr) {
@@ -127,7 +112,6 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 		state != nil && state.Phase == notice.Phase && state.Owner == token
 }
 
-// ConflictNoticeAt judges the named pull request's own scope and the claim that works its step.
 func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
 	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Generation != notice.Generation {
@@ -145,14 +129,12 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 	if err != nil {
 		return nil, nil, err
 	}
-	if notice.Phase == phase.Step {
-		runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return nil, nil, err
-		}
-		if left, err := conflictStepLeft(s, notice.Phase, token, runs); err != nil || left {
-			return nil, nil, err
-		}
+	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, nil, err
+	}
+	if left, err := conflictWorkerLeft(s, notice.Phase, token, runs); err != nil || left {
+		return nil, nil, err
 	}
 	if !record.InWorkflow(s.issue) || conflictAt(s) != notice.Phase ||
 		!conflictNoticeOwed(s, pr) || !matchesConflictNotice(pr, notice, token) {
@@ -165,9 +147,6 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 	return issue, pr, nil
 }
 
-// tellConflictAgain queues a notice for a launch that neither a pending row nor a prior
-// delivery covers. The row end checks again in case ready arrived before that row ended. s is the
-// scope of the task whose pull request pr is.
 func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, s TaskScope, pr *record.PullRequest,
 	token claim.Token, launch uint64, now time.Time,
 ) error {
@@ -189,14 +168,6 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, s T
 	return records.Enqueue(ctx, tx, row)
 }
 
-// conflictNoticesAtLaunch tells a launch of the claim fact names the confirmed conflicts it owns a
-// notice of that no row or earlier delivery covers (tellConflictAgain). token is the claim of the
-// worker on a phase worker's ready's role's step, the claim of the open run the role works, which
-// claimReady reads; an architect's ready passes none, and its claim is the architect's own token,
-// which runs no step. A phase worker's notices are of the pull requests of owner's set
-// (pullRequestSet) of the task of the run its claim runs (agentTask, on stored, the plan of owner's
-// run): each of that task's, and where that task is the one that merges, each the issue links that
-// no task holds (ofAgentTask).
 func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, stored *record.StoredPlan, fact intake.ClaimReady,
 	token claim.Token,
 ) error {
@@ -249,8 +220,6 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
 		return err
 	}
-	// An architect can own notices of any task of each issue in its tree, not only the task that
-	// merges. Each notice is replayed on the scope of its own pull request.
 	members, err := e.store.TreeIssues(ctx, tx, owner.Tree)
 	if err != nil {
 		return err
@@ -293,19 +262,10 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 	return nil
 }
 
-// ofAgentTask says whether pr, a pull request of an issue's set, is of the agent working task, of
-// the plan whose task that merges is merging ("" for none, and for a run with no plan rows): a
-// pull request of task (record.PullRequest.Task), and one no task holds, a link of the issue, for
-// the agent of the task that merges, which works the issue's links. A run with no plan rows reads
-// task "" and holds no task's pull request, so each of its set is its agent's.
 func ofAgentTask(pr record.PullRequest, task, merging string) bool {
 	return pr.Task == task || pr.Task == "" && task == merging
 }
 
-// ConflictNoticeEnded records the confirmed recipient and catches a ready that arrived while
-// the old row was still queued. The caller finishes the leased row under the same fact lock. The
-// pull request is the row the notice names by its repository and number and must belong to key;
-// its task's scope gives the phase its step stands at, as ConflictNoticeAt reads it.
 func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery,
 	token claim.Token, delivered bool, told, current uint64, now time.Time,
 ) error {
@@ -318,13 +278,12 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 		return err
 	}
 	state := conflictNoticeOf(pr, notice.Generation)
-	reached := launchReached(delivered, told, notice.SentLaunch)
-	if state != nil && reached != 0 {
+	if state != nil && delivered {
+		reached := max(told, notice.SentLaunch)
 		own := matchesConflictNotice(pr, notice, token)
 		switch {
+		case reached == 0:
 		case own && reached > state.SentLaunch, !own && !state.Delivered:
-			// The old owner may receive the notice while a phase move assigns a new row.
-			// Only the assignment whose owner first received it remains eligible.
 			pr.ConflictNotice = &record.ConflictNoticeState{Head: notice.Head, Generation: notice.Generation,
 				Phase: notice.Phase, Owner: token, Delivered: true, SentLaunch: reached}
 			if err := records.PutConflictNotice(ctx, tx, key, pr.Repo, pr.Number, *pr.ConflictNotice); err != nil {

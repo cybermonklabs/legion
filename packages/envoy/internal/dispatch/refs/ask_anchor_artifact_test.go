@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// insertAnchoredReferenceAsk records an ask anchored on anchorArtifactID, whatever that text is,
-// optionally naming an ask block on blockArtifactID. The anchor is written as the server writes
-// one, so the only difference between the rows a test seeds is the artifact_id it holds.
 func insertAnchoredReferenceAsk(t *testing.T, tx pgx.Tx, id, issueKey, anchorArtifactID string, blockArtifactID *string) string {
 	t.Helper()
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: anchorArtifactID, MarkID: id, Version: 1, Quote: "brown"})
@@ -29,15 +26,6 @@ func insertAnchoredReferenceAsk(t *testing.T, tx pgx.Tx, id, issueKey, anchorArt
 	return id
 }
 
-// An ask an earlier release could store holds an anchor artifact_id that is not a uuid beside a
-// block_artifact_id: asks_anchor_artifact (migration 0032) casts the anchor only where
-// block_artifact_id is null, so an ask carrying both columns holds an artifact_id no index has
-// ever cast. loadAskNodes guards its cast with store.CastableUUID, so that row reads rather than
-// answering SQLSTATE 22P02 for the whole read: an artifact_id that casts to no uuid names no
-// document, so the ask belongs to its ask block's document, as it would with no artifact_id at
-// all and as both search arms link it, at that branch's version - none here, since Dispatch has
-// recorded no text of the block and so does not know the version that first held it. The ask
-// anchored canonically beside it keeps the document parent and version it had.
 func TestAskNodeAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -58,7 +46,8 @@ func TestAskNodeAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("read the canonically anchored ask node: found=%t err=%v", found, err)
 	}
-	wantParent := model.NodeParent{Kind: "artifact", ID: specID, Ref: "dispatch://" + specRefKey}
+	wantParent := model.NodeParent{Kind: "artifact", ID: specID, Ref: "dispatch://" + specRefKey,
+		NamedDocument: model.NamedDocument{QuestionDocument: model.TextScope{Named: true, Document: specID}}}
 	if node.Parent == nil || *node.Parent != wantParent {
 		t.Fatalf("canonically anchored ask parent = %#v, want %#v", node.Parent, wantParent)
 	}
@@ -70,7 +59,8 @@ func TestAskNodeAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("read the ask whose anchor artifact_id does not cast: found=%t err=%v", found, err)
 	}
-	wantBlock := model.NodeParent{Kind: "artifact", ID: blockID, Ref: "dispatch://CORE/artifact/handbook-md"}
+	wantBlock := model.NodeParent{Kind: "artifact", ID: blockID, Ref: "dispatch://CORE/artifact/handbook-md",
+		NamedDocument: model.NamedDocument{QuestionDocument: model.TextScope{Named: true, Document: blockID}}}
 	if node.Parent == nil || *node.Parent != wantBlock {
 		t.Fatalf("uncastable anchor ask parent = %#v, want its ask block's document %#v", node.Parent, wantBlock)
 	}

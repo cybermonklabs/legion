@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 )
 
-// BuildEnvelope constructs an Envoy envelope from an MCP notification and resource read.
 func BuildEnvelope(cfg *ServerConfig, notifyURI string, contents []resourceContent) (contracts.Envelope, error) {
 	topic, err := cfg.RenderTopic(notifyURI)
 	if err != nil {
@@ -36,13 +35,11 @@ func BuildEnvelope(cfg *ServerConfig, notifyURI string, contents []resourceConte
 }
 
 func buildSummary(cfg *ServerConfig, uri string, contents []resourceContent) string {
-	// Use text from the first content item if available.
 	for _, c := range contents {
 		if c.Text != "" {
 			return truncateSummary(c.Text, 200)
 		}
 	}
-	// Fallback: generic description.
 	return fmt.Sprintf("%s event from %s", cfg.Source, uri)
 }
 

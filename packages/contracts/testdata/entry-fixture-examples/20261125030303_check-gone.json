@@ -3,11 +3,18 @@
     { "answer": "note", "change": "remove" },
     {
       "answer": "state",
-      "removeKeyPaths": ["issues.*.check.note"],
+      "removeKeyPaths": ["issues.*.check.note", "settings.review_round_cap"],
       "removeValues": { "issues.*.phase": ["implementing"] }
     }
   ],
   "routes": [{ "route": "POST /legion/v1/claims/exit", "removeFieldPaths": ["detail"] }],
-  "answerRows": [],
+  "answerRows": [
+    {
+      "id": "state",
+      "routes": [],
+      "noBody": false,
+      "typedSettings": [{ "key": "review_round_cap", "until": true }]
+    }
+  ],
   "enumeratedRows": []
 }

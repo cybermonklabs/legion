@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261215080457_refs_to_block_range.up.sql sha256:81056d8e714f1568b435ad8b1190c85b148fb3329e433ee1c12272342c99bf60
 -- 20261215080457_refs_to_block_range.up.sql
 --
 -- The index of the links into blocks by a range of their node ids, in byte order, for the
@@ -36,5 +37,23 @@
 -- read or write waits on, at the cost of two passes over the table and a wait for the transactions
 -- already open. A failed build leaves an INVALID index of this name on refs, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- This index and its four siblings (20261215080458 to 20261215080501) build at boot, before the
+-- process listens: openDatabase (cmd/dispatch/startup_database.go) runs every migration before the
+-- server starts, and the runner sets no statement timeout for a concurrent build
+-- (store/README.md). They build inside the app's startup allowance of 30 minutes, 180 startup
+-- probes 10 s apart (infra/gcp/dispatch_kube.go, dispatchAppStartupFailures). On the table census
+-- of 2026-11-28, refs held 991,424 rows and block_refs 1,303,188; that census gives no count for
+-- ask_block_refs, comment_block_refs or message_block_refs, and no build of the five was timed on
+-- production's tables. Each build reads its table twice and sorts only the rows whose to_kind is a
+-- block kind. To keep that work off the boot, an operator builds the five indexes before the
+-- deploy, running each migration's `create index concurrently if not exists` statement by hand,
+-- outside a transaction, against the production database; each migration's `if not exists` then
+-- finds a valid index of its name on its table, builds nothing, and records its version. Each
+-- one's .down.sql drops its index `concurrently`.
+--
+-- refs' TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex holds each range read of the
+-- in statement to this index and its four siblings, by to_kind and both bounds of the range, under
+-- custom and generic plans.
 create index concurrently if not exists refs_to_block_range on refs (to_kind, to_id collate "C")
     where to_kind in ('block', 'comment_block', 'message_block', 'ask_block');

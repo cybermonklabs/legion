@@ -1,6 +1,3 @@
-// The license notices of the third-party packages a bundle inlines. A bundle is a copy of every
-// package it inlines, and most of their licenses (MIT, BSD, ISC, Apache-2.0) require shipping their
-// notices with every copy, so a build that writes a bundle writes this beside it.
 import { existsSync, realpathSync } from "node:fs";
 import { readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -9,9 +6,7 @@ import parseSpdxExpression from "spdx-expression-parse";
 import spdxLicenses from "spdx-license-list/full";
 import { z } from "zod";
 
-/** A file that holds a package's license terms. A NOTICE alone does not. */
 const LICENSE_FILE = /^(licen[cs]e|copying)([.-].*)?$/i;
-/** A NOTICE file, which Apache-2.0 requires passing on beside the license. */
 const NOTICE_FILE = /^notice([.-].*)?$/i;
 const NODE_MODULES = `${sep}node_modules${sep}`;
 
@@ -41,11 +36,6 @@ async function readManifest(directory: string): Promise<Record<string, unknown> 
   }
 }
 
-/**
- * The workspace package a module of this repository sits in, when that package carries a license
- * of its own (a copy of someone else's code, such as packages/proof-editor), else null. The walk
- * stops at the workspace root, whose license is the repository's.
- */
 async function licensedWorkspaceRootOf(modulePath: string): Promise<string | null> {
   let directory = dirname(modulePath);
   while (directory !== dirname(directory)) {
@@ -61,15 +51,7 @@ async function licensedWorkspaceRootOf(modulePath: string): Promise<string | nul
 }
 
 const PackageIdentity = z.object({ name: z.string().min(1), version: z.string().min(1) });
-/** npm's deprecated license object, also the entry of its older `licenses` array. */
 const LicenseObject = z.object({ type: z.string() });
-/**
- * The license fields of a manifest, in every shape npm defines: `license` as a string, the
- * deprecated `{ type, url }` object, `null` (some tooling writes this for "none declared", the
- * same as the field being absent), or the older `licenses` array of those objects (format@0.2.2
- * still uses it), whose entries offer a choice of licenses. Any other shape is refused.
- * `repository` and `homepage` only point at the source, so a shape this does not read drops them.
- */
 const PackageLicense = z.object({
   license: z.union([z.string(), LicenseObject]).nullable().optional(),
   licenses: z.array(LicenseObject).min(1).optional(),
@@ -135,10 +117,6 @@ async function readPackage(root: string): Promise<BundledPackage> {
       text: (await readFile(join(root, file), "utf8")).trim(),
     }))
   );
-  // The terms must ship either way: in the package's own license file, or, for licenses on the
-  // SPDX list, as that list's standard text. A license the list does not hold (LicenseRef-,
-  // DocumentRef-), an exception, or no declaration at all leaves the license file as the only
-  // source of its terms.
   const standardTexts: { id: string; text: string }[] = [];
   if (license === null) {
     if (licenseNames.length === 0) {
@@ -159,20 +137,11 @@ async function readPackage(root: string): Promise<BundledPackage> {
       standardTexts.push(...standardTextsFor(expression, license, label));
     }
   }
-  // Where a recipient gets the package's source, which a copyleft license such as EPL-2.0 (elkjs, in
-  // the Dispatch web bundle) requires the notices to say.
   const source =
     (typeof repository === "string" ? repository : repository?.url) ?? homepage ?? null;
   return { name, version, license, source, files, standardTexts };
 }
 
-/**
- * The notices text for a bundle built from `inputs`: the module file paths a bundler lists (a Bun
- * metafile's `Object.keys(result.metafile.inputs)`), absolute or relative to `base`. A module
- * installed under node_modules counts as its package's; a module of this repository counts only
- * when its workspace package carries a license file of its own. Packages are sorted by name and
- * version, so the same inputs always give the same text.
- */
 export async function thirdPartyNotices(inputs: Iterable<string>, base: string): Promise<string> {
   const roots = new Set<string>();
   for (const input of inputs) {
@@ -211,10 +180,6 @@ export async function thirdPartyNotices(inputs: Iterable<string>, base: string):
   );
 }
 
-/**
- * The directory of the package `name` as Node finds it from `from`: the first ancestor's
- * `node_modules/<name>`, read regardless of the package's `exports`, since only its root is wanted.
- */
 export function packageRoot(name: string, from: string): string {
   for (let directory = resolve(from); ; directory = dirname(directory)) {
     const candidate = join(directory, "node_modules", name);
@@ -225,48 +190,25 @@ export function packageRoot(name: string, from: string): string {
   }
 }
 
-/**
- * Code a Vite build emits from no source file it records: a bundler's runtime helper, or a script
- * or stylesheet a framework generates. `id` matches the module id, or the asset's file name;
- * `packages` are the directories of the packages whose code it is (`packageRoot`), and none for a
- * wrapper around a module whose own file the bundle records.
- */
 export interface GeneratedCode {
   id: RegExp;
   packages: string[];
 }
 
-/**
- * Vite's own runtime helper (its module-preload shim), generated code every Vite-based build
- * emits with no source file recording it. Every Vite build needs this exact entry alongside its
- * own bundler-specific ones (Dispatch's SPA, the docs site's Astro build).
- */
 export function viteRuntimeGeneratedCode(viteRoot: string): GeneratedCode {
   return { id: /^\0vite\//, packages: [viteRoot] };
 }
 
 interface ViteBuild {
   getModuleIds(): Iterable<string>;
-  /** Absent from Rolldown, Vite 8's bundler. */
   getWatchFiles?(): string[];
 }
 type ViteOutput =
   | { type: "chunk"; modules: Record<string, unknown> }
   | { type: "asset"; fileName: string; originalFileNames: readonly string[] };
 
-/** Tailwind's `@plugin` and `@config`: JavaScript it runs while compiling a stylesheet, whose
- *  output lands in the CSS although the package never enters the module graph. */
 const TAILWIND_JS_DIRECTIVE = /@(?:plugin|config)\s+["']([^"']+)["']/g;
 
-/**
- * The files a Vite build copies into its output, as `thirdPartyNotices` inputs: the modules the
- * chunks render (tree-shaken modules are left out), the source file of every emitted asset, the
- * files a plugin read that are no module at all (the stylesheets a CSS `@import` pulls in), the
- * packages a stylesheet names to Tailwind as plugins, and the package `generated` names for each
- * module or asset that has no source file. A module id or asset of that kind which `generated`
- * does not match fails the build, naming it. A `?query` suffix names the file before it, and a
- * relative id is relative to `root`, Vite's root.
- */
 export async function viteBundleInputs(
   build: ViteBuild,
   bundle: Record<string, ViteOutput>,
@@ -301,7 +243,6 @@ export async function viteBundleInputs(
   }
   const modules = new Set([...build.getModuleIds()].filter((id) => isAbsolute(id)).map(file));
   for (const id of build.getWatchFiles?.() ?? []) {
-    // A watch entry may also be a directory or a glob Tailwind scans for class names.
     const path = file(id);
     if (!modules.has(path) && (await stat(path).catch(() => null))?.isFile()) inputs.add(path);
   }
@@ -314,13 +255,6 @@ export async function viteBundleInputs(
   return inputs;
 }
 
-// `bun scripts/third-party-notices.ts [--input <file>]... <metafile>... <out>` writes the notices
-// for one or more `bun build --metafile=<metafile>` runs in the current directory, which the
-// metafiles' input paths are relative to: a package that ships several bundles lists every package
-// any of them inlines. Each `--input` names one more file whose package is listed, such as the
-// `package.json` of a package a tarball carries whole, which no bundle inlines and whose files the
-// tarball ships (scripts/pi-plugin-prepack.sh passes each package scripts/bundled-dependencies.ts
-// lists).
 if (import.meta.main) {
   const usage =
     "usage: bun scripts/third-party-notices.ts [--input <file>]... <metafile>... <out>\n";

@@ -10,21 +10,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The start a transition queues for a step's worker carries the agent of the step
-// (record.SuperviseRequest.Agent, which the workflow reads from the walk), and the claim that start
-// reaches records it as the agent of its session (supervise.Claim.SessionAgent): so a start whose
-// session is another agent's starts in a session of its own, driven end to end from the workflow.
-// The root's plan runs its implementer at step 1, step:1:p, so its first phase's start names that
-// agent and the implementer's claim records it, where a release before the agent was named recorded
-// none. The fault: the start names no agent, so the claim records none and takes whatever session it
-// holds.
 func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -35,8 +30,6 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 		Project: "LEGION", Tree: key, Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 
-	// The owner's plan, task p: its first step is the implementer, so the first phase the root
-	// starts is implementing, under the agent step:1:p.
 	owner := mustClaimToken(t, key, claim.RoleArchitect)
 	roles := stepplan.BuiltinRoles()
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
@@ -54,9 +47,9 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	}
 
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateOff.Steps()}, quietLogger())
+		Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	factCtx := engine.OpenFact(ctx)
-	if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(factCtx, pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
 			return err
 		}
@@ -82,6 +75,8 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	if err := runner.execute(ctx, start.row); err != nil {
 		t.Fatalf("run the implementer's start row: %v", err)
@@ -90,7 +85,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	if !found {
 		t.Fatal("the start row created no claim for the implementer")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim().SessionAgent; got != stepAgent {
 		t.Fatalf("the implementer's claim records the agent %q of its session, want the step's agent %q the start named", got, stepAgent)
 	}

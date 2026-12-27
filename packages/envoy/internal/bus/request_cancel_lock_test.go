@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A request whose caller cancels while nats.go's connection lock is held answers the caller's
-// cancellation without waiting for request-map cleanup. The silent responder proves the request
-// was sent before HoldWriteLock takes the lock; that lock stays held until after the answer is
-// checked. nats.go's RequestWithContext then waits for the lock to remove its reply entry, but
-// RequestOnConnection must not wait for that callback to return.
 func TestARequestOnConnectionAnswersCancellationWhileNatsLockIsHeld(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)

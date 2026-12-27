@@ -5,14 +5,14 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -93,7 +93,9 @@
+@@ -100,7 +100,9 @@
  		permissions = append(permissions, permission+":"+level)
  	}
  	slices.Sort(permissions)
--	return scopeKey{value: sha256.Sum256([]byte(value)), account: strings.ToLower(scope.Accounts[0]), repositories: repositories, permissions: strings.Join(permissions, " ")}, true
+-	return scopeKey{value: sha256.Sum256([]byte(value)), source: source, account: strings.ToLower(scope.Accounts[0]), repositories: repositories, permissions: strings.Join(permissions, " ")}, true
 +	// MUTANT: a scope's token is held under a key without its repositories.
 +	_ = repositories
-+	return scopeKey{value: sha256.Sum256([]byte(value)), account: strings.ToLower(scope.Accounts[0]), permissions: strings.Join(permissions, " ")}, true
++	return scopeKey{value: sha256.Sum256([]byte(value)), source: source, account: strings.ToLower(scope.Accounts[0]), permissions: strings.Join(permissions, " ")}, true
  }
  
  // scopeTokens is the tokens this broker holds, by scope, and the mint in flight for each scope no

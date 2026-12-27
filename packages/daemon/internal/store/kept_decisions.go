@@ -10,46 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// What a root architect's start task names of the decisions a person made while nobody in its
-// tree could hear them (record.KeptDecisions, carried as supervise.Delivery.Kept and persisted as
-// pending_task_deliveries.kept_decisions) is held by the delivery that task was queued as, and
-// told at that delivery's confirmation. Those rows stand in parked_decisions throughout
-// (20261101163106_parked_decisions): the claim's write of the delivery takes each from the start row that
-// named it and marks it held by this claim and delivery id, the write recording the confirmation
-// tells it, and the write that retires the delivery leaves it KEPT again. Each is the delivery's
-// own write, so no ordering of queues, confirmations, retirements and restarts can leave a row
-// held by a delivery that is not there or told by one whose turn never started.
-//
-// The telling follows the one validity rule both sides of this machinery follow: a row is told
-// only while its own issue still stands in the claim's tree. An issue that has left it — a child
-// a linger handed to Legion, a parked child a person orphaned, a queued root admission adopted —
-// is owed its answer by the tree it stands in now, so its row's claim and hold go instead and
-// that tree's next start or catch-up names it. The old architect having been prompted with it as
-// well is the lesser fault: a person's decision is never lost.
-
-// putBackARetakenConfirmation puts back what this claim's own confirmation told, and does so on
-// one unconfirmed write alone: the one that takes that confirmation back. The confirmation's
-// write told the rows the delivery held and deleted them — a prompt refused busy after a turn of
-// the agent's own confirmed it, a late refusal, a turn its process died in — so the architect
-// never read them and the resend names them again; a second telling is the worst case, never a
-// loss. It inserts, held by this delivery, each decision the delivery names that has no
-// (issue, ref) row and whose issue stands in the claim's tree.
-//
-// Which write that is, is read from the row the write is about to replace: a delivery the claim
-// holds now with a confirmation on it. So this runs before the upsert, since afterwards nothing
-// says what the write undid, and the read takes that row's own lock, so no write of another
-// transaction lands between the two. A claim whose row holds no delivery at all — retired, or
-// never written — has no confirmation to take back, and a task that names nothing has nothing to
-// put back.
-//
-// Every other unconfirmed write — the queue, the mark as sent, a write-back, a send a refusal
-// took back — puts nothing back, because a row of theirs that is missing was told by somebody
-// else: a catch-up of the tree named it while no delivery held it and its telling forgot it
-// (record.Store.ForgetKeptDecisions). Putting such a row back makes it KEPT again, the tree's
-// next start or catch-up names it, and a person's decision reaches one architect twice
-// (dispatch://INFRA-2339). The send-time narrowing drops such a mark from the task (the daemon's
-// rootTask), but only at a send, and a task the root cannot hear yet is written many times
-// before one. An issue that left the claim's tree is never put back.
 func putBackARetakenConfirmation(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, kept []byte) error {
 	if len(kept) == 0 {
 		return nil
@@ -82,21 +42,6 @@ func putBackARetakenConfirmation(ctx context.Context, tx pgx.Tx, token claim.Tok
 	return nil
 }
 
-// holdKeptDecisions marks every row the delivery names held by this claim and delivery id, and
-// moves to this delivery id whatever another delivery of the claim still holds: the row is keyed
-// on the claim, and a write of a delivery that landed after its answer was cut off is one memory
-// never held, so the delivery memory holds is written over it and holds what it held (supervise's
-// retirePending, ErrOtherDelivery). It takes only rows this delivery owns: one claimed by a start
-// row whose task this claim queued (claims.delivered_rows, which the claim's write puts down
-// first), one this claim already holds, or one nobody claims or holds whose issue stands in this
-// claim's tree (what this delivery names of its own tree that nothing else has taken). A row
-// another start, catch-up or delivery owns now — the tree a moved issue stands in has claimed or
-// held it — stays theirs.
-//
-// It puts no row back: a row the task names and the table does not hold is
-// putBackARetakenConfirmation's, which runs before the write of the delivery this holds for and
-// only where that write takes this claim's own confirmation back. A delivery that names nothing
-// holds nothing.
 func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, kept []byte) error {
 	if len(kept) == 0 {
 		return nil
@@ -133,10 +78,6 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 	return nil
 }
 
-// tellKeptDecisions is the confirmation's own write: the turn carrying this delivery has started,
-// so every row it holds whose issue still stands in the claim's tree has been told and is deleted,
-// and every row whose issue has left is KEPT again for the tree it stands in now to name. Each
-// table's statement is written out whole, so each text the loop sends is one fixed text.
 func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
 	for _, statement := range []string{
 		`delete from parked_decisions using claims holder, issues owner
@@ -153,11 +94,6 @@ func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 	return releaseKeptDecisions(ctx, tx, token, delivery)
 }
 
-// releaseKeptDecisions clears the hold the delivery holds on every row, which is what a retired
-// delivery and a told one's leftovers both leave behind: the row is KEPT, for the next start or
-// catch-up of its own issue's tree to name. It clears the hold alone: a row is claimed or held,
-// never both, and a claim is settled by the start or catch-up that owns it, never by a delivery's
-// release.
 func releaseKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
 	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
 		if _, err := tx.Exec(ctx, `update `+table+` set held_by_claim = null, held_by_delivery = null

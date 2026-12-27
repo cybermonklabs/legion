@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type closeNotifyBody struct {
@@ -47,8 +48,6 @@ func (rt *closeNotifyTransport) RoundTrip(req *http.Request) (*http.Response, er
 	return res, nil
 }
 
-// coldConflictWorker is a stateless (uncached) fake conflict worker that answers at most
-// passBudget batches in a pass and blocks every further batch until its request context ends.
 type coldConflictWorker struct {
 	t             *testing.T
 	conflictPairs map[[2]string]bool
@@ -201,11 +200,6 @@ func (cw *coldConflictWorker) stats(base string) (totalReqs, passReqs, passAnswe
 		slices.Clone(cw.repeatedAnswered), slices.Clone(cw.repeatedInPass)
 }
 
-// A cold (uncached) conflict worker that answers only part of a base before the pass deadline
-// still finishes the base in ceil(totalBatches / batchesPerPass) passes because the evaluator
-// keeps the conflict answers it already got at that base across passes, never re-asks an
-// already-answered question at the same base, sends nothing once the snapshot completes, and
-// drops old-base answers when BaseSHA moves.
 func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -225,7 +219,7 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 	prs := make([]mergewindow.PullRequest, 0, prCount)
 	for n := 1; n <= prCount; n++ {
 		heads[n] = fmt.Sprintf("%040x", n)
-		prs = append(prs, pull(n, issueRank(1, "ACME", fmt.Sprintf("%04d", n)), atHead(heads[n])))
+		prs = append(prs, pull(n, issueAt("ACME", n), atHead(heads[n])))
 	}
 
 	makeSnapshot := func(base string) mergewindow.Snapshot {
@@ -247,9 +241,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		t.Fatalf("totalBatches = %d, wantPasses = %d; want 5 and 3", totalBatches, wantPasses)
 	}
 
-	// Mark both an early-batch pair (#2 vs #1, question 0) and a final-batch pair (#24 vs #23,
-	// question 275) as conflicting so the test exercises both clean and conflict answers kept
-	// across passes while leaving at least one head Not judged until every batch is answered.
 	conflictPairs := map[[2]string]bool{
 		{heads[2], heads[1]}:   true,
 		{heads[24], heads[23]}: true,
@@ -300,33 +291,35 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		}()
 
 		if expectedBlocked > 0 {
-			select {
-			case <-ready:
-			case <-done:
-				t.Fatalf("pass %d finished before %d batches answered and %d blocked", pass, batchesPerPass, expectedBlocked)
-			case <-time.After(10 * time.Second):
-				t.Fatalf("pass %d timed out waiting for %d answered and %d blocked batches", pass, batchesPerPass, expectedBlocked)
-			}
+			testwait.Until(t, fmt.Sprintf("pass %d to answer %d batches and block %d batches", pass, batchesPerPass, expectedBlocked), func() (string, bool) {
+				select {
+				case <-ready:
+					return "ready", true
+				case <-done:
+					t.Fatalf("pass %d finished before %d batches answered and %d blocked", pass, batchesPerPass, expectedBlocked)
+				default:
+				}
+				return "waiting for answered and blocked batches", false
+			})
 			h.Clock.Advance(5 * time.Minute)
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("pass %d did not end at askTimeout", pass)
-			}
+			testwait.Receive(t, fmt.Sprintf("pass %d to end at askTimeout", pass), done)
 		} else {
-			select {
-			case <-done:
-			case <-blockedAny:
-				h.Clock.Advance(5 * time.Minute)
+			testwait.Until(t, fmt.Sprintf("pass %d to finish", pass), func() (string, bool) {
 				select {
 				case <-done:
-				case <-time.After(10 * time.Second):
-					t.Fatalf("pass %d did not end after blocking unexpectedly", pass)
+					return "finished", true
+				case <-blockedAny:
+					h.Clock.Advance(5 * time.Minute)
+					select {
+					case <-done:
+					case <-time.After(10 * time.Second):
+						t.Fatalf("pass %d did not end after blocking unexpectedly", pass)
+					}
+					t.Fatalf("pass %d blocked on the worker instead of finishing the remaining %d batch(es)", pass, remainingBatches)
+				default:
 				}
-				t.Fatalf("pass %d blocked on the worker instead of finishing the remaining %d batch(es)", pass, remainingBatches)
-			case <-time.After(10 * time.Second):
-				t.Fatalf("pass %d did not finish", pass)
-			}
+				return "waiting for the final pass", false
+			})
 		}
 
 		_, _, passAnswered, distinctAsked, distinctAnswered, repeatedAnswered, repeatedInPass := cw.stats(base1)
@@ -362,8 +355,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		}
 	}
 
-	// All 24 heads must now have final non-"Not judged" verdicts matching the conflict answers
-	// collected across passes 1..3.
 	for n := 1; n <= prCount; n++ {
 		run, ok := h.GitHub.LatestCheckRun(heads[n])
 		if !ok {
@@ -388,7 +379,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		}
 	}
 
-	// A subsequent pass at the same completed snapshot sends 0 worker requests.
 	totalReqsBefore, _, _, _, _, _, _ := cw.stats(base1)
 	cw.startPass(0, 0)
 	h.Clock.Advance(mergewindow.PassInterval)
@@ -398,8 +388,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		t.Fatalf("completed snapshot sent %d worker requests (total %d -> %d), want 0", passReqs, totalReqsBefore, totalReqsAfter)
 	}
 
-	// Moving BaseSHA to a new base must not reuse old-base answers: every question at base2 is
-	// asked of the worker anew.
 	baseMu.Lock()
 	currentBase = base2
 	baseMu.Unlock()

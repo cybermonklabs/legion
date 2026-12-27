@@ -1,11 +1,5 @@
 package sessionanswers
 
-// mainQuery is the whole text that query sent at commit cdb2baa0c3f9f6392aa3fb1aeb8cbb9c812af5b1,
-// before the read found the session's events through the index of their destinations, with
-// ownsAsk, declinedResolution and model.DeliveryTakenStatesSQL written out as they were at that
-// commit. It is the oracle of the tests that hold the read to main's rows, held letter for letter.
-// A text built from the package's own constants would move with them, and the two sides would then
-// agree however the read changed.
 const mainQuery = `
 	with reached as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution

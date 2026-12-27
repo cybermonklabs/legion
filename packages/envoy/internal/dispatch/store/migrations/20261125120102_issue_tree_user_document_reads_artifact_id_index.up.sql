@@ -10,10 +10,10 @@
 -- the issue's owner lock that every comment, ask and upload of the issue waits on. This index is
 -- keyed by artifact_id alone, so the delete is one probe of it.
 --
+-- replaces: 20261125120102_issue_tree_user_document_reads_artifact_id_index.up.sql sha256:e9d8a516ede485f74e216581fc2f169e4bd87ed0dee65ffe2d665691399d8674
 -- user_document_reads holds one row for each person and each document they have read. A
 -- concurrent build does not hold off its writers while it scans the table, so the migration runs
--- outside a transaction, alone in its file, as the census admits a concurrent build of any table's
--- size (pgmigrate's ConcurrentIndex). It is a performance index: no
+-- outside a transaction, alone in this marked migration. It is a performance index: no
 -- constraint and no later migration depends on it, and the release before reads and writes
 -- user_document_reads as it did. A failed concurrent build leaves an INVALID index of this name on
 -- user_document_reads, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -19,10 +21,8 @@ import (
 
 var deployProgram = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
-// deployImageDigest is the shape of a deploy's image_digest: an OCI sha256 digest.
 var deployImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// deployFingerprintMax is the longest config_fingerprint a deploy takes: a SHA-512 in hexadecimal.
 const deployFingerprintMax = 128
 
 func validDeployGeneration(generation int64) bool { return generation >= 1 }
@@ -33,18 +33,14 @@ func validDeployFingerprint(fingerprint string) bool {
 }
 
 type deployInput struct {
-	Repo       string     `json:"repo" required:"true"`
-	Program    string     `json:"program" required:"true"`
-	Commit     string     `json:"commit" required:"true"`
-	DeployedAt *time.Time `json:"deployed_at"`
-	URL        string     `json:"url"`
-	// Generation is the roll's number, 1 or more: a deploy that names one is keyed by its program
-	// and its generation (delivery.RecordDeploy).
-	Generation *int64 `json:"generation"`
-	// ImageDigest is the deployed image's digest, sha256: and 64 lower-case hexadecimal characters.
-	ImageDigest *string `json:"image_digest"`
-	// ConfigFingerprint is a fingerprint of the deployed configuration, 1 to 128 characters.
-	ConfigFingerprint *string `json:"config_fingerprint"`
+	Repo              string     `json:"repo" required:"true"`
+	Program           string     `json:"program" required:"true"`
+	Commit            string     `json:"commit" required:"true"`
+	DeployedAt        *time.Time `json:"deployed_at"`
+	URL               string     `json:"url"`
+	Generation        *int64     `json:"generation"`
+	ImageDigest       *string    `json:"image_digest"`
+	ConfigFingerprint *string    `json:"config_fingerprint"`
 }
 type deployResponse struct {
 	Deploy displaymodel.Deploy `json:"deploy"`
@@ -58,17 +54,11 @@ type deploysQuery struct {
 	Repo string `query:"repo" required:"true"`
 }
 
-// deploysV2Query is GET /api/v2/deploys's query: the repository, as GET /api/v1/deploys reads it,
-// and one page of its programs' current deploys.
 type deploysV2Query struct {
 	pageQuery
-	// Repo is the repository the deploys are of, owner/repo; any other value, the empty one
-	// among them, is 400 DEPLOY_INPUT.
 	Repo string `query:"repo"`
 }
 
-// deployWriterOf records the credential's resolved identity, without accepting a body-selected
-// writer or imposing a second caller list after the deployment-wide write scope.
 func deployWriterOf(actor model.Actor) model.Actor {
 	if actor.Kind == "session" && actor.ID == "" && actor.Owner != nil && actor.Credential != nil {
 		credential := actor.Credential
@@ -87,11 +77,40 @@ func deployRepository(value string) (string, error) {
 	return strings.ToLower(owner + "/" + repo), nil
 }
 
-// createDeploy is POST /api/v1/deploys: the record recordDeploy makes of the body, answered
-// {deploy}.
+type deployRecorderRow struct{ repo, program string }
+type deployRecorderOwner struct{ service, session string }
+
+// DeployRecorderRows names the one verified workflow and session allowed to write each row.
+// Its zero value grants nothing.
+type DeployRecorderRows map[deployRecorderRow]deployRecorderOwner
+
+// ParseDeployRecorderRows parses whitespace-separated SERVICE=SESSION=REPO=PROGRAM entries.
+func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
+	rows := make(DeployRecorderRows)
+	for i, entry := range strings.Fields(value) {
+		fields := strings.Split(entry, "=")
+		if len(fields) != 4 || fields[0] == "" || fields[1] == "" {
+			return nil, fmt.Errorf("entry %d must be SERVICE=SESSION=REPO=PROGRAM", i+1)
+		}
+		repo, err := deployRepository(fields[2])
+		if err != nil || !deployProgram.MatchString(fields[3]) {
+			return nil, fmt.Errorf("entry %d must name a valid repository and program", i+1)
+		}
+		row := deployRecorderRow{repo, fields[3]}
+		if _, exists := rows[row]; exists {
+			return nil, fmt.Errorf("entry %d repeats a deploy row", i+1)
+		}
+		rows[row] = deployRecorderOwner{fields[0], fields[1]}
+	}
+	return rows, nil
+}
+
+func (rows DeployRecorderRows) allows(actor model.Actor, repo, program string) bool {
+	owner, ok := rows[deployRecorderRow{repo, program}]
+	return ok && actor.Proven && actor.Service != nil && *actor.Service == owner.service && actor.ID == owner.session
+}
+
 func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
-	// The caller is resolved before the body is read, so a request with no credential is refused
-	// whatever it sends.
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -110,8 +129,6 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, deployStatus(created), deployResponse{Deploy: deploy})
 }
 
-// createDeployV2 is POST /api/v2/deploys: the record POST /api/v1/deploys makes (recordDeploy) of
-// the body the row's decoder read, answered as the deploy itself.
 func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -126,8 +143,6 @@ func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, deployStatus(created), deploy)
 }
 
-// deployStatus is the status a deploy's record answers: 201 for a new deploy, 200 for the
-// program's current build named again.
 func deployStatus(created bool) int {
 	if created {
 		return http.StatusCreated
@@ -135,20 +150,17 @@ func deployStatus(created bool) int {
 	return http.StatusOK
 }
 
-// recordDeploy records input as a program's deployed build, writer the credential's own identity
-// (deployWriterOf), and answers the deploy and whether it is new. Both versions of POST deploys
-// make it. It refuses 400 DEPLOY_INPUT for a repository, program, commit, deployed_at, generation,
-// image_digest or config_fingerprint it does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves
-// the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the
-// program's current one, or a generation below the program's newest.
 func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
 	ctx := r.Context()
 	repo, err := deployRepository(input.Repo)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
-	if !deployProgram.MatchString(input.Program) || !resultCommitSHA.MatchString(input.Commit) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hexadecimal characters")
+	if !deployProgram.MatchString(input.Program) || !commitid.Valid(input.Commit) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
+	}
+	if actor.Credential != nil && actor.Credential.DeploysOnly && !s.deps.DeployRecorderRows.allows(actor, repo, input.Program) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
 	}
 	if input.Generation != nil && !validDeployGeneration(*input.Generation) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
@@ -171,6 +183,22 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if deployedAt.After(now.Add(5 * time.Minute)) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
 	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	record := displaymodel.Deploy{
+		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
+		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
+		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
+	}
+	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	if repeated {
+		return stored, false, nil
+	}
 	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
 	if readErr == nil && !held {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
@@ -179,29 +207,16 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return displaymodel.Deploy{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
-	}
-	deploy, created, err := delivery.RecordDeploy(ctx, s.deps.Store.Pool, displaymodel.Deploy{
-		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
-		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
-		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
-	})
+	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
 	if created {
-		// A new deploy owes its deploy.recorded events, which the fan-out worker appends on the
-		// issues that hold a live check of the program after this answer (delivery.RunDeployFanOut),
-		// so the answer cannot name who the write reaches. A build named again records nothing
-		// and owes no event.
 		partialWriteRecipients(ctx)
 	}
 	return deploy, created, err
 }
 
-// listDeploys is GET /api/v1/deploys: every program's current deploy in the repository ?repo=
-// names (currentDeploysIn).
 func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -214,8 +229,6 @@ func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, deploysResponse{Repo: repo, Deploys: deploys})
 }
 
-// listDeploysV2 is GET /api/v2/deploys: one page of the current deploys GET /api/v1/deploys lists
-// whole (currentDeploysIn), each naming its repository.
 func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -229,8 +242,6 @@ func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(deploys, query.pageQuery))
 }
 
-// currentDeploysIn answers the repository value names, as Dispatch stores it (deployRepository),
-// and each of its programs' current deploy, ordered by program.
 func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []displaymodel.Deploy, error) {
 	repo, err := deployRepository(value)
 	if err != nil {
@@ -262,10 +273,6 @@ func programOf(check displaymodel.CheckBlock, deploys []displaymodel.Deploy) (st
 	}
 }
 
-// readsTheLiveDeploy reports whether the present read of check compares its results with the
-// current deploy of the program the check reads (withLiveDeploy, markNotCounted): a check of
-// production or of the graph, read after merge or on the default branch. A read at a cut makes no
-// such comparison (checksAtTheCut).
 func readsTheLiveDeploy(check displaymodel.CheckBlock) bool {
 	return (check.Subject == "production" || check.Subject == "graph") &&
 		(check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch)
@@ -314,8 +321,6 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	return compared
 }
 
-// markNotCounted bounds a live reading to one build and one observation interval. A named
-// historical read never sets comparison.live and therefore never reads today's deploy.
 func markNotCounted(check *displaymodel.CheckBlock, compared comparison) {
 	if !compared.live || compared.deploy == nil {
 		return

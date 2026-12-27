@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// republishSessionRecord stores, by a RePublish of another stream, a session record at sessionID's
-// key that names the key, a machine, a time and projects, with that stream's headers, and waits
-// until the registry's cache has taken it as a record listing projects[0]. A direct get and the
-// cache read it as a registration of sessionID; only the stream's leader's headers tell it from a
-// writer's record (session.SessionRegistry.StoredByWriter).
 func republishSessionRecord(t *testing.T, rig *edgeRig, sessionID string, projects ...string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"session_id": sessionID, "machine_id": "shared-listener", "updated_at": time.Now().UnixMilli(),
@@ -42,12 +37,6 @@ func republishSessionRecord(t *testing.T, rig *edgeRig, sessionID string, projec
 	})
 }
 
-// R1: the edge's role-holder answer confirms the holder's record by the leader read, so a server-
-// written record that names an in-house session of another project reads as no holder. The role is
-// held by an in-house PUB session; the outside reader's token lists PRIV. Control: with no RePublish
-// the role reads unclaimed, since the holder is a session of a project the reader's token does not
-// list. After a RePublish of the holder's record listing PRIV, the answer must still name no holder:
-// before the confirmation it named the in-house holder and its process.
 func TestAnEdgeRoleHolderOverARepublishedRecordNamesNoHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -55,7 +44,7 @@ func TestAnEdgeRoleHolderOverARepublishedRecordNamesNoHolder(t *testing.T) {
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
 	rig.placeElsewhere(t, foreign, "PUB")
-	if _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), store.RoleClaimRequest{
+	if _, _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), store.RoleClaimRequest{
 		SessionID: foreign, MachineID: "shared-listener", ClientInstanceID: "instance-foreign", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, foreign, err)
 	}
@@ -72,13 +61,6 @@ func TestAnEdgeRoleHolderOverARepublishedRecordNamesNoHolder(t *testing.T) {
 	}
 }
 
-// R2: a role claim's refresh of the claimant's registration (roleSetHandler), made through the
-// claimant's own listener in no edge mode, must not write a RePublished record's projects back as a
-// writer's record. An in-house PUB session's key holds a RePublished record listing PRIV, then that
-// session claims a role through the shared listener. Control in the row: after the RePublish and
-// before the claim, the edge hides the session. After the claim the edge must still hide it: the
-// refresh confirms the stored record by the leader read on every listener, and writes the claim's
-// token's projects (none, for an in-house claim) when it is no writer's.
 func TestAnEdgeHidesASessionAClaimRefreshedFromARepublishedRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -120,10 +102,6 @@ func TestAnEdgeHidesASessionAClaimRefreshedFromARepublishedRecord(t *testing.T) 
 	}
 }
 
-// R6: the edge shows no gone Legion agent of the token's own project, as the README and the
-// changelog say. Two agents under one PRIV issue: a live PRIV session and a gone one. The listing
-// answers the live agent alone. Before the gone check the gone agent's record is a writer's too, so
-// it was shown; the control is the live agent, which the listing must keep.
 func TestAnEdgeShowsNoGoneLegionAgentOfTheTokensProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -182,10 +160,6 @@ func TestAnEdgeShowsNoGoneLegionAgentOfTheTokensProject(t *testing.T) {
 	}
 }
 
-// R9: the registry routes confirm each session they answer by the leader read, so a RePublished
-// record is answered 404, as the full view and the send route are. A live in-house PRIV session is
-// the control, which both routes must answer 200. Covers the registration view (?view=registration)
-// and the full view, whose confirmations the reviewer's mutation left with no failing test.
 func TestAnEdgeHidesARepublishedRecordOnTheRegistryRoutes(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -212,10 +186,6 @@ func TestAnEdgeHidesARepublishedRecordOnTheRegistryRoutes(t *testing.T) {
 	}
 }
 
-// R1-T: a claim's 409 names the holder only when the leader read confirms its record
-// (namesHolderConfirmed). An in-house PRIV session holds a role; the outside claimant's soft claim
-// loses to it. Over a RePublished holder record the 409 names no holder; control: a confirmed holder
-// is named.
 func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -223,7 +193,7 @@ func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 	token := rig.personToken(claimant, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
 	rig.placeElsewhere(t, holder, "PRIV")
-	if _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
+	if _, _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 	named := func(when string) any {
@@ -247,9 +217,6 @@ func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 	}
 }
 
-// R1-T: a role send's answer names the holder only when the leader read confirms its record
-// (roleSend.shownHolder). The send still forwards to the holder; over a RePublished holder record
-// the answer names no holder. Control: a confirmed holder is named.
 func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -262,30 +229,55 @@ func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 	requireStatus(t, rig.call(t, http.MethodPost, holderToken, "/v1/roles/set",
 		fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, holder, role)), http.StatusOK, "the holder's claim")
 	topic := contracts.RoleSubject("PRIV", role)
-	named := func(when string) string {
+	publish := func(when, dedupeKey string) (answer listenerwire.PublishResponse, body string, epochKey bool) {
 		t.Helper()
+		key := ""
+		if dedupeKey != "" {
+			key = fmt.Sprintf(`,"dedupe_key":%q`, dedupeKey)
+		}
 		rec := rig.call(t, http.MethodPost, token, "/v1/messages/publish",
-			fmt.Sprintf(`{"topic":%q,"message":"for the holder","source":"agent","source_session":%q}`, topic, sender))
+			fmt.Sprintf(`{"topic":%q,"message":"for the holder","source":"agent","source_session":%q%s}`, topic, sender, key))
 		requireStatus(t, rec, http.StatusOK, when+": a publish to "+topic)
-		var answer listenerwire.PublishResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
 			t.Fatalf("%s: decode %s: %v", when, rec.Body.String(), err)
 		}
-		return answer.Holder
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &fields); err != nil {
+			t.Fatalf("%s: decode %s as fields: %v", when, rec.Body.String(), err)
+		}
+		_, epochKey = fields["holder_epoch"]
+		return answer, rec.Body.String(), epochKey
 	}
-	if got := named("control"); got != holder {
-		t.Fatalf("control: the role send names holder %q, want %s", got, holder)
+	control, body, _ := publish("control", "")
+	if control.Holder != holder {
+		t.Fatalf("control: the role send names holder %q, want %s", control.Holder, holder)
+	}
+	if control.HolderEpoch == nil || *control.HolderEpoch <= 0 {
+		t.Fatalf("control: the role send's 200 names holder %s with no positive holder_epoch, want its claim's epoch: %s", holder, body)
 	}
 	republishSessionRecord(t, rig, holder, "PRIV")
-	if got := named("after the RePublish"); got != "" {
-		t.Errorf("after a RePublish of %s's record, the role send names holder %q: shownHolder took the cached entry unconfirmed", holder, got)
+	const dedupeKey = "edge-role-send-own-key"
+	for _, row := range []struct {
+		when, dedupeKey string
+		duplicate       bool
+	}{
+		{"after the RePublish", "", false},
+		{"after the RePublish, a publish under a dedupe_key of its own", dedupeKey, false},
+		{"after the RePublish, the same publish again under that dedupe_key", dedupeKey, true},
+	} {
+		got, body, epochKey := publish(row.when, row.dedupeKey)
+		if got.Holder != "" {
+			t.Errorf("%s: after a RePublish of %s's record, the role send names holder %q: shownHolder took the cached entry unconfirmed", row.when, holder, got.Holder)
+		}
+		if epochKey {
+			t.Errorf("%s: the role send's 200 names no holder but carries holder_epoch, the hidden claim's: %s", row.when, body)
+		}
+		if got.Duplicate != row.duplicate {
+			t.Errorf("%s: the role send's 200 answers duplicate %t, want %t: %s", row.when, got.Duplicate, row.duplicate, body)
+		}
 	}
 }
 
-// R9: the Legion agent replacement path confirms the replacement's session by the leader read. An
-// older agent is replaced by a newer of the same role token; the listing names the newer as the
-// older's replaced_by only when the newer's session is confirmed. Over a RePublished record for the
-// newer, the older's replaced_by is null; control: a confirmed newer is named.
 func TestAnEdgeShowsNoReplacementOverARepublishedRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -338,10 +330,6 @@ func TestAnEdgeShowsNoReplacementOverARepublishedRecord(t *testing.T) {
 	}
 }
 
-// R9: the full registry view's not-live branch confirms the session by the leader read. A
-// RePublished record whose updated_at is past the live window reads not-live; the view answers it as
-// a session no listener has heard of (unknownSession, no last_seen), not as a stopped session of the
-// token's project. Control: a live confirmed session answers 200.
 func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -373,12 +361,6 @@ func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 	}
 }
 
-// R10: pruneEdgeInterests judges a session's GitHub topics by the token this replica admitted it on,
-// not by its stored record, and skips a session this replica admitted no registration of. A record
-// and interest row at the edge's own machine for a session the edge never admitted, following a
-// GitHub topic of a repository no served project's answer names: the prune leaves the topic, because
-// nothing here registered the session. A revert to the stored record's projects would read PRIV's
-// answer and remove the topic.
 func TestPruneEdgeInterestsSkipsAnUnadmittedSession(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})

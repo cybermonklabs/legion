@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,62 +22,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// decodedMessage is the checked envelope identity and its workflow fact. A nil Fact is a valid
-// additive or non-workflow event that the shipped reducer acknowledges without a state change.
-// EventID is the id ApplyFact records the fact under (envoyEnvelope.factID).
 type decodedMessage struct {
-	Source  string
-	EventID string
-	// EnvelopeID is the raw event_id. Rank cues keep a separate, project-scoped EventID.
-	EnvelopeID string
-	Fact       Fact
-	// Unread names each optional field the decoder could not read and took as absent. The consumer
-	// logs it; the message is not poison.
-	Unread []string
-	// LegacyName is set for an issue event named in the old form, its key alone
-	// (subjectforms.IssueEventKey), of any project: the consumer counts and logs those while the
-	// old form is still published (consumeMessage).
-	LegacyName bool
-	// Refused is a checks settlement of a repository this daemon hears that the decoder dropped:
-	// the field it could not read, and how (decodeChecks), with what its payload gives of its
-	// identity. It is nil when the decoder refused nothing, and Fact is nil when it is set. A
-	// refused settlement is not poison, since no redelivery reads it otherwise, so the consumer
-	// acknowledges it and logs it once per event id (consumeMessage).
-	Refused *checksRefusal
-	// ForeignHead is a pull-request event of a heard repository on an issue's branch whose
-	// head_repo names another repository, or none (decodePullRequest sets it). Fact is nil when it
-	// is set, and the consumer logs the drop (consumeMessage).
+	Source      string
+	EventID     string
+	EnvelopeID  string
+	Fact        Fact
+	Unread      []string
+	LegacyName  bool
+	Refused     *checksRefusal
 	ForeignHead *foreignHead
-	// IssueKey is the issue key the subject of a Dispatch issue event names
-	// (subjectforms.IssueEventKey), the key the read-back reads the event by
-	// (ConsumerSpec.ReadDispatchEvent); "" for any other message.
-	IssueKey string
-	// ProjectKey is the project named by a project-update subject, not by its payload.
-	ProjectKey string
-	// ClaimedSeq is the sequence the payload of a delivered Dispatch event claims, which the line
-	// of a fact Dispatch does not store names (DispatchEventNotStoredLine); 0 for any other message.
-	ClaimedSeq int64
+	IssueKey    string
+	ProjectKey  string
+	ClaimedSeq  int64
 }
 
-// foreignHead is what a dropped pull-request event on an issue's branch gives of itself: the
-// branch, and the head repository it names, "" where it names none (GitHub sends null once a fork
-// is deleted, and a listener before legion-envoy-v29.1.0 sends no head_repo at all).
 type foreignHead struct {
 	branch, headRepo string
 }
 
-// settlementRead is what a checks settlement's payload gives of the three fields a settlement is
-// matched by across the listener's line that published it and the daemon's lines that dropped it
-// (SettlementIdentity): its head (sha), its generation and its snapshot. Each is nil where its
-// field is absent or does not read as its type: a string, a whole number and a string.
 type settlementRead struct {
 	SHA        *string
 	Generation *int64
 	Snapshot   *string
 }
 
-// readSettlement is what raw gives of its settlement's identity, each field read on its own, so a
-// settlement refused for one of them is still named by the others.
 func readSettlement(raw map[string]json.RawMessage) settlementRead {
 	var read settlementRead
 	if sha, ok := rawString(raw, "sha"); ok {
@@ -91,8 +60,6 @@ func readSettlement(raw map[string]json.RawMessage) settlementRead {
 	return read
 }
 
-// attributes is what was read as log attributes, each field under its own name and every field
-// that did not read left out.
 func (s settlementRead) attributes() []any {
 	var attributes []any
 	if s.SHA != nil {
@@ -107,17 +74,11 @@ func (s settlementRead) attributes() []any {
 	return attributes
 }
 
-// checksRefusal is a checks settlement decodeChecks dropped: why, and what its payload gives of
-// its identity, which decodeMessage carries to decodedMessage.Refused.
 type checksRefusal struct {
 	reason     string
 	settlement settlementRead
 }
 
-// errIssueNameInNeitherForm is an issue event's name that carries its issue's key in neither form
-// (subjectforms.IssueEventKey). It is poison, never another project's event acknowledged with no
-// fact: a daemon that took a name it could not read for another project's would stop working its
-// own in silence, which is what a daemon reading only the old form would do with the new one.
 var errIssueNameInNeitherForm = errors.New("issue event named in neither form of an issue's name")
 
 type envoyEnvelope struct {
@@ -132,16 +93,6 @@ type envoyEnvelope struct {
 	TraceID        string `json:"trace_id"`
 }
 
-// decodeMessage checks the envelope, then decodes the subject's payload. An issue event of
-// another project is decided from the issue key its subject names before the envelope is read: it
-// is a ForeignIssue only where rankWatch, admission's watch of its rank read (nil for none), takes
-// it, and no fact otherwise, and one that does not decode is no fact either, so another project's
-// message is never a give-up of this daemon's (decodeWatchedForeignIssue). For GitHub, an event
-// outside the configured repositories is no fact. links is the decoder's index of the pull
-// requests the issues link (linkIndex), nil for none. On a branch no issue's name gives, a pull
-// request event is a fact only of a pull request an issue links (decodePullRequest), and a push is
-// a Push only where it moves the head branch of such a pull request to a commit, else a BasePush
-// (decodePush).
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
@@ -190,7 +141,9 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		dispatched, err = decodeProjectUpdate(subject, []byte(envelope.Payload))
 		fact, claimedSeq = dispatched.fact, dispatched.seq
 		projectKey = projectOfSubject(subject)
-	case strings.HasPrefix(subject, "notifications.github."):
+	case isStreamSubject(subject):
+		fact, unread, err = decodeStream(subject, envelope, repositories)
+	case strings.HasPrefix(subject, githubSubjectPrefix):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
 		}
@@ -211,14 +164,6 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		ForeignHead: foreign, IssueKey: issueKey, ProjectKey: projectKey, ClaimedSeq: claimedSeq}, nil
 }
 
-// rankEventID is the processed-event id of a rank input that more than one project's daemon
-// applies: a project's `project.updated`, which its own daemon and each daemon whose decision read
-// its setting hear, and another project's issue event a rank watch takes (ForeignIssue). The
-// processed events of every daemon of one database share one table keyed by source and event id
-// (record.Store.MarkProcessed), so the id names the daemon's own project: without it the first
-// daemon to apply the event would make it a duplicate for the others, and their decisions would
-// stand on an input that moved. An issue event of the daemon's own project keeps Dispatch's id,
-// since one daemon alone applies it.
 func rankEventID(project, eventID string) string {
 	return "rank:" + project + ":" + eventID
 }
@@ -247,21 +192,6 @@ func (e envoyEnvelope) valid() error {
 	return nil
 }
 
-// factID is the id the envelope's fact is recorded under in processed_events, which skips a fact
-// already applied (ApplyFact, Applied): the envelope's event_id, except for a GitHub webhook
-// delivery's envelope, whose dedupe_key names the delivery, "github." and its X-GitHub-Delivery
-// (Envoy's GithubEnvelope), and which takes that dedupe_key. The listener mints a new event_id for
-// every request GitHub sends, so a redelivery of the same delivery the stream stored again (asked
-// for after the stream's 72-hour duplicate window, or published without a MsgId) would otherwise
-// be a new fact. The topic is left out, though the stream's MsgId adds it: a review that mentions
-// the trigger is published on its mention topics beside its own, each copy the same fact, decoded
-// from the payload and applied once. A checks settlement keeps its event_id: its dedupe_key names a
-// commit's settlement generation, which Envoy's CI store starts again once the commit's record
-// expires, and processed_events is never pruned. A Dispatch event's event_id is its dedupe_key,
-// `dispatch-<id>` with the id of the event in Dispatch's feed, and that id is what the read-back
-// reads the event by (ConsumerSpec.ReadDispatchEvent and ConsumerSpec.ReadDispatchProjectEvent,
-// handleMessage): an event_id of any other form names no event Dispatch stores
-// (dispatchEventNumber).
 func (e envoyEnvelope) factID() string {
 	if e.Source == "github" && e.DedupeKey == "github."+e.SourceEventID {
 		return e.DedupeKey
@@ -269,44 +199,8 @@ func (e envoyEnvelope) factID() string {
 	return e.EventID
 }
 
-// legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and the whole of the wake durable's filter (OpenConsumers). It is a new leaf under
-// notifications.legion.>, which the stream already carries, so it needs no stream change and no
-// new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
-// A role report names its project in its token, so a daemon decodes another project's role
-// report to no fact (decodeListenerWake) and acknowledges it with no transaction.
 const legionWakeSubject = "notifications.legion.wake"
 
-// decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape
-// is `{"kind":..., "role":..., "session":..., "topic":..., "at":<epoch milliseconds>}`, the
-// listener's own clock in At's shape, because the stream's store time is the NATS server's. A
-// report of a kind this daemon does not know, a role report naming no role, and an agent or
-// followed-topic report naming no session, is no fact rather than poison: a listener of a later
-// release can report a kind this build has no wake for, and nothing is lost by acknowledging it.
-//
-// A role report is no fact either when its token is not of project, the daemon's Dispatch
-// project. A role token is `legion-<project token>-<issue project>-<number>-<role>`
-// (claim.NewToken), and the controller's is `legion-<project token>-controller`; a project token
-// holds no hyphen (claim.ProjectToken). So a token of this project begins with
-// `legion-<project token>-`, and a token of any other project does not. The role is read in
-// either form of a role's name, the token alone or a project and then the token
-// (roleOfProject), and the fact names the token alone. Every daemon reads every report, and
-// without this test each daemon would record each other project's role report in
-// processed_events, where nothing deletes it. Agent and followed-topic reports name a session
-// and no project, and a `listener_ready` report names neither, so they decode for every project.
-//
-// The report's clock is bounded to the daemon's own: a payload naming a time in the future is
-// read as now. The subject is a stream subject, and a publisher that reaches it chooses every
-// field of the envelope and the payload, this `at` and the envelope's source among them; a
-// `listener_ready` dated in the year 9999 would otherwise hold R7's gate open for good
-// (store.PodRecords.RecordListenerReady keeps the greatest it is given), so a session that can
-// publish could have pods released into a silence nothing wakes them out of. The listener
-// refuses a client publish on its own subject as well (packages/envoy/cmd/listener/api.go), so
-// a forged report has to reach the bus directly; this is the half that holds whatever does.
-//
-// A topic reaches the woken role's task as text, so only a plain subject may appear there:
-// a single, bounded NATS publish subject made of printable ASCII without spaces or backticks.
-// Any other topic reads as empty, and the workflow names the session instead.
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {
 		Kind    string          `json:"kind"`
@@ -320,7 +214,6 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
 	}
 	switch report.Kind {
-	case ListenerWakeReady:
 	case ListenerWakeRole:
 		role, ok := roleOfProject(report.Role, project)
 		if !ok {
@@ -344,13 +237,8 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
 }
 
-// maxWakeReportTopicBytes bounds the topic printed in a wake task to the NATS-recommended
-// subject length.
 const maxWakeReportTopicBytes = 255
 
-// wakeReportTopic reads a bounded, concrete NATS subject containing only ASCII bytes from
-// '!' through '~' except the backtick, so the topic can appear as a plain name in the woken
-// role's task. Any other value reads as empty.
 type wakeReportTopic string
 
 func (t *wakeReportTopic) UnmarshalJSON(raw []byte) error {
@@ -372,11 +260,6 @@ func (t *wakeReportTopic) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// roleOfProject reads role in either form of a role's name (subjectforms.CanonicalRole): the
-// token alone, or a Dispatch project and then the token. It returns the token, and whether the
-// token is a role token of project, the daemon's Dispatch project key: the token begins with
-// `legion-<project token>-`, and a name in the new form names project. A project with no token
-// holds no claim, so no role is its.
 func roleOfProject(role, project string) (string, bool) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
@@ -388,17 +271,12 @@ func roleOfProject(role, project string) (string, bool) {
 
 const projectTopicPrefix = "notifications.dispatch.project."
 
-// projectRankEventTypes are the project events that can change a delivery-rank input: a
-// project.updated (its rank order) and a project.access_changed (its visibility). The daemon takes
-// both as the same fact, ProjectUpdated.
 var projectRankEventTypes = []string{"project.updated", "project.access_changed"}
 
-// projectEventSubject is the subject Dispatch publishes a project's event of type on.
 func projectEventSubject(project, eventType string) string {
 	return projectTopicPrefix + project + "." + eventType
 }
 
-// projectOfSubject is the project key a project event subject names.
 func projectOfSubject(subject string) string {
 	trimmed := strings.TrimPrefix(subject, projectTopicPrefix)
 	for _, eventType := range projectRankEventTypes {
@@ -409,7 +287,6 @@ func projectOfSubject(subject string) string {
 	return trimmed
 }
 
-// projectEvent is a Dispatch project event as the daemon reads it.
 type projectEvent struct {
 	ID      int64           `json:"id"`
 	Type    string          `json:"type"`
@@ -426,7 +303,6 @@ func unmarshalProjectEvent(payload []byte) (projectEvent, error) {
 	return event, nil
 }
 
-// decodeProjectUpdate reads the event's id, project and sequence, checking the subject's owner.
 func decodeProjectUpdate(subject string, payload []byte) (dispatchDecoded, error) {
 	event, err := unmarshalProjectEvent(payload)
 	if err != nil {
@@ -435,8 +311,6 @@ func decodeProjectUpdate(subject string, payload []byte) (dispatchDecoded, error
 	return event.decoded(subject)
 }
 
-// decodeProjectReadBack decodes a project event read back from Dispatch's log for project: its
-// owner is project, so it is checked against the subject Dispatch publishes project's event on.
 func decodeProjectReadBack(project string, payload []byte) (dispatchDecoded, error) {
 	event, err := unmarshalProjectEvent(payload)
 	if err != nil {
@@ -445,8 +319,6 @@ func decodeProjectReadBack(project string, payload []byte) (dispatchDecoded, err
 	return event.decoded(projectEventSubject(project, event.Type))
 }
 
-// decoded is the event as the fact the daemon takes, published on subject: a ProjectUpdated with
-// the project's rank revision for an event of projectRankEventTypes, and no fact for another.
 func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
 	if !slices.Contains(projectRankEventTypes, event.Type) {
 		return dispatchDecoded{id: event.ID, seq: event.Seq}, nil
@@ -463,13 +335,6 @@ func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
 	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
 }
 
-// decodeWatchedForeignIssue is another project's issue event as admission's rank read takes it
-// (decodeMessage): a ForeignIssue of the fields that read needs, its key, sequence, status and
-// blockers, where watch takes the key or one of its blockers, and no fact otherwise. Another
-// project's message is never a give-up of this daemon's, so a message that does not decode, or
-// whose event names no issue row, is no fact too; an event type other than an issue's own
-// changes no rank. daemon is the daemon's own project, which the fact's processed-event id names
-// (rankEventID).
 func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {
 	decoded := decodedMessage{LegacyName: legacy}
 	var envelope envoyEnvelope
@@ -489,9 +354,6 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 	return decoded
 }
 
-// decodeForeignIssueEvent reads the rank fields of a delivered or stored foreign issue event.
-// The watch checks the event's own blockers. A stored event that cannot decode is a failed read,
-// while decodeWatchedForeignIssue ignores an undecodable delivery from another project.
 func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []string) bool) (dispatchDecoded, error) {
 	var event struct {
 		ID       int64  `json:"id"`
@@ -528,46 +390,26 @@ type dispatchEvent struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"actor"`
-	Notify *bool  `json:"notify"`
-	Type   string `json:"type"`
-	// CreatedAt is Dispatch's time of the event, zero when the event carries none. A review's
-	// event shares it with the review's own row, which Dispatch writes in the same transaction.
+	Notify    *bool           `json:"notify"`
+	Type      string          `json:"type"`
 	CreatedAt time.Time       `json:"created_at"`
 	Payload   json.RawMessage `json:"payload"`
 }
 
-// mark is the event's place in its issue's event log.
 func (e dispatchEvent) mark() record.EventMark {
 	return record.EventMark{Seq: e.Seq, At: e.CreatedAt.UTC()}
 }
 
-// daemonActor says whether the daemon made the event: its actor is the session the daemon writes
-// every Dispatch status and message of the event's issue under (dispatch.DaemonSession). It is the
-// one statement of that rule, which the decoder (DispatchIssue.DaemonActor) and the set-back's
-// check (StatusChange.DaemonActor) both read. Each reads only issues of the daemon's own project:
-// the decoder skips another project's events (decodeDispatchIssueEvent), and the outbox sets back
-// only its own project's issues. So the session of the event's issue is the session of the
-// daemon's own project, the one its writes name with dispatch_token_broker off and the one its
-// broker token proves with it on (dispatch.WritesAs).
 func (e dispatchEvent) daemonActor() bool {
 	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
 }
 
-// dispatchDecoded is one Dispatch event as its matching decoder reads it: its fact (nil for none),
-// unread fields and stored identity. An own-project issue decoder skips foreign events before it
-// reads their payload. Rank cues use the project or foreign-issue decoder instead.
 type dispatchDecoded struct {
 	fact    Fact
 	unread  []string
 	id, seq int64
 }
 
-// decodeDispatchIssueEvent decodes one Dispatch event of issue key, for project. The stream carries
-// every project's events; one whose key is not a project issue key is another daemon's, and is
-// skipped before its payload is read, so it is never poison here. A field the mirror only records
-// (an issue's claim, an ask's kind) that cannot be read is taken as unknown and named in unread,
-// rather than making the event poison: an event the workflow acts on is never lost to a field it
-// does not act on.
 func decodeDispatchIssueEvent(key, project string, payload []byte) (dispatchDecoded, error) {
 	if !projectIssueKey(key, project) {
 		return dispatchDecoded{}, nil
@@ -590,42 +432,22 @@ func decodeDispatchIssueEvent(key, project string, payload []byte) (dispatchDeco
 	return dispatchDecoded{fact: fact, unread: unread, id: event.ID, seq: event.Seq}, nil
 }
 
-// projectIssueKey says whether key is an issue key of project, which the daemon decodes events
-// of; any other key is another daemon's.
 func projectIssueKey(key, project string) bool {
 	keyProject, _, _ := strings.Cut(key, "-")
 	return keyProject == project && claim.IsIssueKey(key)
 }
 
-// DecodeDispatchEvent decodes one event of issue key of project as Dispatch's issue event log
-// serves it (dispatch.Client.EventsAfter), which is the shape its durable stream carries: the
-// boot catch-up applies what the stream did not deliver through the live decoder, so each event
-// becomes the fact its live delivery would have been. It returns the fields it took as unknown,
-// as the live decoder logs them.
 func DecodeDispatchEvent(project, key string, event []byte) (Fact, []string, error) {
 	decoded, err := decodeDispatchIssueEvent(key, project, event)
 	return decoded.fact, decoded.unread, err
 }
 
-// issueEventTypes is every type of Dispatch event that is an issue event: one that carries the
-// issue as the event leaves it. decodeDispatchEvent reads a DispatchIssue from each such event,
-// walkIssueEvents gives each such event of an issue's event log, and reopenreport reads the
-// issue's status from each such event of its log, so they read one list (IsIssueEvent), and
-// TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape ranges over it too, so a
-// type added here fails that test until a fixture of the resolved shape holds an event of it.
 var issueEventTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 
-// IsIssueEvent says whether a Dispatch event of type typ is an issue event (issueEventTypes).
 func IsIssueEvent(typ string) bool {
 	return slices.Contains(issueEventTypes, typ)
 }
 
-// dispatchFactTypes is every type of Dispatch event that decodeDispatchEvent can decode to a fact:
-// the issue events (issueEventTypes), a document's reviews, versions and digests, an ask's open,
-// close, hand-back and edit, a comment on an ask, an issue's claim and release, and a change of
-// what Dispatch computes for an issue's checks: a check's state at a head, a result's record and
-// retraction, a pull request reaching the issue or leaving it, and a deploy. An event of any other
-// type is no fact.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
@@ -635,43 +457,29 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
-// decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
-// to unread each field it took as unknown. It reads dispatchFactTypes as IsIssueEvent reads
-// issueEventTypes: an event of a type outside the list decodes to no fact.
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	if !slices.Contains(dispatchFactTypes, event.Type) {
 		return nil, nil
 	}
 	if IsIssueEvent(event.Type) {
 		var issue struct {
-			Key          string          `json:"key"`
-			Status       string          `json:"status"`
-			Title        string          `json:"title"`
-			Parent       *string         `json:"parent"`
-			Rank         string          `json:"rank"`
-			RankRevision *int64          `json:"rank_revision"`
-			Priority     json.RawMessage `json:"priority"`
-			// ResolvedPriority and PriorityFrom are the priority Dispatch resolves the issue to and
-			// the issue it comes from (J1 of dispatch://INFRA-5793); an event of a Dispatch release
-			// before it carries neither, and its resolved priority reads as unknown
-			// (issueEventResolved). Changed is the event's list of the fields it changed.
-			ResolvedPriority json.RawMessage `json:"resolved_priority"`
-			PriorityFrom     *string         `json:"priority_from"`
-			Changed          []string        `json:"changed"`
-			Labels           []string        `json:"labels"`
-			ResolvedRepo     json.RawMessage `json:"resolved_repo"`
-			// An event retained from a Dispatch that did not yet send blocked_by decodes to no
-			// blockers, as an issue waiting on nothing does: unlike a missing repository, which the
-			// consumer fills, nothing reads an absence here.
-			BlockedBy []string `json:"blocked_by"`
-			// Claim is present on every issue event of a Dispatch that has claims (null for none),
-			// and absent from an event retained from before it did, which says nothing of the claim.
-			Claim json.RawMessage `json:"claim"`
-			// ExternalLinks is the issue's links (issueEventLinks).
-			ExternalLinks json.RawMessage `json:"external_links"`
-			// WriteID is on the issue of the event of a marked status write alone
-			// (DispatchIssue.WriteID), and absent from every other event.
-			WriteID string `json:"write_id"`
+			Key              string                     `json:"key"`
+			CreatedAt        dispatch.IssueCreationTime `json:"created_at"`
+			Status           string                     `json:"status"`
+			Title            string                     `json:"title"`
+			Parent           *string                    `json:"parent"`
+			Rank             string                     `json:"rank"`
+			RankRevision     *int64                     `json:"rank_revision"`
+			Priority         json.RawMessage            `json:"priority"`
+			ResolvedPriority json.RawMessage            `json:"resolved_priority"`
+			PriorityFrom     *string                    `json:"priority_from"`
+			Changed          []string                   `json:"changed"`
+			Labels           []string                   `json:"labels"`
+			ResolvedRepo     json.RawMessage            `json:"resolved_repo"`
+			BlockedBy        []string                   `json:"blocked_by"`
+			Claim            json.RawMessage            `json:"claim"`
+			ExternalLinks    json.RawMessage            `json:"external_links"`
+			WriteID          string                     `json:"write_id"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -679,10 +487,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.Key != event.IssueKey {
 			return nil, fmt.Errorf("Dispatch issue event payload key disagrees with event issue_key")
 		}
-		// A Dispatch that resolves an issue's repository sends resolved_repo on every issue event,
-		// null for none. An event JetStream retained from an older Dispatch has no such field: it
-		// still carries its actor and sequence, which the workflow's fences read, so it is decoded
-		// with its repository missing, for the consumer's PrepareRepository to fill.
 		missing := issue.ResolvedRepo == nil
 		var resolved *string
 		if !missing {
@@ -705,13 +509,11 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
-		// The event that carries a write id is that write's status event, so its own sequence is
-		// the write's (DispatchIssue.WriteSeq).
 		var writeSeq int64
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
@@ -720,10 +522,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":
-		// kind and carries_version are Dispatch's record of the review, each read as the raw value
-		// of its key, so an absent key reads apart from a present null (dispatch.DecodeReviewKind,
-		// dispatch.DecodeCarriesVersion): a payload written before review kinds holds no kind, and
-		// one written before Dispatch recorded carries holds no carries_version.
 		var artifact struct {
 			ArtifactID     string          `json:"artifact_id"`
 			Version        int             `json:"version"`
@@ -755,9 +553,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Actor: dispatch.Actor(event.Actor), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
 			CarryKnown: carryKnown}, nil
 	case "artifact.version":
-		// digest_owed and content_sha256 are Dispatch's hash gate (R1 of dispatch://INFRA-6065):
-		// a version of a Dispatch that sends neither, or of a document it gives no digest, decodes
-		// with both unset.
 		var artifact struct {
 			ArtifactID string `json:"artifact_id"`
 			Version    struct {
@@ -778,10 +573,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: DispatchArtifactVersion, Version: artifact.Version.Number,
 			Mark: event.mark(), Actor: dispatch.Actor(event.Actor), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
 	case "artifact.digest":
-		// Dispatch's verdict on a version, which its fill writes after the version (R1 and R3 of
-		// dispatch://INFRA-6065): whether the approval of the document stands for it. Its
-		// approved_version is read for nothing: the version approved stays the one of the approval
-		// the gate applied.
 		var digest struct {
 			ArtifactID      string `json:"artifact_id"`
 			Version         int    `json:"version"`
@@ -809,13 +600,9 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Settlement restoring an ask block it retracted appends ask.opened with the block's
-		// original author: nobody asked anything, so it is the ask's state alone.
 		if ask.Restored {
 			return DispatchAskRestored{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), Open: true, Mark: event.mark()}, nil
 		}
-		// A session author with no id cannot be matched to the tree, so the ask is mirrored as one no
-		// session of the tree opened, and the author is reported, rather than the event lost.
 		session := ""
 		if ask.Author.Kind == "session" {
 			if ask.Author.ID == "" {
@@ -829,44 +616,19 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Settlement restoring an ask block it retracted appends ask.answered with the answer
-		// given before the retraction, credited to the editor who restored the block: nobody
-		// answered anything, so it is the ask's state alone.
 		if ask.Restored {
 			return DispatchAskRestored{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), Mark: event.mark()}, nil
 		}
-		// On a closed issue, Dispatch's delete of a document rewrites each ask the close withdrew to
-		// document_deleted, and its restore rewrites each such ask back to withdrawn, each with an
-		// ask.resolved marked quiet (Dispatch's model.AskEventPayload.Quiet) so that its read at a
-		// past time reads the resolution its live read does. The ask was closed before the event
-		// and stays closed after it, and nobody answered or resolved it, so it is no fact. Only an
-		// ask.resolved carries the mark.
-		//
-		// A daemon of the build before reads no `quiet`, and decodes such an event as the close of
-		// an ask it already holds closed, by the person who deleted or restored the document
-		// (DispatchAskClosed): the mirror row of an ask of a tree root stays closed, and that
-		// person's act is recorded on it at the event's sequence (workflow's closeAsk). For a
-		// question, that daemon also relays the close as a person's resolution to the controller
-		// when the issue's tree is parked or lingers after its close, or keeps it for the next
-		// architect start of a root waiting for its slot (relayParkedDecision), as it does every
-		// person's close it reads there: while such a daemon runs, a delete or a restore on a
-		// closed issue can tell the controller of a question resolved that was already closed.
 		if ask.Quiet {
 			return nil, nil
 		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
 			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
-		// A person's decline is the one resolution the daemon acts on: it resumes the root's
-		// architect with Dispatch's own words and the person's note (workflow's resumeTask), so
-		// both travel as data from Dispatch rather than as a copy of four sentences here. Any
-		// other resolution kind, and a close whose payload carries none, is the close alone.
 		if ask.Resolution != nil && ask.Resolution.Kind == ResolutionDeclined {
 			closed.Decline = &record.AskDecline{Note: ask.Resolution.Reason, Words: ask.Resolution.DispatchWords}
 		}
 		return closed, nil
 	case "ask.handed_back":
-		// An approval request its asker returned to the person (Dispatch's handBackApprovalAsk):
-		// whatever the thread held, it now waits on the human, as a session's human-turn reply does.
 		ask, err := decodeAskPayload(event, unread)
 		if err != nil {
 			return nil, err
@@ -874,13 +636,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchAskReply{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), WaitingOn: "human",
 			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}, nil
 	case "ask.edited":
-		// An edit changes an ask's turn only when it moves an approval request: Dispatch appends
-		// ask.edited in a version's own transaction for the document's open approval request
-		// (docs.MoveApprovalAsk), and shows a request whose requested_version is below its version
-		// waiting on its agent (approvalMoved in waitingOnExpression). Any other edit, of a question
-		// or of a request still at the version handed to the person, leaves the turn as it was, and
-		// is no fact. A request edit with no requested_version or no version (an event recorded
-		// before Dispatch kept them) cannot say whether it moved, so it is no fact, and reported.
 		ask, err := decodeAskPayload(event, unread)
 		if err != nil {
 			return nil, err
@@ -897,9 +652,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		return DispatchApprovalMoved{Key: event.IssueKey, Ask: ask.ID, Artifact: ask.Approval.ArtifactID, Mark: event.mark()}, nil
 	case "comment.created", "comment.answered":
-		// comment.answered is a reply a session sends through a delivery's callback (Dispatch's
-		// comment_delivery), which joins its thread as comment.created does and carries the same
-		// ask_id, ask_state and ask_waiting_on. A comment on no ask is no fact.
 		var comment struct {
 			ID        string `json:"id"`
 			Ask       string `json:"ask_id"`
@@ -913,25 +665,15 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if comment.Ask == "" {
 			return nil, nil
 		}
-		// The answer loop's own reply, posted in a stopped agent's name, is nobody's act on the
-		// ask: it is no fact at all (AnswerMarker). The agent did not write it, so it hands no
-		// question of its tree back to the person and moves no root's wait; the person it answers
-		// already had their reply read, as the reply that woke the loop. The loop posts in a
-		// session's name alone, so the marker is its own only in a session's comment: a person's
-		// reply that holds it, such as one quoting the loop's reply, is that person's reply.
 		if event.Actor.Kind == "session" && strings.Contains(comment.Body, AnswerMarker) {
 			return nil, nil
 		}
-		// A turn the daemon cannot read could be either, so the reply moves nothing.
 		switch comment.WaitingOn {
 		case "", "human", "agent":
 		default:
 			*unread = append(*unread, fmt.Sprintf("ask_waiting_on %q is no turn", comment.WaitingOn))
 			return nil, nil
 		}
-		// Only an open ask has a turn, so a reply with no turn is on a closed ask (DispatchAskReply).
-		// The ask's state says so outright where Dispatch sends it; a reply whose state and turn
-		// disagree could mean either, so it moves nothing.
 		if comment.State != "" && (comment.State == "open") != (comment.WaitingOn != "") {
 			*unread = append(*unread, fmt.Sprintf("ask_state %q disagrees with ask_waiting_on %q", comment.State, comment.WaitingOn))
 			return nil, nil
@@ -945,8 +687,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
 		}
-		// A claim event whose claim cannot be named records nothing: the next issue event, the
-		// periodic re-read or the next boot's listing carries the claim Dispatch shows.
 		holder, known := issueEventClaim(payload.Claim, unread)
 		if known && event.Type == "issue.claimed" && holder == "" {
 			*unread = append(*unread, "claim is null on issue.claimed")
@@ -959,11 +699,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	case "check.state_changed":
 		return decodeCheckState(event)
 	case "result.recorded", "result.retracted":
-		// A result's events are appended on the issue whose Verification document holds the check
-		// (the event's issue_key), whichever issue the result was recorded on, which the payload's
-		// issue names. A field that cannot be read is named in unread rather than making the event
-		// poison: the event's one act is to have the issue's checks read again, which needs only
-		// its issue.
 		var result struct {
 			ResultID string `json:"result_id"`
 			Check    string `json:"check_block_id"`
@@ -988,39 +723,17 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		return changed, nil
 	case "issue.pull_request_attribution_changed":
-		// A pull request reached the issue or left it, which can change the commits Dispatch
-		// compares each check's results with. Dispatch appends the event on each issue the move
-		// concerns, so this one is the event's issue.
 		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	case "deploy.recorded":
-		// A new deploy of a program: Dispatch appends it on each open issue that holds a result,
-		// not retracted, of a live check that reads that program or names none, so this one is the
-		// event's issue. It can turn a pass of such a check into unknown, or unknown into a pass.
 		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	default:
 		return nil, nil
 	}
 }
 
-// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
-// lowercase hex digits, as Dispatch stores a pull request's head.
-var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
-// checkStateReasons is the closed list the event's schema accepts for why a check's state is not
-// yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
-// reasons Dispatch gives a pass.
 var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.PassStandsReasonNoResult,
 	dispatch.PassStandsReasonPassAndFail, dispatch.PassStandsReasonReadFailed}
 
-// decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
-// model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
-// the workflow keeps as the newest state of a check at a head, and moves nothing by. A null check
-// artifact and check version are "" and 0, and an absent serial is 0. A payload of another issue,
-// with no repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`,
-// a reason outside the closed list (checkStateReasons), a CI case outside the closed list
-// (cicase.Known), a field of another JSON type, a check with no state or a state of no check
-// cannot be kept as a state, so each is an error and the consumer terminates the event as poison:
-// a fact the workflow cannot read must not pass in silence, as a nil fact would.
 func decodeCheckState(event dispatchEvent) (Fact, error) {
 	var payload struct {
 		Issue           string   `json:"issue"`
@@ -1036,6 +749,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		Roles           []string `json:"roles"`
 		Results         []string `json:"results"`
 		CICase          string   `json:"ci_case"`
+		FailedCIRunIDs  []int64  `json:"failed_ci_run_ids"`
 		Serial          int64    `json:"serial"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
@@ -1046,8 +760,8 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !commitHead.MatchString(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !commitid.Valid(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not a whole commit id: %s", payload.Head, commitid.Words)
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):
@@ -1055,7 +769,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 	}
 	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
 		PullRequests: payload.PullRequests, Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles,
-		Results: payload.Results, CICase: payload.CICase, Serial: payload.Serial}
+		Results: payload.Results, CICase: payload.CICase, FailedCIRunIDs: payload.FailedCIRunIDs, Serial: payload.Serial}
 	if payload.CheckArtifactID != nil {
 		fact.CheckArtifactID = *payload.CheckArtifactID
 	}
@@ -1080,10 +794,6 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 	return fact, nil
 }
 
-// issueEventClaim reads an issue event's claim, `<kind>:<id>`, "" for null, and whether the event
-// showed it at all: an absent field is unknown, and so is a claim that is no claim object or one
-// naming no actor, each of those two named in unread. The daemon's decoder reads every claim an
-// event carries by it.
 func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 	if raw == nil {
 		return "", false
@@ -1108,17 +818,8 @@ func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 	return claimed.Actor.Kind + ":" + claimed.Actor.ID, true
 }
 
-// UnreadExternalLinksPrefix identifies the unreadable external-links field note.
 const UnreadExternalLinksPrefix = "external_links "
 
-// issueEventLinks reads an issue event's links (external_links) as the pull requests they name,
-// each once, in Dispatch's order (pullRequestLink), and whether the event named the links at all.
-// An absent field (an event of a Dispatch before it sent them) says nothing of them, and so does a
-// null, which Dispatch writes for an issue whose links it did not read (model.Issue's
-// ExternalLinks left nil); a value that is no list of links does too, and is named in unread
-// rather than making the event poison, for the reason a bad priority is. A link whose URL names
-// no pull request is no pull request of the issue, with no note: Dispatch takes any absolute
-// HTTP(S) URL as a link.
 func issueEventLinks(raw json.RawMessage, unread *[]string) ([]PullRequestLink, bool) {
 	if raw == nil {
 		return nil, false
@@ -1140,35 +841,17 @@ func issueEventLinks(raw json.RawMessage, unread *[]string) ([]PullRequestLink, 
 	return links, true
 }
 
-// pullRequestURL is the form of a link that names a pull request, the rule of Dispatch's
-// linkedPullRequestTerms (packages/envoy/internal/dispatch/delivery/linked_pull_requests.go):
-// https://github.com/<owner>/<name>/pull/<number>, the owner and the name held to the patterns of
-// GitHub's names that rule reads them with (refs.GitHubOwnerPattern and refs.GitHubNamePattern,
-// written out here, since packages/envoy's internal packages are its own), and the number to nine
-// digits with no leading zero, so that it reads as an int on every platform. A name of `.` or `..`
-// alone is no repository (pullRequestLink).
 var pullRequestURL = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$`)
 
-// pullRequestLink is the pull request url names, and whether it names one (pullRequestURL): its
-// repository lowercased, owner/name, as linkedPullRequestTerms reads it, and its number. A name of
-// `.` or `..` is no repository: a read builds `/repos/{owner}/{name}/...` from the two, and a dot
-// segment would send it up the path. Unlike that rule, which keeps the pull requests of another
-// repository than the issue's alone, a link into the issue's own repository counts too: a pull
-// request the issue links is one of its pull requests wherever it is (D2 of dispatch://INFRA-5910).
 func pullRequestLink(url string) (PullRequestLink, bool) {
 	part := pullRequestURL.FindStringSubmatch(url)
 	if part == nil || part[2] == "." || part[2] == ".." {
 		return PullRequestLink{}, false
 	}
-	// pullRequestURL takes nine digits at most, which every int holds, so Atoi cannot fail.
 	number, _ := strconv.Atoi(part[3])
 	return PullRequestLink{Repo: strings.ToLower(part[1] + "/" + part[2]), Number: number}, true
 }
 
-// appendPullRequestLink is links with the pull request url names (pullRequestLink) after them,
-// where url names one that links does not hold yet, and links as they are otherwise: the one rule
-// by which the links of an event (issueEventLinks) and of Dispatch's row of the issue (DetailLinks)
-// take each pull request once, in Dispatch's order.
 func appendPullRequestLink(links []PullRequestLink, url string) []PullRequestLink {
 	if pull, ok := pullRequestLink(url); ok && !slices.Contains(links, pull) {
 		return append(links, pull)
@@ -1176,12 +859,6 @@ func appendPullRequestLink(links []PullRequestLink, url string) []PullRequestLin
 	return links
 }
 
-// issueEventPriority reads one of an issue event's priorities, field, `priority` for the issue's
-// own and `resolved_priority` for the one Dispatch resolves it to: Dispatch's 0 for P0 to 3 for P3
-// or null, as the record keeps it (record.DecodePriority); an absent field is none. A value
-// Dispatch never writes, a level outside 0 to 3 or no integer at all, is none and named in unread,
-// under field's name, rather than making the event poison: the event can carry a status the
-// workflow acts on.
 func issueEventPriority(field string, raw json.RawMessage, unread *[]string) record.Priority {
 	if raw == nil {
 		return record.NoPriority
@@ -1196,14 +873,6 @@ func issueEventPriority(field string, raw json.RawMessage, unread *[]string) rec
 	return priority
 }
 
-// issueEventResolved reads an issue event's resolved priority and the issue it comes from, as the
-// record keeps them (record.Resolved): unknown where the event carries no `resolved_priority`, as an
-// event of a Dispatch release before dispatch://INFRA-5793 does, and else read as the issue's own
-// priority is (issueEventPriority), a present null being no priority. `priority_from` is kept only
-// where it is an issue key, as `parent` is: the state serves it as `priorityFrom`, which its
-// readers take for an issue key (the plugin's schema refuses the whole state for one that is not).
-// One that is not is no issue and named in unread rather than making the event poison, for the
-// reason a bad level is; null or empty is none, with no note.
 func issueEventResolved(raw json.RawMessage, from *string, unread *[]string) record.Resolved {
 	if raw == nil {
 		return record.Resolved{}
@@ -1217,9 +886,6 @@ func issueEventResolved(raw json.RawMessage, from *string, unread *[]string) rec
 	return resolved
 }
 
-// resolvedOnly says an issue event's `changed` names the resolved priority and nothing else: the
-// event Dispatch appends on an issue whose ancestor's priority or parent changed (J3 of
-// dispatch://INFRA-5793). An event that names no field changed nothing it says, and is not one.
 func resolvedOnly(changed []string) bool {
 	if len(changed) == 0 {
 		return false
@@ -1232,13 +898,6 @@ func resolvedOnly(changed []string) bool {
 	return true
 }
 
-// askPayload is what the daemon reads of an ask.* event's payload, which is the ask itself
-// (Dispatch's model.AskEventPayload and AskEditEventPayload): its id, its kind, the author of an
-// opening, settlement's restored mark, the quiet mark of an ask.resolved that rewrites an already
-// closed ask's resolution, an approval request's document with the version it now names and the
-// version its agent last handed to the person, and a close's resolution (Dispatch's
-// model.AskResolution), which says why a resolved ask needs no human answer and carries the
-// person's note and Dispatch's own words apart.
 type askPayload struct {
 	ID     string `json:"id"`
 	Kind   string `json:"kind"`
@@ -1247,9 +906,6 @@ type askPayload struct {
 		ID   string `json:"id"`
 	} `json:"author"`
 	Restored bool `json:"restored"`
-	// Quiet is read of an ask.resolved alone: an ask.edited carries a `quiet` of its own, which
-	// marks a version move of an approval request (Dispatch's AskEditEventPayload.Quiet), and the
-	// ask.edited case reads the versions instead.
 	Quiet    bool `json:"quiet"`
 	Approval *struct {
 		ArtifactID       string `json:"artifact_id"`
@@ -1264,7 +920,6 @@ type askPayload struct {
 	kind string
 }
 
-// decodeAskPayload reads event's ask, refusing one with no id, with its kind as askKind keeps it.
 func decodeAskPayload(event dispatchEvent, unread *[]string) (askPayload, error) {
 	var ask askPayload
 	if err := json.Unmarshal(event.Payload, &ask); err != nil {
@@ -1277,7 +932,6 @@ func decodeAskPayload(event dispatchEvent, unread *[]string) (askPayload, error)
 	return ask, nil
 }
 
-// artifact is the document an approval request asks a person to approve, "" for any other ask.
 func (a askPayload) artifact() string {
 	if a.kind != record.AskApproval || a.Approval == nil {
 		return ""
@@ -1285,9 +939,6 @@ func (a askPayload) artifact() string {
 	return a.Approval.ArtifactID
 }
 
-// askKind is an ask event's kind as the mirror keeps it: record.AskQuestion or record.AskApproval,
-// and "" for an absent kind or one this daemon does not know (an event retained from before
-// Dispatch had the two, whose kind is `action`), the latter named in unread.
 func askKind(kind string, unread *[]string) string {
 	switch kind {
 	case record.AskQuestion, record.AskApproval, "":
@@ -1309,10 +960,136 @@ func isJSONObject(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &item) == nil && item != nil
 }
 
-// githubDecoded is what decodeGitHubFact reads of one GitHub event, each part as decodedMessage
-// carries it: the fact, each optional field it could not read (unread), a checks settlement it
-// refused (refused), and a pull request on an issue's branch it dropped for its head repository
-// (foreign).
+const githubSubjectPrefix = "notifications.github."
+
+var streamTypeSources = map[string]string{
+	"merge_conflict": "github", "head_changed": "github", "state_changed": "github", "review_submitted": "github",
+	"check_suite_status_changed": "github", "read": "envoy", "unwatched": "envoy",
+}
+
+var streamNumber = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
+
+func isStreamSubject(subject string) bool {
+	rest, ok := strings.CutPrefix(subject, githubSubjectPrefix)
+	if !ok {
+		return false
+	}
+	for range 2 {
+		if _, rest, ok = strings.Cut(rest, "."); !ok {
+			return false
+		}
+	}
+	kind, _, _ := strings.Cut(rest, ".")
+	return kind == subjectforms.GithubEventStreamsKind
+}
+
+func decodeStream(subject string, envelope envoyEnvelope, repositories []ghrepo.Repository) (Fact, []string, error) {
+	tokens := strings.Split(subject, ".")
+	if len(tokens) != 7 || !streamNumber.MatchString(tokens[5]) {
+		return nil, nil, fmt.Errorf("stream subject %q is not notifications.github.<owner>.<name>.stream.<number>.<type>", subject)
+	}
+	streamType := tokens[6]
+	source, known := streamTypeSources[streamType]
+	switch {
+	case !known:
+		return nil, nil, fmt.Errorf("stream subject %q names type %q, which cipher does not publish", subject, streamType)
+	case envelope.Source != source:
+		return nil, nil, fmt.Errorf("stream type %s has envelope source %q, want %q", streamType, envelope.Source, source)
+	}
+	prefix := strings.Join(tokens[:4], ".")
+	var heard []ghrepo.Repository
+	for _, repository := range repositories {
+		if strings.EqualFold(GitHubRepositoryPrefix(repository), prefix) {
+			heard = append(heard, repository)
+		}
+	}
+	if len(heard) == 0 {
+		return nil, nil, nil
+	}
+	if len(heard) > 1 {
+		names := make([]string, len(heard))
+		for at, repository := range heard {
+			names[at] = repository.String()
+		}
+		return nil, nil, fmt.Errorf("stream subject %q is ambiguous: heard repositories %s share its prefix", subject, strings.Join(names, ", "))
+	}
+	repo := heard[0].String()
+	number, _ := strconv.Atoi(tokens[5])
+	switch streamType {
+	case "merge_conflict":
+		return decodeStreamConflict(repo, number, envelope)
+	case "read":
+		fact, err := decodeStreamRead(repo, number, envelope.Payload)
+		return fact, nil, err
+	case "unwatched":
+		fact, err := decodeStreamUnwatched(repo, number, envelope.Payload)
+		return fact, nil, err
+	}
+	return nil, nil, nil
+}
+
+func decodeStreamConflict(repo string, number int, envelope envoyEnvelope) (Fact, []string, error) {
+	fact := PullRequestConflictSeen{Repo: repo, Number: number, EventID: envelope.SourceEventID}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal([]byte(envelope.Payload), &raw) != nil || raw == nil {
+		return fact, []string{"time"}, nil
+	}
+	at, ok := rawTimestamp(raw, "time")
+	if !ok {
+		return fact, []string{"time"}, nil
+	}
+	fact.At = at
+	return fact, nil, nil
+}
+
+type streamRead struct {
+	Why              string    `json:"why"`
+	ReadAt           time.Time `json:"read_at"`
+	HeadSHA          string    `json:"head_sha"`
+	BaseRef          string    `json:"base_ref"`
+	BaseSHA          string    `json:"base_sha"`
+	State            string    `json:"state"`
+	Merged           bool      `json:"merged"`
+	Draft            bool      `json:"draft"`
+	Mergeable        *bool     `json:"mergeable"`
+	MergeableState   string    `json:"mergeable_state"`
+	ReviewsRequested *int      `json:"reviews_requested"`
+}
+
+func decodeStreamRead(repo string, number int, payload string) (Fact, error) {
+	var read streamRead
+	if err := json.Unmarshal([]byte(payload), &read); err != nil {
+		return nil, fmt.Errorf("decode the stream read of %s#%d: %w", repo, number, err)
+	}
+	switch {
+	case read.HeadSHA == "":
+		return nil, fmt.Errorf("the stream read of %s#%d names no head_sha", repo, number)
+	case read.ReadAt.IsZero():
+		return nil, fmt.Errorf("the stream read of %s#%d names no read_at", repo, number)
+	case read.ReviewsRequested != nil && *read.ReviewsRequested < 0:
+		return nil, fmt.Errorf("the stream read of %s#%d names %d review requests", repo, number, *read.ReviewsRequested)
+	}
+	return PullRequestStreamRead{Repo: repo, Number: number, Why: read.Why, ReadAt: read.ReadAt.UTC(), HeadSHA: read.HeadSHA,
+		BaseRef: read.BaseRef, BaseSHA: read.BaseSHA, State: read.State, Merged: read.Merged, Draft: read.Draft,
+		Mergeable: read.Mergeable, MergeableState: read.MergeableState, ReviewsRequested: read.ReviewsRequested}, nil
+}
+
+type streamUnwatched struct {
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
+func decodeStreamUnwatched(repo string, number int, payload string) (Fact, error) {
+	var unwatched streamUnwatched
+	if err := json.Unmarshal([]byte(payload), &unwatched); err != nil {
+		return nil, fmt.Errorf("decode the stream unwatched notice of %s#%d: %w", repo, number, err)
+	}
+	if unwatched.Reason == "" {
+		return nil, fmt.Errorf("the stream unwatched notice of %s#%d names no reason", repo, number)
+	}
+	return PullRequestUnwatched{Repo: repo, Number: number, Reason: unwatched.Reason, At: unwatched.At.UTC()}, nil
+}
+
 type githubDecoded struct {
 	fact    Fact
 	unread  []string
@@ -1320,28 +1097,11 @@ type githubDecoded struct {
 	foreign *foreignHead
 }
 
-// decodeGitHubFact decodes one GitHub event's payload into its fact, with each optional field it
-// could not read (unread). refused is set only for a checks settlement of a heard repository that
-// decodeChecks dropped: a payload that is no object, names a repository this daemon does not hear,
-// or is of another kind is no checks settlement of this daemon, and is no fact in silence. foreign
-// is set only for a pull-request event on an issue's branch whose head_repo names another
-// repository, which the consumer logs at INFO, or none, which it logs at WARN (decodePullRequest).
-// links is the decoder's index of the pull requests the issues link (linkIndex). A review, a checks
-// settlement and a push of a pull request the index holds under another name than the event's
-// repository, a link's name of a repository GitHub renamed with no configured rename
-// (Consumers.SetLinkRepository), name it by that name, the one the record keeps its row under, as
-// its pull request events do (decodePullRequest).
 func decodeGitHubFact(subject string, repositories []ghrepo.Repository, links *linkIndex, payload string) (decoded githubDecoded, err error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &raw); err != nil || raw == nil {
 		return githubDecoded{}, nil
 	}
-	// The payload names the event's repository; the subject's segments cannot, since a name may hold
-	// a dot. Only the event of a repository GitHub intake hears (ConsumerSpec.Repositories, as
-	// SetRepositories changes them) is this daemon's, matched case-insensitively as GitHub matches
-	// owner and repository names, and its fact names the heard repository. The heard set already
-	// carries both names of a configured rename (the daemon's heardRepositories), so the match
-	// itself takes no equivalence.
 	repo, _ := rawString(raw, "repo")
 	at := slices.IndexFunc(repositories, func(heard ghrepo.Repository) bool { return strings.EqualFold(heard.String(), repo) })
 	if at < 0 {
@@ -1365,38 +1125,9 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, links *l
 			decoded.refused = &checksRefusal{reason: reason, settlement: readSettlement(raw)}
 		}
 	}
-	// Comments, and every other kind, route to the current role but do not change the durable
-	// workflow record.
 	return decoded, err
 }
 
-// decodePullRequest decodes a pull request's lifecycle event whose head is a branch of the event's
-// repository itself, on an issue's branch (claim.BranchIssue), or of a pull request an issue links
-// (links), on whatever branch. One of any other pull request on any other branch is no fact, read
-// before anything but its branch and number, from the payload and the index in memory, so it is
-// acknowledged without a transaction: the workflow records a pull request only on an issue's
-// branch (PullRequestOpened), or one an issue links, and every later event applies only to a
-// recorded one. A repository the daemon hears whose other pull requests open and move many times
-// a minute would otherwise cost the daemon one transaction under the fact lock (ApplyFact) for
-// every one, all of them changing nothing. Every action carries head_ref and the number. A pull
-// request that only names an issue, in its body, its title or its branch, is none of the issue's
-// (D2 of dispatch://INFRA-5910), and decodes to nothing here.
-//
-// A pull request's branch is a branch of its head repository, and a fork's branch can carry an
-// issue's branch name, so one on an issue's branch is the event's repository's own only when
-// head_repo names repository, the heard repository the event's repo matched. Both are the names
-// GitHub holds the two repositories under as it sends the event, so they are compared without case
-// and with no configured rename: after a transfer, a repository at the name it moved from is
-// another repository. A head_repo that is absent or empty (GitHub sends null once a fork is
-// deleted) names no repository and so not this one either. Such an event is no fact, and its
-// branch and head_repo are returned (foreignHead) for the consumer to log. An event of a pull
-// request an issue links is held to the same test, so a fork's head is no fact whether or not an
-// issue links it; on a branch no issue's name gives it is dropped with no line, as every other
-// event of such a branch is, and the read of the link refuses the fork and tells the issue's
-// architect (record.LinkRefusedFork). An event of a pull request the index holds under another name
-// than the event's repository, a link's name of a repository GitHub renamed with no configured
-// rename (Consumers.SetLinkRepository), names it by that name, the one the record keeps its row
-// under.
 func decodePullRequest(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
 	branch, _ := rawString(raw, "head_ref")
 	_, isIssueBranch := claim.BranchIssue(branch)
@@ -1421,21 +1152,15 @@ func decodePullRequest(repository ghrepo.Repository, links *linkIndex, raw map[s
 	return fact, nil, err
 }
 
-// pullRequestFact is the fact of a pull request's lifecycle event on branch, an issue's or the head
-// branch of a pull request an issue links, named repo (decodePullRequest), by its action; an action
-// the workflow reads none of, or one it reads at a head the event does not name, is no fact.
 func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact, error) {
 	number, action, ok := githubIdentity(raw)
 	if !ok {
 		return nil, nil
 	}
 	sha, _ := rawString(raw, "head_sha")
-	// The listener normalizes GitHub's base.ref to base_ref; one that predates the field carries
-	// none, and the base is then left as the record has it, for the next read to fill.
 	base, _ := rawString(raw, "base_ref")
 	body, _ := rawString(raw, "body")
 	updatedAt, _ := rawTimestamp(raw, "updated_at")
-	// The listener sends "true" or "false" for every pull_request action; an older one sends none.
 	var draft *bool
 	if action == "opened" || action == "reopened" || action == "synchronize" {
 		if flag, ok := rawString(raw, "draft"); ok && (flag == "true" || flag == "false") {
@@ -1444,7 +1169,6 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 	}
 	switch action {
 	case "opened", "reopened":
-		// A reopened pull request is open again, recorded as when it opened.
 		if sha == "" {
 			return nil, nil
 		}
@@ -1459,6 +1183,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
 			UpdatedAt: updatedAt, Draft: draft}, nil
+	case "edited":
+		state, _ := rawString(raw, "state")
+		if state != "open" || base == "" || sha == "" || updatedAt.IsZero() {
+			return nil, nil
+		}
+		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base,
+			UpdatedAt: updatedAt, BaseOnly: true}, nil
 	case "closed":
 		if merged, _ := rawString(raw, "merged"); merged == "true" {
 			return mergedFact(repo, number, sha, base, raw), nil
@@ -1466,8 +1197,6 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		closedAt, _ := rawTimestamp(raw, "closed_at")
 		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt, ClosedAt: closedAt}, nil
 	case "dequeued":
-		// A removal from the merge queue is told at the head it left the queue at. One the
-		// listener sends with no head names none, so it is no fact, as a synchronize with none is no fact.
 		if sha == "" {
 			return nil, nil
 		}
@@ -1479,8 +1208,6 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		}
 		return dequeued, nil
 	case "review_requested", "review_request_removed":
-		// A review request opened or withdrawn moves what a `blocked` head's round waits on, and
-		// the read it asks for counts the requests; one with no head names none to read for.
 		if sha == "" {
 			return nil, nil
 		}
@@ -1492,18 +1219,12 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 	}
 }
 
-// mergedFact is the merge a pull_request event that says `merged` reports: the merge commit, the
-// head and base the event names, and GitHub's merged_at.
 func mergedFact(repo string, number int, sha, base string, raw map[string]json.RawMessage) PullRequestMerged {
 	mergeSHA, _ := rawString(raw, "merge_commit_sha")
-	// A merged_at that is absent or does not parse is left zero (rawTimestamp).
 	mergedAt, _ := rawTimestamp(raw, "merged_at")
 	return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}
 }
 
-// linkName is the name a fact of pull request number of repository carries: the name the index
-// holds it under where an issue links it under another name that a read answered as repository
-// (linkIndex.linked), and repository's own otherwise.
 func linkName(links *linkIndex, repository ghrepo.Repository, number int) string {
 	if named, linked := links.linked(repository.String(), number); linked {
 		return named
@@ -1513,7 +1234,7 @@ func linkName(links *linkIndex, repository ghrepo.Repository, number int) string
 
 func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
+	if !ok || (action != "submitted" && action != "dismissed") {
 		return nil, nil, nil
 	}
 	state, _ := rawString(raw, "state")
@@ -1522,8 +1243,6 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 	author, _ := rawString(raw, "author")
 	body, _ := rawString(raw, "body")
 	bodyTruncated, _ := rawString(raw, "body_truncated")
-	// The listener carries GitHub's review id as a decimal string; one that predates it carries
-	// none, and the review is then ordered by when it is processed.
 	var id int64
 	if text, ok := rawString(raw, "review_id"); ok && text != "" {
 		parsed, err := strconv.ParseInt(text, 10, 64)
@@ -1532,9 +1251,12 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 		}
 		id = parsed
 	}
-	// submitted_at is GitHub's RFC 3339 time; a listener that predates it carries none. One that
-	// cannot be read is taken as none, and reported: a review without a time is ordered by its id,
-	// so it is recorded rather than lost as poison.
+	if action == "dismissed" {
+		if id == 0 {
+			return nil, nil, fmt.Errorf("dismissed review has no review_id")
+		}
+		state = "dismissed"
+	}
 	submittedAt, ok := rawTimestamp(raw, "submitted_at")
 	var unread []string
 	if !ok {
@@ -1544,39 +1266,6 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
 }
 
-// decodePush decodes a push to a branch: to an issue's branch, or a task's (claim.BranchIssue), or
-// to the head branch of a pull request an issue links (links), it is the Push the workflow applies
-// to the pull requests it records there, and to any other branch it is a BasePush. Each is the
-// notice the daemon gets that a pull request's base moved: the workflow applies a Push as a push to
-// a base as well (workflow's push), since the pull request of a task that needs another is based on
-// that task's branch, and a linked pull request's head branch can be the base of other pull
-// requests too. GitHub recomputes whether each head on a base still merges into it when the base
-// moves and sends no event for the pull request itself, so a head the record holds as clean goes
-// behind or dirty unheard. A push names its branch and no pull request, so the head branch of a
-// linked pull request is one the index holds once a read of it told it (Consumers.SetLinkHead);
-// until then a push of it is a BasePush, as it was before the link. A push of the head branch of a
-// pull request the index holds under another name, which a read answered as the event's repository
-// (Consumers.SetLinkRepository), names it by that name, and carries the event's repository as its
-// BaseRepo, under which the other pull requests on that branch are recorded.
-//
-// A base push costs the daemon one transaction under the fact lock (ApplyFact), which a heard
-// repository that other automation pushes to many times a minute pays per push; the cost is paid
-// because the alternative is a mergeability the record cannot know is stale. The handler's first
-// read is one indexed lookup of the open pull requests recorded on that base
-// (record.Store.OpenPullRequestsOnBase), and it ends the transaction at once when there are none,
-// which is every push to a branch Legion has no pull request on.
-//
-// A push to anything but a branch - a tag - is no fact, and neither is one that names no branch or
-// no commit it left.
-//
-// A push to an issue's branch whose after is record.NoCommit is no fact either. It is GitHub
-// deleting the branch, which a repository that deletes a merged pull request's branch
-// (delete_branch_on_merge) does right after every merge. The deletion names no head, so it is no
-// Push. Workflow's push refuses a deletion from any other source too, and says why. A push to a
-// base with that after is still a BasePush: the commit it records (record.PullRequest.BaseMoved) is
-// only a mark that the merge state on record may be stale. It is compared for equality and cleared
-// by the next read, and nothing reads it as a commit. So is the deletion of a linked pull request's
-// head branch, which names no head either and may be another pull request's base.
 func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, error) {
 	ref, _ := rawString(raw, "ref")
 	branch, isHead := strings.CutPrefix(ref, "refs/heads/")
@@ -1591,14 +1280,14 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	before, _ := rawString(raw, "before")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		linked := false
-		if after != record.NoCommit {
+		if !commitid.Zero(after) {
 			named, linked = links.headLinked(named, branch)
 		}
 		if !linked {
 			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
 	}
-	if after == record.NoCommit {
+	if commitid.Zero(after) {
 		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")
@@ -1610,28 +1299,6 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	return push, nil
 }
 
-// decodeChecks decodes a checks settlement of the pull request its subject names. A settlement
-// that lacks any field the daemon orders or judges it by - its head, check runs, generation,
-// snapshot, failed or cancelled - is no fact, and refused names that field and what was wrong
-// with it, the first such field in that order, which the consumer logs (decodedMessage.Refused):
-// a settlement dropped in silence leaves its pull request waiting with nothing to say why
-// (dispatch://INFRA-4135 R6). refused is "" for a settlement that decodes. What it says beyond
-// those costs the rest nothing: each part the decoder cannot read is taken as absent and named in
-// the unread list the consumer logs, every such part rather than the first. A run's word that is
-// no word (rawCheckRuns) is dropped from that run alone, which is then named by its conclusion. A
-// skipped group that cannot be read names no run skipped. Its commit statuses are read last
-// (rawStatuses): a list that cannot be read marks the fact so (PullRequestChecks.StatusesUnread),
-// rather than the settlement's check runs being lost with it. The fact names the pull request as
-// linkName names it.
-//
-// Each run the skipped group names is skipped (record.RunSkipped), the one conclusion the decoder
-// puts on a run: the failed and cancelled groups are read into the lists, from which classify
-// concludes every other run (stampedRuns), and those lists come first there, so a name the
-// listener put in both (which it never does) is still failed or cancelled. A name the group gives
-// with no run in check_runs changes nothing, and a settlement without the group names no run
-// skipped. The optional concluded_runs, the older run that stands for a check whose latest run
-// GitHub skipped, is read on its own (rawConcludedRuns) into PullRequestChecks.Concluded, and puts
-// no conclusion on a run of check_runs.
 func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (fact Fact, unread []string, refused string) {
 	number, ok := rawNumber(raw, "number")
 	if !ok {
@@ -1699,10 +1366,6 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	return checks, unread, ""
 }
 
-// concludedGroups is the conclusion each group a concluded run can be in comes to, as the
-// settlement's groups of check_runs come to them (decodeChecks, classify's stampedRuns): passed
-// succeeded, failed failed, cancelled was cancelled, and skipped - a neutral run, which the
-// listener groups skipped - is skipped.
 var concludedGroups = map[string]record.RunConclusion{
 	"passed":    record.RunSucceeded,
 	"failed":    record.RunFailed,
@@ -1710,15 +1373,6 @@ var concludedGroups = map[string]record.RunConclusion{
 	"skipped":   record.RunSkipped,
 }
 
-// rawConcludedRuns reads a settlement's optional concluded_runs, sorted by name: for a check whose
-// latest run GitHub concluded skipped, the newest run of the name that concluded otherwise, as
-// {name, id, conclusion, group}. Each run carries the conclusion of its group (concludedGroups)
-// and GitHub's word where it is one (rawConclusionWord). Nothing in it is a field the daemon orders
-// a settlement by, so nothing in it refuses the settlement: an absent or null list is none, a list
-// that does not parse is none, and an entry with no name, an id not above 0, a group that is none
-// of the four or a name already read is left out, each named in unread; a word that is not one
-// costs its run the word alone. A daemon of the release before reads no such field and decides
-// as before.
 func rawConcludedRuns(value json.RawMessage) (runs []record.AttemptRun, unread []string) {
 	if value == nil || string(value) == "null" {
 		return nil, nil
@@ -1768,11 +1422,6 @@ func githubIdentity(raw map[string]json.RawMessage) (int, string, bool) {
 	return number, action, numberOK && actionOK
 }
 
-// rawCheckRuns reads a settlement's check runs, sorted by name: each entry's name and id, which
-// every run must carry, unique by name, or the list is not read at all and defect says why, and
-// the word GitHub gave the run (rawConclusionWord) and the App that posted it (rawAppID), each
-// optional and read apart from them, so a word or an App that is not one costs its run nothing but
-// that word or App. unread names each word and each App dropped.
 func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []string, defect string) {
 	if value == nil {
 		return nil, nil, "is absent"
@@ -1816,10 +1465,6 @@ func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []str
 	return runs, unread, ""
 }
 
-// rawAppID reads one check run's optional App id, a whole number above 0 as GitHub gives an App's
-// id. An absent or null App is no App and no defect. Anything else is dropped, and defect says
-// what it was without quoting it, since the run's App is read into the texts the roles read
-// (workflow's wakeOnSettlement) and only a number may reach them.
 func rawAppID(value json.RawMessage) (app int64, defect string) {
 	if value == nil || string(value) == "null" {
 		return 0, ""
@@ -1834,19 +1479,8 @@ func rawAppID(value json.RawMessage) (app int64, defect string) {
 	return app, ""
 }
 
-// conclusionWord is the form of a word the daemon keeps as the one GitHub gave a check run:
-// lower-case letters and underscores, one to 32 of them, which every conclusion GitHub names has
-// (success, timed_out, action_required, startup_failure, ...) and which leaves room for a word it
-// adds later. The word is read into the texts the roles read (workflow's settledChecks), so
-// nothing else a settlement could carry there, such as markup, a line break or an instruction,
-// reaches a role: a run whose word is not of this form is named by its conclusion, as a run with
-// no word is.
 var conclusionWord = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
-// rawConclusionWord reads one check run's optional conclusion word. An absent or null word is no
-// word and no defect. Anything but a string of conclusionWord's form is dropped, and defect says
-// what it was: it quotes a string no longer than a word, and only counts the bytes of a longer
-// one, since the consumer logs it.
 func rawConclusionWord(value json.RawMessage) (string, string) {
 	if value == nil || string(value) == "null" {
 		return "", ""
@@ -1864,9 +1498,6 @@ func rawConclusionWord(value json.RawMessage) (string, string) {
 	return word, ""
 }
 
-// rawStatusGroup reads one of a settlement's groups of check names, {count, checks}: the names,
-// none of them empty, as many as the count says. defect says why the group could not be read, ""
-// when it was. A null group is an empty one, and an absent one is not read.
 func rawStatusGroup(value json.RawMessage) ([]string, string) {
 	if value == nil {
 		return nil, "is absent"
@@ -1940,13 +1571,8 @@ func rawInt64Value(value json.RawMessage) (int64, bool) {
 	return integer, true
 }
 
-// decimalDigits is a number as Envoy writes GitHub's numeric fields into a payload: decimal digits
-// alone, with none of the sign or base prefix strconv would otherwise accept. rawNumber holds a
-// number written as a string to it.
 var decimalDigits = regexp.MustCompile(`^[0-9]+$`)
 
-// rawTimestamp reads an optional RFC 3339 time: an absent, null or empty field is the zero time,
-// and ok is false only when the field holds anything else, which is taken as the zero time too.
 func rawTimestamp(raw map[string]json.RawMessage, key string) (time.Time, bool) {
 	value, present := raw[key]
 	if !present || string(value) == "null" {

@@ -189,7 +189,7 @@
 --
 -- Run each way back only where recorded and absent from the destination release, in the reverse
 -- of the store's recorded application order ("The ways back a rollback runs" in
--- docs/kubernetes.md). No migration stamp or prose release inventory replaces that order.
+-- docs/kubernetes/the-ways-back-a-rollback-runs.md). No migration stamp or prose release inventory replaces that order.
 -- The declared-wait way back removes its index and column before this folds runs. This block
 -- keeps start_commit and end_commit where present and preserves the kept record: step commits
 -- can be undone before or after this conversion, as the recorded application order requires.

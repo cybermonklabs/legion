@@ -6,26 +6,6 @@ import (
 	"time"
 )
 
-// TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow: a claim answers when the removal that
-// owes it was recorded, the time the pass judges each login by, and the claimed row may send broker
-// calls only while its claim is younger than the window the pass gives and its generation is still
-// the one owed. A row whose claim is older than the window, and a row a removal recorded again since
-// the claim, may send none.
-//
-// Control: Sendable without its claim's age, and the row with the old claim reads sendable, named.
-// Sendable judging the window at clock_timestamp() - interval '1 minute', or '1 hour', and the
-// claimed row around the call fails naming it sendable where the bracket begins at the window's
-// end or past it; at clock_timestamp() + interval '1 minute', it fails naming it not sendable
-// where the bracket ends before the window does.
-//
-// On the database's clock (judgeAt nil, as every deployment runs), a claimed row of its own is
-// judged around each call (judgedAroundTheCall): its claim staged afresh so a pass's 25 s window
-// ends a span past that clock, it is sendable where the clock read just after the call is still
-// before that end, and not where the clock read just before the call is at or past it. Erin's
-// claim, once aged 26 s back, is past that window, which more time only ages further. At the
-// instants the row names (judgeAt), from that aged claim, it is sendable 1 s before the 25 s window
-// has passed and not 1 s after; and 1 s before, only the claim's generation can refuse the last
-// one.
 func TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -35,7 +15,6 @@ func TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow(t *testing.T) {
 	const email = "erin@other.example"
 	before := databaseNow(t, database.Pool)
 	record(email)
-	// The claim's window does not decide it: the row was never tried (tried_at is null).
 	claimed, err := revocations.Claim(ctx, time.Minute, 1)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("Claim = %+v, %v; want erin's one revocation", claimed, err)
@@ -49,7 +28,6 @@ func TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow(t *testing.T) {
 	}
 	const other = "frank@other.example"
 	record(other)
-	// Never tried, so Claim takes it first, whatever window it gives erin's claim.
 	others, err := revocations.Claim(ctx, time.Minute, 1)
 	if err != nil || len(others) != 1 || others[0].Email != other {
 		t.Fatalf("Claim = %+v, %v; want frank's one revocation", others, err)

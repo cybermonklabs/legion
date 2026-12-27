@@ -1,15 +1,3 @@
-/**
- * The judges of owner-cases: the two blind panels, which judge the items no program decides and
- * that have no judge of their own, and the one judge of each item that has one (OwnerCasesItem
- * `judge`, `role-step` and `attest-needs`). The judge's input each judges from (judge-input.md for
- * the panels, judge-input-<item>.md for an item's one judge), each one's directory of a run, and
- * the clause their verdicts give a judged item. owner-cases-score.ts ownerCases writes the inputs and takes
- * the clauses, and score.ts runs ownerCasesPanels and ownerCasesJudges:
- *
- *   score.ts panels <map|stored> <runs dir> --run <name>
- *                                           ownerCasesPanels: each panel's directory of the run,
- *                                           ownerCasesJudges: each item's one judge's
- */
 import { randomBytes } from "node:crypto";
 import {
   copyFileSync,
@@ -34,15 +22,10 @@ import { judgedIssues, OWNER_CASES_ITEMS, type OwnerCasesItem } from "./owner-ca
 import { fenced, judgedOnce, listed } from "./run-files";
 import { Judgment, type ScoreClause } from "./scored-runs-contracts";
 
-/** The two blind panels, each with the file it writes in its own directory (ownerCasesPanels). */
 const PANELS = [1, 2] as const;
 const panelFile = (panel: (typeof PANELS)[number]) => `judgment-${panel}.json`;
-/** The input the one judge of `item` judges from, in the run's own directory; in the judge's own
- * directory it is that directory's judge-input.md, as a panel's is (ownerCasesJudges). */
 export const judgeInputFile = (item: string) => `judge-input-${item}.md`;
-/** The file the one judge of `item` writes in its own directory. */
 const judgeFile = (item: string) => `judgment-${item}.json`;
-/** One judge's verdict on one item: a panel's or an item's one judge's. */
 interface PanelVerdict {
   file: string;
   item: string;
@@ -51,26 +34,12 @@ interface PanelVerdict {
   why: string;
 }
 
-/** Where a runs directory's judges' directories go, which the caller of ownerCasesPanels and
- * ownerCasesJudges names: `map`, for the map's `<maps>/runs` (rig.sh's header, "the map"), in
- * `<work>/panels` beside the runs' own directories in `<work>/runs`; `stored`, for the
- * `DIR/checked` that `rig.sh check-stored` unpacked a Job's stored runs into, in DIR's own
- * `DIR/panel-dirs`. */
 export const PANEL_LAYOUTS = ["map", "stored"] as const;
 export type PanelLayout = (typeof PANEL_LAYOUTS)[number];
 
-/** The link to the directory of the judge `judge` (a panel's number, or an item's id for its one
- * judge) of the run `run`, `<runs dir>/../panels/<run>/<judge>`, for the run's directory under its
- * name `dir`, `<runs dir>/<run>`: for the map's runs (rig.sh's header, "the map"),
- * `<maps>/panels/<run>/<judge>`; for the runs `rig.sh check-stored` unpacked into `DIR/checked`,
- * `DIR/panels/<run>/<judge>`. */
 const judgeLink = (dir: string, run: string, judge: number | string) =>
   path.join(path.dirname(path.dirname(path.resolve(dir))), "panels", run, String(judge));
 
-/** The directory of the judge `judge` of the run `run` in `runsDir` (judgeLink), made where it has
- * none: a directory of 16 random hex digits where no run's directory or name is (ownerCasesPanels)
- * that holds a copy of the run's `input` as its judge-input.md and nothing else. A directory
- * already made is kept, and its judge-input.md must be the run's `input`. */
 function judgeDirectory(
   runsDir: string,
   run: string,
@@ -98,30 +67,12 @@ function judgeDirectory(
   return dir;
 }
 
-/** The items one judge decides each, of OWNER_CASES_ITEMS, whose input the run `run` in `runsDir`
- * holds (judgeInputFile). */
 const judgedInputs = (runsDir: string, run: string) =>
   OWNER_CASES_ITEMS.filter(
     (item) =>
       item.judge !== undefined && existsSync(path.join(runsDir, run, judgeInputFile(item.id)))
   );
 
-/**
- * Each panel's directory of the owner-cases run `run` in `runsDir`, made where it has none.
- * `runsDir` is the map's `<maps>/runs`, or the `DIR/checked` that `rig.sh check-stored` unpacked a
- * Job's stored runs into, where they are judged after the Job; `layout` names which
- * (PANEL_LAYOUTS), whatever its directories are named. Each is a directory of 16 random hex digits
- * where no run's directory or name is, `<work>/panels` for the map's runs (beside their own
- * directories in `<work>/runs`) and DIR's own `DIR/panel-dirs` for a download's (never inside
- * DIR/checked), that holds a copy of the run's judge-input.md and nothing else, so its name and
- * its files tell nothing of the run; the link to it, `<runs dir>/../panels/<run>/<panel>`
- * (judgeLink), is the one record of whose it is, and no panel reads it. A panel works in its
- * directory alone and writes its judgment-<panel>.json there, which ownerCases reads. A run that
- * holds no judge-input.md, whose arm the panels judge no item of, has no panel, and one that holds
- * no judge input at all (not scored yet, no plan, no judged item, or final rule verdicts for every
- * judged item) is refused. A directory already made is kept, and its judge-input.md must be the
- * run's.
- */
 export function ownerCasesPanels(
   runsDir: string,
   run: string,
@@ -144,13 +95,6 @@ export function ownerCasesPanels(
   }));
 }
 
-/** The directory of the one judge of each item of the owner-cases run `run` in `runsDir` that has
- * one (OwnerCasesItem `judge`) and whose input the run holds (judgeInputFile, which ownerCases
- * writes only where that run needs the item's judge), made where it has none, in OWNER_CASES_ITEMS'
- * order: a directory made as a panel's is (ownerCasesPanels), where
- * `layout` puts a panel's, linked from `<runs dir>/../panels/<run>/<item>`, that holds a copy of
- * that input as its judge-input.md and nothing else. The judge works there alone and writes its
- * judgment-<item>.json there, which ownerCases reads. A run that holds no such input has none. */
 export function ownerCasesJudges(
   runsDir: string,
   run: string,
@@ -172,10 +116,6 @@ export function ownerCasesJudges(
   }));
 }
 
-/** The verdicts of `file`, the file the judge `judge` writes, in its directory of the run `run`
- * (judgeLink), which names that directory as its `run` and judges each of `ids` at most once and
- * no other (`unlisted` says which input lists them). A judge with no directory, or with no file in
- * it, gives none. Its file in the run's own directory, where no judge works, is the rig's fault. */
 function verdictsOf(
   dir: string,
   run: string,
@@ -204,10 +144,6 @@ function verdictsOf(
   return judgment.items.map((each) => ({ file, by: judgment.by, ...each }));
 }
 
-/** Each panel's verdicts of the run `run` (ownerCasesPanels): its judgment-<panel>.json, in its own
- * directory, which names that directory as its `run` and judges each of `listedItems` at most
- * once. A panel with no directory, or with no file in it, gives none. A panel's file in the run's
- * own directory, where no panel works, is the rig's fault. */
 export function panelVerdicts(
   dir: string,
   run: string,
@@ -226,10 +162,6 @@ export function panelVerdicts(
   );
 }
 
-/** The verdict of the one judge of `item` on the run `run` (ownerCasesJudges): the item's entry of
- * its judgment-<item>.json, in its own directory, which names that directory as its `run` and
- * judges that item alone, once; or undefined while the judge has no directory or no file in it. A
- * judge's file in the run's own directory, where no judge works, is the rig's fault. */
 export function judgeVerdict(
   dir: string,
   run: string,
@@ -245,12 +177,9 @@ export function judgeVerdict(
   )[0];
 }
 
-/** A verdict as a judged item's evidence names it: its file, its verdict, its judge and why. */
 const said = (each: PanelVerdict) =>
   `${each.file} says ${each.verdict} (by ${each.by}: ${each.why})`;
 
-/** A judged item's clause from the two panels: the verdict both give it, `split` where they give
- * two, else pending, naming the panel's file it waits for. */
 export function panelsClause(item: OwnerCasesItem, verdicts: PanelVerdict[]): ScoreClause {
   const named = { id: item.id, clause: item.sentence, counts: { judged: verdicts.length } };
   const [first, second] = verdicts;
@@ -274,8 +203,6 @@ export function panelsClause(item: OwnerCasesItem, verdicts: PanelVerdict[]): Sc
   };
 }
 
-/** A judged item's clause from its one judge (OwnerCasesItem `judge`): the verdict that judge gives
- * it, which no split can come of, else pending, naming the file it waits for and the rubric. */
 export function judgeClause(item: OwnerCasesItem, verdict: PanelVerdict | undefined): ScoreClause {
   const named = { id: item.id, clause: item.sentence };
   return verdict === undefined
@@ -293,18 +220,6 @@ export function judgeClause(item: OwnerCasesItem, verdict: PanelVerdict | undefi
       };
 }
 
-/** The texts of an owner-cases run that its judges judge from, as judge-input.md or an item's
- * judge-input-<item>.md: the judged items and the rubric they are judged with, the same whatever
- * the run's arm (the panels' items, judgedItemsOf, or an item's one judge's), then the case's
- * records (each planned issue and the owner's own issue as captured, with its status, its
- * documents' names and its spec; the titles of the issues above them; the fact the case changed,
- * where it changed one; the task the owner got, task.txt; what the plans read printed, as the
- * replay served it) and
- * the run's plans of the issues the judged items judge (owner-cases.ts runPlans,
- * owner-cases-items.ts judgedIssues), each as the run left it, with, where the run started
- * sub-owners of those issues, which tasks' sub-owners planned after the owner and which wrote no
- * plan. The records of every planned issue stay as context. It names no run, arm, label, family,
- * form or guidance, and holds no question or answer, whose presence would tell the arm. */
 export function ownerCasesJudgeInput(input: {
   judged: OwnerCasesItem[];
   rubric: string;
@@ -318,7 +233,6 @@ export function ownerCasesJudgeInput(input: {
   subOwners: readonly SubOwnerPlan[];
 }): string {
   const { kase, records } = input;
-  /** The issue `key` as the case's records hold it, under a heading of its key and title. */
   const issueParts = (key: string): string[] => {
     const issue = records.issue(key);
     if (issue === undefined)
@@ -363,7 +277,6 @@ export function ownerCasesJudgeInput(input: {
       ? ["", `The owner's own issue is ${kase.owner}, one of the issues it planned, above.`]
       : issueParts(kase.owner)),
   ];
-  // The issues above the planned issues and above the owner's own, each once.
   const roots = ownerPlanned ? kase.plans : [...kase.plans, kase.owner];
   const above: string[] = [];
   const seen = new Set(roots);
@@ -374,8 +287,6 @@ export function ownerCasesJudgeInput(input: {
       above.push(`- ${parent}: ${issue?.title ?? "(the case's records hold no read of it)"}`);
       parent = issue?.parent;
     }
-  // A planned issue the owner's turn filed stood at no time the capture reads (planning-capture.ts
-  // filedPlans), so the records show nothing above it, which is no sign that it has no parent.
   const unread = roots.filter((key) => records.issue(key) === undefined);
   parts.push(
     "",
@@ -390,7 +301,6 @@ export function ownerCasesJudgeInput(input: {
         ])
   );
   if (input.fact !== null) parts.push("", "## The one fact this case changed", "", input.fact);
-  // role-step's judge reads plan steps, so it gets the run label's grammar capability alone.
   if (input.judged.some((item) => item.id === "role-step"))
     parts.push(
       "",

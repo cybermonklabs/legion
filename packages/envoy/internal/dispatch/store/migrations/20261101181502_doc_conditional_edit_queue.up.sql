@@ -15,10 +15,11 @@
 -- the table, and its own queue stays capped per process, as before.
 --
 -- The migration adds this table and nothing else, so the release before this one runs over the
--- new schema unchanged and the census answers 0. It takes ACCESS EXCLUSIVE on the new table,
+-- new schema unchanged. It takes ACCESS EXCLUSIVE on the new table,
 -- which nothing else reads yet, and SHARE ROW EXCLUSIVE on artifacts for the foreign key to it
 -- (on delete cascade): a write to artifacts waits behind the migration's short transaction, and
 -- a read does not.
+-- replaces: 20261101181502_doc_conditional_edit_queue.up.sql sha256:3bc2bfe927fff2f9a60f361d1e3c1c32ad79d07ecfb0f85d659bbedfb68731be
 create table doc_conditional_edit_queue (
   artifact_id uuid not null references artifacts(id) on delete cascade,
   process_id uuid not null,

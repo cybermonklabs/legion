@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// textTreeFillDeferral is the line a process booted with DISPATCH_TEXT_TREE_FILL=off logs, as an
-// operator reads it in the boot log. It is written out rather than taken from
-// startup_store_loops.go's textTreeFillDeferredLine, so the test holds the text itself.
 const textTreeFillDeferral = `msg="dispatch: the display tree fill is deferred; this process fills and drops no display tree" setting=DISPATCH_TEXT_TREE_FILL value=off`
 
-// textTreeFillCursor is the display tree fill's cursor row at this build's version: how far its
-// pass has reached and whether it has finished.
 type textTreeFillCursor struct {
 	through time.Time
 	done    bool
@@ -36,8 +31,6 @@ func readTextTreeFillCursor(t *testing.T, database *store.Store) textTreeFillCur
 	return cursor
 }
 
-// storedBodies is which of bodies the table holds a body-mode tree of at this build's version,
-// the row a broadcast's reader is served.
 func storedBodies(t *testing.T, database *store.Store, bodies []string) []bool {
 	t.Helper()
 	keys := make([]texttrees.Key, len(bodies))
@@ -55,19 +48,8 @@ func storedBodies(t *testing.T, database *store.Store, bodies []string) []bool {
 	return held
 }
 
-// DISPATCH_TEXT_TREE_FILL decides whether a serving process runs the display tree fill, and a
-// fill the setting paused is taken up where it stopped. The database holds six broadcasts written
-// before their trees and the fill's cursor at this build's version between them, unfinished, as a
-// process stopped mid-pass leaves it: three broadcasts at or above the cursor, which that pass
-// counts as stored, and three below it. Booted with the setting off, a process that the registry
-// of live server processes admitted logs the deferral once and, for a span past the moment a fill
-// that started at boot would have written, stores no tree of the six and leaves the cursor where it
-// stood. Stopped and booted again with it on, on the same database, a process takes the fill up at
-// the cursor: it stores the trees of the three below it and records the pass done, and stores none
-// of the three above it, which a fill that started again from the top would have.
+//nolint:paralleltest // it holds a quiet window (the span below), which the parallel tests' load could stretch past a fill that started anyway and so pass with the defect present.
 func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testing.T) {
-	// Not parallel: it holds a quiet window (the span below), which the parallel tests' load could
-	// stretch past a fill that started anyway and so pass with the defect present.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	bodies := make([]string, 6)

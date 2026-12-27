@@ -15,19 +15,12 @@ export function answerAskInput(
   };
 }
 
-/** The words of a kept answer, read back from the body of the request it was kept as
- *  (`AnswerAskInput`, `answerAskInput`): `""` for an answer of options alone, `undefined` where
- *  the body is none. */
 export function keptAnswerText(body: unknown): string | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const { text } = body as { readonly text?: unknown };
   return typeof text === "string" ? text : "";
 }
 
-/** The pick of a kept answer, read back from the body of the request it was kept as
- *  (`AnswerAskInput`, `answerAskInput`): its options, and Other where it picked none and carries
- *  words, as a recorded answer's change reads its own (`startChanging` in `useAskAnswerForm`);
- *  `undefined` where the body is none. */
 export function keptAnswerPick(body: unknown): AnswerPick | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const { selected } = body as { readonly selected?: unknown };

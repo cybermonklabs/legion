@@ -21,6 +21,7 @@ func (p *recentCostProbe) Query(ctx context.Context, sql string, args ...any) (p
 }
 
 func TestRecentClaimIssuesUsesCallersPlannerCost(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims

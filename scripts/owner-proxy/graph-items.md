@@ -66,7 +66,7 @@ Any other answer is evidence for a new choice by the order above.
 ## More evidence, in your first round
 
 When a search could find an issue that tracks the work, or the owner's earlier answer to the question, and no file shows one, answer `verdict: null` with `needs`: up to 3 searches of 2 or 3 words each, each a text or `{"query": "<words>", "project": "<KEY>"}` to search one project (the item's project for its own work), and up to 5 issue keys to read.
-The runner also reads issues the searches find, within the 5.
+The issues the searches find are read too, within the 5.
 The second round gets the results and no further `needs`: choose then.
 
 ## Answer

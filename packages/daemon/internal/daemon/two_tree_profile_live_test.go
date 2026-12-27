@@ -48,7 +48,6 @@ func (h *twoTreeHarness) prepareProfile(build twoTreeBuild) twoTreeProfile {
 	if err := os.MkdirAll(work, 0700); err != nil {
 		h.t.Fatal(err)
 	}
-	// OMPHome requires a fresh native directory; the runtime HOME already has its native links.
 	installHome := filepath.Join(work, "install-home")
 	installProofPlugins(h.t, build.Root, work, installHome, name, os.Getenv(liveOmpPathEnv))
 	profile := filepath.Join(h.home, ".omp", "profiles", name)
@@ -192,7 +191,6 @@ exec ` + shellQuote(os.Getenv(liveOmpPathEnv)) + ` "$@"
 		return
 	}
 	h.claudeLauncher = filepath.Join(h.work, "launch-claude")
-	// Resolve the launch aliases before exec, so a later selection cannot redirect a retained host's MCP or hooks.
 	claude := `#!/usr/bin/env bash
 set -euo pipefail
 alias_root=` + shellQuote(filepath.Join(h.work, "claude-active")) + `
@@ -334,7 +332,7 @@ func (h *twoTreeHarness) activateProfile(p twoTreeProfile) {
 func (h *twoTreeHarness) restartPane(token claim.Token) twoTreePane {
 	h.t.Helper()
 	before := h.pane(token)
-	cmd := exec.Command("tmux", "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-pane", "-t", before.Claim.Locator.Tmux.Pane)
+	cmd := exec.Command(h.tmuxPath, "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-pane", "-t", before.Claim.Locator.Tmux.Pane)
 	cmd.Env = append(fixtureenv.Isolated(h.home), "TMUX_TMPDIR="+h.cfg.StateDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		h.t.Fatalf("restart-pane control: %v: %s", err, out)
@@ -342,7 +340,7 @@ func (h *twoTreeHarness) restartPane(token claim.Token) twoTreePane {
 	h.await("the real replacement of the killed pane", func() bool {
 		for _, c := range h.daemon.claims() {
 			if c.Token == token && c.Locator != nil && c.Locator.Incarnation != before.Claim.Locator.Incarnation && c.Session != "" &&
-				(c.State == string(supervise.StateWorking) || c.State == string(supervise.StateReady) || c.State == string(supervise.StateIdle)) {
+				(twoTreeClaimHeldIn(c, supervise.StateWorking) || twoTreeClaimHeldIn(c, supervise.StateReady) || twoTreeClaimHeldIn(c, supervise.StateIdle)) {
 				return true
 			}
 		}
@@ -371,9 +369,6 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	r.setGitHubPull(false)
 	proxy, ca := loopbackGitHub(t, gitRoot, r.head, r.proxyGitHub)
 	r.cfg.EnvoyURL = newPaneListener(t)
-	// The daemon refuses a role overlay that runtime.tmux.pi_config_files already gives every role,
-	// and any overlay for a role on another harness (config's checkRoleConfigFiles), so each Oh My
-	// Pi role names only the overlay it adds after those, and a Claude role names none.
 	r.cfg.RoleConfigFiles = map[claim.Role][]string{}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		own := slices.DeleteFunc(slices.Clone(r.overlays[r.token(role)]), func(file string) bool {
@@ -414,9 +409,6 @@ func (h *twoTreeHarness) predictFreshRegistrations(server, client twoTreeBuild, 
 	}
 }
 
-// observeRegistration waits for token's claim to register at contract: the current launch helpers'
-// for a fresh pane, or the contract a pane still in the turn it began under an earlier daemon
-// loaded, whose claim is then the one already seen.
 func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 	h.t.Helper()
 	var refusal map[string]any
@@ -444,7 +436,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 					refusal, c.Generation, c.Locator, h.currentServer.Commit, h.currentServer.Contract, h.helper.Commit, h.helper.Contract)
 			}
 			if c.PluginContract == contract && c.Session != "" &&
-				(c.State == string(supervise.StateWorking) || c.State == string(supervise.StateReady) || c.State == string(supervise.StateIdle)) {
+				(twoTreeClaimHeldIn(c, supervise.StateWorking) || twoTreeClaimHeldIn(c, supervise.StateReady) || twoTreeClaimHeldIn(c, supervise.StateIdle)) {
 				if refusal != nil {
 					h.captureServerObservations()
 					h.t.Fatalf("fresh-registration-pairing: a refused/relaunched registration is not acceptance: %v", refusal)
@@ -487,7 +479,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 func (h *twoTreeHarness) killPane(token claim.Token) twoTreePane {
 	h.t.Helper()
 	before := h.pane(token)
-	cmd := exec.Command("tmux", "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-pane", "-t", before.Claim.Locator.Tmux.Pane)
+	cmd := exec.Command(h.tmuxPath, "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-pane", "-t", before.Claim.Locator.Tmux.Pane)
 	cmd.Env = append(fixtureenv.Isolated(h.home), "TMUX_TMPDIR="+h.cfg.StateDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		h.t.Fatalf("restart-pane control: %v: %s", err, out)

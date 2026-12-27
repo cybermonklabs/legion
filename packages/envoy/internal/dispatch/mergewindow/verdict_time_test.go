@@ -1,0 +1,443 @@
+package mergewindow_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const conflictEvery = 50
+
+type pacedWorker struct {
+	mu        sync.Mutex
+	numbers   map[string]int
+	pace      time.Duration
+	pushed    string
+	peers     map[string]struct{}
+	coldPairs map[[2]int]struct{}
+}
+
+func newPacedWorker(t *testing.T, open int, cold bool) (*pacedWorker, *conflicts.Client) {
+	t.Helper()
+	w := &pacedWorker{numbers: map[string]int{}}
+	if cold {
+		w.coldPairs = make(map[[2]int]struct{}, open*(open-1)/2)
+	}
+	server := httptest.NewServer(http.HandlerFunc(w.serve))
+	t.Cleanup(server.Close)
+	return w, conflicts.NewClient(server.URL, server.Client())
+}
+
+func (w *pacedWorker) head(head string, number int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.numbers[head] = number
+}
+
+func (w *pacedWorker) push(head string, number int, pace time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.numbers[head] = number
+	w.pace, w.pushed, w.peers = pace, head, make(map[string]struct{})
+}
+
+func (w *pacedWorker) coldComparisons() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.coldPairs)
+}
+
+func (w *pacedWorker) answeredPeers(heads []string, beforePush string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	count := 0
+	for _, head := range heads {
+		if _, answered := w.peers[head]; head != beforePush && answered {
+			count++
+		}
+	}
+	return count
+}
+
+func verdictTimeAnswer(q conflicts.Question, head, protected int) conflicts.Answer {
+	a := conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion}
+	if head != 0 && protected != 0 && head%conflictEvery == protected%conflictEvery {
+		a.Verdict, a.Files = conflicts.VerdictConflict, []string{"s.txt"}
+	}
+	return a
+}
+
+func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1/forward-merges" {
+		var req conflicts.ForwardMergeRequest
+		if json.NewDecoder(r.Body).Decode(&req) != nil {
+			rw.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		out := conflicts.ForwardMergeResponse{Answers: make([]conflicts.ForwardMergeAnswer, len(req.Pairs))}
+		for i, pair := range req.Pairs {
+			out.Answers[i] = conflicts.ForwardMergeAnswer{Pair: pair, ConflictMerges: []string{}}
+		}
+		_ = json.NewEncoder(rw).Encode(out)
+		return
+	}
+	var req conflicts.Request
+	if r.URL.Path != "/v1/conflicts" || json.NewDecoder(r.Body).Decode(&req) != nil {
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	w.mu.Lock()
+	pace, pushed := w.pace, w.pushed
+	out := conflicts.Response{Answers: make([]conflicts.Answer, len(req.Questions))}
+	for i, q := range req.Questions {
+		head, protected := w.numbers[q.Head], w.numbers[q.Protected]
+		out.Answers[i] = verdictTimeAnswer(q, head, protected)
+		if pushed == "" && w.coldPairs != nil && q.Below == "" && head != 0 && protected != 0 && head != protected {
+			w.coldPairs[[2]int{min(head, protected), max(head, protected)}] = struct{}{}
+		}
+	}
+	w.mu.Unlock()
+	if pace > 0 {
+		timer := time.NewTimer(pace * time.Duration(len(req.Questions)))
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if pushed != "" {
+		w.mu.Lock()
+		for _, q := range req.Questions {
+			switch pushed {
+			case q.Head:
+				w.peers[q.Protected] = struct{}{}
+			case q.Protected:
+				w.peers[q.Head] = struct{}{}
+			}
+		}
+		w.mu.Unlock()
+	}
+	_ = json.NewEncoder(rw).Encode(out)
+}
+
+func verdictTimeNumbers() []int {
+	numbers := make([]int, 700)
+	for i := range numbers {
+		numbers[i] = i + 1
+	}
+	return numbers
+}
+
+func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.T) {
+	t.Parallel()
+	const (
+		steadyBound = 30 * time.Second
+		steadyPace  = 50 * time.Millisecond
+	)
+	numbers := verdictTimeNumbers()
+	t.Run("cold_without_statistics", func(t *testing.T) {
+		cold := append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
+		runVerdictTime(t, cold, true, steadyBound, steadyPace, true)
+	})
+	t.Run("warm_700", func(t *testing.T) {
+		runVerdictTime(t, numbers, false, steadyBound, steadyPace, true)
+	})
+}
+
+func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay time.Duration, withEvaluationHook bool) {
+	const wantHolders = "50,100,150,200,250,300"
+	open := len(numbers)
+	beforePush := fmt.Sprintf("%040x", 350)
+	r := newVerdictRig(t)
+	worker, client := newPacedWorker(t, open, cold)
+	r.h.Evaluator.Worker, r.h.Evaluator.Clock = client, nil
+	var answers mergewindow.Answers
+	if cold {
+		r.h.Exec(`alter table pull_request_heads set (autovacuum_enabled = false);
+			alter table pull_request_window_facts set (autovacuum_enabled = false)`)
+	} else {
+		answers = make(mergewindow.Answers, open*(open-1)/2)
+	}
+	r.h.Exec(`insert into projects (key, name, default_assignee) values ('ACME', 'ACME', 'alice') on conflict do nothing`)
+	r.h.Exec(`insert into issues (key, project_key, number, title, status, priority, created_by, rank)
+		select 'ACME-' || n, 'ACME', n, 'ACME-' || n, 'todo', 2, '{"kind":"system","id":"merge-window-test"}', lpad(n::text, 4, '0')
+		from unnest($1::int[]) n`, numbers)
+	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
+		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
+	began := time.Now()
+	heads := make([]string, 0, open)
+	for _, n := range numbers {
+		head := fmt.Sprintf("%040x", n)
+		if answers != nil {
+			for i, previous := range heads {
+				q := conflicts.Question{Head: head, Protected: previous}
+				answers[mergewindow.ConflictKey{Base: r.base, Head: q.Head, Protected: q.Protected}] = verdictTimeAnswer(q, n, numbers[i])
+			}
+		}
+		heads = append(heads, head)
+		worker.head(head, n)
+		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
+		r.h.Settle(n, head)
+		r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
+			p.Mergeable = mergewindow.MergeableYes
+			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
+		})
+	}
+	r.h.Reconcile()
+	if !cold {
+		r.h.Exec("analyze")
+		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
+	}
+	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
+
+	r.h.Exec(`create function verdict_time_notify_decided() returns trigger language plpgsql as $$
+		begin
+			if exists (select 1 from newly_decided n join previously_decided p using (id)
+				where p.decided_at is null and n.decided_at is not null) then
+				perform pg_notify('verdict_time_decided', '');
+			end if;
+			return null;
+		end;
+		$$;
+		create trigger verdict_time_notify_decided after update on merge_window_events
+		referencing old table as previously_decided new table as newly_decided
+		for each statement execute function verdict_time_notify_decided()`)
+
+	r.h.Evaluator.OnEvaluation = nil
+	var firstDecision <-chan struct{}
+	if withEvaluationHook {
+		evaluated := make(chan struct{})
+		firstDecision = evaluated
+		signalFirstDecision := sync.OnceFunc(func() { close(evaluated) })
+		r.h.Evaluator.OnEvaluation = func(context.Context, string, mergewindow.Snapshot, mergewindow.Evaluation) {
+			signalFirstDecision()
+		}
+	} else {
+		r.h.Exec(`create function verdict_time_notify_initial() returns trigger language plpgsql as $$
+			begin
+				perform pg_notify('verdict_time_initial', '');
+				return null;
+			end;
+			$$;
+			create trigger verdict_time_notify_initial after insert on merge_window_decision_inputs
+			for each statement execute function verdict_time_notify_initial()`)
+	}
+	t.Logf("merge-window evaluation callback installed: %t", r.h.Evaluator.OnEvaluation != nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: r.h.Store.Pool.Listener}
+	wake := hub.Wake(mergewindow.MergeWindowChannel)
+	journalChanged := hub.Wake("verdict_time_decided")
+	if !withEvaluationHook {
+		firstDecision = hub.Wake("verdict_time_initial")
+	}
+	connected := make(chan struct{})
+	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
+	hubDone, runDone := make(chan struct{}), make(chan struct{})
+	go func() { defer close(hubDone); hub.Run(ctx) }()
+	testcleanup.Add(t, func() { cancel(); <-hubDone })
+	testwait.Receive(t, "the window's listener to connect", connected)
+	began = time.Now()
+	go func() { defer close(runDone); mergewindow.Run(ctx, r.h.Evaluator, r.h.Store.Pool, wake) }()
+	testcleanup.Add(t, func() { cancel(); <-runDone })
+	if withEvaluationHook {
+		testwait.Receive(t, "the window's first evaluation", firstDecision)
+	} else {
+		testwait.UntilChanged(t, "the window's first persisted decisions", func() (bool, bool, <-chan struct{}) {
+			var recorded bool
+			if err := r.h.Store.Pool.QueryRow(t.Context(), `select exists (select from merge_window_decision_inputs where repo = $1)`, mergewindowtest.Repo).Scan(&recorded); err != nil {
+				t.Fatal(err)
+			}
+			return recorded, recorded, firstDecision
+		})
+	}
+	var decided int
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_decisions where repo = $1`, mergewindowtest.Repo).Scan(&decided); err != nil {
+		t.Fatal(err)
+	}
+	if decided != open {
+		t.Fatalf("the first pass recorded %d pull request decisions, want %d", decided, open)
+	}
+	if cold {
+		got, want := worker.coldComparisons(), open*(open-1)/2
+		if got != want {
+			t.Fatalf("the cold worker compared %d distinct pairs of open heads, want %d", got, want)
+		}
+		t.Logf("the cold worker compared %d distinct pairs of open heads", got)
+	}
+	if head, verdict, holders := decisionOf(t, r, 350); head != beforePush || verdict != "held" || holders != wantHolders {
+		t.Fatalf("first decision for #350 is %s at %s held by %s; want held at %s by %s", verdict, head, holders, beforePush, wantHolders)
+	}
+	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
+	requireVerdictTimeStats(t, r, !cold)
+
+	since := journalLastID(t, r)
+	pushed := fmt.Sprintf("%040x", 1_000_000+350)
+	worker.push(pushed, 350, pushDelay)
+	t.Logf("push worker delay: %v per conflict question", pushDelay)
+	pushedAt := time.Now().UTC()
+	r.h.Push(350, pushed)
+	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
+		"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "350", "head_sha": pushed,
+		"updated_at": pushedAt.Format(time.RFC3339Nano),
+	}, nil, ""); err != nil {
+		t.Fatalf("journal the push of #350: %v", err)
+	}
+	requireDecidedWithin(t, r, journalChanged, "the push of #350", "push", pushed, since, bound)
+	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
+		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
+	}
+	peers := worker.answeredPeers(heads, beforePush)
+	if peers != open-1 {
+		t.Fatalf("the worker answered for the pushed head of #350 against %d other pull requests, want %d", peers, open-1)
+	}
+	t.Logf("the worker answered for the pushed head of #350 against %d other pull requests", peers)
+
+	if _, verdict, holders := decisionOf(t, r, 51); verdict != "held" || holders != "1" {
+		t.Fatalf("before #1's results failed, #51's decision is %s by %s; want held by #1", verdict, holders)
+	}
+	since = journalLastID(t, r)
+	r.results.fail("ACME-1")
+	resultEvent := appendIssueEvent(t, r, "ACME-1", "result.recorded")
+	requireDecidedWithin(t, r, journalChanged, "the failed result of #1's issue", "result", strconv.FormatInt(resultEvent, 10), since, bound)
+	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
+		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
+	}
+	if cold {
+		requireVerdictTimeStats(t, r, false)
+	}
+}
+
+func requireVerdictTimeStats(t *testing.T, r *verdictRig, fresh bool) {
+	t.Helper()
+	var analyzed []string
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select coalesce(array_agg(distinct tablename::text order by tablename::text), '{}')
+		from pg_catalog.pg_stats where schemaname = current_schema()
+			and tablename in ('pull_request_heads', 'pull_request_window_facts')`).Scan(&analyzed); err != nil {
+		t.Fatalf("read PostgreSQL's merge-window column statistics: %v", err)
+	}
+	want := 0
+	if fresh {
+		want = 2
+	}
+	if len(analyzed) != want {
+		t.Fatalf("found PostgreSQL column statistics for %v; want %d of pull_request_heads and pull_request_window_facts", analyzed, want)
+	}
+	t.Logf("PostgreSQL has column statistics for %d of the 2 merge-window snapshot tables", len(analyzed))
+}
+
+func journalLastID(t *testing.T, r *verdictRig) int64 {
+	t.Helper()
+	var id int64
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from merge_window_events`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func requireDecidedWithin(t *testing.T, r *verdictRig, journalChanged <-chan struct{}, what, kind, sourceID string, since int64, bound time.Duration) {
+	t.Helper()
+	type row struct {
+		id              int64
+		number          int
+		kind, sourceID  string
+		event, decision *time.Time
+	}
+	readJournal := func() ([]row, bool) {
+		rows, err := r.h.Store.Pool.Query(t.Context(), `select id, number, kind, source_id, event_at, decided_at from merge_window_events
+			where repo = $1 and id > $2 order by id`, mergewindowtest.Repo, since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var read []row
+		for rows.Next() {
+			var x row
+			if err := rows.Scan(&x.id, &x.number, &x.kind, &x.sourceID, &x.event, &x.decision); err != nil {
+				t.Fatal(err)
+			}
+			read = append(read, x)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, x := range read {
+			if x.decision == nil {
+				return read, false
+			}
+			found = found || x.kind == kind && x.sourceID == sourceID
+		}
+		return read, found
+	}
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	var journal []row
+	expired := false
+	for {
+		var decided bool
+		journal, decided = readJournal()
+		if decided {
+			break
+		}
+		if expired {
+			for _, x := range journal {
+				if x.kind == kind && x.sourceID == sourceID && x.decision == nil {
+					t.Errorf("%s: journal row %d (#%d %s) was still undecided after %s", what, x.id, x.number, x.kind, bound)
+					return
+				}
+			}
+			t.Errorf("%s: want a decided journal row for %s/%s within %s; read %d rows", what, kind, sourceID, bound, len(journal))
+			return
+		}
+		select {
+		case <-journalChanged:
+		case <-timer.C:
+			expired = true
+		case <-t.Context().Done():
+			t.Fatalf("%s: waiting for a decided journal row: %v", what, t.Context().Err())
+		}
+	}
+	for _, x := range journal {
+		took := x.decision.Sub(*x.event)
+		t.Logf("%s: row %d (#%d %s) decided %s after its event", what, x.id, x.number, x.kind, took)
+		if took > bound {
+			t.Errorf("%s: row %d (#%d %s) was decided %s after its event at %s; want within %s", what, x.id, x.number, x.kind, took, x.event.Format(time.RFC3339Nano), bound)
+		}
+	}
+}
+
+func decisionOf(t *testing.T, r *verdictRig, number int) (head, verdict, holders string) {
+	t.Helper()
+	var held []mergewindow.HeadRef
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select head, verdict, holders from merge_window_decisions where repo = $1 and number = $2`,
+		mergewindowtest.Repo, number).Scan(&head, &verdict, &held); err != nil {
+		t.Fatalf("read #%d's decision: %v", number, err)
+	}
+	numbers := make([]int, len(held))
+	for i, h := range held {
+		numbers[i] = h.Number
+	}
+	slices.Sort(numbers)
+	words := make([]string, len(numbers))
+	for i, n := range numbers {
+		words[i] = strconv.Itoa(n)
+	}
+	return head, verdict, strings.Join(words, ",")
+}

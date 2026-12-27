@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// rawStatuses reads a settlement's commit statuses, which Envoy's listener writes as `statuses`, a
-// list of {context, state, created_at} in context order, and leaves out when the record holds
-// none: each with a context of its own, a state of success, failure or error, and GitHub's
-// created_at as an RFC 3339 time, which orders two statuses of one context
-// (classify.ApplySettlement) and is kept in UTC, sorted by context. An absent or null field names
-// no status, which is the empty list. defect says what else the field holds, "" when it was read;
-// an entry's other keys are the listener's to add and are not read.
 func rawStatuses(value json.RawMessage) ([]record.CommitStatus, string) {
 	if value == nil || string(value) == "null" {
 		return nil, ""

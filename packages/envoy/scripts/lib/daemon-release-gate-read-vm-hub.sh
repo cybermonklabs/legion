@@ -1,49 +1,7 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-read-vm-hub.sh
-#
-# The --listeners leg's reader of the VM hub, which daemon-release-gate.sh sources; it is not run on
-# its own. It reads the gate's deployment, work, first_line and last_line and its python3 reader
-# (gate_python), and sets hub, hub_use, hub_how and hub_head for the gate.
 # shellcheck disable=SC2154 # deployment and work are the gate's
 # shellcheck disable=SC2034 # hub, hub_use, hub_how and hub_head are the gate's to read
 
-# vm_hub decides whether the deployment repository declares the VM hub, gcp:NatsHub, from its program
-# at one commit, the head of its default branch, which it sets hub_head to: hub yes, hub_use the file
-# and line of a declaration and hub_how what it does there, when that code calls NewNatsHub or
-# registers the hub's type token itself; and hub no when every Go file of it was read and none does;
-# it returns 0. It reads the whole repository in one archive (`gh api
-# repos/<deployment>/tarball/<sha>`) and every Go file in it but a _test.go, which no build of a
-# program compiles: envoy/, every directory it imports or a go.mod or go.work replaces with,
-# testdata/ and _ directories included, so no rule of which directories a build reads can leave a
-# use unread, and a use outside envoy/ reads as one in it, which only ever reads the VM pin.
-#
-# The archive alone cannot show what it lacks: GitHub makes it as `git archive` does, which leaves
-# out each path a .gitattributes marks export-ignore and rewrites each it marks export-subst, and a
-# .gitattributes can mark itself. So the gate also reads the commit's tree (`gh api
-# repos/<deployment>/git/trees/<sha>?recursive=1`) and holds the archive to it: each Go file and
-# module file the tree holds must be in the archive, and each file the gate reads (a Go file, a
-# module file, a link and the file it links to) must be the tree's blob, byte for byte, by git's own
-# hash of it. A tree GitHub lists only in part (`truncated`), and a submodule (a tree entry of type
-# commit), whose code the archive does not hold, are UNKNOWN.
-#
-# A Go file that is a link is read at its target. A use is the identifier NewNatsHub in code, outside
-# comments and strings, anywhere but as the name of the func that defines it, which Go declares only
-# at the top level, outside every brace; or a string that is the hub's type token,
-# envoy-infra:gcp:NatsHub, written as one literal, which code registers the hub by when it calls no
-# NewNatsHub. The generated SDK's own registration, inside its NewNatsHub, and its switch of the
-# types it rebuilds (a `case` label) declare no hub. A file that names either and that the gate
-# cannot lex as Go text (no UTF-8, or a comment or string with no end) is UNKNOWN; a file that names
-# neither cannot use them, and an error of Go syntax cannot turn code into a comment or a string. A
-# link that leaves the repository, a Go file that is a link to no file of it, and an archive member
-# git never writes (a hard link, a second copy of one path, a directory or device under a Go file's
-# name) are UNKNOWN, since the gate cannot read what they name; so are a repository that declares
-# submodules (.gitmodules), a local replace or use of envoy/go.mod, or of a go.work at the
-# repository's root or in envoy/, that leaves the repository, a head that cannot be read or is no
-# commit id, a tree or an archive it cannot fetch or read, and an envoy/ with no Go file or no
-# go.mod. A module fetched from outside the repository is not read. Each of those prints its UNKNOWN
-# line and returns 1. Every name the repository gives is printed with its control characters written
-# out (printable). The pin is never the evidence: the hub's removal deletes its config keys too, so
-# an absent listenerImage cannot tell a gone hub from a stack file that lost its pin.
 vm_hub() {
   hub=""
   hub_use=""

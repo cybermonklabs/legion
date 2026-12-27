@@ -9,9 +9,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// yjsTreeOf reads the live document of one top-level element that a Yjs peer wrote, with the
-// attributes given and one paragraph or text child holding "Title". The server reads every room
-// it settles this way, and a peer can write any number into a core attribute.
 func yjsTreeOf(t *testing.T, elementType string, attributes map[string]any) (*Node, error) {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(1))
@@ -36,21 +33,15 @@ func yjsTreeOf(t *testing.T, elementType string, attributes map[string]any) (*No
 	return Read(frag)
 }
 
-// A heading's level reaches the renderer as that many "#" characters. The browser editor holds
-// a level of 1 to 6, but a Yjs peer can write any number there. A level the editor cannot hold
-// must never reach the renderer: there a level of 2^40 makes the render ask for a terabyte and
-// the memory limit ends the process, a level of -1 makes every render of the document panic, and
-// a level of 7 renders a paragraph of "#" characters in place of the heading.
 func TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer(t *testing.T) {
 	t.Parallel()
 	for _, level := range []any{0, math.Copysign(0, -1), -1, 7, math.MaxInt32, int64(1) << 40, 1e300} {
 		t.Run(fmt.Sprint(level), func(t *testing.T) {
 			tree, err := yjsTreeOf(t, "heading", map[string]any{"level": level})
 			if err != nil {
-				return // refused as outside the schema, so never rendered
+				return
 			}
 			if got := HeadingLevel(tree.Children[0]); got < 1 || got > 6 {
-				// Rendering it here would write got "#" characters, which for 2^40 ends this process.
 				t.Fatalf("a Yjs heading level of %v reaches the renderer as level %d; the editor holds 1 to 6", level, got)
 			}
 			markdown, err := Render(tree)
@@ -68,11 +59,6 @@ func TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer(t *testing.T) {
 	}
 }
 
-// An ordered list's start reaches the markdown as its first marker's number, and CommonMark reads
-// a marker only of zero to nine digits. A start a Yjs peer writes that the markdown cannot carry
-// (a negative, a number of more than nine digits, NaN, an infinity) must not be rendered as a
-// marker: rendered so, the list reads back as a paragraph, and NaN or an infinity renders as
-// -9223372036854775808.
 func TestAnOrderedListStartTheMarkdownCannotCarryRendersAList(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -90,7 +76,7 @@ func TestAnOrderedListStartTheMarkdownCannotCarryRendersAList(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const firstItemText = 3 // One opening token each for the list, item, and paragraph.
+			const firstItemText = 3
 			marker, ok := MarkerAt(tree, firstItemText)
 			if !ok || marker.Kind != MarkerOrdered {
 				t.Fatalf("a Yjs order of %v: first item marker = %+v, found = %t; want an ordered marker", row.order, marker, ok)

@@ -28,12 +28,12 @@
 -- outbox's publish update writes a second entry for the event's new row version until vacuum
 -- removes the dead version.
 --
--- Built concurrently outside the runner's transaction because events is past
--- pgmigrate.CensusTableLimit: the census exempts a migration whose whole body is one such build
--- from its size limit, and the build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary read
+-- Built concurrently outside the runner's transaction.
+-- The build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary read
 -- or write of events. A failed build leaves an INVALID index of this name, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on the next attempt. Reads at a cut stay correct
 -- until then, and slower.
+-- replaces: 20261205233000_events_issue_parent.up.sql sha256:7aa29df0ca2acdd173b269c32615198355edfd1121efe6a9d1afa8b269ae9bf4
 create index concurrently if not exists events_issue_parent
     on events ((payload->>'parent'), created_at)
     where type in ('issue.created', 'issue.updated', 'issue.closed') and payload->>'parent' is not null;

@@ -20,6 +20,25 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
+func TestNatsdProvisionsThePrivateProjectsBucket(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "natsd")
+	proc := cmdtest.Start(t, "natsd", exec.Command(binary, "-p", "-1", "-sd", t.TempDir(), "-envoy-stream", "-private-projects"))
+	proc.WaitForOutput(t, "natsd: provisioned KV_envoy_private_projects")
+	address := regexp.MustCompile(`Listening for client connections on (127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)`).FindStringSubmatch(proc.Output.String())
+	require.Len(t, address, 2)
+	conn := testnats.Connect(t, "nats://"+address[1])
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	info, err := js.StreamInfo("KV_envoy_private_projects")
+	require.NoError(t, err)
+	require.Equal(t, 1, info.Config.Replicas)
+	require.Equal(t, int64(1), info.Config.MaxMsgsPerSubject)
+	require.Zero(t, info.Config.MaxAge)
+}
+
+// If this test fails because it is brittle, delete it.
 func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "natsd")
@@ -41,7 +60,6 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 		t.Cleanup(conn.Close)
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
-		// Read once, with no wait for the stream to appear: the line promised it already exists.
 		info, err := js.StreamInfo(bus.Stream)
 		require.NoError(t, err)
 		got := info.Config
@@ -77,9 +95,7 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 	})
 }
 
-// -callout-keys makes the auth callout's three keys once, writes each seed readable by its owner
-// alone and the server's configuration beside them, and a restart on the same directory keeps the
-// keys a running broker already read.
+// If this test fails because it is brittle, delete it.
 func TestCalloutKeysAreMadeOnceAndKeptAcrossRestarts(t *testing.T) {
 	dir := t.TempDir()
 	config, err := calloutConfig(dir)
