@@ -1039,7 +1039,7 @@ func TestR9TResolverRESTReplay(t *testing.T) {
 	for _, repo := range []string{"t1", "t2", "t3"} {
 		r.subs.add(mergestate.PullRequest{Owner: "acme", Repo: repo, Number: "1", TopicOnly: true}, "s1")
 	}
-	for r.elapsed() < 6*time.Hour {
+	for r.elapsed() <= 6*time.Hour {
 		switch r.elapsed() {
 		case time.Hour:
 			r.w.add(7, "acme/unrelated")
