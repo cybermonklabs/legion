@@ -1,13 +1,27 @@
 import { expect, test } from "bun:test";
+import blankFields from "../fixtures/envelope-blank-fields.json";
 import vectors from "../fixtures/envoy-native/envelope.json";
 import { decodeEnvelope, UnsupportedEnvelopeFormatError } from "./envelope";
 import { publicationDigest, sourcePublicationId, statedSender } from "./envoy-native-digest";
 import { textBytes } from "./envoy-native-text";
 
-function senderBodies(row: (typeof vectors.senders)[number]): (string | Uint8Array)[] {
+type BodyRow = {
+  readonly body?: string | undefined;
+  readonly with?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly nest?: { readonly at: string; readonly depth: number } | undefined;
+  readonly splice?:
+    | {
+        readonly at: string;
+        readonly bytes: readonly number[];
+        readonly units?: readonly number[] | undefined;
+      }
+    | undefined;
+};
+
+function bodies(row: BodyRow): (string | Uint8Array)[] {
   let text = row.body ?? "";
   if (row.with) {
-    const members = new Map<string, string>(Object.entries(row.with));
+    const members = new Map(Object.entries(row.with));
     const body = vectors.sender_base.map(([key, value]) => {
       const member = `"${key}":${members.get(key) ?? value}`;
       members.delete(key);
@@ -33,26 +47,40 @@ for (const row of vectors.formats) {
     if (row.status !== "malformed" && row.format === undefined) {
       throw new Error("envelope format vector lacks its expected format");
     }
-    if (row.status === "supported") {
-      if (row.format === undefined) throw new Error("supported format vector lacks its format");
-      expect(decodeEnvelope(row.body).format).toBe(row.format);
-    } else if (row.status === "unsupported") {
-      if (row.format === undefined) throw new Error("unsupported format vector lacks its format");
-      try {
-        decodeEnvelope(row.body);
-        throw new Error("accepted unsupported envelope");
-      } catch (error) {
-        expect(error).toBeInstanceOf(UnsupportedEnvelopeFormatError);
-        expect((error as UnsupportedEnvelopeFormatError).format).toBe(row.format);
+    let sender = "";
+    for (const body of bodies(row)) {
+      if (typeof body !== "string") continue;
+      if (row.status === "supported") {
+        const envelope = decodeEnvelope(body);
+        expect(envelope.format).toBe(row.format as number);
+        for (const [key, value] of Object.entries(row.reads ?? {})) {
+          expect(envelope[key as keyof typeof envelope]).toStrictEqual(value);
+        }
+        for (const key of row.omits ?? []) expect(key in envelope).toBe(false);
+        sender = envelope.sender?.session_id ?? "";
+        continue;
       }
-    } else {
-      expect(() => decodeEnvelope(row.body)).toThrow();
+      let refusal: unknown;
       try {
-        decodeEnvelope(row.body);
+        decodeEnvelope(body);
       } catch (error) {
-        expect(error).not.toBeInstanceOf(UnsupportedEnvelopeFormatError);
+        refusal = error;
+      }
+      expect(refusal).toBeInstanceOf(Error);
+      expect(refusal instanceof UnsupportedEnvelopeFormatError).toBe(row.status === "unsupported");
+      if (refusal instanceof UnsupportedEnvelopeFormatError) {
+        expect(refusal.format).toBe(row.format as number);
       }
     }
+    for (const body of bodies(row)) expect(statedSender(body)).toBe(sender);
+  });
+}
+for (const row of blankFields.cases) {
+  test(`envelope text field: ${row.name}`, () => {
+    const body = JSON.stringify({ ...blankFields.base, ...row.set });
+    if (row.valid) expect(decodeEnvelope(body)).toMatchObject(row.set);
+    else expect(() => decodeEnvelope(body)).toThrow();
+    expect(statedSender(body)).toBe(row.valid ? blankFields.base.sender.session_id : "");
   });
 }
 const senderOccurrences = new Map<string, number>();
@@ -60,7 +88,7 @@ for (const row of vectors.senders) {
   const occurrence = (senderOccurrences.get(row.name) ?? 0) + 1;
   senderOccurrences.set(row.name, occurrence);
   test(`stated sender: ${row.name}${occurrence > 1 ? ` (vector ${occurrence})` : ""}`, () => {
-    for (const body of senderBodies(row)) expect(statedSender(body)).toBe(row.sender);
+    for (const body of bodies(row)) expect(statedSender(body)).toBe(row.sender);
   });
 }
 for (const row of vectors.refused_ids) {

@@ -187,6 +187,510 @@
       "name": "invalid body 9",
       "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":null}",
       "status": "malformed"
+    },
+    {
+      "name": "an old \"none\" reply, read as false",
+      "with": {
+        "expects_reply": "\"none\""
+      },
+      "compatibility": "plugins released from #798 until #2903 wrote \"none\" for no reply",
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "expects_reply": false
+      }
+    },
+    {
+      "name": "a null reply, read as no reply field",
+      "with": {
+        "expects_reply": "null"
+      },
+      "compatibility": "the released Go readers take null for no reply field; no released sender is known to store it",
+      "format": 1,
+      "status": "supported",
+      "omits": ["expects_reply"]
+    },
+    {
+      "name": "a reply of false",
+      "with": {
+        "expects_reply": "false"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "expects_reply": false
+      }
+    },
+    {
+      "name": "a reply of \"required\"",
+      "with": {
+        "expects_reply": "\"required\""
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "expects_reply": "required"
+      }
+    },
+    {
+      "name": "a reply of true",
+      "with": {
+        "expects_reply": "true"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a null role",
+      "with": {
+        "role": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a null source_dedupe_key",
+      "with": {
+        "source_dedupe_key": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a null in_reply_to",
+      "with": {
+        "in_reply_to": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a null payload",
+      "with": {
+        "payload": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a null expires_at",
+      "with": {
+        "expires_at": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a null urgency",
+      "with": {
+        "urgency": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a null mention_dedupe_keys",
+      "with": {
+        "mention_dedupe_keys": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a null github_body_omitted",
+      "with": {
+        "github_body_omitted": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a null title in the sender",
+      "with": {
+        "sender": "{\"session_id\":\"ses_a\",\"title\":null}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "an invalid byte in the payload",
+      "with": {
+        "payload": "\"SPLICE\""
+      },
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [255]
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "an invalid byte in an unknown field",
+      "with": {
+        "extra": "\"SPLICE\""
+      },
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [195]
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a byte order mark first",
+      "body": "SPLICE{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [239, 187, 191],
+        "units": [65279]
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a holder epoch of 1",
+      "with": {
+        "holder_epoch": "1"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "holder_epoch": 1
+      }
+    },
+    {
+      "name": "a holder epoch of 0",
+      "with": {
+        "holder_epoch": "0"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "0 bytes omitted",
+      "with": {
+        "github_body_omitted": "{\"body_omitted\":\"past the limit\",\"body_bytes\":0,\"event\":\"push\",\"delivery\":\"d-1\",\"repository\":\"acme/widgets\"}"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "github_body_omitted": {
+          "body_omitted": "past the limit",
+          "body_bytes": 0,
+          "event": "push",
+          "delivery": "d-1",
+          "repository": "acme/widgets"
+        }
+      }
+    },
+    {
+      "name": "-1 bytes omitted",
+      "with": {
+        "github_body_omitted": "{\"body_omitted\":\"past the limit\",\"body_bytes\":-1,\"event\":\"push\",\"delivery\":\"d-1\",\"repository\":\"acme/widgets\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "issued at 0",
+      "with": {
+        "issued_at": "0"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": 0
+      }
+    },
+    {
+      "name": "issued before 1970",
+      "with": {
+        "issued_at": "-1"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": -1
+      }
+    },
+    {
+      "name": "a whole number with a decimal point",
+      "with": {
+        "issued_at": "1.0"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": 1
+      }
+    },
+    {
+      "name": "a whole number with an exponent",
+      "with": {
+        "issued_at": "1e3",
+        "expires_at": "1.5e3"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": 1000,
+        "expires_at": 1500
+      }
+    },
+    {
+      "name": "a whole number in a nested object with an exponent",
+      "with": {
+        "github_body_omitted": "{\"body_omitted\":\"past the limit\",\"body_bytes\":2e3,\"event\":\"push\",\"delivery\":\"d-1\",\"repository\":\"acme/widgets\"}"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "github_body_omitted": {
+          "body_omitted": "past the limit",
+          "body_bytes": 2000,
+          "event": "push",
+          "delivery": "d-1",
+          "repository": "acme/widgets"
+        }
+      }
+    },
+    {
+      "name": "a fraction that a double rounds to a whole number",
+      "with": {
+        "issued_at": "1.00000000000000001"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": 1
+      }
+    },
+    {
+      "name": "a fraction",
+      "with": {
+        "issued_at": "1.5"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "the largest and the smallest safe integers",
+      "with": {
+        "issued_at": "9007199254740991",
+        "expires_at": "-9007199254740991",
+        "holder_epoch": "9007199254740991"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": 9007199254740991,
+        "expires_at": -9007199254740991,
+        "holder_epoch": 9007199254740991
+      }
+    },
+    {
+      "name": "issued_at 9007199254740992, past the safe integers",
+      "with": {
+        "issued_at": "9007199254740992"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "expires_at -9007199254740992, past the safe integers",
+      "with": {
+        "expires_at": "-9007199254740992"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "kept_at 9007199254740992, past the safe integers",
+      "with": {
+        "kept_at": "9007199254740992"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "holder_epoch 9007199254740992, past the safe integers",
+      "with": {
+        "holder_epoch": "9007199254740992"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "body_bytes 9007199254740992, past the safe integers",
+      "with": {
+        "github_body_omitted": "{\"body_omitted\":\"past the limit\",\"body_bytes\":9007199254740992,\"event\":\"push\",\"delivery\":\"d-1\",\"repository\":\"acme/widgets\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a GitHub body of two characters",
+      "with": {
+        "github_body": "\"{}\""
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "github_body": "{}"
+      }
+    },
+    {
+      "name": "a GitHub body of two characters of two UTF-16 units each",
+      "with": {
+        "github_body": "\"😀😀\""
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "github_body": "😀😀"
+      }
+    },
+    {
+      "name": "a GitHub body of one character of two bytes",
+      "with": {
+        "github_body": "\"é\""
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a GitHub body of one character of two UTF-16 units",
+      "with": {
+        "github_body": "\"😀\""
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a GitHub body of one character in two escapes",
+      "with": {
+        "github_body": "\"\\ud83d\\ude00\""
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "an escaped lone surrogate in the payload",
+      "with": {
+        "payload": "\"\\ud800\""
+      },
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "declared keys in another case beside them",
+      "with": {
+        "TOPIC": "\"other\"",
+        "Sender": "{\"session_id\":\"ses_z\"}",
+        "Source": "12"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "topic": "notifications.agent.INFRA.ses_b",
+        "sender": {
+          "session_id": "ses_a"
+        },
+        "source": "agent"
+      }
+    },
+    {
+      "name": "optional keys in another case alone",
+      "with": {
+        "Role": "\"   \"",
+        "Expects_Reply": "\"required\"",
+        "EXPIRES_AT": "\"soon\"",
+        "Github_Body_Omitted": "1"
+      },
+      "format": 1,
+      "status": "supported",
+      "omits": ["role", "expects_reply", "expires_at", "github_body_omitted"]
+    },
+    {
+      "name": "a nested key in another case beside it",
+      "with": {
+        "sender": "{\"session_id\":\"ses_a\",\"Session_ID\":\"ses_z\",\"Title\":12}"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "sender": {
+          "session_id": "ses_a"
+        }
+      }
+    },
+    {
+      "name": "a repeated key, the first of another type",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":123,\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":\"soon\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "topic": "notifications.agent.INFRA.ses_b",
+        "issued_at": 1
+      }
+    },
+    {
+      "name": "a repeated sender, the first with a title",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_z\",\"title\":\"first\"},\"sender\":{\"session_id\":\"ses_a\"}}",
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "sender": {
+          "session_id": "ses_a"
+        }
+      }
+    },
+    {
+      "name": "a repeated record, the first with another key",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"mention_dedupe_keys\":{\"ses_c\":\"1\"},\"mention_dedupe_keys\":{\"ses_d\":\"2\"},\"sender\":{\"session_id\":\"ses_a\"}}",
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "mention_dedupe_keys": {
+          "ses_d": "2"
+        }
+      }
+    },
+    {
+      "name": "a repeated key in the sender, the first of another type",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":12,\"session_id\":\"ses_a\"}}",
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "sender": {
+          "session_id": "ses_a"
+        }
+      }
+    },
+    {
+      "name": "a repeated reply, the last null",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"expects_reply\":\"required\",\"expects_reply\":null,\"sender\":{\"session_id\":\"ses_a\"}}",
+      "format": 1,
+      "status": "supported",
+      "omits": ["expects_reply"]
+    },
+    {
+      "name": "a repeated key, the last of another type",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"topic\":123,\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "status": "malformed"
+    },
+    {
+      "name": "an ignored field nested to depth 10000",
+      "with": {
+        "ignored": "NEST",
+        "sender": "{\"session_id\":\"ses_a\"}"
+      },
+      "nest": {
+        "at": "NEST",
+        "depth": 9999
+      },
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "an ignored field nested to depth 10001",
+      "with": {
+        "ignored": "NEST",
+        "sender": "{\"session_id\":\"ses_a\"}"
+      },
+      "nest": {
+        "at": "NEST",
+        "depth": 10000
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "format 2 with an ignored field nested to depth 10001",
+      "with": {
+        "format": "2",
+        "ignored": "NEST"
+      },
+      "nest": {
+        "at": "NEST",
+        "depth": 10000
+      },
+      "status": "malformed"
     }
   ],
   "sender_base": [
@@ -680,14 +1184,14 @@
       "with": {
         "expects_reply": "\"none\""
       },
-      "sender": ""
+      "sender": "ses_a"
     },
     {
       "name": "expects_reply null",
       "with": {
         "expects_reply": "null"
       },
-      "sender": ""
+      "sender": "ses_a"
     },
     {
       "name": "expects_reply true",
@@ -708,77 +1212,77 @@
       "with": {
         "event_id": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space source_event_id",
       "with": {
         "source_event_id": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space topic",
       "with": {
         "topic": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space dedupe_key",
       "with": {
         "dedupe_key": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space payload_summary",
       "with": {
         "payload_summary": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space trace_id",
       "with": {
         "trace_id": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space source_dedupe_key",
       "with": {
         "source_dedupe_key": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space role",
       "with": {
         "role": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space in_reply_to",
       "with": {
         "in_reply_to": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space supersedes",
       "with": {
         "supersedes": "\"\\t\\n\""
       },
-      "sender": "ses_a"
+      "sender": ""
     },
     {
       "name": "white space sender",
       "with": {
         "sender": "{\"session_id\":\" \"}"
       },
-      "sender": " "
+      "sender": ""
     },
     {
       "name": "sender with white space around it",
@@ -1114,28 +1618,6 @@
       "name": "format 1e400",
       "with": {
         "format": "1e400"
-      },
-      "sender": ""
-    },
-    {
-      "name": "an ignored field nested to depth 10000",
-      "with": {
-        "ignored": "NEST"
-      },
-      "nest": {
-        "at": "NEST",
-        "depth": 9999
-      },
-      "sender": "ses_a"
-    },
-    {
-      "name": "an ignored field nested to depth 10001",
-      "with": {
-        "ignored": "NEST"
-      },
-      "nest": {
-        "at": "NEST",
-        "depth": 10000
       },
       "sender": ""
     }

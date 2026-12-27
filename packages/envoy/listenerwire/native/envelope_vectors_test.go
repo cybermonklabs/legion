@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-type senderVector struct {
-	Name, Body, Sender string
-	With               map[string]string
-	Splice             *struct {
+type bodyVector struct {
+	Name, Body string
+	With       map[string]string
+	Splice     *struct {
 		At    string
 		Bytes []byte
 	}
@@ -28,7 +29,12 @@ type senderVector struct {
 	}
 }
 
-func (row senderVector) body(base [][2]string) []byte {
+type senderVector struct {
+	bodyVector
+	Sender string
+}
+
+func (row bodyVector) body(base [][2]string) []byte {
 	text := row.Body
 	if row.With != nil {
 		members := make([]string, 0, len(base)+len(row.With))
@@ -57,8 +63,12 @@ func (row senderVector) body(base [][2]string) []byte {
 
 type envelopeVectors struct {
 	Formats []struct {
-		Name, Body, Status string
-		Format             float64
+		bodyVector
+		Status string
+		Format float64
+		// Reads is what the decoded envelope holds, by key, and Omits the keys it lacks.
+		Reads map[string]any
+		Omits []string
 	}
 	SenderBase [][2]string `json:"sender_base"`
 	Senders    []senderVector
@@ -78,13 +88,32 @@ func TestEnvelopeFormatVectors(t *testing.T) {
 	readVectors(t, "envelope", &vectors)
 	for _, row := range vectors.Formats {
 		t.Run(row.Name, func(t *testing.T) {
-			item, err := listenerwire.DecodeEnvelope([]byte(row.Body))
+			body := row.body(vectors.SenderBase)
+			item, err := listenerwire.DecodeEnvelope(body)
 			var unsupported *listenerwire.UnsupportedEnvelopeFormatError
 			higher := errors.As(err, &unsupported)
 			switch row.Status {
 			case "supported":
 				if err != nil || float64(item.Format) != row.Format {
 					t.Fatalf("DecodeEnvelope = %v, %v; want format %v", item.Format, err, row.Format)
+				}
+				encoded, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var held map[string]any
+				if err := json.Unmarshal(encoded, &held); err != nil {
+					t.Fatal(err)
+				}
+				for key, want := range row.Reads {
+					if got, present := held[key]; !present || !reflect.DeepEqual(got, want) {
+						t.Errorf("DecodeEnvelope read %s as %v (present %v); want %v", key, got, present, want)
+					}
+				}
+				for _, key := range row.Omits {
+					if got, present := held[key]; present {
+						t.Errorf("DecodeEnvelope read %s as %v; want it absent", key, got)
+					}
 				}
 			case "unsupported":
 				if !higher || unsupported.Format != row.Format {
@@ -94,6 +123,13 @@ func TestEnvelopeFormatVectors(t *testing.T) {
 				if err == nil || higher {
 					t.Fatalf("DecodeEnvelope error = %v; want malformed", err)
 				}
+			}
+			var sender string
+			if err == nil && item.Sender != nil {
+				sender = item.Sender.SessionID
+			}
+			if got := native.StatedSender(body); got != sender {
+				t.Errorf("StatedSender = %q where DecodeEnvelope reads the sender %q", got, sender)
 			}
 		})
 	}
