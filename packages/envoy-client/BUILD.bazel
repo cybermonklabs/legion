@@ -1,7 +1,7 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
-load(":test-inputs.bzl", "envoy_bun_test")
+load(":test-inputs.bzl", "envoy_bun_test", "envoy_bun_test_parts")
 
 # gazelle:exclude test/fixtures
 
@@ -100,10 +100,7 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "src/__tests__/standalone-nkey.test.ts",
 ]
 
-_DISPATCH_CLI = [
-    "src/__tests__/dispatch-cli.test.ts",
-    "src/__tests__/dispatch-proxy-process.test.ts",
-]
+_DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts"]
 
 _DISPATCH_IO = [
     "src/__tests__/dispatch-api.test.ts",
@@ -120,11 +117,13 @@ _DISPATCH_PROXY = [
     "src/__tests__/dispatch-proxy.test.ts",
 ]
 
+_DISPATCH_PROXY_PROCESS = ["src/__tests__/dispatch-proxy-process.test.ts"]
+
 _PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
 
 _DISPATCH_TESTS = glob(
     ["src/__tests__/dispatch-*.test.ts"],
-    exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
+    exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
 )
 
 _SETTINGS_TESTS = glob(["src/__tests__/envoy-*.test.ts"])
@@ -189,7 +188,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -198,12 +197,59 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_settings", _SETTINGS_TESTS),
         ("bun_test_transport", _TRANSPORT_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
-        ("bun_test_dispatch_cli", _DISPATCH_CLI),
         ("bun_test_dispatch_io", _DISPATCH_IO),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
         ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
     ]
 ]
+
+envoy_bun_test_parts(
+    name = "bun_test_dispatch_cli",
+    size = "small",
+    srcs = _DISPATCH_CLI,
+    api = True,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _DISPATCH_CLI],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    parts = [
+        ("entry_refusals", "the dispatch entry as its own process exits (2 on |nonzero on the server's block-cap )"),
+        ("entry_decision_block_api", "(the dispatch entry as its own process exits nonzero on the server's decision-block |dispatch api )"),
+        ("entry_user_agent", "(the dispatch entry as its own process (run from source|a host plugin's bundle)|dispatchCommandUserAgent )"),
+        ("envoy_json_subscriptions", "the dispatch CLI's "),
+        ("refusals", "(cliRefusals|fitOutput) "),
+        ("nested", "the dispatch CLI (inline upload attribute spelling|read --events and --all-events|doc-read --blocks|doc-edit replace) "),
+        ("uploads", "the dispatch CLI .*(upload|artifact|markdown --path|inline text|refused for the text alone|not UTF-8|round trip)"),
+        ("asks_reads_state", "the dispatch CLI (ask |request-approval |.*(follow notice|triage line|failed write|stored answer|older than (the repository fields|priorities|due dates)|picture|ledger|state write|corrupted state|doc-read|doc-edit|dispatch (projects?|search) |read-only token))"),
+        ("arguments_results", "the dispatch CLI (--(dry-run|reason) |an unknown flag |an empty --issue|a bare - |a command missing |dispatch results? |large project results |a body with a block |a dry run of the same body |a comment and a message )"),
+    ],
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test_parts(
+    name = "bun_test_dispatch_proxy_process",
+    size = "small",
+    srcs = _DISPATCH_PROXY_PROCESS,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _DISPATCH_PROXY_PROCESS],
+    candidates = _TEST_SUPPORT,
+    data = _SETTINGS + _WORKSPACE_DATA,
+    parts = [
+        ("signals_statuses", "(answers 127 |sends SIGTERM and SIGINT )"),
+        ("sighup_credential", "(exits with its command's status, removes its socket|prints no credential)"),
+        ("exit_line_missing_settings", "prints the exit line on every exit of a run: (no |DISPATCH_TOKEN_BROKER empty)"),
+        ("exit_line", "prints the exit line on every exit of a run: "),
+    ],
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
 
 envoy_bun_test(
     name = "bun_test_nats_auth",
@@ -485,6 +531,7 @@ filegroup(
         "src/errors.ts",
         "src/go-space.ts",
         "src/shell-quote.ts",
+        "src/zod-schema-api.ts",
     ],
     visibility = ["//docs/site:__pkg__"],
 )
@@ -511,14 +558,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-bun_build(
+alias(
     name = "dispatch_js",
-    srcs = [
-        ":dispatch_cli",
-        ":srcs",
-    ],
-    out_dir = "dist-cli",
-    script = "build:dispatch-cli",
+    actual = ":dispatch_cli_bundle",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
