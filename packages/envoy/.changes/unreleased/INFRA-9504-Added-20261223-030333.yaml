@@ -23,8 +23,8 @@ body: |-
   state row with closing false. Cipher treats that code as a refusal and serves no kept
   membership answer for it; that refusal never lets a group approver revoke a grant that names
   a project on a kept answer. A revoke by the grant's named operator or approver still needs no
-  project read. No process answers a revision below the highest it already
-  answered for the project, also after a restore of the database, apart from the stored first
+  project read. No process answers a revision below the highest it answered for the project
+  before the request's read, also after a restore of the database, apart from the stored first
   answer that a keyed write's repeat returns. A closing
   project still answers `visibility: public`. GET `/projects/{key}/access` reads whom the caller
   sees, and whether an administrator reaches the whole record, in its own statement, and each

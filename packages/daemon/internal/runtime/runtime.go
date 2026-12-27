@@ -19,7 +19,7 @@ import (
 type Runtime interface {
 	Spawn(ctx context.Context, spec SpawnSpec) (Locator, error)
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
-	Suspend(ctx context.Context, loc Locator) error
+	Stop(ctx context.Context, loc Locator) error
 	Release(ctx context.Context, k Known) error
 	Probe(ctx context.Context, loc Locator) (Observation, error)
 	Observe(ctx context.Context) (<-chan Observation, error)
@@ -31,6 +31,21 @@ type Runtime interface {
 	PodRepository(ctx context.Context, k Known) (string, error)
 	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
 	CleanupTree(ctx context.Context, tree string) error
+}
+
+// SessionAdopter can verify a session before the claim records it and return an action to run after the record is durable.
+type SessionAdopter interface {
+	PrepareSessionAdoption(context.Context, SessionAdoption) (func(context.Context) error, error)
+}
+
+// SessionAdoption names the recorded launch and the session it asks the claim to adopt.
+type SessionAdoption struct {
+	Locator             Locator
+	Backend             Backend
+	Generation          uint64
+	Session             string
+	SessionFile         string
+	PreviousSessionFile string
 }
 
 type RepositoryCacheSweeper interface {
@@ -104,8 +119,6 @@ type TakenPod struct {
 func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
-
-var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 type LaunchTook func(ctx context.Context, taken TakenPod)
 
@@ -278,11 +291,6 @@ type IssueSuspender interface {
 		settle ...func(context.Context, ActRead) error) error
 }
 
-type IssueReleaser interface {
-	ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-		writing func(context.Context) error) (released bool, err error)
-}
-
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
@@ -392,7 +400,7 @@ type WorkspaceWorkReader interface {
 }
 
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
@@ -481,39 +489,15 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
-type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
-
-type PauseStopAnswer struct {
-	Outcome PauseStopOutcome
-	Why     string
-}
-
-type PauseStopOutcome int
-
-const (
-	PauseStopNone PauseStopOutcome = iota
-	PauseStopReadEveryHead
-	PauseStopKeepNow
-)
-
-type PauseStopKept func(ctx context.Context, kept KeptPod)
-
-type KeptPod struct {
-	Claim  claim.Token
-	Issue  string
-	PodUID string
-	At     time.Time
-	Work   WorkspaceWork
-	Err    error
-}
-
 func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration) time.Duration {
 	return boot*time.Duration(intervals) + grace
 }
 
 type Known struct {
-	Claim   claim.Token
-	Locator *Locator
+	Claim      claim.Token
+	Locator    *Locator
+	Backend    Backend
+	Generation uint64
 }
 
 func (k Known) Validate() error {
@@ -560,6 +544,9 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+
+	CodexFreshGeneration uint64
+	CodexHomeGeneration  uint64
 }
 
 type PhaseCommits struct {
@@ -595,6 +582,8 @@ func (s SpawnSpec) RoleProfile() string {
 	}
 	return LegacyRoleProfile
 }
+
+const RoleTypeVariable = "LEGION_ROLE_TYPE"
 
 type Variant struct {
 	Experiment       string

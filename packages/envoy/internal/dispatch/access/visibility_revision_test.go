@@ -73,6 +73,14 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		if !again.Closing || again.Revision <= closed.Revision || again.ClosingSince == nil || !again.ClosingSince.Equal(*closed.ClosingSince) {
 			t.Errorf("PUB's state row after a second closing write = %+v, want closing since %s still, revision above %d", again, closed.ClosingSince, closed.Revision)
 		}
+		for _, closing := range []bool{false, true} {
+			execState(t, database, `update project_visibility_states set visibility_revision = 1 where project_key = 'PUB'`)
+			clock := storetest.ClockMicros(t, database)
+			execState(t, database, `update project_visibility_states set closing = $1 where project_key = 'PUB'`, closing)
+			if got := storetest.VisibilityStateOf(t, database, "PUB").Revision; got <= clock {
+				t.Errorf("PUB's revision after a write of closing %t with its row behind the clock = %d, want above the database clock %d", closing, got, clock)
+			}
+		}
 	})
 
 	t.Run("a write of public ends the closing", func(t *testing.T) {

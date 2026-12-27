@@ -76,9 +76,9 @@ func joinedTable(line []phase.Phase, steps []record.PlanStep) []Row {
 
 func joinRows(rows []Row, line []phase.Phase, first, last int) []Row {
 	lead, leadPlace := line[first-1], placeAt(line, first-1)
-	to, toPlace, effects := phase.Done, placeAt(line, last-1), []EffectKind{EffectNotice}
+	to, toPlace := phase.Done, placeAt(line, last-1)
 	if last < len(line) {
-		to, toPlace, effects = line[last], placeAt(line, last), effectsInto(line[last])
+		to, toPlace = line[last], placeAt(line, last)
 	}
 	var leads []Row
 	for i := range rows {
@@ -86,7 +86,7 @@ func joinRows(rows []Row, line []phase.Phase, first, last int) []Row {
 		at := row.FromPlace
 		if at.Kind == record.PlaceStep && at.Position >= first && at.Position <= last && stepTrigger(row.Trigger) {
 			if !returnsWork(row.Trigger) {
-				row.To, row.ToPlace, row.Effects = to, toPlace, effects
+				row.To, row.ToPlace = to, toPlace
 			}
 			if at.Position != first {
 				moved := *row
