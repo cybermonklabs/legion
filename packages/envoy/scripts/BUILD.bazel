@@ -5,11 +5,33 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
+
+tool_harness_test(
+    name = "daemon_release_gate_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "daemon_release_gate_test",
+    ],
+    data = [
+        "daemon-release-gate.sh",
+        "daemon_release_gate_test.py",
+        "lib/daemon-release-gate-read-developer-box.sh",
+        "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-vm-hub.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
 
 sh_binary(
     name = "e2e_local_runner",

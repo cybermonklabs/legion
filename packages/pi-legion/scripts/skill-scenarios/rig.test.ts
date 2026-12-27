@@ -23,6 +23,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -960,37 +961,6 @@ describe("safe_url", () => {
   });
 });
 
-test("label-texts.sh keys changed bytes and deletion with an object-id-only Git index", () => {
-  const label = freshDir("ids-tree-key");
-  const entry = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
-  mkdirSync(path.dirname(path.join(label, entry)), { recursive: true });
-  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(label, entry));
-  writeFileSync(path.join(label, "tracked.txt"), "first\n");
-  const result = bash(
-    [
-      "set -euo pipefail",
-      'cd "$1"',
-      "git init -q -b main",
-      `git update-index --add --info-only tracked.txt ${entry}`,
-      `git update-ref HEAD "$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' "$(git write-tree --missing-ok)")"`,
-      `key() { bash ${entry} key "$1"; }`,
-      'git rev-parse HEAD; key "$1"',
-      'echo second >tracked.txt; key "$1"',
-      'echo third >tracked.txt; key "$1"',
-      'echo second >tracked.txt; key "$1"',
-      'rm tracked.txt; key "$1"',
-    ].join("\n"),
-    [label]
-  );
-  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-  const [head, clean, second, third, again, gone] = result.stdout.trimEnd().split("\n");
-  expect(clean).toBe(head);
-  for (const changed of [second, third, again, gone])
-    expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
-  expect(again).toBe(second);
-  expect(new Set([second, third, gone]).size).toBe(3);
-});
-
 test("label-texts.sh keys a retargeted or dangling tracked symlink by its link text", () => {
   const label = freshDir("symlink-tree-key");
   const entry = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
@@ -1570,8 +1540,10 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
   });
 });
 
-test("label-texts.sh keys a changed tree whose index holds object ids alone, with no blob written, by the change's own contents", () => {
+test("label-texts.sh keys a changed tree whose index holds object ids alone, with no blob written, by the change's own contents", async () => {
   const label = freshDir("ids-tree-key");
+  const bin = freshDir("ids-tree-key-bin");
+  symlinkSync(await gitBinary(bin), path.join(bin, "git"));
   const scripts = path.join(label, "packages/pi-legion/scripts/skill-scenarios");
   mkdirSync(scripts, { recursive: true });
   cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(scripts, "label-texts.sh"));
@@ -1591,7 +1563,10 @@ test("label-texts.sh keys a changed tree whose index holds object ids alone, wit
       'rm tracked.txt; key "$1"',
     ].join("\n"),
     [label],
-    versionControlEnvironment(freshDir("ids-tree-key-home"))
+    {
+      ...versionControlEnvironment(freshDir("ids-tree-key-home")),
+      PATH: `${bin}:${callerPath}`,
+    }
   );
   expect({ code: keys.code, stderr: keys.stderr }).toEqual({ code: 0, stderr: "" });
   const [head, clean, second, third, again, gone] = keys.stdout.trimEnd().split("\n");
