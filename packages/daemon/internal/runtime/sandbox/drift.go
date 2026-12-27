@@ -502,6 +502,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 		replay = s.Annotations[roundDisplacedAnnotation] == podUID && s.Annotations[roundOperationAnnotation] == string(op)
 	}
 	mark := runtime.AlreadyMarked
+	var written *sandbox
 	if !decided || replay {
 		if !replay {
 			if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
@@ -530,7 +531,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 			if podTaken(s, stands, podUID) {
 				return fmt.Errorf("replace %s's pod: pod %s is no longer the pod of its sandbox, so this round records nothing: %w", of, podUID, runtime.ErrPodGone)
 			}
-			if _, err := r.recordEnding(ctx, s, stands, true, roundReplacement, op); err != nil {
+			if written, err = r.recordEnding(ctx, s, stands, true, roundReplacement, op); err != nil {
 				return fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)
 			}
 			marked = true
@@ -545,16 +546,55 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 		case !marked:
 			return runtime.Declined, nil
 		case err != nil:
-			return runtime.Marked, errors.Join(err, r.stopPodRoles(ctx, s, v.pod))
+			return runtime.Marked, errors.Join(err, r.stopPodRoles(ctx, s, v.pod), r.awaitMarkStored(ctx, written, podUID, of))
 		}
 		mark = runtime.Marked
 	}
 	if err := r.stopPodRoles(ctx, s, v.pod); err != nil {
-		return mark, fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err)
+		return mark, errors.Join(fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err),
+			r.awaitMarkStored(ctx, written, podUID, of))
+	}
+	if err := r.awaitMarkStored(ctx, written, podUID, of); err != nil {
+		return mark, err
 	}
 	r.log.Info("sandbox runtime: an update round decided to replace the pod; its roles are stopped, and the next launch into its sandbox evicts it",
 		"sandbox", name, "pod", podUID, key, of, "mark", mark.String(), "operation", string(op), "replayed", replay)
 	return mark, nil
+}
+
+// awaitMarkStored keeps the pod's turn until the runtime's Sandbox store holds the round's mark as
+// written; a call that wrote none (a replay, or a pod already marked) waits for nothing. The next
+// round or launch over the pod decides from that store, so one that took the turn first would read
+// no mark: it would not refuse another operation as foreign, and it would write its own operation's
+// mark again instead of replaying it. A resourceVersion cannot be ordered, so the store is read for
+// the written UID and marks; under the pod's turn nothing else in this runtime writes them. A store
+// that does not hold them within the bound is a wait, so the call fails closed and its retry reads
+// them.
+func (r *Runtime) awaitMarkStored(ctx context.Context, written *sandbox, podUID, of string) error {
+	if written == nil {
+		return nil
+	}
+	err := r.await(ctx, r.bootTimeout, "the Sandbox store to hold the round's mark on "+written.Name, func(context.Context) (bool, error) {
+		stored, err := r.storedSandbox(written.Name)
+		if err != nil || stored == nil || stored.UID != written.UID {
+			return false, err
+		}
+		for _, key := range []string{roundDisplacedAnnotation, roundOperationAnnotation, displacedAnnotation} {
+			if stored.Annotations[key] != written.Annotations[key] {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("replace %s's pod: %w", of, &runtime.AwaitingPodRound{
+		Pod: runtime.Locator{Runtime: runtime.RuntimeSandbox, Sandbox: &runtime.SandboxLocator{
+			Namespace: r.namespace, Name: written.Name, PodUID: podUID,
+		}},
+		Reason: fmt.Sprintf("the round marked pod %s, and the Sandbox store does not hold that mark yet (%v); the next try reads it", podUID, err),
+	})
 }
 
 func (r *Runtime) stopPodRoles(ctx context.Context, s *sandbox, pod *corev1.Pod) error {
