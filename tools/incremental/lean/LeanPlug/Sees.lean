@@ -132,13 +132,11 @@ def Records.answerer (r : Records) (c : Closure) (githash : String) (exact? : St
     unless others.isEmpty do r.memo.duplicated.modify fun names => others.foldl (·.erase ·) names
   return a
 
-/-- `a` for one thread that asks much at once: with a table of its own for the answers (see `answerFor`), and with its
-own references to the index, for which threads would otherwise wait for each other at every question. The index of now
-holds all that the closure of `a` can give. -/
+/-- `a` for one thread that asks much at once: with its own references to the index, for which threads would otherwise
+wait for each other at every question. The index of now holds all that the closure of `a` can give. -/
 def ownAnswerer (a : Answerer) : BaseIO Answerer :=
-  return {a with
-    answers := ← IO.mkRef {}
-    memo := {a.memo with index := ← IO.mkRef (← a.memo.index.get), duplicated := ← IO.mkRef (← a.memo.duplicated.get)}}
+  return {a with memo := {a.memo with
+    index := ← IO.mkRef (← a.memo.index.get), duplicated := ← IO.mkRef (← a.memo.duplicated.get)}}
 
 /-- Puts the toolchain modules of `c` into the index, and looks again at the names that the project declares. -/
 def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := do
@@ -212,15 +210,22 @@ def standpoint (c : Closure) (outside? : Option Digest) : Digest :=
       e.digest (Lean.ModuleUsage.Answer.closureEntry cm.entry) |>.bool cm.loaded.contrib.isModule
         |>.bool (cm.origin == .toolchain)).finish
 
-/-- Lake's answer for the module of `a`, and what people read of it: the module that gives it, where one does. Lake's
-own text also says what kind of declaration that is, for which it reads all declarations of that module. A question
-whose name has two kinds of declarer has no answer (`Answerer.ambiguousDeclarer?`), and neither has one whose item holds
-a reference.
+/-- Lake's answer for the module of `a`.
 
-`Answerer.answer` would also keep the answer, in a table that is copied whole at each insertion once another thread can
-reach it, as all that a server holds can be. The engine asks a question of one module once. -/
+`Answerer.answer` would also keep it, in a table that is copied whole at each insertion once another thread can reach it,
+as all that a server holds can be. The engine asks a question of one module once. And of a question about one module of
+the closure, Lake would make a list of all of them, to look for the one. -/
+def computed (a : Answerer) (q : Question) : BaseIO Lake.Usage.Answer := do
+  if q.kind == .module then
+    let entry := (a.closure.find? q.names[0]!).toArray.map (·.entry)
+    return .ofDigest <| Lean.ModuleUsage.Answer.mixOutside ((Question.closureAnswer q entry).getD .absent) a.outside?
+  (private% Lake.Build.Usage.Answer Lake.Usage.Answerer.compute) a q
+
+/-- `computed` for the engine, and what people read of it: the module that gives it, where one does. Lake's own text also
+says what kind of declaration that is, for which it reads all declarations of that module. A question whose name has two
+kinds of declarer has no answer (`Answerer.ambiguousDeclarer?`), and neither has one whose item holds a reference. -/
 def answerFor (a : Answerer) (q : Question) : BaseIO (Option Digest × String) := do
-  let ans ← (private% Lake.Build.Usage.Answer Lake.Usage.Answerer.compute) a q
+  let ans ← computed a q
   if let some why := ans.ambiguous? then return (none, why)
   if ans.digest == unvouchedDigest then return (none, "an item under it holds a reference")
   return (some ans.digest, ans.provider?.elim ans.text toString)

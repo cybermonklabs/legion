@@ -25,6 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 PARTS = (".olean", ".olean.server", ".olean.private", ".ilean", ".ir", ".ir.sig", ".c")
 # a line of the engine about a unit: what became of it, its name, and why
 UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.]+)(.*)")
+ERROR = re.compile(r"(?:\./)?(Garden\S*\.lean:\d+:\d+: .*)")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
 
 
@@ -118,6 +119,11 @@ def compare(tree, fresh):
 INDEX = pathlib.Path("usage/v1/tci")
 
 
+def errors(done):
+    """The first line of each error of a build that failed."""
+    return sorted({e.strip() for e in ERROR.findall(done.stdout + done.stderr) if "error" in done.stdout + done.stderr}) if done.returncode else []
+
+
 def replace_tree(source, target):
     """Makes `target` what `source` is, or removes it. Lake's index of the toolchain stays where it is: it holds nothing of
     the project, and a copy of it is so new that Lake would not trust it."""
@@ -190,11 +196,19 @@ def main():
             "exits": [engine_done.returncode, lake_done.returncode, fresh_done.returncode],
             "seconds": [round(t, 1) for t in (engine_took, lake_took, fresh_took)],
         }
-        for who in ("engine", "lake"):
+        for who, done in (("engine", engine_done), ("lake", lake_done)):
             row[f"{who}_differs"], row["compared"] = compare(trees[who], trees["nothing"])
+            row[f"{who}_errors"] = errors(done)
+        row["nothing_errors"] = errors(fresh_done)
         rows.append(row)
         (work / "rows.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False))
-        same = {who: "equal" if row[f"{who}_differs"] == [] else row[f"{who}_differs"] for who in ("engine", "lake")}
+        same = {}
+        for who in ("engine", "lake"):
+            if fresh_done.returncode:
+                # what failed has no outputs, and the trees keep older ones: the error is what must be the same
+                same[who] = "fails the same" if row[f"{who}_errors"] == row["nothing_errors"] != [] else row[f"{who}_errors"]
+            else:
+                same[who] = "equal" if row[f"{who}_differs"] == [] else row[f"{who}_differs"]
         print(f"{name}: engine {len(engine)}, lake {len(lake)}, from nothing {len(fresh)}; exits {row['exits']}; "
               f"{row['compared']} compared, engine {same['engine']}, lake {same['lake']}; {row['seconds']} s", flush=True)
         for only, other, who in ((engine, lake, "engine"), (lake, engine, "lake")):

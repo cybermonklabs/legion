@@ -1,5 +1,4 @@
 import LeanPlug.Project
-import Lake.Build.Usage.SelfCheck
 
 /-!
 # One compile
@@ -104,10 +103,13 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     unless flag == .sealed && clockOnly strict trace.sealedReaders do missing := missing.push s!"{flag.label}: {detail}"
   unless trace.searchFree do missing := missing.push "it could load an import through the search path"
   let (used, inParts, unread) ← readsOf p reads spec.setup stage mod.setupFile
-  -- Lake's own check: the answers that the compile saw are the ones that the records of its imports give
-  let check ← SelfCheck.compare trace (← ownAnswerer answerer)
-  for (q, saw, now) in check.misses do
-    missing := missing.push s!"it saw {saw.text} for {q.render}, and the records of its imports give {now.text}"
+  -- as Lake's own check (`SelfCheck`): the answers that the compile saw are the ones that the records of its imports give
+  let own ← ownAnswerer answerer
+  for (q, saw) in trace.questions do
+    let now ← computed own q
+    unless now.digest == saw do
+      let saw := Lake.Usage.Answer.ofDigest saw
+      missing := missing.push s!"it saw {saw.text} for {q.render}, and the records of its imports give {now.text}"
   let mut outputs := #[]
   for (part, file) in parts ++ #[("qcontrib", mod.qcontribFile), ("qtrace", mod.qtraceFile)] do
     if ← (staged file).pathExists then
