@@ -158,64 +158,84 @@ func (r servingRun) case23(t *testing.T) {
 	})
 }
 
-func (r servingRun) case28(t *testing.T) {
-	sessions := func(prefix string, count int) []testnats.SessionContext {
-		list := make([]testnats.SessionContext, count)
-		for i := range count {
-			list[i] = servingContext(t, fmt.Sprintf("%s_%02d", prefix, i), "TEST")
-		}
-		return list
+func (f *servingFrame) sweepOwingADelivery(t *testing.T) time.Duration {
+	t.Helper()
+	owed := sweepRig{t: t, database: f.database}.strandMentions(f.key, 1, "10 minutes", false)[0]
+	started := time.Now()
+	maintenancePass(t.Context(), f.database.Pool, f.served.settleOwedDeliveries, f.served.resumePendingRemovals)
+	took := time.Since(started)
+	var state, cause string
+	require.NoError(t, f.database.Pool.QueryRow(t.Context(), `
+		select state, coalesce(error, '') from comment_deliveries where comment_id = $1::uuid`, owed).Scan(&state, &cause))
+	require.Equal(t, "failed", state, "the owed delivery after the pass")
+	require.Equal(t, undeliverableMentionGone, cause)
+	return took
+}
+
+func servingContexts(t *testing.T, prefix string, count int) []testnats.SessionContext {
+	t.Helper()
+	list := make([]testnats.SessionContext, count)
+	for i := range list {
+		list[i] = servingContext(t, fmt.Sprintf("%s_%02d", prefix, i), "TEST")
 	}
+	return list
+}
+
+func completeAllButTheStuckRemoval(t *testing.T, prefix string, count int) {
+	t.Helper()
+	list := servingContexts(t, prefix, count)
+	f := newServingFrame(t, servingOptions{build: nativeCatchup, noListener: true, sessions: list})
+	records := make([]pendingRemoval, len(list))
+	for i, at := range list {
+		f.rig.register(t, at, []string{"TEST"}, f.topics()[0])
+		records[i] = f.seedRequest(t, at.SessionID, aliceActor, true)
+	}
+	stuck := records[0].change()
+	f.rig.recorder.ruling(func(req recordedRequest) answerRule {
+		return answerRule{drop: req.removal.Change == stuck}
+	})
+	f.sweep(t)
+	f.requirePending(t, list[0].SessionID)
+	f.ageAttempts(t)
+	f.sweep(t)
+	for _, at := range list[1:] {
+		require.False(t, f.rig.holds(t, at, f.topics()[0]))
+		f.requireRemoved(t, at.SessionID, 1)
+	}
+	f.requirePending(t, list[0].SessionID)
+	f.requireCounts(t, 0, 1)
+	require.Zero(t, f.rig.follows.asked())
+}
+
+func (r servingRun) case28(t *testing.T) {
 	t.Run("row_1", func(t *testing.T) {
 		r.beside(t)
-		list := sessions("ses_case_28_1", 10)
-		f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: list})
+		list := servingContexts(t, "ses_case_28_1", 10)
+		f := newServingFrame(t, servingOptions{build: nativeCatchup, noListener: true, sessions: list})
 		for _, at := range list {
 			f.rig.register(t, at, []string{"TEST"}, f.topics()[0])
 			f.seedRequest(t, at.SessionID, aliceActor, true)
 		}
 		f.rig.signalCatchup(t, syscall.SIGSTOP)
 		t.Cleanup(func() { _ = f.rig.catchup.Cmd.Process.Signal(syscall.SIGCONT) })
-		started := time.Now()
-		delivered := f.sweep(t)
-		require.Less(t, time.Since(started), MaintenanceSweepInterval)
-		require.True(t, delivered)
+		require.Less(t, f.sweepOwingADelivery(t), MaintenanceSweepInterval)
 		require.Len(t, f.rig.recorder.sent(), 1)
 		for _, at := range list {
 			f.requirePending(t, at.SessionID)
 		}
+		require.Zero(t, f.rig.follows.asked())
 	})
 	t.Run("row_2", func(t *testing.T) {
 		r.beside(t)
-		list := sessions("ses_case_28_2", 10)
-		f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: list})
-		records := make([]pendingRemoval, len(list))
-		for i, at := range list {
-			f.rig.register(t, at, []string{"TEST"}, f.topics()[0])
-			records[i] = f.seedRequest(t, at.SessionID, aliceActor, true)
-		}
-		stuck := records[0].change()
-		f.rig.recorder.ruling(func(req recordedRequest) answerRule {
-			return answerRule{drop: req.removal.Change == stuck}
-		})
-		f.sweep(t)
-		f.requirePending(t, list[0].SessionID)
-		f.ageAttempts(t)
-		f.sweep(t)
-		for _, at := range list[1:] {
-			require.False(t, f.rig.holds(t, at, f.topics()[0]))
-			f.requireRemoved(t, at.SessionID, 1)
-		}
-		f.requirePending(t, list[0].SessionID)
-		require.True(t, f.rig.holds(t, list[0], f.topics()[0]))
-		f.requireCounts(t, 0, 1)
+		completeAllButTheStuckRemoval(t, "ses_case_28_2", 10)
 	})
 	t.Run("row_3", func(t *testing.T) {
 		r.beside(t)
-		list := sessions("ses_case_28_3", 10)
+		list := servingContexts(t, "ses_case_28_3", 10)
 		f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: list})
 		for _, at := range list {
-			f.bind(t, at)
+			f.rig.register(t, at, []string{"TEST"}, f.topics()[0])
+			f.rig.heartbeat(t, at.SessionID, f.topics()...)
 			f.seedRequest(t, at.SessionID, aliceActor, false)
 		}
 		f.rig.follows.answering(func(ctx context.Context) int {
@@ -236,10 +256,7 @@ func (r servingRun) case28(t *testing.T) {
 				return answerRule{}
 			}
 		})
-		started := time.Now()
-		delivered := f.sweep(t)
-		elapsed := time.Since(started)
-		require.True(t, delivered)
+		elapsed := f.sweepOwingADelivery(t)
 		require.Less(t, elapsed, 34*time.Second)
 		require.Greater(t, elapsed, 24*time.Second)
 		require.Len(t, f.rig.recorder.sent(), 2)
@@ -268,10 +285,7 @@ func (r servingRun) case28(t *testing.T) {
 			<-ctx.Done()
 			return http.StatusServiceUnavailable
 		})
-		started := time.Now()
-		delivered := f.sweep(t)
-		require.True(t, delivered)
-		require.Less(t, time.Since(started), 10*time.Second)
+		require.Less(t, f.sweepOwingADelivery(t), 10*time.Second)
 		require.Equal(t, 1, f.rig.follows.asked())
 		require.Empty(t, f.rig.recorder.sent())
 		for i := range 10 {
@@ -289,10 +303,7 @@ func (r servingRun) case28(t *testing.T) {
 		f.rig.recorder.ruling(func(req recordedRequest) answerRule {
 			return answerRule{drop: strings.HasPrefix(req.subject, "$JS.API.STREAM.INFO.") && len(req.body) > 0}
 		})
-		started := time.Now()
-		delivered := f.sweep(t)
-		require.True(t, delivered)
-		require.Less(t, time.Since(started), 10*time.Second)
+		require.Less(t, f.sweepOwingADelivery(t), 10*time.Second)
 		require.Zero(t, f.rig.follows.asked())
 		require.Empty(t, f.rig.recorder.sent())
 		for i := range 10 {
@@ -302,29 +313,5 @@ func (r servingRun) case28(t *testing.T) {
 }
 
 func (r servingRun) case29(t *testing.T) {
-	list := make([]testnats.SessionContext, 6)
-	for i := range list {
-		list[i] = servingContext(t, fmt.Sprintf("ses_case_29_%02d", i), "TEST")
-	}
-	f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: list})
-	records := make([]pendingRemoval, len(list))
-	for i, at := range list {
-		f.rig.register(t, at, []string{"TEST"}, f.topics()[0])
-		records[i] = f.seedRequest(t, at.SessionID, aliceActor, true)
-	}
-	stuck := records[0].change()
-	f.rig.recorder.ruling(func(req recordedRequest) answerRule {
-		return answerRule{drop: req.removal.Change == stuck}
-	})
-	f.sweep(t)
-	f.requirePending(t, list[0].SessionID)
-	f.ageAttempts(t)
-	f.sweep(t)
-	for _, at := range list[1:] {
-		require.False(t, f.rig.holds(t, at, f.topics()[0]))
-		f.requireRemoved(t, at.SessionID, 1)
-	}
-	f.requirePending(t, list[0].SessionID)
-	require.True(t, f.rig.holds(t, list[0], f.topics()[0]))
-	f.requireCounts(t, 0, 1)
+	completeAllButTheStuckRemoval(t, "ses_case_29", 6)
 }

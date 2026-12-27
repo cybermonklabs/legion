@@ -59,28 +59,36 @@ func (b servingBuild) binary(t *testing.T) (path string, environ []string) {
 	return cmdtest.BuildCommand(t, command), environ
 }
 
+const servingNoListener = "http://127.0.0.1:1"
+
 type servingRig struct {
 	cluster  *testnats.CatchupCluster
 	dispatch testnats.CatchupUser
 	catchup  *cmdtest.Process
+	writer   *catchuptest.Writer
 	recorder *removalRecorder
 	listener *listenertest.Listener
 	follows  *followRoute
 	unfollow string
 }
 
-func startServingRig(t *testing.T, build servingBuild, sessions ...testnats.SessionContext) *servingRig {
+func startServingRig(t *testing.T, options servingOptions) *servingRig {
 	t.Helper()
+	started := time.Now()
+	var listener *listenertest.Listener
+	if !options.noListener {
+		listener = startServingListener(t)
+	}
 	var cluster *testnats.CatchupCluster
 	var process *cmdtest.Process
-	if build == noCatchup {
+	if options.build == noCatchup {
 		cluster = catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 			ResponseThreshold:  time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond,
 			DispatchIdentities: []string{servingIdentity},
 		})
 	} else {
-		binary, environ := build.binary(t)
-		program := catchuptest.StartProgram(t, binary, []string{servingIdentity}, sessions, environ...)
+		binary, environ := options.build.binary(t)
+		program := catchuptest.StartProgram(t, binary, []string{servingIdentity}, options.sessions, environ...)
 		cluster, process = program.Cluster, program.Process
 		t.Cleanup(func() {
 			if t.Failed() {
@@ -88,12 +96,24 @@ func startServingRig(t *testing.T, build servingBuild, sessions ...testnats.Sess
 			}
 		})
 	}
-	rig := startServingRigOn(t, cluster.URLs()[0], cluster.Dispatch(t, servingIdentity))
-	rig.cluster, rig.catchup = cluster, process
+	rig := newServingRig(t, cluster.URLs()[0], cluster.Dispatch(t, servingIdentity), listener)
+	rig.cluster, rig.catchup, rig.writer = cluster, process, catchuptest.NewWriter(t, cluster)
+	t.Logf("the servers took %s to start", time.Since(started).Round(time.Millisecond))
 	return rig
 }
 
 func startServingRigOn(t *testing.T, natsURL string, dispatch testnats.CatchupUser) *servingRig {
+	t.Helper()
+	return newServingRig(t, natsURL, dispatch, startServingListener(t))
+}
+
+func startServingListener(t *testing.T) *listenertest.Listener {
+	t.Helper()
+	_, natsURL := testnats.Start(t)
+	return listenertest.Start(t, listenertest.Options{NATSURL: natsURL, MachineID: "first-serving-listener", Token: servingListenerToken})
+}
+
+func newServingRig(t *testing.T, natsURL string, dispatch testnats.CatchupUser, listener *listenertest.Listener) *servingRig {
 	t.Helper()
 	unfollow, err := listenerwire.CatchupDispatchUnfollowSubject(servingIdentity)
 	require.NoError(t, err)
@@ -101,15 +121,16 @@ func startServingRigOn(t *testing.T, natsURL string, dispatch testnats.CatchupUs
 		dispatch.InboxPrefix, err = listenerwire.CatchupDispatchReplyPrefix(servingIdentity)
 		require.NoError(t, err)
 	}
-	rig := &servingRig{
-		dispatch: dispatch, unfollow: unfollow,
-		recorder: startRemovalRecorder(t, natsURL, servingIdentity),
+	target := servingNoListener
+	if listener != nil {
+		listener.WaitForOutput(t, `"msg":"envoy-listener listening"`)
+		target = listener.URL
 	}
-	_, listenerNATS := testnats.Start(t)
-	rig.listener = listenertest.Start(t, listenertest.Options{NATSURL: listenerNATS, MachineID: "first-serving-listener", Token: servingListenerToken})
-	rig.listener.WaitForOutput(t, `"msg":"envoy-listener listening"`)
-	rig.follows = startFollowRoute(t, rig.listener.URL)
-	return rig
+	return &servingRig{
+		dispatch: dispatch, unfollow: unfollow, listener: listener,
+		recorder: startRemovalRecorder(t, natsURL, servingIdentity),
+		follows:  startFollowRoute(t, target),
+	}
 }
 
 func (r *servingRig) stopCatchup(t *testing.T) {
@@ -168,7 +189,7 @@ func (r *servingRig) createTransfers(t *testing.T) time.Time {
 
 func (r *servingRig) transfer(t *testing.T, session string, state native.TransferState) {
 	t.Helper()
-	catchuptest.NewWriter(t, r.cluster).Transfer(servingTransfer(session, state))
+	r.writer.Transfer(servingTransfer(session, state))
 }
 
 func servingTransfer(session string, state native.TransferState) native.Transfer {
@@ -237,7 +258,7 @@ func (r *servingRig) follow(t *testing.T, at testnats.SessionContext, topics ...
 
 func (r *servingRig) holds(t *testing.T, at testnats.SessionContext, topic string) bool {
 	t.Helper()
-	head := catchuptest.NewWriter(t, r.cluster).Head(at.SessionID, at.ContextID)
+	head := r.writer.Head(at.SessionID, at.ContextID)
 	require.NotNil(t, head.Value, "the head key of %s holds no registration", at.SessionID)
 	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
 		digest, err := native.TopicDigest(form)

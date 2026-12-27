@@ -89,6 +89,7 @@ go_library(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -101,6 +102,7 @@ go_library(
         "@rules_go//go/platform:android": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -114,6 +116,7 @@ go_library(
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -126,6 +129,7 @@ go_library(
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -138,6 +142,7 @@ go_library(
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -150,6 +155,7 @@ go_library(
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -162,6 +168,7 @@ go_library(
         "@rules_go//go/platform:ios": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -174,6 +181,7 @@ go_library(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -187,6 +195,7 @@ go_library(
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -199,6 +208,7 @@ go_library(
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",
@@ -211,6 +221,7 @@ go_library(
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/testcleanup",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
             "//packages/envoy/listenerwire/native",

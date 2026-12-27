@@ -70,14 +70,15 @@ type servingFrame struct {
 }
 
 type servingOptions struct {
-	build    servingBuild
-	stepOff  bool
-	sessions []testnats.SessionContext
+	build      servingBuild
+	stepOff    bool
+	noListener bool
+	sessions   []testnats.SessionContext
 }
 
 func newServingFrame(t *testing.T, options servingOptions) *servingFrame {
 	t.Helper()
-	return newServingFrameOn(t, startServingRig(t, options.build, options.sessions...), !options.stepOff)
+	return newServingFrameOn(t, startServingRig(t, options), !options.stepOff)
 }
 
 func newServingFrameOn(t *testing.T, rig *servingRig, stepOn bool) *servingFrame {
@@ -141,9 +142,9 @@ func (f *servingFrame) requirePending(t *testing.T, session string) pendingRemov
 
 func (f *servingFrame) requireRemoved(t *testing.T, session string, times int) subscriptionRemovedPayload {
 	t.Helper()
-	require.Empty(t, f.open(t, session), "the pending removals of %s", session)
 	removed := f.removed(t, session)
 	require.Len(t, removed, times, "the subscription.removed events of %s", session)
+	require.Empty(t, f.open(t, session), "the pending removals of %s", session)
 	for _, event := range removed {
 		require.Equal(t, 1, event.NativeRemovalProtocol)
 	}

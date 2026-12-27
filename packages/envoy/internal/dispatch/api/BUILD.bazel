@@ -194,9 +194,9 @@ go_test(
         "-test.skip",
         anchored(
             NO_DATABASE +
-            CATCHUP_PROCESS +
-            [FIRST_SERVING] +
-            _TEST_MEMBERSHIP["dispatch_cli"] +
+            CATCHUP_PROCESS + [
+                FIRST_SERVING,
+            ] + _TEST_MEMBERSHIP["dispatch_cli"] +
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
@@ -430,8 +430,10 @@ go_test(
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/lint/lockwaits",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -862,7 +864,10 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        "^%s$$/^listener$$/%s" % (FIRST_SERVING, _FIRST_SERVING_PARTS[_FIRST_SERVING_BASE]),
+        "^%s$$/^listener$$/%s" % (
+            FIRST_SERVING,
+            _FIRST_SERVING_PARTS[_FIRST_SERVING_BASE],
+        ),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     data = [
