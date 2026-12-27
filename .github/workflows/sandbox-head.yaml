@@ -1,0 +1,79 @@
+name: Sandbox shards at one head
+
+on:
+  push:
+    branches: [scratch/infra-7828-sandbox-head/7408977e]
+
+permissions:
+  contents: read
+cache-mode: none
+
+concurrency:
+  group: sandbox-head-7408977e
+  cancel-in-progress: false
+
+jobs:
+  sandbox-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CHECKOUT_SHA: 7408977e74e13f28dd4d0a91dcbd344fe0127979
+    steps:
+      - name: Check out the execution payload
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: route
+          sparse-checkout: |
+            .github/workflows
+            .sandbox-head/run
+          persist-credentials: false
+
+      - name: Move the payload outside the subject checkout
+        run: mv -- "$GITHUB_WORKSPACE/route" "$RUNNER_TEMP/sandbox-head-route"
+
+      - name: Check the exact push authorization and payload pins
+        run: python3 "$RUNNER_TEMP/sandbox-head-route/.sandbox-head/run/route_record.py" verify-run "$RUNNER_TEMP/sandbox-head-route/.sandbox-head/run"
+
+      - name: Check out the pinned subject
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7408977e74e13f28dd4d0a91dcbd344fe0127979
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+          require-remote-cache: 'false'
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Record capacity before the driver
+        run: python3 "$RUNNER_TEMP/sandbox-head-route/.sandbox-head/run/route_record.py" capacity "$RUNNER_TEMP/sandbox-head/out"
+
+      - name: Build once then run the four shards
+        id: driver
+        run: python3 "$RUNNER_TEMP/sandbox-head-route/.sandbox-head/run/route_record.py" run "$RUNNER_TEMP/sandbox-head/out" 6000 bash "$RUNNER_TEMP/sandbox-head-route/.sandbox-head/run/proof.sh"
+
+      - name: Classify all retained output
+        if: always()
+        env:
+          DRIVER_OUTCOME: ${{ steps.driver.outcome }}
+        run: python3 "$RUNNER_TEMP/sandbox-head-route/.sandbox-head/run/route_record.py" finalize "$RUNNER_TEMP/sandbox-head/out" "$DRIVER_OUTCOME"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: sandbox-head-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sandbox-head/out/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14

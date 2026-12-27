@@ -1,0 +1,51 @@
+{
+  "branch": "scratch/infra-7828-sandbox-head/7408977e",
+  "runnable": true,
+  "execution_authorized": true,
+  "request_sha256": "0af2e3fa2f5aeb8fe2418565273cd978ee3dd8f5db3f9f19a9373c9a52733fb9",
+  "workflow": {
+    "path": "workflow.prepared.yaml",
+    "bytes": 2778,
+    "sha256": "7bc1a596f4ecc0a91aff37dd601448e9b0aa6b0f3b2f435531a1e6f3a83736a0",
+    "object": null,
+    "generation": null
+  },
+  "inputs": {
+    "declaration_reference.py": {
+      "bytes": 8137,
+      "sha256": "3797408a6bf7ffd92b03c964e141da1c51b56f2728e2db09aa61b414a00b944f",
+      "object": null,
+      "generation": null
+    },
+    "payload.py": {
+      "bytes": 22589,
+      "sha256": "247a480983f72e7e76d5502f0333e5c6ff730426b9c5d9671ff0be3b9ec65d42",
+      "object": null,
+      "generation": null
+    },
+    "preflight.py": {
+      "bytes": 8763,
+      "sha256": "909149fe2718dc1c85aaf84c82e7011431179d42c7d4c37b234636659608a609",
+      "object": null,
+      "generation": null
+    },
+    "proof.sh": {
+      "bytes": 8979,
+      "sha256": "e5c74d63e2364c7a08b3062acdcaafbe9156267a94aa9e5253f5d8f90890ac22",
+      "object": null,
+      "generation": null
+    },
+    "route_record.py": {
+      "bytes": 22383,
+      "sha256": "0e7526432837020d057e905fa0b8429305f35d4b31b66ffd29e2c156857bb1f4",
+      "object": null,
+      "generation": null
+    },
+    "source-identity.json": {
+      "bytes": 301,
+      "sha256": "cddef3ef2dcf7c97312bf45cceb88e27510191a134116157519d76250d46cd39",
+      "object": null,
+      "generation": null
+    }
+  }
+}

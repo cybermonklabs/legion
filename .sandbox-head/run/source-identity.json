@@ -1,0 +1,10 @@
+{
+  "checkout": "7408977e74e13f28dd4d0a91dcbd344fe0127979",
+  "trees": {
+    "E": "9d2e324df49d5ed45cd7bbdacc2a657bd454aade"
+  },
+  "patches": {},
+  "branch": "scratch/infra-7828-sandbox-head/7408977e",
+  "workflow_path": ".github/workflows/sandbox-head.yaml",
+  "payload_path": ".sandbox-head/run"
+}
