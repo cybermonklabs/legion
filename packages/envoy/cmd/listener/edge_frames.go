@@ -1,17 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -25,9 +24,14 @@ const withheldPrototypeKey = "prototype_key"
 
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
-func frameKeyWithheld(err error) frameVerdict {
-	if errors.Is(err, errPrototypeFrameKey) {
+func frameUnread(err error) frameVerdict {
+	switch {
+	case errors.Is(err, frameprojects.ErrPrototypeKey):
 		return frameDrops(withheldPrototypeKey)
+	case errors.Is(err, frameprojects.ErrDispatchProjectUnread):
+		return frameDrops(withheldDispatchProjectUnread)
+	case errors.Is(err, roleframe.ErrUnreadable):
+		return frameDrops(withheldFrameUnread)
 	}
 	return frameDrops(withheldAmbiguousKey)
 }
@@ -67,21 +71,21 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
-	topic, named, err := exactFrameTopic(data)
+	topic, named, err := frameprojects.Field(data, "topic")
 	if err != nil {
-		return frameKeyWithheld(err)
+		return frameUnread(err)
 	}
 	if bus.IsTaskSubagentAgentTopic(subject) || bus.IsTaskSubagentAgentTopic(topic) {
 		if topic != subject || !ownTaskSubagentTopic(sessionID, projects, subject) || !frameIsJSON(data) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		source, _, err := exactFrameField(data, "source")
+		source, _, err := frameprojects.Field(data, "source")
 		if err != nil {
-			return frameKeyWithheld(err)
+			return frameUnread(err)
 		}
-		role, _, err := exactFrameField(data, "role")
+		role, _, err := frameprojects.Field(data, "role")
 		if err != nil {
-			return frameKeyWithheld(err)
+			return frameUnread(err)
 		}
 		if source != "agent" || role != "" {
 			return frameDrops(withheldProjectNotHeld)
@@ -116,8 +120,8 @@ func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projec
 		if !ownFrameAgentSubject(sessionID, projects, subject) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		if _, _, err := exactFrameField(data, "role"); err != nil {
-			return frameKeyWithheld(err)
+		if _, _, err := frameprojects.Field(data, "role"); err != nil {
+			return frameUnread(err)
 		}
 		if frame, err := roleframe.Read(data); err == nil && frame.Role != "" {
 			if verdict, judged := roleFrameVerdict(frame, projects); judged {
@@ -145,10 +149,6 @@ func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projec
 		}
 	}
 	return framePasses()
-}
-
-func exactFrameTopic(data []byte) (string, bool, error) {
-	return exactFrameField(data, "topic")
 }
 
 func roleFrameVerdict(frame roleframe.Frame, projects []string) (frameVerdict, bool) {
@@ -179,298 +179,52 @@ func roleMarkOnAgentSubject(projects []string, topic string) bool {
 	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
 }
 
-var errAmbiguousFrameKey = errors.New("a frame names the field under more than one key, or under a key that differs from its name in case")
-
-var errPrototypeFrameKey = errors.New(`a frame holds a "__proto__" key, whose fields the plugin reads as the envelope's own`)
-
 func frameIsJSON(data []byte) bool {
 	return json.Valid(roleframe.TrimBOM(data))
 }
 
-func exactFrameField(data []byte, key string) (string, bool, error) {
-	return exactJSONString(roleframe.TrimBOM(data), key)
-}
-
-func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
-	payload, named, err := exactFrameField(data, "payload")
-	if err != nil || !named {
-		return nil, false, err
-	}
-	doc := json.RawMessage(payload)
-	if !json.Valid(doc) {
-		return nil, false, nil
-	}
-	return doc, true, nil
-}
-
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
-	source, _, err := exactFrameField(data, "source")
+	source, _, err := frameprojects.Field(data, "source")
 	if err != nil {
-		return frameKeyWithheld(err), true
+		return frameUnread(err), true
 	}
 	if source != "dispatch" {
 		return frameDrops(withheldProjectNotHeld), false
 	}
-	event, delivery, err := dispatchFrameEvent(data)
+	event, found, err := frameprojects.ReadEvent(data)
 	if err != nil {
-		return frameKeyWithheld(err), true
+		return frameUnread(err), true
 	}
-	if event == nil {
+	if !found {
 		return frameDrops(withheldDispatchProjectUnread), true
-	}
-	project, child, named, err := dispatchEventProjects(event)
-	if err != nil {
-		return frameKeyWithheld(err), true
 	}
 	switch {
-	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
-		frame := dispatchProjectableFrame{event: event, delivery: delivery}
-		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) }, nil)
+	case event.Project != "" && slices.Contains(projects, event.Project) && (event.Child == "" || slices.Contains(projects, event.Child)):
+		projected := cutFrame(event, data, func(project string) bool { return slices.Contains(projects, project) }, nil)
 		return projected, projected.action != framePass
-	case project != "":
+	case event.Project != "":
 		return frameDrops(withheldProjectNotHeld), true
-	case named || delivery == nil:
-		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	direct, err := dispatchDirectMessage(event, delivery, sessionID)
+	direct, err := event.DirectMessageTo(sessionID)
 	switch {
 	case err != nil:
-		return frameKeyWithheld(err), true
+		return frameUnread(err), true
 	case direct && ownFrameAgentSubject(sessionID, projects, subject):
 		return frameDrops(withheldProjectNotHeld), false
 	}
 	return frameDrops(withheldDispatchProjectUnread), true
 }
 
-type dispatchProjectableFrame struct {
-	event    map[string]json.RawMessage
-	delivery json.RawMessage
-}
-
-func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
-	if frame.event == nil {
+func cutFrame(event frameprojects.Event, data []byte, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
+	cut, err := event.Cut(data, sees, seesUnknownReplySource)
+	if err != nil {
+		return frameUnread(err)
+	}
+	if cut == nil {
 		return framePasses()
 	}
-	projection := contracts.ProjectableDispatchEvent(jsonText(frame.event["type"]))
-	if !projection.Needed() {
-		return framePasses()
-	}
-	payload, err := exactJSONObject(frame.event["payload"])
-	if err != nil {
-		return frameKeyWithheld(err)
-	}
-	if payload == nil {
-		return framePasses()
-	}
-	originalBody := payload["body"]
-	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	if projected == nil {
-		return framePasses()
-	}
-	frame.event["payload"] = projected
-	event, err := json.Marshal(frame.event)
-	if err == nil && frame.delivery != nil {
-		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
-	}
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	envelope, err := exactJSONObject(roleframe.TrimBOM(data))
-	if err != nil {
-		return frameKeyWithheld(err)
-	}
-	if envelope == nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	envelope["payload"], _ = json.Marshal(string(event))
-	if body := payload["body"]; !bytes.Equal(body, originalBody) {
-		owner := jsonText(frame.event["issue_key"])
-		if slug := jsonText(payload["artifact_slug"]); slug != "" {
-			owner = jsonText(frame.event["project"]) + "/" + slug
-		}
-		summary := contracts.DispatchPayloadSummary(owner, jsonText(frame.event["type"]), jsonText(body))
-		envelope["payload_summary"], _ = json.Marshal(summary)
-	}
-	encoded, err := json.Marshal(envelope)
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	raw := json.RawMessage(encoded)
-	return frameVerdict{action: framePass, projected: &raw}
-}
-
-func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {
-	payload, named, err := exactFramePayload(data)
-	if err != nil || !named {
-		return nil, nil, err
-	}
-	frame, err := exactJSONObject(payload)
-	if err != nil || frame == nil {
-		return nil, nil, err
-	}
-	event = frame
-	if raw, targeted := frame["delivery"]; targeted {
-		if len(frame) != 2 || frame["event"] == nil {
-			return nil, nil, nil
-		}
-		if event, err = exactJSONObject(frame["event"]); err != nil || event == nil {
-			return nil, nil, err
-		}
-		delivery = raw
-	}
-	if !contracts.DispatchPayloadIsEvent(payload) {
-		return nil, nil, nil
-	}
-	return event, delivery, nil
-}
-
-func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, named bool, err error) {
-	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
-	if issueKey != "" {
-		issueProject, ok := contracts.IssueProject(issueKey)
-		if !ok || (owner != "" && owner != issueProject) {
-			return "", "", true, nil
-		}
-		owner = issueProject
-	}
-	if contracts.IsDispatchChildEvent(jsonText(event["type"])) {
-		fields, err := exactJSONObject(event["payload"])
-		if err != nil {
-			return "", "", true, err
-		}
-		childProject, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
-		if !ok || issueKey == "" {
-			return "", "", true, nil
-		}
-		if childProject != owner {
-			child = childProject
-		}
-	}
-	return owner, child, owner != "", nil
-}
-
-var (
-	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload"}
-	directMessageKeys      = []string{"id", "issue_key", "author", "body", "target", "in_reply_to", "broadcast_id",
-		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target"}
-)
-
-func dispatchDirectMessage(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
-	target := "session:" + sessionID
-	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "message.created" ||
-		jsonText(event["artifact_id"]) != "" {
-		return false, nil
-	}
-	steps, err := exactJSONObject(delivery)
-	if err != nil || steps == nil || !jsonKeysAmong(steps, "attempt", "mode") {
-		return false, err
-	}
-	message, err := exactJSONObject(event["payload"])
-	if err != nil || message == nil {
-		return false, err
-	}
-	thread := jsonText(message["thread_target"])
-	return jsonKeysAmong(message, directMessageKeys...) && jsonText(message["issue_key"]) == "" &&
-		jsonText(message["target"]) == target && (thread == "" || thread == target), nil
-}
-
-func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
-	fields := map[string]json.RawMessage{}
-	folded := map[string]bool{}
-	ambiguous, prototype := false, false
-	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
-		name := roleframe.JSONKey(token)
-		if name == "__proto__" {
-			prototype = true
-			return
-		}
-		fold := foldedKey(name)
-		if folded[fold] {
-			ambiguous = true
-			return
-		}
-		folded[fold], fields[name] = true, raw
-	})
-	switch {
-	case err != nil:
-		return nil, nil
-	case prototype:
-		return nil, errPrototypeFrameKey
-	case ambiguous:
-		return nil, errAmbiguousFrameKey
-	}
-	return fields, nil
-}
-
-func foldedKey(key string) string {
-	return strings.Map(func(r rune) rune {
-		least := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			least = min(least, f)
-		}
-		return least
-	}, key)
-}
-
-func jsonText(raw json.RawMessage) string {
-	var text string
-	if raw == nil || json.Unmarshal(raw, &text) != nil {
-		return ""
-	}
-	return text
-}
-
-func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
-	for name := range fields {
-		if !slices.Contains(keys, name) {
-			return false
-		}
-	}
-	return true
-}
-
-func exactJSONString(doc []byte, key string) (string, bool, error) {
-	value, found, err := exactJSONField(doc, key)
-	if err != nil || !found {
-		return "", false, err
-	}
-	var text string
-	if err := json.Unmarshal(value, &text); err != nil || text == "" {
-		return "", false, nil
-	}
-	return text, true, nil
-}
-
-func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
-	var value json.RawMessage
-	found, ambiguous, prototype := false, false, false
-	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
-		name := roleframe.JSONKey(token)
-		if name == "__proto__" {
-			prototype = true
-			return
-		}
-		if !strings.EqualFold(name, key) {
-			return
-		}
-		if name != key || found {
-			ambiguous = true
-			return
-		}
-		found, value = true, raw
-	})
-	switch {
-	case err != nil:
-		return nil, false, nil
-	case prototype:
-		return nil, false, errPrototypeFrameKey
-	case ambiguous:
-		return nil, false, errAmbiguousFrameKey
-	}
-	return value, found, nil
+	projected := json.RawMessage(cut)
+	return frameVerdict{action: framePass, projected: &projected}
 }
 
 func ownFrameAgentSubject(sessionID string, projects []string, subject string) bool {

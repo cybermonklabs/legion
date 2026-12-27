@@ -17,15 +17,11 @@ package main
 // the cache's watcher delivers it.
 
 import (
-	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 const withheldPrivateProject = "private_project_not_named"
@@ -48,12 +44,12 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return framePasses()
 		}
 	}
-	named, unread, issue := privateFrameProjects(sessionID, msg)
-	if len(named) == 0 && unread == "" {
+	named, event, err := frameprojects.Read(sessionID, msg.Subject, msg.Data)
+	if len(named) == 0 && err == nil {
 		return framePasses()
 	}
 	private, readable := m.private.current()
-	if unread != "" {
+	if err != nil {
 		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(scope.projects, project) })
 		switch {
 		case !readable:
@@ -63,7 +59,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		case !scope.known:
 			return frameGivesBack()
 		}
-		return frameDrops(unread)
+		return frameUnread(err)
 	}
 	for _, project := range named {
 		switch {
@@ -77,11 +73,11 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	if issue.event == nil || (readable && len(private) == 0) {
+	if event.Project == "" || (readable && len(private) == 0) {
 		return framePasses()
 	}
 	pending := false
-	verdict := issue.project(msg.Data, func(project string) bool {
+	verdict := cutFrame(event, msg.Data, func(project string) bool {
 		if slices.Contains(scope.projects, project) {
 			return true
 		}
@@ -101,134 +97,4 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return frameGivesBack()
 	}
 	return verdict
-}
-
-func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string, issue dispatchProjectableFrame) {
-	topic, _, err := exactFrameTopic(msg.Data)
-	if err != nil {
-		return nil, frameKeyWithheld(err).reason, issue
-	}
-	if strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix) {
-		if _, _, err := exactFrameField(msg.Data, "role"); err != nil {
-			return nil, frameKeyWithheld(err).reason, issue
-		}
-		frame, err := roleframe.Read(msg.Data)
-		if err != nil {
-			return nil, withheldFrameUnread, issue
-		}
-		topic, topicErr := roleframe.FieldText("topic", frame.Topic)
-		mark, markErr := roleframe.FieldText("role", frame.Mark)
-		if topicErr != nil || markErr != nil {
-			return nil, withheldFrameUnread, issue
-		}
-		if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-			named = topicNamedProjects(topic)
-		}
-		roles := []string{frame.Role}
-		if mark != "" {
-			roles = append(roles, store.RoleClaimKeyOf(mark))
-		}
-		for _, role := range roles {
-			if project, _ := contracts.ParseRoleClaimKey(role); project != "" && project != contracts.NoProject {
-				named = append(named, project)
-			}
-		}
-	} else {
-		named = append(topicNamedProjects(msg.Subject), topicNamedProjects(topic)...)
-	}
-	source, _, err := exactFrameField(msg.Data, "source")
-	if err != nil {
-		return nil, frameKeyWithheld(err).reason, issue
-	}
-	if source != "dispatch" {
-		return named, "", issue
-	}
-	event, delivery, err := dispatchFrameEvent(msg.Data)
-	switch {
-	case err != nil:
-		return nil, frameKeyWithheld(err).reason, issue
-	case event == nil:
-		if dispatchAnnouncement(msg.Subject, topic, msg.Data) {
-			return named, "", issue
-		}
-		return nil, withheldDispatchProjectUnread, issue
-	}
-	project, child, placed, err := dispatchEventProjects(event)
-	if err != nil {
-		return nil, frameKeyWithheld(err).reason, issue
-	}
-	switch {
-	case project != "":
-		if project != contracts.NoProject {
-			named = append(named, project)
-		}
-		if child != "" {
-			named = append(named, child)
-		}
-		return named, "", dispatchProjectableFrame{event: event, delivery: delivery}
-	case placed || delivery == nil:
-		return nil, withheldDispatchProjectUnread, issue
-	}
-	direct, err := dispatchDirectMessage(event, delivery, sessionID)
-	switch {
-	case err != nil:
-		return nil, frameKeyWithheld(err).reason, issue
-	case !direct || !sessionsOwnAgentSubject(sessionID, msg.Subject):
-		return nil, withheldDispatchProjectUnread, issue
-	}
-	return named, "", issue
-}
-
-func dispatchAnnouncement(subject, topic string, data []byte) bool {
-	if subject != dispatchStartedSubject || topic != dispatchStartedSubject {
-		return false
-	}
-	raw, present, err := exactFrameField(data, "payload")
-	if err != nil || !present || !json.Valid([]byte(raw)) {
-		return false
-	}
-	fields, err := exactJSONObject(json.RawMessage(raw))
-	if err != nil || !jsonKeysAmong(fields, "commit", "started_at", "emits", "emits_fields") {
-		return false
-	}
-	for _, key := range []string{"commit", "started_at"} {
-		var text string
-		if value := fields[key]; len(value) == 0 || value[0] != '"' || json.Unmarshal(value, &text) != nil {
-			return false
-		}
-	}
-	for _, key := range []string{"emits", "emits_fields"} {
-		value, present := fields[key]
-		if !present {
-			continue
-		}
-		var entries []string
-		if json.Unmarshal(value, &entries) != nil {
-			return false
-		}
-		for _, entry := range entries {
-			if entry == "" {
-				return false
-			}
-			if key == "emits_fields" {
-				event, field, found := strings.Cut(entry, ":")
-				if !found || event == "" || field == "" || strings.Contains(field, ":") ||
-					strings.ContainsAny(entry, "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff") {
-					return false
-				}
-			}
-		}
-	}
-	return true
-}
-
-const dispatchStartedSubject = "notifications.dispatch.server.started"
-
-func sessionsOwnAgentSubject(sessionID, subject string) bool {
-	if subject == contracts.LegacyAgentSubject(sessionID) {
-		return true
-	}
-	rest, found := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	_, target, cut := strings.Cut(rest, ".")
-	return found && cut && target == sessionID
 }
