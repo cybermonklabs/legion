@@ -138,6 +138,9 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Run("ask threads on a second document name it to both readers", func(t *testing.T) {
 		requireSecondDocumentAskThreads(t, rig, f, reads)
 	})
+	t.Run("every listed place holds a text whose document is judged", func(t *testing.T) {
+		requireEveryListedPlaceJudged(t, rig, f, reads)
+	})
 }
 
 func requireReservedShortIDCandidates(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
@@ -424,12 +427,15 @@ func requireReservedDocumentAnswers(t *testing.T, rig *liveSocketRig, f *scopedR
 		ask(answered, "Does #hk1 hold for "+reader.login+"?")
 		answerScopedReferenceAsk(t, rig.handler, f.id(answered), reader.login, "It holds, per #hk1.")
 		f.add("hR-"+reader.login, "comment", createThreadComment(t, rig.handler, key,
-			map[string]any{"body": "A reply on #hk1 by " + reader.login + ".", "ask_id": f.id("hQ")}, reader.login).ID)
+			map[string]any{"body": "A reply on #hk1 by " + reader.login + ".", "ask_id": f.id("hQ"), "reply_to_block": "b1"}, reader.login).ID)
 	}
 	awaitSettled(t, rig.database, kept.ID)
 	reserveScopedDocument(t, rig.database, kept.RefKey)
 
-	scopes := &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
+	issue := *f
+	issue.issue, issue.ids = key, maps.Clone(f.ids)
+	issue.ids["aS"], issue.ids["aD3"] = f.id("hQ"), f.id("hQ")
+	scopes := &scopedExpectations{database: rig.database, f: &issue, cache: map[string]string{}}
 	for _, name := range []string{"hQ", "hA-alice", "hA-bob", "hR-alice", "hR-bob"} {
 		for _, reader := range scopedReaders {
 			want := ""
@@ -443,22 +449,58 @@ func requireReservedDocumentAnswers(t *testing.T, rig *liveSocketRig, f *scopedR
 	}
 	asks := map[string][]string{"alice": {"hQ", "hA-alice"}, "bob": {"hQ", "hA-bob"}}
 	replies := map[string][]string{"alice": {"hR-alice"}, "bob": {"hR-bob"}}
-	requireReaderPlaces(t, rig, scopes, reads, map[string]map[string]map[string][]string{
+	wanted := map[string]map[string]map[string][]string{
 		"/api/v1/me/answers": {"rows[]": asks, "rows[].reply": replies},
 		"/api/v2/me/answers": {"items[]": asks, "items[].reply": replies},
-	})
+	}
+	for _, read := range [][2]string{
+		{"GET /api/v1/asks/{id} [an ask on the reserved document]", "replies[]"},
+		{"GET /api/v1/inbox", "[].thread.replies[]"},
+		{"GET /api/v1/issues/{key}/asks [with threads]", "[].thread.replies[]"},
+		{"GET /api/v1/issues/{key}/asks [thread page]", "threads[].thread.replies[]"},
+		{"GET /api/v2/asks [open with threads]", "items[].thread.replies[]"},
+		{"GET /api/v2/asks/{id} [an ask on the spec with its thread]", "thread.replies[]"},
+		{"GET /api/v2/issues/{key}/asks [with threads]", "items[].thread.replies[]"},
+		{"GET /api/v2/me/inbox [waiting on anyone]", "items[].ask.thread.replies[]"},
+	} {
+		name, place := read[0], read[1]
+		wanted[name] = map[string]map[string][]string{
+			place: scopedNamesOfBoth("hR-alice", "hR-bob"), place + ".reply_block": scopedNamesOfBoth("hQ"),
+		}
+	}
+	requireReaderPlaces(t, rig, scopes, reads, wanted)
 }
 
-func requireReaderPlaces(t *testing.T, rig *liveSocketRig, scopes *scopedExpectations, reads []scopedRead, routes map[string]map[string]map[string][]string) {
+func scopedNamesOfBoth(names ...string) map[string][]string {
+	return map[string][]string{"alice": names, "bob": names}
+}
+
+func requireReaderPlaces(t *testing.T, rig *liveSocketRig, scopes *scopedExpectations, reads []scopedRead, wanted map[string]map[string]map[string][]string) {
 	t.Helper()
 	measured := map[string]bool{}
 	for _, read := range reads {
-		places, listed := routes[read.route]
+		key := read.name()
+		if _, named := wanted[key]; !named {
+			key = read.route
+		}
+		places, listed := wanted[key]
 		if !listed {
 			continue
 		}
-		measured[read.route] = true
+		measured[key] = true
 		t.Run(read.name(), func(t *testing.T) {
+			target := read.target(scopes.f)
+			answers := map[string]any{}
+			for _, trees := range []bool{false, true} {
+				for _, reader := range scopedReaders {
+					response := scopedGet(t, rig.handler, target, reader.login, trees, nil)
+					if response.Code != read.wantStatus() {
+						t.Fatalf("%s reads %s: status=%d body=%s, want %d", reader.login, target,
+							response.Code, response.Body.String(), read.wantStatus())
+					}
+					answers[fmt.Sprintf("%s %t", reader.login, trees)] = decodeScopedAnswer(t, reader.login+" reads "+target, scopedBody(t, response))
+				}
+			}
 			judged := 0
 			for _, at := range read.texts {
 				names, judges := places[at.place()]
@@ -476,15 +518,8 @@ func requireReaderPlaces(t *testing.T, rig *liveSocketRig, scopes *scopedExpecta
 									if len(placed.expect) == 0 {
 										t.Fatalf("%s at %s has no expected text for %s", read.name(), at.place(), reader.login)
 									}
-									target := placed.target(scopes.f)
-									response := scopedGet(t, rig.handler, target, reader.login, trees, nil)
-									if response.Code != placed.wantStatus() {
-										t.Fatalf("%s reads %s: status=%d body=%s, want %d", reader.login, target,
-											response.Code, response.Body.String(), placed.wantStatus())
-									}
-									answer := decodeScopedAnswer(t, reader.login+" reads "+target, scopedBody(t, response))
-									for _, kind := range placed.kinds {
-										scopes.require(t, placed, reader, kind, answer)
+									for _, kind := range scopedTextKinds {
+										scopes.require(t, placed, reader, kind, answers[fmt.Sprintf("%s %t", reader.login, trees)])
 									}
 								})
 							}
@@ -497,9 +532,9 @@ func requireReaderPlaces(t *testing.T, rig *liveSocketRig, scopes *scopedExpecta
 			}
 		})
 	}
-	for route := range routes {
-		if !measured[route] {
-			t.Errorf("the inventory has no read of %s to judge by reader", route)
+	for key := range wanted {
+		if !measured[key] {
+			t.Errorf("the inventory has no read of %s to judge by reader", key)
 		}
 	}
 }
@@ -532,10 +567,153 @@ func requireSecondDocumentAskThreads(t *testing.T, rig *liveSocketRig, f *scoped
 			}
 		}
 	}
-	subjects, newest := scopedNames("nA", "nR"), scopedNames("nA", "nRn")
-	requireAuthorOnlyPlaces(t, rig, scopes, reads, nil, map[string]map[string][]string{
+	subjects, newest := scopedNamesOfBoth("nA", "nR"), scopedNamesOfBoth("nA", "nRn")
+	requireReaderPlaces(t, rig, scopes, reads, map[string]map[string]map[string][]string{
 		"/api/v1/me/replies": {"rows[]": subjects, "rows[].reply": newest},
 		"/api/v2/me/threads": {"items[]": subjects, "items[].reply": newest},
+	})
+}
+
+func requireEveryListedPlaceJudged(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
+	t.Helper()
+	const firstMessage = "the row is its thread's first message, and in_reply_to_block needs in_reply_to"
+	const firstComment = "the row is its thread's first comment, and reply_to_block needs reply_to or ask_id"
+	const threadRoot = "the read answers its thread's first message, whichever message it is asked for"
+	const noThread = "the read answers an open ask without its thread"
+	cannotHold := map[string]string{}
+	for reason, places := range map[string][]string{
+		firstMessage: {
+			"GET /api/v1/agents/{session_id}/messages [].message.reply_block",
+			"GET /api/v1/broadcasts/{id} recipients[].message.reply_block",
+			"GET /api/v1/issues/{key}/messages [].message.reply_block",
+			"GET /api/v1/issues/{key}/messages threads[].message.reply_block",
+			"GET /api/v2/agents/{session_id}/messages items[].reply_block",
+			"GET /api/v2/broadcasts/{id} recipients[].message.reply_block",
+			"GET /api/v2/issues/{key}/messages items[].reply_block",
+		},
+		firstComment: {
+			"GET /api/v1/issues/{key}/comments threads[].comment.reply_block",
+		},
+		threadRoot: {
+			"GET /api/v1/messages/{id} message.reply_block",
+			"GET /api/v2/messages/{id} reply_block",
+		},
+		noThread: {
+			"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[]",
+			"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[].reply_block",
+			"GET /api/v2/issues/{key} open_asks[].thread.replies[]",
+			"GET /api/v2/issues/{key} open_asks[].thread.replies[].reply_block",
+			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[]",
+			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[].reply_block",
+		},
+	} {
+		for _, place := range places {
+			cannotHold[place] = reason
+		}
+	}
+	post := func(login, target string, input map[string]any, status int) {
+		t.Helper()
+		if response := dispatchRequest(t, rig.handler, http.MethodPost, target, input, login); response.Code != status {
+			t.Fatalf("%s posts %v to %s: status=%d body=%s, want %d", login, input, target, response.Code, response.Body.String(), status)
+		}
+	}
+	issue := "/api/v1/issues/" + f.issue
+	post("alice", issue+"/messages", map[string]any{"body": "On no message.", "in_reply_to_block": "b1"}, http.StatusBadRequest)
+	post("alice", issue+"/comments", map[string]any{"body": "On no comment.", "reply_to_block": "b1"}, http.StatusBadRequest)
+
+	post("bob", issue+"/comments", map[string]any{"body": "On that question, per #q1.", "ask_id": f.id("aS"), "reply_to_block": "b1"}, http.StatusCreated)
+	post("bob", issue+"/comments", map[string]any{"body": "On that open question, per #q1.", "ask_id": f.id("bq1")}, http.StatusCreated)
+	post("bob", "/api/v1/artifacts/"+f.project+"/comments",
+		map[string]any{"body": "On that question, per #p1.", "ask_id": f.id("aP"), "reply_to_block": "b1"}, http.StatusCreated)
+	post("alice", "/api/v1/issues/"+f.target+"/comments", map[string]any{"body": "See " + f.ref("cS") + "."}, http.StatusCreated)
+	conversation := func() []string {
+		t.Helper()
+		root := createIssueMessage(t, rig.handler, f.issue, map[string]any{"body": "Look at #q1 once more."}, "alice").ID
+		return []string{root, createIssueMessage(t, rig.handler, f.issue,
+			map[string]any{"body": "On that block, per #q1.", "in_reply_to": root, "in_reply_to_block": "b1"}, "bob").ID}
+	}
+	seedExec(t, rig.database, "a conversation with the agent whose reply quotes a block",
+		`update messages set target = $1 where id = any($2::uuid[])`, "session:"+scopedReadSession, conversation())
+	seedExec(t, rig.database, "a broadcast's copy whose reply quotes a block", `
+		update messages set target = $1, issue_key = null, broadcast_id = case when in_reply_to is null then $2::uuid end
+		where id = any($3::uuid[])
+	`, "session:"+scopedReadSession, f.broadcast, conversation())
+	seedExec(t, rig.database, "the short-id messages on the issue whose spec is reserved",
+		`update messages set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
+
+	var late []scopedRead
+	for _, read := range [][2]string{
+		{"GET /api/v1/issues/{key}/messages/{id} [a thread on the spec]", issue + "/messages/" + f.id("mSb")},
+		{"GET /api/v1/issues/{key}/messages/{id} [a short id]", "/api/v1/issues/" + f.reservedIssue + "/messages/" + scopedReadMessagePrefix},
+		{"GET /api/v1/messages/{id} [a thread on the spec]", "/api/v1/messages/" + f.id("mSb")},
+		{"GET /api/v1/references [a comment]", "/api/v1/references?to=" + f.ref("cD2r")},
+		{"GET /api/v2/comments/{id} [a thread on the spec]", "/api/v2/comments/" + f.id("cBr")},
+		{"GET /api/v2/messages/{id} [a thread on the spec]", "/api/v2/messages/" + f.id("mSb")},
+		{"GET /api/v2/references [a comment]", "/api/v2/references?to=" + f.ref("cD2r")},
+	} {
+		name, target := read[0], read[1]
+		index := slices.IndexFunc(reads, func(read scopedRead) bool { return read.name() == name })
+		if index < 0 {
+			t.Fatalf("the inventory holds no read %s", name)
+		}
+		aimed := reads[index]
+		aimed.form += ", aimed late"
+		aimed.target = func(*scopedReadFixture) string { return target }
+		late = append(late, aimed)
+	}
+
+	scopes := &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
+	reader := scopedReaders[0]
+	place := func(read scopedRead, at scopedTextAt) string {
+		return strings.TrimSpace(read.key() + " " + at.place() + " " + at.field)
+	}
+	listed, answered, judged := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, read := range slices.Concat(late, reads) {
+		owed := false
+		for _, at := range read.texts {
+			name := place(read, at)
+			listed[name] = true
+			owed = owed || !judged[name] && (cannotHold[name] == "" || !answered[name])
+		}
+		if !owed {
+			continue
+		}
+		t.Run(read.name(), func(t *testing.T) {
+			target := read.target(f)
+			response := scopedGet(t, rig.handler, target, reader.login, false, nil)
+			if response.Code != read.wantStatus() {
+				t.Fatalf("%s reads %s: status=%d body=%s, want %d", reader.login, target,
+					response.Code, response.Body.String(), read.wantStatus())
+			}
+			answer := decodeScopedAnswer(t, reader.login+" reads "+target, scopedBody(t, response))
+			for _, at := range read.texts {
+				placed := read
+				placed.texts = []scopedTextAt{at}
+				answered[place(read, at)] = true
+				for _, text := range scopedTextsOf(answer, placed) {
+					scopes.requireNamed(t, placed, reader, text)
+					judged[place(read, at)] = true
+				}
+			}
+		})
+	}
+	t.Run("no listed place is left without a judged text", func(t *testing.T) {
+		for _, name := range slices.Sorted(maps.Keys(listed)) {
+			reason := cannotHold[name]
+			switch {
+			case reason == "" && !judged[name]:
+				t.Errorf("%s is a listed place, and no answer held a text there whose document was judged", name)
+			case reason != "" && judged[name]:
+				t.Errorf("%s held a text, against the reason that it cannot: %s", name, reason)
+			case reason != "" && !answered[name]:
+				t.Errorf("%s was read by no request, so nothing shows that it cannot hold a text: %s", name, reason)
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(cannotHold)) {
+			if !listed[name] {
+				t.Errorf("%s has a reason that it cannot hold a text, and the inventory does not list it", name)
+			}
+		}
 	})
 }
 
