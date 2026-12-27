@@ -778,6 +778,8 @@ exports_files(
 # keep
 go_test_part(
     name = "api_catchup_process_test",
+    size = "small",
+    timeout = "short",
     of = "api_test",
     args = [
         "-test.run",
