@@ -178,24 +178,28 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 // the transaction set of its own. With the test server's inboxStatementBound well below the role's
 // default, a held issue owner lock ends the mark-all's request with SQLSTATE 57014 at that bound
 // while the holder still holds the lock, and a holder let go before a longer bound lets the same
-// request succeed and mark the thread.
+// request succeed and mark the thread. The statements the server sent name the one Postgres cut,
+// and the request's time tells whose bound cut it: Postgres cuts no statement before its bound is
+// up, so one cut at the role's default would last at least that long.
 //
-//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault), and holds the mark-all to ending within 500 ms (pastBound) of queuing under its 200 ms inboxStatementBound, a wall-clock bound parallel tests' load could push past.
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 	ctx := context.Background()
 	const (
 		shortBound  = 200 * time.Millisecond
-		pastBound   = 500 * time.Millisecond
 		longerBound = 5 * time.Second
 	)
 	t.Run("ends at the Inbox's own bound while the owner lock is held", func(t *testing.T) {
+		sent := &storetest.SentStatements{}
 		handler, database, _ := newTestServer(t, testServerOptions{
+			store:               storetest.SentStore(t, storetest.Open(t), sent),
 			settle:              time.Hour,
 			inboxStatementBound: shortBound,
 		})
-		if roleDefault := storetest.StatementTimeoutIn(t, database.Pool, "at the role's default"); roleDefault <= pastBound {
-			t.Fatalf("role default statement_timeout = %s, want longer than %s so the Inbox's own %s bound is what ends the wait",
-				roleDefault, pastBound, shortBound)
+		roleDefault := storetest.StatementTimeoutIn(t, database.Pool, "at the role's default")
+		if roleDefault <= shortBound {
+			t.Fatalf("role default statement_timeout = %s, want longer than the Inbox's own %s bound, so that bound is what ends the wait",
+				roleDefault, shortBound)
 		}
 		issue := createInteractionIssue(t, handler, "INBX", "Inbox kept bound", "A spec")
 		seedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Still bounded?")
@@ -211,33 +215,35 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		}
 
 		logged := captureLog(t)
+		before := sent.StatementCount()
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		began := time.Now()
 		go func() {
 			answered <- postInboxRead(t, handler, "alice", map[string]any{"read_through": through})
 		}()
-		response, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, "the Mark all read", answered)
-		if !answeredEarly {
-			select {
-			case response = <-answered:
-			case <-time.After(pastBound):
-				_ = holder.Commit(ctx)
-				response = awaitResponse(t, answered)
-				t.Fatalf("mark-all did not end within %s after queuing under its %s bound (answered %d %s after the holder let go): the owner-lock wait lifted the Inbox's bound",
-					pastBound, shortBound, response.Code, response.Body.String())
-			}
-		}
+		response := awaitResponse(t, answered)
 		elapsed := time.Since(began)
 		if response.Code != http.StatusInternalServerError {
 			t.Fatalf("mark-all answered %d %s after %s, want 500 from its %s statement_timeout",
 				response.Code, response.Body.String(), elapsed, shortBound)
 		}
-		if elapsed < shortBound {
-			t.Fatalf("mark-all failed after %s, before its %s bound: %s", elapsed, shortBound, logged.String())
+		var cut []string
+		for _, statement := range sent.StatementsSince(before) {
+			if statement.Code == pgerrcode.QueryCanceled {
+				cut = append(cut, statement.SQL)
+			}
 		}
 		logText := logged.String()
-		if answeredEarly || !strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
-			t.Fatalf("mark-all's failure was not SQLSTATE 57014 on the issue owner lock wait (answered before it waited: %t):\n%s", answeredEarly, logText)
+		if len(cut) != 1 || !strings.Contains(cut[0], "owner_lock") ||
+			!strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
+			t.Fatalf("mark-all's failure was not SQLSTATE 57014 on the issue owner lock wait (statements cut: %q):\n%s", cut, logText)
+		}
+		if elapsed < shortBound {
+			t.Fatalf("mark-all failed after %s, before its %s bound: %s", elapsed, shortBound, logText)
+		}
+		if elapsed >= roleDefault {
+			t.Fatalf("mark-all failed after %s, at the role's default of %s, want its own %s bound: the owner-lock wait lifted the Inbox's bound",
+				elapsed, roleDefault, shortBound)
 		}
 	})
 	t.Run("succeeds when the holder lets go before the bound", func(t *testing.T) {

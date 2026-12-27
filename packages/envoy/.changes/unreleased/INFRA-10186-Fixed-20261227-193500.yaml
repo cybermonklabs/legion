@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Four tests of Dispatch's lock waits no longer fail by chance on a busy machine. Each
+  gave up 500 or 600 ms after its wait had queued, though the wait then ended with the
+  right error. They now wait for that answer, and read from its time that the
+  transaction's own limit ended it and not the role's default.
+time: 2026-12-27T19:35:00Z
+custom:
+  Issue: INFRA-10186
