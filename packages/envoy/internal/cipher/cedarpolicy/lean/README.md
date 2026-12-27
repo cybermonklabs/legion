@@ -230,11 +230,11 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   earlier row has, and the step through the views given what `ParsePolicy` returned. Of `addBounds` it checks
   the two loops, given what the closure `add` does. The loop over the policies and `addBounds` as wholes, what
   `compile` returns for every other revision, and the other functions that it calls are outside every claim. A
-  theorem's premises are part of what it says: those
-  about a row's scopes ask that a scope's Go type is what it says it is, which cedar-go's parser
-  gives and nothing here proves.
+  theorem's premises are part of what it says: those about a scope ask that it holds a value of the Go type
+  that it says, which Go's type system gives and nothing here proves.
 - **What `ParsePolicy` returns is a premise.** `ParsesAs` (`CipherProof/Proof/PolicyPremises.lean`) states it
-  for the loop over the policies. The gate checks that some function meets it, so that a theorem under it is
+  for the loop over the policies, the honest types of all three scopes (`TreeTyped`) with it. The gate checks
+  that some function meets it, so that a theorem under it is
   not empty, and that function is not a parser. That cedar-go's parser meets it is not proved. Goose does
   not translate seven functions that `ParsePolicy` can reach, in cedar-go and in Go's `regexp`.
 - **How the decision reads what `compile` makes.** `CipherProof/Statements/Decide.lean` states four obligations

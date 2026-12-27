@@ -11,6 +11,8 @@ module
 
 public import CipherProof.Proof.RowViews
 public import CipherProof.Proof.ErrorfRows
+public import CipherProof.Proof.Covers
+public import CipherProof.Proof.Scoped
 
 @[expose] public section
 
@@ -143,14 +145,38 @@ theorem ownStored_new (own : GoTree → IProp GF) (policies : GMap GoPolicyID Lo
     (Φ := fun (j : GoPolicyID) (w : Loc) => ownPolicy own w (trees j)) hm).1 $$ Hall with ⟨Hold, -⟩
   iapply (ownPolicy_false own m (trees id) t) $$ [$Hold $Hnew]
 
+/-- One stored policy, to read and to give back. -/
+theorem ownStored_borrow (own : GoTree → IProp GF) (policies : GMap GoPolicyID Loc) (trees : GoPolicyID → GoTree)
+    (id : GoPolicyID) (l : Loc) (h : policies !! id = some l) :
+    ownStored own policies trees ⊢
+      ownPolicy own l (trees id) ∗ (ownPolicy own l (trees id) -∗ ownStored own policies trees) := by
+  have hsplit := Iris.BI.BigSepM.bigSepM_delete (m := policies) (i := id) (x := l)
+    (Φ := fun (j : GoPolicyID) (w : Loc) => ownPolicy own w (trees j)) h
+  iintro Hall
+  unfold ownStored
+  icases hsplit.1 $$ Hall with ⟨Hone, Hrest⟩
+  iframe Hone
+  iintro Hone
+  iapply hsplit.2
+  iframe
+
+/-- Each scope of the tree holds a value of the type that it says. That is Go's type system, and it is a premise
+here and nowhere else: `scopeCovers` reads all six forms of the action and the resource scope, and `scopedEntity`
+three of the principal's. -/
+def TreeTyped (t : GoTree) : Prop :=
+  ScopeCoversTyped t.Action' ∧ ScopeCoversTyped t.Resource' ∧ ScopeNodeTyped t.Principal'
+
+theorem scopeTyped_of_covers {g : GoInterface} (h : ScopeCoversTyped g) : ScopeTyped g := by
+  intro v hv
+  obtain ⟨x, hx⟩ := h.2.1 v hv
+  exact ⟨x.Entity', hx⟩
+
 /-- What `ParsePolicy(id, text)` returns: a policy with that id, whose scopes the text can have, owned
-with its tree; or an error that `fmt` can print. `reads text s` says that the text can have the scopes `s`.
-That a scope's dynamic type is honest is Go's type system, and it is said here and nowhere else. -/
+with its tree; or an error that `fmt` can print. `reads text s` says that the text can have the scopes `s`. -/
 def parsedOwns (own : GoTree → IProp GF) (reads : GoString → GoInterface × GoInterface → Prop) (id text : GoString)
     (pv : Policy) (err : GoInterface) : IProp GF :=
   iprop((⌜err = interface.nil ∧ pv.id' = id⌝ ∗ ∃ t : GoTree,
-      ⌜reads text (t.Action', t.Resource') ∧ ScopeTyped t.Action' ∧ ScopeTyped t.Resource'⌝ ∗
-        ownPolicy own pv.cedar' t) ∨
+      ⌜reads text (t.Action', t.Resource') ∧ TreeTyped t⌝ ∗ ownPolicy own pv.cedar' t) ∨
     ∃ e : GoInterfaceOk, ⌜err = interface.ok e⌝ ∗ PrintableError e)
 
 /-- The premise about a function `parse` in the place of `ParsePolicy`. It is a premise: nothing here says
@@ -189,9 +215,34 @@ def parseAll : val :=
             (ElementExpression (go.GoType.PointerType github_com.cedar_policy.cedar_go.Policy.ty) (Var "c")))]))
       (Val #interface.nil))))))
 
-theorem allScope_typed : ScopeTyped allScope := by
-  intro v h
-  exact absurd (congrArg (fun g : GoInterface => match g with | .ok i => i.ty | .nil => go.string) h) all_ne_eq
+/-- `allScope` is of no other type, so what an honest type asks of the others does not touch it. -/
+theorem allScope_other {t : go.GoType} (h : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeAll.ty ≠ t) (v : val) :
+    allScope ≠ interface.mkOk t v :=
+  fun e => h (congrArg (fun g : GoInterface => match g with | .ok i => i.ty | .nil => go.string) e)
+
+theorem allTree_typed : TreeTyped allTree := by
+  have hin : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeAll.ty ≠
+      github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeIn.ty := by
+    unfold github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeAll.ty github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeIn.ty
+    intro h; injection h with h; simp at h
+  have hset : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeAll.ty ≠
+      github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeInSet.ty := by
+    unfold github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeAll.ty github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeInSet.ty
+    intro h; injection h with h; simp at h
+  have his : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeAll.ty ≠
+      github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeIs.ty := by
+    unfold github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeAll.ty github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeIs.ty
+    intro h; injection h with h; simp at h
+  have hisin : github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeAll.ty ≠
+      github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeIsIn.ty := by
+    unfold github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeAll.ty github_com.cedar_policy.cedar_go.x.exp.ast.ScopeTypeIsIn.ty
+    intro h; injection h with h; simp at h
+  have hcovers : ScopeCoversTyped allScope :=
+    ⟨fun v h => by cases h; exact ⟨_, rfl⟩, fun v h => absurd h (allScope_other all_ne_eq v),
+      fun v h => absurd h (allScope_other hin v), fun v h => absurd h (allScope_other hset v),
+      fun v h => absurd h (allScope_other his v), fun v h => absurd h (allScope_other hisin v)⟩
+  exact ⟨hcovers, hcovers, scopeTyped_of_covers hcovers, fun v h => absurd h (allScope_other hin v),
+    fun v h => absurd h (allScope_other hisin v)⟩
 
 /-- `ParsesAs` is met by a function that makes a policy, so what is proved under it is not empty. `own` can be
 anything that holds of `allTree`, as the ownership of its two empty slices does. -/
@@ -212,7 +263,7 @@ theorem parseAll_parsesAs (own : GoTree → IProp GF) (hown : ⊢ own allTree) :
   · ipureintro; exact ⟨rfl, rfl⟩
   iexists allTree
   isplitr
-  · ipureintro; exact ⟨rfl, allScope_typed, allScope_typed⟩
+  · ipureintro; exact ⟨rfl, allTree_typed⟩
   unfold ownPolicy
   iexists t_ptr
   iframe

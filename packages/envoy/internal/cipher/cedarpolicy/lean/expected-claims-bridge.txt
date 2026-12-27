@@ -141,7 +141,9 @@ Perennial.CipherBridge.policiesAreRows_scopesWith
 Perennial.CipherBridge.retains_scopesWith_needs_new
 Perennial.CipherBridge.ownPolicy_false
 Perennial.CipherBridge.ownStored_new
-Perennial.CipherBridge.allScope_typed
+Perennial.CipherBridge.ownStored_borrow
+Perennial.CipherBridge.scopeTyped_of_covers
+Perennial.CipherBridge.allTree_typed
 Perennial.CipherBridge.parseAll_parsesAs
 # One row through the loop over the views, given what ParsePolicy returned for it: what holds of the rows
 # before holds with it. After the last row that is CompileRetainsExactly. That compile runs the loop so is
