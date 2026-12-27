@@ -212,6 +212,11 @@ func (w counterWindow) measure() (read pageRead, again string, err error) {
 			(a.ToastBlksHit - b.ToastBlksHit) + (a.ToastBlksRead - b.ToastBlksRead) + (a.TidxBlksHit - b.TidxBlksHit) + (a.TidxBlksRead - b.TidxBlksRead)
 		reads[name] = tableRead{Rows: (a.SeqTupRead - b.SeqTupRead) + (a.IdxTupFetch - b.IdxTupFetch), Bytes: blocks * continuationBlockBytes}
 	}
+	for _, name := range []string{headerTable, keysTable} {
+		if reads[name].Rows == 0 {
+			return pageRead{}, fmt.Sprintf("its counters hold no row read of %s, and a later page reads both tables", name), nil
+		}
+	}
 	read.Header, read.Keys = reads[headerTable], reads[keysTable]
 	read.Total = tableRead{Rows: read.Header.Rows + read.Keys.Rows, Bytes: read.Header.Bytes + read.Keys.Bytes}
 	return read, "", nil

@@ -155,7 +155,7 @@ same step before and after its change, and compares the two rows.
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). The seed's writes in their order (`seed_writes`, with `run_dispatch_seed` and `dispatch_seed_tree` for `--corpus dispatch-seed`, and the corpora `--corpus` takes, `SEED_CORPORA`: `dispatch-seed` and `issue-lists`; The seed, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
-| `*_test.go` | Unit tests, conditional reads, route-cost reporting and the credential and private-name protection tests among them. They need no NATS, and no Postgres but `TestTheListSeedWritesTheSizesItIsAsked`'s, `TestTheIssueListSeedReadsBackItsCorpus`'s, `TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth`'s, `TestTheIssueListSeedWritesProductionsShape`'s, `TestTheV2TenfoldCountsCountWhatTheFormsKeep`'s and `TestTheRestrictedReaderSeesItsOneProjectAlone`'s, each of which takes a database of the server `DISPATCH_TEST_DATABASE_URL` names (`storetest.Open`) and skips without it; the two that read Production's corpus also skip without `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, which the Job's `scale-tests` mode sets and CI never does; `heaponly_test.go` runs `job/issue-list-run.sh` with `bash` and `jq`: `cd packages/envoy && go test ./loadtest/` |
+| `*_test.go` | Unit tests, conditional reads, route-cost reporting and the credential and private-name protection tests among them. They need no NATS, and no Postgres but `TestTheListSeedWritesTheSizesItIsAsked`'s, `TestTheIssueListSeedReadsBackItsCorpus`'s, `TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth`'s, `TestTheIssueListSeedWritesProductionsShape`'s, `TestTheV2TenfoldCountsCountWhatTheFormsKeep`'s and `TestTheRestrictedReaderSeesItsOneProjectAlone`'s, each of which takes a database of the server `DISPATCH_TEST_DATABASE_URL` names (`storetest.Open`) and skips without it; the continuation run's tests of its writes, its checkpoints and its copy mode, and `TestTheV2IssueListSeedTree`'s, need one too, as a superuser for those that create `pg_walinspect`, a slot or a CHECKPOINT; the two that read Production's corpus also skip without `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, which the Job's `scale-tests` mode sets and CI never does; `heaponly_test.go` runs `job/issue-list-run.sh` with `bash` and `jq`: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | Captured, scrubbed fixtures used by credential and private-name protection checks: Cloud Logging and Cloud Monitoring pages and an artifact answer. Its `README.md` gives the capture commands and what the scrub replaced. |
 | `testdata/route-cost/` | The `route-cost` tests' fixtures: access lines of a real stack step on the synthetic seed, priming's 304s among them, the fields of its `meta.json` the reducer reads, a priming window drawn around the real lines, and expected rows computed apart from the reducer; its `README.md` gives the capture, the selection and the versions. |
 | `stack.test.sh` | The stack's migration, startup and readiness checks, and the shell readers of Dispatch build records, using fake Dispatch, Postgres, NATS and curl. |
@@ -5294,8 +5294,6 @@ script's header describes in full:
   `judge.growth`), naming its last page (place 178,250, chunk 713) reading 714 key rows where the
   second page (place 250, chunk 1) reads 2. Any other verdict, a pass or a failure of other groups
   alone, ends the mode with 4, since the control then did not show the growth it is there to show.
-  The patch stands for the plan's scratch branch `legion/INFRA-7641-negative-control`, since a
-  Legion implementer pushes only its issue branch (dispatch://INFRA-7641/comment/ebf7330c-2905-497c-846e-4cd6a8b1b93f).
 - `tests`: the `internal/dispatch/api` and `cmd/dispatch` test binaries built at the head, run
   against the Job's own PostgreSQL 18 with the tests `CONTINUATION_API_TESTS` and
   `CONTINUATION_CMD_TESTS` name (space-separated), as `issue-list-run.sh`'s `check-stream` runs a
@@ -5304,8 +5302,8 @@ script's header describes in full:
   `dispatch-scratch` of cluster `dispatch`: the same builds and `stack.sh start`, for the stack's
   listener (its own Postgres stays unused), then `envoy-dispatch` started on
   `CONTINUATION_DATABASE_URL`, which the manifest takes from the copy's Secret. Before boot or
-  any copy write, in a read-only transaction, the run refuses a login that is no superuser by that
-  name alone: the supported cluster copy uses its Postgres pod's `POSTGRES_USER` superuser.
+  any copy write, in a read-only transaction, the run refuses a session whose role (`current_user`)
+  is no superuser by that name alone: the supported cluster copy uses its Postgres pod's `POSTGRES_USER` superuser.
   For a superuser it names each need the server does not meet, the write phases' from
   `continuation-writes-capabilities.sql`, which `loadgen continuation-writes` checks again after
   the boot, and the copy's own (`ALTER SYSTEM` enabled, PostgreSQL 18's completed-checkpoint
@@ -5435,11 +5433,9 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    `autovacuum_vacuum_threshold = 100` on `issues` alone, which the run never changes (it turns
    autovacuum off on `issues` only for the span of a dirty group), and an autovacuum of `issues`
    that runs is another backend, which the gate waits for. Dispatch's boot on the reset's copy of
-   the seed updates every row of `issues` (its reconcile of task progress, logged as
-   `dispatch: reconciled issue task progress issues=178440`), and production's autovacuum keeps
-   the visibility map set between writes, so these readings say
-   how much of the heap an index-only scan of `issues` finds all-visible when each list's first
-   pages start (dispatch://INFRA-7641/comment/c666a1fd-313c-4aae-ab6a-c69552c47290, point 4).
+   the seed updates only the issues whose task progress has drifted, of which the seed holds none,
+   so the first phases read the heap as the seed's vacuum left it; these readings say how much of the heap an index-only scan of `issues` finds all-visible when each list's first
+   pages start.
    After the largest list's timed phases, and before its dirty group, 200 more of its first pages
    with `continuation=true` and `sort=rank` (`first-issues-rank`), once the gate passes again, after
    a reading of `relpages` and `relallvisible` of `issues` under that name: each keeps the list in
@@ -5577,14 +5573,16 @@ after each reading of the pages of `issues` and after the wait for its autovacuu
 judge's verdict, and exits non-zero on a failed one.
 TERM and INT cancel the cost run and restore autovacuum settings through fresh connections with
 bounded deadlines, because cancelling a query can close its original connection.
+Both `continuation-cost` and `continuation-writes` ignore SIGPIPE, so the end of the reader of their
+output does not end them before they put back what they changed.
 SIGKILL or a database outage can prevent restoration; the run must use a disposable database.
-The judge alone:
 
 Table-size samples use one request counter across the full and limited callers, including the
 limited caller's count and filtered requests.
 When counters are supplied, the judge requires both the second- and last-page window for each
 of the largest and project lists, each settled (its last two readings before and after its
-request agree); partial or unsettled counter evidence is a harness failure, not a pass.
+request agree) and each with a row read of both tables, which every later page reads; partial,
+unsettled or unmoved counter evidence is a harness failure, not a pass. The judge alone:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen continuation-judge -lines <dispatch.log> -by form [-counters <table-counters.tsv> -chunk-row-bytes <n>]
@@ -5635,14 +5633,15 @@ db="pgcap_$(date +%s)" && createdb -h 127.0.0.1 -p 5433 -U legion_test "$db" &&
 ```
 
 The write phases run as the database's superuser on PostgreSQL 18 or later, and check before
-changing the database what `continuation-writes-capabilities.sql` names: a superuser login,
-PostgreSQL 18, whose `pg_catalog` holds every built-in function they call, the server settings
+changing the database what `continuation-writes-capabilities.sql` names: a session whose role
+(`current_user`) is a superuser, PostgreSQL 18, whose `pg_catalog` holds every built-in function they call, the server settings
 they need, and each function outside `pg_catalog` their statements call, by the name and argument
 types PostgreSQL resolves the call to, in the schema that holds its extension, so an installed
 `pg_walinspect` that lacks one (version 1.0 has no `pg_get_wal_block_info`) is refused by that
 function's name. `loadgen continuation-writes` sets `continuation.preflight` on its own session,
-so the credit that `copy_preflight` gives a `pg_walinspect` the boot creates counts for nothing
-after it, whatever a role, database or URL option sets.
+so the credit that `copy_preflight` gives a missing `pg_walinspect`, which the write phases' setup
+creates (`measure_writes`), counts for nothing after it, whatever a role, database or URL option
+sets.
 `TestContinuationWritesCapabilitiesNameEachFunctionOutsidePgCatalogItsStatementsCall` holds the
 list to the functions outside `pg_catalog` that the statements' rewritten trees name.
 A temporary physical replication slot belongs to the measurement connection, so closing that

@@ -518,6 +518,20 @@ grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
 		if err != nil || strings.TrimSpace(out) != "copy_credential:copy@uri" {
 			t.Fatalf("userinfo credential and URI options, an @ of a query value among them: %v\n%s", err, out)
 		}
+		elsewhere := filepath.Join(t.TempDir(), "pg_service.conf")
+		if err := os.WriteFile(elsewhere, []byte("[elsewhere]\nhostaddr=127.0.0.2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, routing := range []string{
+			"PGHOSTADDR=127.0.0.2",
+			"PGTARGETSESSIONATTRS=standby",
+			"PGSERVICE=elsewhere PGSERVICEFILE=" + shellword.Word(elsewhere),
+		} {
+			out, err, _ := runContinuationShell(t, bin, credential.String(), "export "+routing+"\n"+`pgfile_psql "$pgfile" -qAt -c 'select current_user'`)
+			if err != nil || strings.TrimSpace(out) != "copy_credential" {
+				t.Errorf("psql with %s exported did not read the URL's own server: %v\n%s", routing, err, out)
+			}
+		}
 		credential.User = url.User("copy_credential")
 		credential.RawQuery = "sslmode=disable&password=wrong-password"
 		out, err, _ = runContinuationShell(t, bin, credential.String(), `pgfile_psql "$pgfile" -qAt -c 'select current_user'`)

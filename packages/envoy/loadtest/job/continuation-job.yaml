@@ -23,7 +23,8 @@
 #   ${CONTINUATION_CMD_TESTS}  tests: the cmd/dispatch tests to run, likewise
 #   ${CONTINUATION_COPY_CALLER}  copy: the login of the caller the copy's instructions name; else empty
 #   ${CONTINUATION_IMAGE}      the worker image the issue pod runs, by digest: Go, git, curl, jq,
-#                              gcloud, and PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin
+#                              gcloud, PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin, and
+#                              python3 with a loadable libpq.so.5 (pgfile_psql)
 #   ${CONTINUATION_BUCKET}     the build bucket's output prefix for this issue,
 #                              gs://<build bucket>/out/infra-7641, which CONTINUATION_RUN is appended to
 #   ${OMP_SESSION_ID}          the submitting session's 36-character id, so a failed or OOM-killed pod

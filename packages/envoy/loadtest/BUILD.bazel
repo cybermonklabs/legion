@@ -320,13 +320,7 @@ go_test(
         "-test.skip",
         anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
     ],  # keep
-    # continuation_writes_functions_test.go reads the write phases' statements from the package's
-    # Go source.
-    data = glob(["testdata/**"]) + glob(
-        # keep
-        ["*.go"],
-        exclude = ["*_test.go"],
-    ) + [
+    data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
         "job/issue-list-job.yaml",  # keep
         "job/issue-list-run.sh",  # keep

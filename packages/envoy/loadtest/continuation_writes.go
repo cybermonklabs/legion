@@ -802,6 +802,7 @@ func runContinuationWrites(args []string) error {
 			"TERM and INT attempt restoration within 25 seconds; SIGKILL, database unavailability or conflicting locks can leave triggers disabled or side-table autovacuum changed and require operator repair. The temporary WAL slot ends with its owning database session.",
 		},
 	}
+	ignoreClosedOutput()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	return w.run(ctx)

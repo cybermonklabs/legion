@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -49,11 +48,8 @@ func TestContinuationWritesCapabilitiesNameEachFunctionOutsidePgCatalogItsStatem
 	if err != nil {
 		t.Fatal(err)
 	}
-	var mu sync.Mutex
 	var trees []string
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
-		mu.Lock()
-		defer mu.Unlock()
 		trees = append(trees, notice.Detail)
 	}
 	ctx := testwait.Context(t)
@@ -71,15 +67,12 @@ func TestContinuationWritesCapabilitiesNameEachFunctionOutsidePgCatalogItsStatem
 	for _, statement := range statements {
 		text := writesFillVerbs(t, statement, pgx.Identifier{schema}.Sanitize())
 		writesTestExec(t, conn, "set debug_print_rewritten = on; set client_min_messages = log")
-		mu.Lock()
 		trees = nil
-		mu.Unlock()
 		_, err := conn.PgConn().Prepare(ctx, "", text, nil)
 		writesTestExec(t, conn, "reset client_min_messages; reset debug_print_rewritten")
 		if err != nil {
 			t.Fatalf("PostgreSQL does not parse a statement of the write phases: %v\n%s", err, text)
 		}
-		mu.Lock()
 		var oids []uint32
 		for _, tree := range trees {
 			for _, m := range writesCalledFunction.FindAllStringSubmatch(tree, -1) {
@@ -92,7 +85,6 @@ func TestContinuationWritesCapabilitiesNameEachFunctionOutsidePgCatalogItsStatem
 				}
 			}
 		}
-		mu.Unlock()
 		rows, err := conn.Query(ctx, `select coalesce(e.extname, n.nspname), p.proname, pg_catalog.oidvectortypes(p.proargtypes)
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   left join pg_depend d on d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'

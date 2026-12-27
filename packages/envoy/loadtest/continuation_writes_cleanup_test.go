@@ -176,7 +176,7 @@ func TestContinuationWritesCancelledSQLRestoresOriginalAutovacuum(t *testing.T) 
 	started := time.Now()
 	w.cleanup()
 	if elapsed := time.Since(started); elapsed >= 27*time.Second {
-		t.Errorf("restoration after SQL cancellation took %s, outside the pod's termination grace", elapsed)
+		t.Errorf("restoration after SQL cancellation took %s, outside its own bound", elapsed)
 	}
 	if enabled := writesEnabledTriggers(t, admin); enabled != 2 {
 		t.Errorf("cancelled SQL left %d triggers enabled", enabled)
@@ -436,16 +436,29 @@ func TestContinuationWritesTERMRestoresBeforePodGrace(t *testing.T) {
 			cmd.Env = append(os.Environ(), writesSignalChildEnv+"="+string(args))
 			var output bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &output, &output
+			if original == "unset" {
+				// A reader that died, as the Job's tee can: each write the runner makes to its output fails.
+				reader, writer, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = reader.Close()
+				t.Cleanup(func() { _ = writer.Close() })
+				cmd.Stdout = writer
+			}
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
 			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
-			finished := false
+			go func() {
+				done <- cmd.Wait()
+				close(done)
+			}()
 			t.Cleanup(func() {
 				_ = cmd.Process.Kill()
-				if !finished {
-					testwait.Receive(t, "the interrupted write runner to exit", done)
+				testwait.Receive(t, "the interrupted write runner to exit", done)
+				if t.Failed() {
+					t.Logf("the write runner's output:\n%s", output.String())
 				}
 			})
 			testwait.UntilBeforeAnswer(t, "the write runner's first HTTP write", "the write runner", done, func() (bool, bool) {
@@ -468,9 +481,8 @@ func TestContinuationWritesTERMRestoresBeforePodGrace(t *testing.T) {
 			defer grace.Stop()
 			select {
 			case err = <-done:
-				finished = true
 			case <-grace.C:
-				t.Fatal("the write runner did not exit with restoration before the pod's 30s termination grace")
+				t.Fatal("the write runner did not exit with restoration within 27 s, well inside the pod's termination grace")
 			}
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) {

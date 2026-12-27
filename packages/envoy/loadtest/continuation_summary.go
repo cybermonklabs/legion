@@ -105,14 +105,14 @@ type issuesAutovacuum struct {
 func (a issuesAutovacuum) line() string {
 	after := fmt.Sprintf("`issues` then held %d pages, %d of them all-visible", a.After.Pages, a.After.AllVisible)
 	if a.TimedOut {
-		return fmt.Sprintf("Once its last dirty group ended the run put autovacuum back on `issues` and waited %d ms (the most it waits is %s) for one autovacuum of it: none ended (`autovacuum_count` stayed %d), a timeout, which fails nothing; %s.",
+		return fmt.Sprintf("Once the last list's dirty group ended the run put autovacuum back on `issues` and waited %d ms (the most it waits is %s) for one autovacuum of it: none ended (`autovacuum_count` stayed %d), a timeout, which fails nothing; %s.",
 			a.WaitedMs, continuationAutovacuumWait, a.CountAfter, after)
 	}
 	started := "at a time pg_stat_user_tables does not hold"
 	if a.LastAutovacuum != nil {
 		started = "at " + a.LastAutovacuum.UTC().Format(time.RFC3339)
 	}
-	return fmt.Sprintf("Once its last dirty group ended the run put autovacuum back on `issues`; its `autovacuum_count` rose from %d to %d within %d ms, an autovacuum of it started %s (`last_autovacuum`), and %s. That autovacuum's own elapsed time is in its line of the PostgreSQL log (`log_autovacuum_min_duration` 0), in the Job's logs.",
+	return fmt.Sprintf("Once the last list's dirty group ended the run put autovacuum back on `issues`; its `autovacuum_count` rose from %d to %d within %d ms, an autovacuum of it started %s (`last_autovacuum`), and %s. That autovacuum's own elapsed time is in its line of the PostgreSQL log (`log_autovacuum_min_duration` 0), in the Job's logs.",
 		a.CountBefore, a.CountAfter, a.WaitedMs, started, after)
 }
 

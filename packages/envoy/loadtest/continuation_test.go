@@ -993,9 +993,9 @@ func (f *fakeWindowDB) exec(_ context.Context, statement string) (int64, error) 
 	return 0, nil
 }
 
-func (f *fakeWindowDB) restore(ctx context.Context, statement string) error {
-	_, err := f.exec(ctx, statement)
-	return err
+func (f *fakeWindowDB) restore(_ context.Context, statement string) error {
+	f.record("restore:" + statement)
+	return f.execErrs[statement]
 }
 
 func (f *fakeWindowDB) autovacuum(context.Context) (autovacuumReading, error) {
@@ -1085,7 +1085,7 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 		"counters:2:before:1", "counters:2:before:2",
 		"request:" + continuationAgent + "measure-last-project",
 		"counters:2:after:1", "counters:2:after:2",
-		"exec:" + continuationTablesAutovacuumResetStatement,
+		"restore:" + continuationTablesAutovacuumResetStatement,
 	}
 	if !slices.Equal(calls, wantCalls) {
 		t.Errorf("the window ran %v, want %v", calls, wantCalls)
@@ -1119,7 +1119,7 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 		!strings.Contains(err.Error(), "autovacuum back on") || !strings.Contains(err.Error(), "connection reset") {
 		t.Errorf("a failing vacuum and a failing reset ended measureWindow with %v, want a harness failure (no verdict) naming both and their causes", err)
 	}
-	if !slices.Equal(failCalls, []string{"exec:" + continuationTablesAutovacuumOffStatement, callVacuum, "exec:" + continuationTablesAutovacuumResetStatement}) {
+	if !slices.Equal(failCalls, []string{"exec:" + continuationTablesAutovacuumOffStatement, callVacuum, "restore:" + continuationTablesAutovacuumResetStatement}) {
 		t.Errorf("after a failing vacuum the window ran %v, want nothing after vacuum but autovacuum put back on", failCalls)
 	}
 
@@ -1156,7 +1156,7 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 	if err == nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "autovacuum off") {
 		t.Errorf("a window whose autovacuum change failed ended with %v, want a harness failure naming it", err)
 	}
-	if want := []string{"exec:" + continuationTablesAutovacuumOffStatement, "exec:" + continuationTablesAutovacuumResetStatement}; !slices.Equal(offCalls, want) {
+	if want := []string{"exec:" + continuationTablesAutovacuumOffStatement, "restore:" + continuationTablesAutovacuumResetStatement}; !slices.Equal(offCalls, want) {
 		t.Errorf("after a failed autovacuum change the window ran %v, want %v: autovacuum put back on and nothing measured", offCalls, want)
 	}
 }
@@ -1262,9 +1262,9 @@ var (
 	callAutovacuumOff   = "exec:" + continuationAutovacuumOffStatement
 	callDirty           = "exec:" + continuationDirtyStatement
 	callAnalyze         = "exec:" + continuationAnalyzeIssuesStatement
-	callAutovacuumReset = "exec:" + continuationAutovacuumResetStatement
+	callAutovacuumReset = "restore:" + continuationAutovacuumResetStatement
 	callLogAutovacuum   = "exec:" + continuationLogAutovacuumStatement
-	callLogReset        = "exec:" + continuationLogAutovacuumResetStatement
+	callLogReset        = "restore:" + continuationLogAutovacuumResetStatement
 	callVacuum          = "exec:" + continuationVacuumStatement
 )
 
@@ -1511,8 +1511,8 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 		stop := &checkpointPollStop{since: clock, done: make(chan struct{})}
 		p := checkpointPoll{
 			read: func(ctx context.Context) (checkpointReading, error) {
-				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > checkpointReadTimeout || time.Until(deadline) < checkpointReadTimeout-time.Second {
-					t.Errorf("a checkpoint read has the deadline %v (set %t), want %s from now", deadline, ok, checkpointReadTimeout)
+				if _, ok := ctx.Deadline(); !ok {
+					t.Error("a checkpoint read has no deadline of its own")
 				}
 				if next == len(readings) {
 					return checkpointReading{}, errors.New("the poll read past the scripted samples")

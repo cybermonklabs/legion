@@ -3,17 +3,17 @@
 -- and continuation-run.sh's copy_preflight reads this file beside the copy's own needs before
 -- Dispatch boots on a copy. It reads default_transaction_read_only, not transaction_read_only, so
 -- copy_preflight can run it in a read-only transaction.
--- The write phases run as a superuser, so the list names no right of a table, schema or function:
--- it names the superuser login, PostgreSQL 18, whose pg_catalog holds every built-in function the
--- write phases call, the server's settings, and each function outside pg_catalog that the write
--- phases' statements call, by the name and argument types (oidvectortypes) PostgreSQL resolves the
--- call to, in the schema that holds its extension: an installed pg_walinspect must hold each of
--- its own, whatever its version.
--- Before the boot the head's migrations have not run, so copy_preflight sets continuation.preflight
--- to before-boot, and a missing pg_walinspect counts as held, since the write phases' setup creates
--- it; after the boot it must exist, and continuation-writes sets continuation.preflight to
--- after-boot on its own session, so a value a role, database or URL option gives credits nothing
--- there.
+-- The write phases run as a superuser, so the list names no right of a table, schema or
+-- function: it names a session whose role (current_user) is a superuser, PostgreSQL 18, whose
+-- pg_catalog holds every built-in function the write phases call, the server's settings, and
+-- each function outside pg_catalog that the write phases' statements call, by the name and
+-- argument types (oidvectortypes) PostgreSQL resolves the call to, in the schema that holds its
+-- extension: an installed pg_walinspect must hold each of its own, whatever its version.
+-- Before the boot the head's migrations have not run, so copy_preflight sets
+-- continuation.preflight to before-boot, and a missing pg_walinspect counts as held, since
+-- continuation-run.sh's measure_writes creates it after the boot, before continuation-writes
+-- starts; there it must exist, and continuation-writes sets continuation.preflight to after-boot
+-- on its own session, so a value a role, database or URL option gives credits nothing there.
 with pending as (
   select coalesce(current_setting('continuation.preflight', true), '') = 'before-boot' as before_boot
 ), functions as (

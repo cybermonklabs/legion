@@ -103,8 +103,8 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 		if walk.Last == "" {
 			return timed, fmt.Errorf("%s fits one page of %d issues, so it has no later page to time", list.Path, continuationLimit)
 		}
-		if len(walk.Keys) != walk.Total {
-			return timed, fmt.Errorf("the walk of %s read %d keys of a total of %d", list.Path, len(walk.Keys), walk.Total)
+		if err := walk.complete(walk.Total); err != nil {
+			return timed, fmt.Errorf("walk-%s: %w", list.Name, err)
 		}
 		at, err := quietAt(ctx, quiet, "last-"+list.Name)
 		if err != nil {
@@ -240,7 +240,7 @@ func (r *continuationCost) readWAL(ctx context.Context, at string, after bool) (
 	})
 }
 
-func (r *continuationCost) readSizes(ctx context.Context, _ int) error {
+func (r *continuationCost) readSizes(ctx context.Context) error {
 	r.requests++
 	if r.requests%continuationSizeEvery != 0 {
 		return nil
@@ -697,6 +697,10 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	return writeContinuationVerdict(os.Stdout, verdict)
 }
 
+// ignoreClosedOutput keeps a write to a closed stdout or stderr, whose reader died, from ending the
+// run by SIGPIPE before it puts back the settings it changed.
+func ignoreClosedOutput() { signal.Ignore(syscall.SIGPIPE) }
+
 func loopbackBase(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -776,6 +780,7 @@ func runContinuationCost(args []string) error {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
+	ignoreClosedOutput()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	connectCtx, cancel := context.WithTimeout(ctx, checkpointReadTimeout)

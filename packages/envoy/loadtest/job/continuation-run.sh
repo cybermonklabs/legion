@@ -15,9 +15,11 @@
 #                     other than the data volume's ending the run with 4 (disk_reading); and
 #                     seed --corpus issue-list-scale with LOADTEST_ISSUE_LIST_ISSUES at
 #                     CONTINUATION_ISSUES (178,440: issuelistseed.ProductionAt, production's 25
-#                     projects scaled, with no other seed beside it). Then issues_rank_list_order is
-#                     built again on the seeded template by its migration's own statement, its size
-#                     and the build's time and WAL bytes to rank-index-build.tsv (rank_index_build).
+#                     projects scaled, with no other seed beside it). Then an index of
+#                     issues_rank_list_order's definition, under a name of its own, is built on the
+#                     seeded template by that migration's own statement and dropped again, its size and
+#                     the build's time and WAL bytes to rank-index-build.tsv (rank_index_build); the
+#                     serving index stays as it is.
 #                     With CONTINUATION_SQL_BEFORE, its SQL file then runs on the seeded template (the
 #                     SQL hooks, below). Then
 #                     TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer of cmd/dispatch
@@ -96,7 +98,7 @@
 #                     copy's instructions name and the manifest takes from the copy's Secret, with
 #                     the stack's listener as its ENVOY_URL, so route_status reads its roster, and
 #                     whose boot runs the head's migrations on the copy; no seed. Then
-#                     issues_rank_list_order is built again on the copy (rank_index_build). The
+#                     rank_index_build builds and drops its index on the copy, as in cost. The
 #                     caller the copy's instructions name
 #                     (CONTINUATION_COPY_CALLER, one that reads every project) gets a personal agent
 #                     token through POST /api/v1/me/agent-tokens, sent as that person in the identity
@@ -683,6 +685,11 @@ class Refused(Exception):
     pass
 
 try:
+    # Dispatch and loadgen read the URL alone, so no PG* variable may send psql to another server.
+    # PGOPTIONS and PGCONNECT_TIMEOUT are the callers' own bounds and stay.
+    for name in list(os.environb):
+        if name.startswith(b"PG") and name not in (b"PGOPTIONS", b"PGCONNECT_TIMEOUT"):
+            del os.environb[name]
     pq = ctypes.CDLL("libpq.so.5")
     pq.PQconninfoParse.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
     pq.PQconninfoParse.restype = ctypes.POINTER(Option)
