@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,11 +19,11 @@ import (
 // done, a would hold the very change that owes its pass. This reads where the issue stands once
 // c's merge lands.
 //
-// WIP, measured so far (no assertion yet): after c's merge the issue is in verifying, c is done, a
-// is passed, one defect is open, and startChangeIfDue starts nothing because one run is open (the
-// retro beside the merge, opened when c moved into merging) and the check read is not yet due.
-// Neither hold names a. Still to do: end the retro and answer the checks, then require the next
-// change to START (criterion 3); if a's standing passed state then holds it, that is the cycle.
+// Measured: after c's merge the issue is in verifying with c done, a passed and one defect open.
+// startChangeIfDue first starts nothing, for two holds that do not name a: one open run (the retro
+// beside the merge) and checks not yet read. Once the retro reports and the checks are read, the
+// corrective change starts as generation 2 and carries a's defect, although a stays passed in
+// generation 1. Control: a guard that also requires every task done refuses it, and this goes red.
 func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -84,8 +85,31 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 		return err
 	})
 	issue := log("after the next change was asked for")
-	t.Logf("startChangeIfDue started %t; open runs %d", started, len(cycleOpenRuns(t, f)))
+	runs := cycleOpenRuns(t, f)
+	t.Logf("startChangeIfDue started %t; open runs %+v", started, runs)
 	_ = issue
+	if len(runs) == 1 {
+		t.Logf("the retro's report: %+v", applyFactsRaw(t, f.pool, f.engine)("retro-report", intake.RetroReport{Issue: f.issue.Key,
+			Claim: runs[0].Claim, Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}))
+	}
+	answer := answerOf(f.issue.Key, nil)
+	t.Logf("the read of the checks: %+v", applyFactsRaw(t, f.pool, f.engine)("checks-read", intake.CloseChecksRead{Issue: f.issue.Key,
+		Generation: 1, ReadAt: stepClock.Add(time.Second), Answer: &answer}))
+	issue2 := issueOf(t, f.pool, f.engine, f.issue.Key)
+	t.Logf("after the retro's report and the read of the checks: issue phase %s generation %d next change %d; open runs %+v",
+		issue2.Phase, issue2.Generation, issue2.NextChange, cycleOpenRuns(t, f))
+	if issue2.Generation != 2 || issue2.NextChange != 2 {
+		t.Fatalf("the issue stands at generation %d with next change %d once its runs ended and its checks were read; want the corrective change, generation 2, started although a stays passed: a stuck input must not hold the change that owes its pass",
+			issue2.Generation, issue2.NextChange)
+	}
+	var carried int
+	if err := f.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'notice'
+		and payload->>'kind' = 'next-change' and payload->>'reason' like '%failed task a, whose work is already on main%'`, f.issue.Key).Scan(&carried); err != nil {
+		t.Fatal(err)
+	}
+	if carried != 1 {
+		t.Errorf("%d next-change notices carry a's defect; want the one: the corrective change is the one that owes a's independent pass", carried)
+	}
 }
 
 func cycleOpenRuns(t *testing.T, f *attestationFixture) []record.Run {
