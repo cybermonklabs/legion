@@ -120,7 +120,7 @@ var (
 		"size": true, "srcs": true, "tags": true, "test": true, "timeout": true, "x_defs": true,
 	}
 	inert = map[string]string{
-		"data":                   "which files a run can read, and no key shows what a test reads when it runs (README.md); made follows what a rule makes among them",
+		"data":                   "files that the test gets, and account puts each file that the test gets into its place",
 		"generator_function":     "the macro that wrote the rule, whose values the other attributes hold",
 		"generator_location":     "the line of the BUILD file that calls that macro",
 		"generator_name":         "the name that the BUILD file gives that macro",
@@ -134,21 +134,27 @@ var (
 // bazelView is how Bazel builds one test binary. files, embeds and builds hold, by the import path
 // of a package or ownPackage, the files Bazel compiles into it, those it can embed, and why the
 // analysis cannot stand for the build of it. embedded are the import paths of the libraries that the
-// test's own package is built from. named are files of the checkout whose content no analysis reads: those
-// that the rules from the public test to its binary run or name, those that Bazel builds a named program
-// from and, once mismatches has run, those that Bazel can embed and the go command does not list. modules
-// says that such a program links a library of another module.
+// test's own package is built from. named are the files that are in every key by their content: those that
+// account puts there and, once mismatches has run, those of gets that the go command does not compile into
+// the binary and those that Bazel can embed and the go command does not list. gets are the files of the
+// checkout that the test gets, and compiled those of them that mismatches finds in the binary. modules says
+// that go.work and the go.mod and go.sum files are in every key.
 type bazelView struct {
+	run      *launch
 	files    map[string]map[string]bool
 	embeds   map[string]map[string]bool
 	builds   map[string]string
 	embedded []string
 	named    []string
+	gets     []string
+	compiled []string
 	modules  bool
-	tags     []string
-	settings []string
-	race     bool
-	shards   int
+	// goCommand says that the test gets the go command.
+	goCommand bool
+	tags      []string
+	settings  []string
+	race      bool
+	shards    int
 }
 
 type queryAttribute struct {
@@ -300,28 +306,6 @@ func (r *queryRule) whole() (lines []string, unknown string) {
 	return lines, unknown
 }
 
-// contents are the lines that put the named files into every key, such as the script that sets up a
-// test's tools, its own case caps and the sources of a program that it runs, each by what it holds.
-func (v *bazelView) contents(root string) ([]string, error) {
-	named := slices.Clone(v.named)
-	if v.modules {
-		files, err := golist.ModuleFiles(root)
-		if err != nil {
-			return nil, fmt.Errorf("the versions of the modules in a program that the test runs: %w", err)
-		}
-		named = append(named, files...)
-	}
-	var out []string
-	for _, name := range slices.Compact(slices.Sorted(slices.Values(named))) {
-		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
-		if err != nil {
-			return nil, fmt.Errorf("a file that the rules of the test take: %w", err)
-		}
-		out = append(out, "file "+name+" "+store.Key(string(b)))
-	}
-	return out, nil
-}
-
 // viewOf is how Bazel builds and runs a test binary: the rule of the test, the libraries it embeds,
 // every library linked into it, and the rules that run it, from the public test on.
 func viewOf(test *queryRule, embedded, libraries, runners []*queryRule) *bazelView {
@@ -379,9 +363,11 @@ func keyOf(bin *golist.Binary, p *golist.Package) string {
 }
 
 // mismatches says, for each package that Bazel builds from other files than the go command lists or in a
-// way that the analysis does not read, what differs.
+// way that the analysis does not read, what differs. It names each file of the checkout that the test gets
+// and that the go command does not compile into the binary, such as one for another system.
 func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]string {
 	listed, embeds := map[string]map[string]bool{}, map[string]map[string]bool{}
+	declared := map[string]bool{}
 	// The go command lists a test file that this build leaves out with the package under test, also
 	// where all the binary's tests are in the external test package, so our own files go by path.
 	ignored := map[string]bool{}
@@ -407,6 +393,9 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 		}
 		for _, f := range append(slices.Clone(p.GoFiles), p.Others...) {
 			listed[key][name(f)] = true
+			if p.Own {
+				declared[name(f)] = true
+			}
 		}
 		for _, f := range p.Ignored {
 			ignored[file(key, name(filepath.Join(p.Dir, f)))] = true
@@ -415,6 +404,13 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 			for _, f := range p.Embeds {
 				embeds[key][name(filepath.Join(p.Dir, filepath.FromSlash(f)))] = true
 			}
+		}
+	}
+	for _, f := range v.gets {
+		if declared[f] {
+			v.compiled = append(v.compiled, f)
+		} else {
+			v.named = append(v.named, f)
 		}
 	}
 	out := map[string]string{}

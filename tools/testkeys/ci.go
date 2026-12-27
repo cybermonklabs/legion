@@ -114,23 +114,26 @@ func ciCommand(ctx context.Context, root string, args []string, stdout, stderr i
 	var c common
 	c.register(fs)
 	target := fs.String("target", "", "the Bazel label of the Go test target, such as //packages/envoy/internal/cistore:cistore_test")
-	bep := fs.String("bep", "", "the Build Event Protocol file (--build_event_json_file) of the job's bazel test")
+	var from bazelOutput
+	fs.StringVar(&from.bep, "bep", "", "the Build Event Protocol file (--build_event_json_file) of the job's bazel test")
 	reports := fs.String("reports", "", "the directory that holds test-reports/ and failed-tests/, as CI's report step copies them")
 	commit := fs.String("commit", "", "the commit the job tested")
 	summaryPath := fs.String("summary", os.Getenv("GITHUB_STEP_SUMMARY"), "the file the report is appended to")
-	bazelCquery := fs.String("bazel-cquery", "", "the output of bazel cquery --transitions=lite --output=jsonproto over the target's dependencies, with the options of the job's bazel test")
+	fs.StringVar(&from.cquery, "bazel-cquery", "", "the output of bazel cquery --transitions=lite --output=jsonproto over the target's dependencies, with the options of the job's bazel test")
+	fs.StringVar(&from.runfiles, "bazel-runfiles", "", "the output of bazel cquery --output=starlark --starlark:file=tools/testkeys/runfiles.bzl for the target, with the same options")
+	fs.StringVar(&from.repos, "bazel-repos", "", `the output of bazel mod dump_repo_mapping ""`)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if _, err := labelPackage(*target); err != nil || fs.NArg() != 0 || *bep == "" || *reports == "" || *bazelCquery == "" {
-		return errors.New("usage: testkeys ci [flags] -target //<package>:<name> -bep <file> -reports <dir> -bazel-cquery <file> -commit <sha>")
+	if _, err := labelPackage(*target); err != nil || fs.NArg() != 0 || *reports == "" || from.bep == "" || from.cquery == "" || from.runfiles == "" || from.repos == "" {
+		return errors.New("usage: testkeys ci [flags] -target //<package>:<name> -bep <file> -reports <dir> -bazel-cquery <file> -bazel-runfiles <file> -bazel-repos <file> -commit <sha>")
 	}
 	st, err := store.Open(c.store)
 	if err != nil {
 		return err
 	}
 	rep := &report{target: *target, store: c.store, local: platform() == localPlatform}
-	rep.err = rep.run(ctx, &c, st, root, *bazelCquery, *bep, *reports, *commit)
+	rep.err = rep.run(ctx, &c, st, root, from, *reports, *commit)
 	text := rep.markdown()
 	fmt.Fprint(stdout, text)
 	if *summaryPath != "" {
@@ -154,16 +157,27 @@ type built struct {
 	differ map[string]string
 }
 
-func (c *common) builtBy(ctx context.Context, st store.Store, root, target, bazelCquery, bep string) (*built, error) {
+// bazelOutput are the files that hold what Bazel says of one run: its build events, and what bazel cquery
+// and bazel mod print with the options of that run.
+type bazelOutput struct{ bep, cquery, runfiles, repos string }
+
+func (c *common) builtBy(ctx context.Context, st store.Store, root, target string, from bazelOutput) (*built, error) {
 	pkg, err := labelPackage(target)
 	if err != nil {
 		return nil, err
 	}
-	run, err := readBEP(bep, target)
+	run, err := readBEP(from.bep, target)
 	if err != nil {
 		return nil, err
 	}
-	g, err := readBazelCquery(bazelCquery)
+	g, err := readBazelCquery(from.cquery)
+	if err != nil {
+		return nil, err
+	}
+	if g.repos, err = readRepositories(from.repos); err != nil {
+		return nil, err
+	}
+	gets, err := readRunfiles(from.runfiles, target)
 	if err != nil {
 		return nil, err
 	}
@@ -171,29 +185,32 @@ func (c *common) builtBy(ctx context.Context, st store.Store, root, target, baze
 	if err != nil {
 		return nil, err
 	}
+	g.account(view, gets)
 	run.keep(view.shards)
 	bin, err := golist.Load(ctx, root, pkg, golist.Options{Tags: append(c.tagList(), view.tags...), Race: view.race, Env: []string{"CGO_ENABLED=1"}})
 	if err != nil {
 		return nil, err
 	}
 	differ := view.mismatches(root, bin)
+	view.named = append(view.named, view.readAsText(bin)...)
+	contents, unread := view.contents(root, run.bazel)
+	tags, unparsed := constraints(root, bin)
+	if why := cmp.Or(unread, unparsed); why != "" {
+		differ[ownPackage] = cmp.Or(differ[ownPackage], why)
+	}
 	view.mark(bin, differ)
 	bin.Unknown = cmp.Or(bin.Unknown, run.unknown)
 	e, err := c.engine(st)
 	if err != nil {
 		return nil, err
 	}
-	contents, err := view.contents(root)
-	if err != nil {
-		return nil, err
-	}
-	e.Settings = slices.Concat(e.Settings, view.settings, contents, run.options)
+	e.Settings = slices.Concat(e.Settings, view.settings, contents, tags, run.options)
 	e.BazelRoot = root
 	return &built{bin: bin, engine: e, run: run, differ: differ}, nil
 }
 
-func (r *report) run(ctx context.Context, c *common, st store.Store, root, bazelCquery, bep, reports, commit string) error {
-	b, err := c.builtBy(ctx, st, root, r.target, bazelCquery, bep)
+func (r *report) run(ctx context.Context, c *common, st store.Store, root string, from bazelOutput, reports, commit string) error {
+	b, err := c.builtBy(ctx, st, root, r.target, from)
 	if err != nil {
 		return err
 	}
@@ -288,9 +305,11 @@ var (
 	harmlessOptions = regexp.MustCompile(`^--(no)?(build_runfile_links|config|enable_platform_specific_config|repo_env|build_metadata|symlink_prefix|downloader_config|lockfile_mode|` +
 		`keep_going|jobs|local_resources|verbose_failures|rewind_lost_inputs|skip_incompatible_explicit_targets|target_pattern_file|build_tests_only|` +
 		`(build|test)_tag_filters|test_size_filters|test_output|cache_test_results|experimental_ui_\w+|(show|build_event|bes|execution_log|remote|experimental_remote)_\w+)(=|$)`)
-	runOptions = regexp.MustCompile(`^--(no)?(test_env|test_arg|test_filter|test_timeout|test_sharding_strategy|flaky_test_attempts|runs_per_test|run_under|` +
+	// The program of --run_under is put before every test, and Bazel's list of what a test gets leaves it out.
+	// Every key holds the files of bazel/sh, so it can be one of those and no other.
+	runOptions = regexp.MustCompile(`^--((no)?(test_env|test_arg|test_filter|test_timeout|test_sharding_strategy|flaky_test_attempts|runs_per_test|` +
 		`sandbox_\w+|spawn_strategy|color|repository_cache|repo_contents_cache|experimental_circuit_breaker_strategy|` +
-		`incompatible_strict_action_env|incompatible_remote_local_fallback_for_remote_cache)(=|$)`)
+		`incompatible_strict_action_env|incompatible_remote_local_fallback_for_remote_cache)(=|$)|run_under=//bazel/sh:[\w.-]+$)`)
 	harmlessFlags = regexp.MustCompile(`^--@@?rules_itest\+?//:allow_configuring_tmpdir(=|$)`)
 	// linkFlags change how rules_go links a test binary and not which files it compiles, so they join
 	// the key with their values and leave the analysis as it is.
@@ -298,12 +317,14 @@ var (
 )
 
 // bazelRun is what the build event file says of one bazel test command. config is the checksum of
-// the configuration the target's test ran in, and apart names the test targets whose results are left
-// out of attempts, since their names say shard and the target's arguments do not.
+// the configuration the target's test ran in, apart names the test targets whose results are left
+// out of attempts, since their names say shard and the target's arguments do not, and bazel is the
+// directory that Bazel keeps for the checkout (its output base).
 type bazelRun struct {
 	attempts []attempt
 	apart    []string
 	config   string
+	bazel    string
 	options  []string
 	unknown  string
 }
@@ -360,10 +381,17 @@ func readBEP(path, target string) (*bazelRun, error) {
 					} `json:"optionList"`
 				} `json:"sections"`
 			} `json:"structuredCommandLine"`
+			Workspace struct {
+				LocalExecRoot string `json:"localExecRoot"`
+			} `json:"workspaceInfo"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
 			cut = true
 			continue
+		}
+		if at := ev.Workspace.LocalExecRoot; at != "" {
+			// Bazel runs its actions in execroot/_main, beside external, where it fetches to.
+			out.bazel = filepath.Dir(filepath.Dir(at))
 		}
 		if ev.OptionsParsed != nil {
 			parsed = true

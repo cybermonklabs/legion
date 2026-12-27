@@ -252,6 +252,7 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		"by the test command":           {workflow, "--define=a=b", before(command, "--define=a=b ")},
 		"by a variable of the job":      {workflow, "$more", before(command, "\"$more\" ")},
 		"by the other workflow":         {".github/workflows/main-cache.yaml", "--define=a=b", before(flags, "            --define=a=b\n")},
+		"a program for --run_under":     {rc, "--run_under=//packages/other:program", after("test:ci --run_under=//packages/other:program\n")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := readCIFiles(t)
