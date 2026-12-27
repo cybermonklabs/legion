@@ -439,6 +439,23 @@ func TestTestsThatDoNotChangeEachOtherAreKeptWithWhatTheyShare(t *testing.T) {
 	}
 }
 
+// No code writes the variable: a method makes the value once, behind the pointer that the variable holds.
+func TestATestThatIsGivenAValueThatAMethodMadeDependsOnWhatMadeIt(t *testing.T) {
+	h := only(t, map[string]string{
+		"p.go":      "package project\n\nimport \"sync\"\n\ntype cache struct {\n\tonce sync.Once\n\tsaid string\n}\n\nvar kept = &cache{}\n\nfunc (c *cache) Load() string {\n\tc.once.Do(func() { c.said = fetch() })\n\treturn c.said\n}\n\nfunc fetch() string { return \"fetched\" }\n",
+		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) { t.Log(kept.Load()) }\n\nfunc TestSecond(t *testing.T) { t.Log(kept.Load()) }\n\nfunc TestThird(t *testing.T) {}\n",
+	})
+	h.args = append(h.args, "-together")
+	h.settle()
+	if ran := h.settle(); len(ran) != 0 {
+		t.Errorf("with no edit %v ran", ran)
+	}
+	h.edit("p.go", `return "fetched"`, `return "other"`)
+	if ran := slices.Sorted(maps.Keys(h.settle())); !slices.Equal(ran, []string{"TestFirst", "TestSecond"}) {
+		t.Errorf("after an edit to what makes the value that the first test makes and the second is given, %v ran", ran)
+	}
+}
+
 func TestATestThatEndsItsProcessLeavesTheOthersAsTheyAre(t *testing.T) {
 	h := newHost(t)
 	h.write("ends_test.go", "package project\n\nimport \"testing\"\n\nfunc TestPanics(t *testing.T) { panic(\"no\") }\n")

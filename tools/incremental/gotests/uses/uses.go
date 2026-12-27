@@ -40,15 +40,16 @@ type Test struct {
 // earlier test put there, such as a server that the first test to ask for it starts and the others are
 // given. The marks of the later tests do not show that code. So for each variable that a test's code names,
 // and each function of the process that ran and writes that variable, the test also depends on whatever
-// that function reaches and this process ran. A function that no process ran wrote nothing. A variable
-// whose first value a call makes can hold a function that keeps something for its next caller, as
-// sync.OnceValue(load) does, and no code writes the variable then. So it counts as a function that writes
-// it.
+// that function reaches and this process ran. A function that no process ran wrote nothing.
+//
+// A value can also change where no code writes the variable: a method makes something once behind a pointer, or a
+// function that a call made keeps something for its next caller, as sync.OnceValue(load) does. So the test also depends on
+// whatever the variable itself reaches, by its first value and by the methods of its type, and this process ran.
 //
 // That finds what is the same for each test that is given it, and no more. It does not find a value that a
-// test chose for others: one that goes through a pointer or a method, into the environment, the standard
-// library or a file. So it is enough only where somebody has shown that no test of the process changes the
-// result of another one.
+// test chose for others: one that it puts behind a pointer, into the environment, the standard library or a
+// file. So it is enough only where somebody has shown that no test of the process changes the result of
+// another one.
 func Of(p marks.Process, b *analysis.Binary) Process {
 	at := make(map[string]int32, len(b.Uses))
 	writers := map[int32][]int32{}
@@ -60,9 +61,6 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 		}
 		if u.Runs {
 			always = append(always, int32(i))
-			if u.Var {
-				writers[int32(i)] = append(writers[int32(i)], int32(i))
-			}
 		}
 	}
 	missing := ""
@@ -123,6 +121,7 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 				}
 				held[i] = true
 				for _, v := range b.Uses[i].Vars {
+					queue = append(queue, behind(v)...)
 					for _, w := range writers[v] {
 						if !ran[w] {
 							continue

@@ -16,7 +16,8 @@
 // standard library keeps, a file, the environment. -together runs the tests of a package in one process, and says
 // that somebody has shown that none of them changes the result of another one.
 //
-// The result is that of the test and not that of go vet, which go test runs first. A test that shows no more than
+// The result is that of go test -json, so testing.Verbose() is true. It is that of the test and not that of go vet,
+// which go test runs first. A test that shows no more than
 // a line number of its own source is kept when only that line moves, and one that asks for the rights or the time
 // of a file is kept when only those change: the engine asks for the content, and for whether it may be executed.
 package main
