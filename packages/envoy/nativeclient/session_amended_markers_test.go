@@ -377,15 +377,15 @@ func TestSessionSavedSourcePlaceAbsentConflictLifecycleAndClose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		regN := r.requestOn(ctxN, listenerwire.CatchupVerbRegister, 1)
+		regN := r.publishedOn(verbSubject(t, listenerwire.CatchupVerbRegister, ctxN), 1)
 		answerOn(r, regN, listenerwire.CatchupRegisterResult{
 			Commit:          commitOf(r.registerRequest(regN), 10, 3, t0),
 			MailboxStreamID: streamA,
 			AccountedSeq:    3,
 			AccountedAt:     t0,
 		}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
-		r.answerTail(r.requestOn(ctxN, listenerwire.CatchupVerbTail, 1), 3)
-		retO := r.requestOn(r.ctx, listenerwire.CatchupVerbRetire, 1)
+		r.answerTail(r.publishedOn(verbSubject(t, listenerwire.CatchupVerbTail, ctxN), 1), 3)
+		retO := r.publishedOn(verbSubject(t, listenerwire.CatchupVerbRetire, r.ctx), 1)
 		answerOn(r, retO, *retiredBy(r.retireRequest(retO)), native.EncodeContextCommitAnswer)
 		testwait.Until(t, "old context O closed", func() (struct{}, bool) {
 			views, err := r.s.Views(testwait.Context(t))
@@ -439,25 +439,5 @@ func TestSessionSavedSourcePlaceAbsentConflictLifecycleAndClose(t *testing.T) {
 			t.Fatal("Handle was called after Close while SavedSourcePlace was blocked")
 		default:
 		}
-	})
-}
-
-func (r *sessionRig) requestOn(cid string, verb listenerwire.CatchupVerb, nth int) published {
-	r.t.Helper()
-	subject, err := native.SessionServiceSubject(string(verb), session, cid)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return awaitRecorded(r.t, string(verb)+" request for "+cid, r.published, func(all []published) (published, bool) {
-		seen := 0
-		for _, p := range all {
-			if p.msg.Subject == subject {
-				seen++
-				if seen == nth {
-					return p, true
-				}
-			}
-		}
-		return published{}, false
 	})
 }

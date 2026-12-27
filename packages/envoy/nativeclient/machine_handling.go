@@ -554,13 +554,7 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		return
 	}
 	if outcome == HostUnopened && it.copy != nil {
-		c.hostWaiting = false
-		m.disarm(c, TimerHost)
-		if it.copy.Replay != "" || c.replacing != "" || it.frame.MailboxStreamID != c.pos.MailboxStreamID {
-			c.item = nil
-			return
-		}
-		it.ticket, it.copy, it.refusal = 0, nil, &deadLetter{reason: native.UnopenedReason}
+		m.unopened(c, it)
 		return
 	}
 	if outcome != HostApplied && outcome != HostAlreadyApplied {
@@ -595,33 +589,47 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		}
 		m.queueWrite(c, native.OutcomeHandled)
 	case it.frame != nil:
-		if m.passInherited(c, it.frame) {
-			return
-		}
-		own := it.frame.Subject == c.mailbox
-		if it.frame.MailboxStreamID != c.pos.MailboxStreamID || c.replacing != "" || it.view != c.view && !own {
-			return
-		}
-		if it.view != c.view {
-			c.pos.MailboxSeq = max(c.pos.MailboxSeq, it.frame.Sequence)
-			m.queueWrite(c, native.OutcomeGap)
-			return
-		}
-		m.passWork(c, it.frame)
-		if it.gap.Kind == GapContextUnknown && it.gap.Context == c.id && !c.leaving() {
-			c.markerCheck = true
-			purpose := tailRecheck
-			if c.held == "" {
-				purpose = tailConnect
-			}
-			m.sendTail(c, now, purpose)
-		}
-		m.queueWrite(c, native.OutcomeGap)
+		m.markerTold(c, now, it)
 	case it.gap.Kind == native.GapKindStreamReplaced:
 		if m.replace(c, it.gap.MailboxStreamID) {
 			m.queueWrite(c, native.OutcomeGap)
 		}
 	}
+}
+
+func (m *Machine) unopened(c *contextState, it *item) {
+	c.hostWaiting = false
+	m.disarm(c, TimerHost)
+	if it.copy.Replay != "" || c.replacing != "" || it.frame.MailboxStreamID != c.pos.MailboxStreamID {
+		c.item = nil
+		return
+	}
+	it.ticket, it.copy, it.refusal = 0, nil, &deadLetter{reason: native.UnopenedReason}
+}
+
+func (m *Machine) markerTold(c *contextState, now time.Time, it *item) {
+	if m.passInherited(c, it.frame) {
+		return
+	}
+	own := it.frame.Subject == c.mailbox
+	if it.frame.MailboxStreamID != c.pos.MailboxStreamID || c.replacing != "" || it.view != c.view && !own {
+		return
+	}
+	if it.view != c.view {
+		c.pos.MailboxSeq = max(c.pos.MailboxSeq, it.frame.Sequence)
+		m.queueWrite(c, native.OutcomeGap)
+		return
+	}
+	m.passWork(c, it.frame)
+	if it.gap.Kind == GapContextUnknown && it.gap.Context == c.id && !c.leaving() {
+		c.markerCheck = true
+		purpose := tailRecheck
+		if c.held == "" {
+			purpose = tailConnect
+		}
+		m.sendTail(c, now, purpose)
+	}
+	m.queueWrite(c, native.OutcomeGap)
 }
 
 // replace restarts the view under identity id once the host holds the stream_replaced gap that

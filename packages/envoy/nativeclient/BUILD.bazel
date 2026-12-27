@@ -61,6 +61,7 @@ go_test(
         "library_codecs_test.go",
         "machine_acceptance_test.go",
         "machine_access_change_test.go",
+        "machine_access_return_test.go",
         "machine_activation_restore_test.go",
         "machine_amended_markers_test.go",
         "machine_catchup_test.go",
@@ -73,6 +74,7 @@ go_test(
         "machine_delivery_test.go",
         "machine_final_answer_test.go",
         "machine_found_record_controls_test.go",
+        "machine_held_copy_test.go",
         "machine_histories_test.go",
         "machine_inherited_test.go",
         "machine_invariants_test.go",
@@ -87,6 +89,7 @@ go_test(
         "machine_unopened_test.go",
         "session_access_change_live_test.go",
         "session_access_change_test.go",
+        "session_access_return_live_test.go",
         "session_amended_markers_live_test.go",
         "session_amended_markers_self_live_test.go",
         "session_amended_markers_source_live_test.go",
@@ -117,6 +120,7 @@ go_test(
         "session_forged_source_live_test.go",
         "session_gap_item_live_test.go",
         "session_gap_markers_live_test.go",
+        "session_held_copy_live_test.go",
         "session_inherited_live_test.go",
         "session_lifecycle_cells_live_test.go",
         "session_lifecycle_test.go",
@@ -149,6 +153,7 @@ go_test(
         "session_test.go",
         "session_topics_test.go",
         "session_unopened_live_test.go",
+        "session_unopened_role_live_test.go",
         "session_unopened_test.go",
         "session_withheld_live_test.go",
     ],
@@ -203,7 +208,7 @@ go_test(
 # an in-process catch-up cluster, whose stores are under /dev/shm (StartCatchupCluster), and dials
 # it. A test's waits end a quarter of the binary's timeout before its deadline (testwait.Margin), so
 # every test of a shard must end within the other three quarters of its 60 s: on a CI leg's four
-# CPUs, running four tests at a time, each of twenty shards of about nine tests ends inside them,
+# CPUs, running four tests at a time, each of twenty shards of about thirteen tests ends inside them,
 # and cpu:4 keeps the leg's other tests from taking those CPUs.
 # keep
 go_tagged_test(

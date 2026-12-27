@@ -42,7 +42,7 @@ func TestGoVUnopenedHostAnswerValidation(t *testing.T) {
 		at := r.clock.Now().Add(sessionPeriods.Retry)
 		testwait.Until(t, "the host's wait after an invalid answer", func() (nativeclient.ContextView, bool) {
 			for _, p := range r.published.all() {
-				if p.msg.Subject == serviceSubjectForSession(t, listenerwire.CatchupVerbDeadLetter, session, r.ctx) {
+				if p.msg.Subject == verbSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx) {
 					t.Fatalf("invalid answer %d sent a dead letter: %s", n, p.msg.Data)
 				}
 			}
@@ -110,17 +110,8 @@ func TestGoVUnopenedIsNotAReportGapAnswer(t *testing.T) {
 	}
 	r.positionAtLeast(4)
 	for _, p := range r.published.all() {
-		if p.msg.Subject == serviceSubjectForSession(t, listenerwire.CatchupVerbDeadLetter, session, r.ctx) {
+		if p.msg.Subject == verbSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx) {
 			t.Fatalf("reportGap sent a dead letter: %s", p.msg.Data)
 		}
 	}
-}
-
-func serviceSubjectForSession(t *testing.T, verb listenerwire.CatchupVerb, sid, cid string) string {
-	t.Helper()
-	subject, err := native.SessionServiceSubject(string(verb), sid, cid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return subject
 }
