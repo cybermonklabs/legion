@@ -8,13 +8,13 @@ use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::message::{Answer, Asked, Before, Ended, Full, Given, Question, Unit, Verdict, Why};
 use incremental::plugin::{Plugin, Program};
-use incremental::store::{Maker, Store};
+use incremental::store::Maker;
 use incremental::world::World;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::time::Duration;
 
 /// The plug-in of `tests/programs/plugin.rs`, which behaves like this and can have so many requests open.
 fn program(behaves: &str, takes: usize) -> Vec<OsString> {
@@ -292,8 +292,10 @@ fn a_flipped_bit_or_a_missing_end_refuses_the_whole_file() {
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     runs_then_keeps(&scratch, &mut plugin);
     let records = scratch.store_dir().join("records");
-    let paths: [PathBuf; 2] = [records.join(&names(&records)[0]), scratch.store_dir().join("layers")];
-    let refused = |store: &Store, layers: usize| store.refused.len() + layers;
+    std::thread::sleep(Duration::from_millis(60));
+    scratch.drive(&mut plugin);
+    let dir = scratch.store_dir();
+    let paths = [records.join(&names(&records)[0]), dir.join("layers"), dir.join("stamps")];
     for (kind, path) in paths.iter().enumerate() {
         let whole = fs::read(path).unwrap();
         let flips = (0..whole.len() * 8).map(|bit| {
@@ -309,8 +311,9 @@ fn a_flipped_bit_or_a_missing_end_refuses_the_whole_file() {
             let mut store = scratch.store();
             let maker = Maker { plugin: "closures".to_owned(), version: "1".to_owned(), ..Maker::default() };
             let layers = store.layers(&maker, |_| 0).unwrap();
-            assert_eq!(refused(&store, 0), 1);
-            assert!(if kind == 0 { store.records("u").is_empty() } else { layers.is_empty() });
+            let there = [!store.records("u").is_empty(), !layers.is_empty(), !store.stamps().unwrap().is_empty()];
+            assert_eq!(store.refused.len(), 1);
+            assert_eq!(there, [0, 1, 2].map(|other| other != kind));
             count += 1;
         }
         assert_eq!(count, whole.len() * 9 + 1);
@@ -353,4 +356,91 @@ fn a_verdict_reads_as_its_message() {
     let mut plugin = Closures::new(Vec::new(), |_, asked| yes(asked), |name| done(name, Vec::new()));
     assert_eq!(plugin.takes(), 1);
     assert_eq!(plugin.answer(None, Vec::new(), Vec::new()).unwrap(), []);
+}
+
+#[test]
+fn the_oldest_record_is_found_by_the_known_answers_where_they_are_all() {
+    let scratch = Scratch::new();
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(unit) => value(json!({"asks": [{"file": "in"}], "complete": unit == "known"})),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("known"), unit("seen")], answer, |name| done(name, Vec::new()));
+    for text in 0..20 {
+        scratch.write("in", &text.to_string());
+        assert!(scratch.drive(&mut plugin).values().all(|end| matches!(end, End::Ran(..))));
+    }
+    scratch.write("in", "0");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["known"], End::Kept);
+    assert!(ran_for(&ends["seen"], &file("in")), "only the 16 newest are looked at: {ends:?}");
+}
+
+#[test]
+fn an_answer_that_depends_on_who_asks_is_not_known_to_a_unit_that_names_no_asker() {
+    let scratch = Scratch::new();
+    let question = own("who gives", "C");
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked != question {
+            return yes(asked);
+        }
+        Given::Full(Full { answer: Some(Answer::Found("x".to_owned())), by_asker: true, ..full() })
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "x")]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    scratch.drive(&mut plugin);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &question), "{ends:?}");
+}
+
+#[test]
+fn a_file_is_read_again_only_when_its_stamp_changed() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    std::thread::sleep(Duration::from_millis(60));
+    let run = |name: &str| done(name, vec![Asked::Alone(file("in"))]);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let mut stamps = scratch.store().stamps().unwrap();
+    let (_, content) = stamps.get_mut(&scratch.path("in")).expect("the file is among the stamps");
+    "planted".clone_into(content);
+    scratch.store().keep_stamps(&stamps).unwrap();
+    let ends = scratch.drive(&mut plugin);
+    let planted = Answer::Found("planted".to_owned());
+    assert!(matches!(&ends["u"], End::Ran(Why::Changed { now, .. }, _) if *now == planted), "it was read: {ends:?}");
+    scratch.write("in", "1");
+    assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept, "the older record holds");
+}
+
+#[test]
+fn collecting_removes_what_nothing_names_and_no_more() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    for text in 0..18 {
+        scratch.write("in", &text.to_string());
+        scratch.drive(&mut plugin);
+    }
+    let count = |part: &str| names(&scratch.store_dir().join(part)).len();
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    assert_eq!((count("records"), count("objects")), (18, 36));
+    scratch.store().collect(month).unwrap();
+    assert_eq!((count("records"), count("objects")), (16, 36), "a new object stays for a day");
+    for object in fs::read_dir(scratch.store_dir().join("objects")).unwrap() {
+        let object = fs::File::options().write(true).open(object.unwrap().path()).unwrap();
+        object.set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60)).unwrap();
+    }
+    scratch.store().collect(month).unwrap();
+    assert_eq!((count("records"), count("objects")), (16, 32));
+    scratch.write("in", "2");
+    fs::remove_dir_all(scratch.path("out")).unwrap();
+    assert_eq!(scratch.drive(&mut plugin)["u"], End::Restored, "the oldest that stayed");
+    fs::write(scratch.store_dir().join("records/later"), "incremental records 2 …").unwrap();
+    assert!(scratch.store().collect(Duration::ZERO).unwrap_err().to_string().contains("nothing is removed"));
+    fs::remove_file(scratch.store_dir().join("records/later")).unwrap();
+    scratch.store().collect(Duration::ZERO).unwrap();
+    assert_eq!((count("records"), count("objects")), (0, 0));
 }

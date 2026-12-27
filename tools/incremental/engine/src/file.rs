@@ -7,13 +7,17 @@ use crate::facts::{Facts, Note, NoteNo, Notes, QuestionNo};
 use crate::message::{Answer, Complete, Ended, Kept, Question};
 use crate::store::{Maker, Record};
 use crate::today::{Back, Found, Key, Layer};
-use crate::world::digest;
+use crate::world::{Stamp, Stamps, digest};
 use crate::{Error, On, Result};
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 const RECORDS: &str = "incremental records 1";
 const LAYERS: &str = "incremental layers 1";
+const STAMPS: &str = "incremental stamps 1";
 
 /// Bytes in the making.
 #[derive(Default)]
@@ -32,9 +36,13 @@ impl Writer {
         self.number(count as u64);
     }
 
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.count(bytes.len());
+        self.0.extend_from_slice(bytes);
+    }
+
     fn text(&mut self, text: &str) {
-        self.count(text.len());
-        self.0.extend_from_slice(text.as_bytes());
+        self.bytes(text.as_bytes());
     }
 
     fn maybe<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
@@ -128,11 +136,15 @@ impl<'a> Reader<'a> {
         None
     }
 
-    fn text(&mut self) -> Option<&'a str> {
+    fn bytes(&mut self) -> Option<&'a [u8]> {
         let size = usize::try_from(self.number()?).ok()?;
-        let (text, rest) = self.0.split_at_checked(size)?;
+        let (bytes, rest) = self.0.split_at_checked(size)?;
         self.0 = rest;
-        std::str::from_utf8(text).ok()
+        Some(bytes)
+    }
+
+    fn text(&mut self) -> Option<&'a str> {
+        std::str::from_utf8(self.bytes()?).ok()
     }
 
     fn string(&mut self) -> Option<String> {
@@ -418,6 +430,18 @@ pub fn read_layers(
     layers(&mut from, facts, asker_no).filter(|_| from.0.is_empty()).ok_or_else(wrong)
 }
 
+/// The contents of all files that a file of layers names as values, whatever plug-in made it.
+pub fn values_of_layers(facts: &mut Facts, bytes: &[u8]) -> Result<Vec<String>> {
+    let mut from = Reader::open(LAYERS, None, bytes)?;
+    let layers = from.maker().and_then(|_| layers(&mut from, facts, |_| 0)).filter(|_| from.0.is_empty());
+    let layers = layers.ok_or_else(|| Error::new("it is not written as this version says"))?;
+    let files = layers.into_values().filter_map(|layer| match layer.found.back {
+        Some(Back::File(content)) => Some(content),
+        _ => None,
+    });
+    Ok(files.collect())
+}
+
 fn layers(
     from: &mut Reader,
     facts: &mut Facts,
@@ -447,4 +471,38 @@ fn layers(
         Some(((asker, question), Layer { found: Found { answer, by_asker, back }, notes }))
     })?;
     Some(layers.into_iter().collect())
+}
+
+/// These stamps as a file.
+pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
+    let mut to = Writer::default();
+    let mut order: Vec<_> = stamps.iter().collect();
+    order.sort_by_key(|(path, _)| *path);
+    to.count(order.len());
+    for (path, (stamp, content)) in order {
+        to.bytes(path.as_os_str().as_bytes());
+        for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
+            to.number(number);
+        }
+        for number in [stamp.changed.0, stamp.changed.1, stamp.modified.0, stamp.modified.1] {
+            to.number(number.cast_unsigned());
+        }
+        to.text(content);
+    }
+    to.finish(STAMPS).1
+}
+
+/// Reads a file of stamps.
+pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
+    let mut from = Reader::open(STAMPS, None, bytes)?;
+    let stamps = from.all(|from| {
+        let path = PathBuf::from(OsString::from_vec(from.bytes()?.to_vec()));
+        let file = (from.number()?, from.number()?);
+        let (size, mode) = (from.number()?, u32::try_from(from.number()?).ok()?);
+        let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
+        let (changed, modified) = (time()?, time()?);
+        Some((path, (Stamp { file, size, mode, changed, modified }, from.string()?)))
+    });
+    let stamps = stamps.filter(|_| from.0.is_empty());
+    Ok(stamps.ok_or_else(|| Error::new("it is not written as this version says"))?.into_iter().collect())
 }

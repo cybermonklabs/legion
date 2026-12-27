@@ -46,6 +46,23 @@ struct Held {
     outputs: Option<BTreeMap<String, Kept>>,
 }
 
+/// A unit about which a decision is made.
+struct Candidate<'u> {
+    unit: &'u str,
+    asker: Option<AskerNo>,
+    asks: Asks,
+    before: Vec<NoteNo>,
+    standpoint: Option<NoteNo>,
+    records: Vec<Rc<Record>>,
+}
+
+impl Candidate<'_> {
+    /// Whether its asker sees what it saw when this record was made.
+    fn sees_the_same(&self, record: &Record) -> bool {
+        self.standpoint.is_some() && self.standpoint == record.standpoint
+    }
+}
+
 /// Something that a unit asked, as far as it is known before the end of its run.
 #[derive(Clone, Copy)]
 enum Told {
@@ -91,6 +108,7 @@ impl<'a> Engine<'a> {
             maker.version = plugin.version().to_owned();
         }
         let today = Today::open(&mut store, &maker)?;
+        world.remember(store.stamps()?);
         Ok(Self {
             world,
             store,
@@ -122,6 +140,7 @@ impl<'a> Engine<'a> {
     /// Writes what is not written yet: records, and the layers.
     pub fn close(&mut self) -> Result<()> {
         self.flush()?;
+        self.store.keep_stamps(&self.world.seen())?;
         self.today.close(&self.store, &self.maker)
     }
 
@@ -185,23 +204,18 @@ impl<'a> Engine<'a> {
             for (asker, question, given) in &given {
                 self.take(asker.as_deref(), question, given)?;
             }
-            let known = self.known(units)?;
-            let askers: Vec<Option<AskerNo>> =
-                units.iter().map(|unit| unit.asker.as_deref().map(|asker| self.today.asker(asker))).collect();
-            let looks = self.look(units, &askers, &known)?;
+            let candidates = self.candidates(units)?;
+            let looks = self.look(&candidates)?;
             let mut verdicts = Vec::with_capacity(units.len());
-            for ((unit, asker), asks) in units.iter().zip(askers).zip(known) {
-                let verdict = self.decide(unit, asker, &looks, |id| withdrawn.forbids(id));
+            for candidate in candidates {
+                let verdict = self.decide(&candidate, &looks, |id| withdrawn.forbids(id));
                 let outputs = match &verdict {
                     Verdict::Keep { outputs } | Verdict::Restore { outputs } => Some(outputs.clone()),
                     Verdict::Run(_) | Verdict::CannotRun(_) => None,
                 };
-                let first = [Question::MayKeep(unit.unit.clone()), Question::Asks(unit.unit.clone())];
-                let before = first.into_iter().chain(asks.asks.iter().cloned());
-                let before = before.map(|question| self.note(asker, question)).collect();
-                let standpoint = unit.standpoint.clone().map(|question| self.note(None, question));
+                let Candidate { unit, asks, before, standpoint, .. } = candidate;
                 let held = Held { standpoint, asks, before, at, number: withdrawn.number, outputs };
-                self.held.insert(unit.unit.clone(), held);
+                self.held.insert(unit.to_owned(), held);
                 verdicts.push(verdict);
             }
             if self.store.withdrawn()?.number == withdrawn.number {
@@ -235,66 +249,83 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// A note with what is found today.
-    fn note(&mut self, asker: Option<AskerNo>, question: Question) -> NoteNo {
-        let question = self.number(question);
-        let answer = self.today.answer(asker, question).clone();
-        self.store.facts.notes.number(Note { question, answer, for_all: None })
+    /// The answer for a unit with this asker. An answer that depends on who asks is not known to a unit without one.
+    fn answer(&self, asker: Option<AskerNo>, question: QuestionNo) -> &Answer {
+        match self.today.for_all(question) {
+            Some(found) if found.by_asker && asker.is_none() => &Answer::Unknown,
+            _ => self.today.answer(asker, question),
+        }
     }
 
-    /// What is known of each unit before it runs.
-    fn known(&mut self, units: &[Unit]) -> Result<Vec<Asks>> {
-        let asks: Vec<QuestionNo> = units.iter().map(|unit| self.number(Question::Asks(unit.unit.clone()))).collect();
+    /// Finds what is known of each unit before it runs, and the records that may hold: the newest, and an older one that
+    /// had the same answers where the known questions are all.
+    fn candidates<'u>(&mut self, units: &'u [Unit]) -> Result<Vec<Candidate<'u>>> {
+        let first =
+            units.iter().flat_map(|unit| [Question::MayKeep(unit.unit.clone()), Question::Asks(unit.unit.clone())]);
+        let first: Vec<QuestionNo> = first.map(|question| self.number(question)).collect();
         if self.plugin.is_none() {
-            for question in &asks {
-                if self.today.for_all(*question).is_none() {
+            for asks in first.iter().skip(1).step_by(2) {
+                if self.today.for_all(*asks).is_none() {
                     let nothing = Found { answer: Answer::Found(String::new()), by_asker: false, back: None };
-                    self.today.insert(None, *question, nothing);
+                    self.today.insert(None, *asks, nothing);
                 }
             }
         }
-        let may = units.iter().map(|unit| self.number(Question::MayKeep(unit.unit.clone()))).collect::<Vec<_>>();
-        self.find(None, &[may, asks.clone()].concat())?;
-        asks.into_iter().map(|question| Ok(self.read(question)?.unwrap_or_default())).collect()
+        self.find(None, &first)?;
+        let mut candidates = Vec::with_capacity(units.len());
+        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
+        for (unit, first) in units.iter().zip(first.chunks(2)) {
+            let asks: Asks = self.read(first[1])?.unwrap_or_default();
+            let asker = unit.asker.as_deref().map(|asker| self.today.asker(asker));
+            let known = asks.asks.iter().map(|question| self.number(question.clone()));
+            let questions: Vec<QuestionNo> = first.iter().copied().chain(known).collect();
+            of_asker.entry(asker).or_default().extend(&questions);
+            let standpoint = unit.standpoint.clone().map(|question| self.number(question));
+            of_asker.entry(None).or_default().extend(standpoint);
+            candidates.push((unit, asker, asks, questions, standpoint));
+        }
+        for (asker, questions) in of_asker {
+            self.find(asker, &questions)?;
+        }
+        let candidates = candidates.into_iter().map(|(unit, asker, asks, questions, standpoint)| {
+            let mut note = |asker, question| {
+                let answer = self.answer(asker, question).clone();
+                self.store.facts.notes.number(Note { question, answer, for_all: None })
+            };
+            let before: Vec<NoteNo> = questions.into_iter().map(|question| note(asker, question)).collect();
+            let standpoint = standpoint.map(|question| note(None, question));
+            let standpoint = standpoint.filter(|note| self.store.facts.notes.get(*note).answer != Answer::Unknown);
+            let mut records = self.store.records(&unit.unit).to_vec();
+            if asks.complete == Complete::Yes {
+                let of_same = |record: &&Rc<Record>| record.notes[0].starts_with(&before);
+                records.extend(self.store.older(&unit.unit).iter().find(of_same).cloned());
+            }
+            Candidate { unit: &unit.unit, asker, asks, before, standpoint, records }
+        });
+        Ok(candidates.collect())
     }
 
     /// Finds all that has to be known to decide about these units, and looks at each list of notes once.
-    fn look(
-        &mut self,
-        units: &[Unit],
-        askers: &[Option<AskerNo>],
-        known: &[Asks],
-    ) -> Result<HashMap<*const NoteNo, Look>> {
-        let mut lists: HashMap<*const NoteNo, Notes> = HashMap::new();
-        let mut questions = HashSet::new();
-        let mut of_asker: BTreeMap<AskerNo, HashSet<QuestionNo>> = BTreeMap::new();
-        for ((unit, asker), asks) in units.iter().zip(askers).zip(known) {
-            let asks: Vec<QuestionNo> =
-                asks.asks.iter().chain(&unit.standpoint).map(|question| self.number(question.clone())).collect();
-            questions.extend(asks.iter().copied());
-            if let Some(asker) = asker {
-                of_asker.entry(*asker).or_default().extend(asks);
-            }
-            for record in self.store.records(&unit.unit) {
-                lists.extend(record.notes.iter().map(|list| (list.as_ptr(), list.clone())));
-            }
-        }
-        for list in lists.values() {
-            questions.extend(list.iter().map(|note| self.store.facts.notes.get(*note).question));
-        }
-        let mut questions: Vec<QuestionNo> = questions.into_iter().collect();
+    fn look(&mut self, candidates: &[Candidate]) -> Result<HashMap<*const NoteNo, Look>> {
+        let records = || candidates.iter().flat_map(|candidate| &candidate.records);
+        let lists = records().flat_map(|record| &record.notes).map(|list| (list.as_ptr(), list));
+        let lists: HashMap<*const NoteNo, &Notes> = lists.collect();
+        let facts = &self.store.facts;
+        let questions = lists.values().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note).question);
+        let mut questions: Vec<QuestionNo> = questions.collect::<HashSet<_>>().into_iter().collect();
         questions.sort_unstable();
         self.find(None, &questions)?;
         let looks: HashMap<*const NoteNo, Look> =
             lists.iter().map(|(place, list)| (*place, self.look_at(list))).collect();
-        for (unit, asker) in units.iter().zip(askers) {
-            let Some(asker) = asker else { continue };
-            for record in self.store.records(&unit.unit) {
-                let same = self.same_view(unit, record);
+        let mut of_asker: BTreeMap<AskerNo, HashSet<QuestionNo>> = BTreeMap::new();
+        for candidate in candidates {
+            let Some(asker) = candidate.asker else { continue };
+            for record in &candidate.records {
+                let same = candidate.sees_the_same(record);
                 for list in &record.notes {
                     let depends = looks[&list.as_ptr()].depends.iter().filter(|(_, for_all)| !(same && *for_all));
                     let question = |place: usize| self.store.facts.notes.get(list[place]).question;
-                    of_asker.entry(*asker).or_default().extend(depends.map(|(place, _)| question(*place)));
+                    of_asker.entry(asker).or_default().extend(depends.map(|(place, _)| question(*place)));
                 }
             }
         }
@@ -310,44 +341,34 @@ impl<'a> Engine<'a> {
         let mut depends = Vec::new();
         for (place, note) in list.iter().enumerate() {
             let note = self.store.facts.notes.get(*note);
-            let unknown = Found { answer: Answer::Unknown, by_asker: false, back: None };
-            let now = self.today.for_all(note.question).unwrap_or(&unknown);
-            if now.by_asker {
-                depends.push((place, note.for_all.as_ref().is_some_and(|then| holds(then, &now.answer))));
-            } else if !holds(&note.answer, &now.answer) {
-                return Look { fails: Some(place), depends };
+            match self.today.for_all(note.question) {
+                Some(now) if now.by_asker => {
+                    depends.push((place, note.for_all.as_ref().is_some_and(|then| holds(then, &now.answer))));
+                }
+                Some(now) if holds(&note.answer, &now.answer) => {}
+                _ => return Look { fails: Some(place), depends },
             }
         }
         Look { fails: None, depends }
     }
 
-    /// Whether the asker sees what it saw when this record was made.
-    fn same_view(&self, unit: &Unit, record: &Record) -> bool {
-        record.standpoint.is_some_and(|then| {
-            let then = self.store.facts.notes.get(then);
-            let same = Some(self.store.facts.questions.get(then.question)) == unit.standpoint.as_ref();
-            same && holds(&then.answer, self.today.answer(None, then.question))
-        })
-    }
-
     fn decide(
         &self,
-        unit: &Unit,
-        asker: Option<AskerNo>,
+        candidate: &Candidate,
         looks: &HashMap<*const NoteNo, Look>,
         forbids: impl Fn(&str) -> Option<String>,
     ) -> Verdict {
-        let records = self.store.records(&unit.unit);
+        let Candidate { asker, records, .. } = candidate;
         let entries = records.iter().map(|record| Entry {
             excluded: self.excluded(record, &forbids),
             changed: || {
-                let same = self.same_view(unit, record);
+                let same = candidate.sees_the_same(record);
                 record.notes.iter().find_map(|list| {
                     let look = &looks[&list.as_ptr()];
                     let mut depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
                     let changed = depends.find(|(place, _)| {
                         let note = self.store.facts.notes.get(list[*place]);
-                        !holds(&note.answer, self.today.answer(asker, note.question))
+                        !holds(&note.answer, self.answer(*asker, note.question))
                     });
                     changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
                 })
@@ -360,7 +381,7 @@ impl<'a> Engine<'a> {
             Decision::Run(Some(Failure::Changed(note))) => {
                 let facts = &self.store.facts;
                 let note = facts.notes.get(note);
-                let now = self.today.answer(asker, note.question);
+                let now = self.answer(*asker, note.question);
                 Verdict::Run(Why::Changed {
                     question: facts.questions.get(note.question).clone(),
                     then: note.answer.clone(),

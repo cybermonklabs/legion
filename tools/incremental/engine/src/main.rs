@@ -11,15 +11,18 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 const USAGE: &str = "\
-usage: incremental run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<unit>...] -- <plug-in>...
-       incremental host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
-       incremental withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<unit>...] -- <plug-in>...
+       incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
+       incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
+       incremental-engine collect --store <dir> [--days <n>]
 
 run       settles the units, or all where none is given, and what they need
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
+collect   removes records that are older than 30 days or were replaced 16 times, and outputs that no record names
 
 Exit status 0: every unit has a result. 1: a unit has none. 2: the engine could not do its work.";
 
@@ -31,13 +34,14 @@ struct Options {
     maker: Maker,
     withdrawal: Option<Withdrawal>,
     why: String,
+    days: u64,
     units: Vec<String>,
     plugin: Vec<OsString>,
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
     let jobs = std::thread::available_parallelism().map_or(1, usize::from);
-    let mut options = Options { root: PathBuf::from("."), jobs, ..Options::default() };
+    let mut options = Options { root: PathBuf::from("."), jobs, days: 30, ..Options::default() };
     let text = |value: OsString| value.into_string().map_err(|_| Error::new("an option is not UTF-8"));
     while let Some(option) = given.next() {
         let mut value = || given.next().ok_or_else(|| Error::new(format!("{} needs a value", option.display())));
@@ -50,6 +54,9 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--root") => options.root = value()?.into(),
             Some("--jobs") => {
                 options.jobs = text(value()?)?.parse().map_err(|_| Error::new("--jobs needs a number"))?;
+            }
+            Some("--days") => {
+                options.days = text(value()?)?.parse().map_err(|_| Error::new("--days needs a number"))?;
             }
             Some("--by") => {
                 let (name, text) = pair(text(value()?)?)?;
@@ -149,6 +156,12 @@ fn withdraw(options: &Options) -> Result<()> {
     Ok(())
 }
 
+fn collect(options: &Options) -> Result<()> {
+    let collected = open(options)?.1.collect(Duration::from_secs(options.days * 24 * 60 * 60))?;
+    println!("removed {} files of records and {} objects", collected.records, collected.objects);
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
@@ -156,6 +169,7 @@ fn main() -> ExitCode {
         Some("run") => run(&options),
         Some("host") => serve(&options).map(|()| true),
         Some("withdraw") => withdraw(&options).map(|()| true),
+        Some("collect") => collect(&options).map(|()| true),
         _ => Err(Error::new(USAGE)),
     });
     match done {

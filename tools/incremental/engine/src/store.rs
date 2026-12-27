@@ -5,10 +5,10 @@ use crate::facts::{Facts, NoteNo, Notes};
 use crate::file;
 use crate::message::{Answer, Complete, Ended, Kept};
 use crate::today::{Key, Layer};
-use crate::world::{self, Kind, Object};
+use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -17,7 +17,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// How many records of one unit are looked at, the newest first.
 const LOOKED_AT: usize = 16;
@@ -139,10 +139,19 @@ impl Store {
         of_unit.insert(place, Rc::new(record));
     }
 
-    /// The records of a unit, the newest first.
+    /// The newest records of a unit, the newest first.
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
-        let all = self.records.get(unit).map_or(&[][..], Vec::as_slice);
+        let all = self.all(unit);
         &all[..all.len().min(LOOKED_AT)]
+    }
+
+    /// The records of a unit that are older than those.
+    pub fn older(&self, unit: &str) -> &[Rc<Record>] {
+        self.all(unit).get(LOOKED_AT..).unwrap_or_default()
+    }
+
+    fn all(&self, unit: &str) -> &[Rc<Record>] {
+        self.records.get(unit).map_or(&[], Vec::as_slice)
     }
 
     /// Writes these records as one file, newer than all that this store has. Their outputs must be in the store.
@@ -167,21 +176,33 @@ impl Store {
         fs::rename(&scratch, path).on(path.display())
     }
 
-    /// The layers that were kept last. A file of layers that is refused is as none: it only saves time.
-    pub fn layers(&mut self, maker: &Maker, asker_no: impl FnMut(String) -> u32) -> Result<HashMap<Key, Layer>> {
-        let path = self.dir.join("layers");
+    /// Reads a file that only saves time. One that is refused is as none.
+    fn read<T: Default>(&mut self, name: &str, read: impl FnOnce(&mut Facts, &[u8]) -> Result<T>) -> Result<T> {
+        let path = self.dir.join(name);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HashMap::new()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(T::default()),
             Err(error) => return Err(error).on(path.display()),
         };
-        match file::read_layers(&mut self.facts, maker, asker_no, &bytes).on(path.display()) {
-            Ok(layers) => Ok(layers),
-            Err(error) => {
-                self.refused.push(error);
-                Ok(HashMap::new())
-            }
-        }
+        Ok(read(&mut self.facts, &bytes).on(path.display()).unwrap_or_else(|error| {
+            self.refused.push(error);
+            T::default()
+        }))
+    }
+
+    /// The layers that were kept last.
+    pub fn layers(&mut self, maker: &Maker, asker_no: impl FnMut(String) -> u32) -> Result<HashMap<Key, Layer>> {
+        self.read("layers", |facts, bytes| file::read_layers(facts, maker, asker_no, bytes))
+    }
+
+    /// The stamps of files that were kept last.
+    pub fn stamps(&mut self) -> Result<Stamps> {
+        self.read("stamps", |_, bytes| file::read_stamps(bytes))
+    }
+
+    /// Keeps these stamps in place of those before.
+    pub fn keep_stamps(&self, stamps: &Stamps) -> Result<()> {
+        self.replace(&self.dir.join("stamps"), &file::write_stamps(stamps))
     }
 
     /// Keeps these layers in place of those before.
@@ -201,7 +222,7 @@ impl Store {
     pub fn tick(&self) -> Result<SystemTime> {
         let now = self.moment()?;
         loop {
-            std::thread::sleep(std::time::Duration::from_micros(500));
+            std::thread::sleep(Duration::from_micros(500));
             let next = self.moment()?;
             if next > now {
                 return Ok(next);
@@ -342,6 +363,88 @@ impl Store {
             }
         }
         Ok(true)
+    }
+}
+
+/// What [`Store::collect`] removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Collected {
+    /// Files of records.
+    pub records: usize,
+    /// Files with the content of outputs and of values.
+    pub objects: usize,
+}
+
+impl Store {
+    /// Removes each file of records in which no record is both among the newest of its unit and younger than `age`, and
+    /// each object that nothing names any more. An object that was written within the last day stays, because its record
+    /// may not be written yet. Where a file was refused, nothing is removed, because nobody knows what it names.
+    pub fn collect(&mut self, age: Duration) -> Result<Collected> {
+        if let Some(refused) = self.refused.first() {
+            return Err(Error::new(format!("nothing is removed, because a file cannot be read: {refused}")));
+        }
+        let since = |age| SystemTime::now().checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
+        let oldest = since(age).duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
+        let of = |record: &Record| record.id.split(':').next().unwrap_or_default().to_owned();
+        let newest = self.records.values().flat_map(|all| all.iter().take(LOOKED_AT));
+        let live: HashSet<String> =
+            newest.filter(|record| u128::from(record.at_ms) >= oldest).map(|record| of(record)).collect();
+        let mut named = HashSet::new();
+        for record in self.records.values().flatten().filter(|record| live.contains(&of(record))) {
+            for kept in record.outputs.values() {
+                if let Kept::Path(_, content) = kept {
+                    self.name(content, &mut named)?;
+                }
+            }
+        }
+        let values = self.read("layers", |facts, bytes| file::values_of_layers(facts, bytes))?;
+        for content in &values {
+            self.name(content, &mut named)?;
+        }
+        if let Some(refused) = self.refused.first() {
+            return Err(Error::new(format!("nothing is removed, because a file cannot be read: {refused}")));
+        }
+        let day = since(Duration::from_secs(24 * 60 * 60));
+        let records = self.sweep("records", |name, _| !live.contains(name))?;
+        self.records.values_mut().for_each(|all| all.retain(|record| live.contains(&of(record))));
+        let objects = self.sweep("objects", |name, written| !named.contains(name) && written < day)?;
+        self.sweep("scratch", |_, written| written < day)?;
+        Ok(Collected { records, objects })
+    }
+
+    /// Adds the digests that this content names.
+    fn name(&self, content: &str, named: &mut HashSet<String>) -> Result<()> {
+        let (kind, digest) = world::kind_of(content);
+        if !named.insert(digest.to_owned()) || kind != Kind::Tree {
+            return Ok(());
+        }
+        let list = match fs::read(self.object(digest)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            list => list.on(self.object(digest).display())?,
+        };
+        for (_, content) in world::read_list(&list).unwrap_or_default() {
+            if !content.starts_with(world::LINK) {
+                self.name(&String::from_utf8_lossy(&content), named)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn sweep(&self, part: &str, goes: impl Fn(&str, SystemTime) -> bool) -> Result<usize> {
+        let dir = self.dir.join(part);
+        let mut count = 0;
+        for entry in fs::read_dir(&dir).on(dir.display())? {
+            let entry = entry.on(dir.display())?;
+            let written = match entry.metadata().and_then(|there| there.modified()) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                written => written.on(entry.path().display())?,
+            };
+            if goes(&entry.file_name().to_string_lossy(), written) {
+                remove(&entry.path())?;
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 }
 

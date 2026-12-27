@@ -5,7 +5,7 @@
 
 use crate::message::{Answer, Question};
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, File, Metadata};
@@ -25,18 +25,26 @@ const TICK: Duration = Duration::from_millis(50);
 /// The directory in which the work is done, with the environment of this process.
 pub struct World {
     root: PathBuf,
-    seen: RefCell<HashMap<PathBuf, (Stamp, String)>>,
+    seen: RefCell<Stamps>,
 }
 
 /// While these stay the same, a file counts as unchanged.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    file: (u64, u64),
-    size: u64,
-    mode: u32,
-    changed: (i64, i64),
-    modified: (i64, i64),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// Its device and its inode.
+    pub file: (u64, u64),
+    /// Its size.
+    pub size: u64,
+    /// Its type and who may use it.
+    pub mode: u32,
+    /// The seconds and nanoseconds at which anything of it changed last.
+    pub changed: (i64, i64),
+    /// The seconds and nanoseconds at which its content changed last.
+    pub modified: (i64, i64),
 }
+
+/// The content of files, each with the stamp that it had.
+pub type Stamps = HashMap<PathBuf, (Stamp, String)>;
 
 impl Stamp {
     fn of(there: &Metadata) -> Self {
@@ -60,6 +68,16 @@ impl World {
     /// Paths that are not absolute are below `root`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into(), seen: RefCell::default() }
+    }
+
+    /// Takes what an earlier engine saw.
+    pub fn remember(&self, stamps: Stamps) {
+        self.seen.borrow_mut().extend(stamps);
+    }
+
+    /// What this one saw, with what it took.
+    pub fn seen(&self) -> Ref<'_, Stamps> {
+        self.seen.borrow()
     }
 
     /// Where a path is.

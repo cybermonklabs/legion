@@ -131,7 +131,10 @@ A plug-in can answer the questions, or the host gives the answers itself with `f
 ## What is in the store
 
 The store is a directory.
-`records` and `layers` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
+`records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
 `objects` holds outputs under the SHA-256 of their content.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
+`stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
+`layers` and `stamps` only save time, and can be deleted at any moment.
+`incremental-engine collect` removes old records, and the objects that nothing names any more.
