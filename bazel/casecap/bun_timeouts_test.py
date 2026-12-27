@@ -649,6 +649,7 @@ class BunTimeoutTest(TestCase):
     def test_first_adoption_resolves_command_preloads_before_checking_audit(self):
         directory = "packages/pi-legion"
         config = f"{directory}/bunfig.toml"
+        added = f"{directory}/added.ts"
         files = {
             **dict.fromkeys(bun_timeouts._TABLE_DECISIVE_FILES, ""),
             "bazel/casecap/bun_timeouts.py": "",
@@ -691,20 +692,24 @@ class BunTimeoutTest(TestCase):
                  "commit", "-qm", "before adoption"],
                 check=True,
             )
-            Path(config).write_text("# A launch config edit triggers the comparison.\n")
+            # A launch config edit triggers the comparison. It adds a preload the base tree lacks,
+            # so that preload resolves only in the head tree, which the launch runs.
+            Path(config).write_text('[test]\npreload = ["./added.ts"]\n')
+            Path(added).write_text("export {};")
+            subprocess.run(["git", "add", "--", added], check=True)
             with (
                 patch.object(bun_timeouts, "timeout_compiler", compiler),
                 patch.object(bun_timeouts, "resolved_table_launch_inputs", side_effect=record_resolutions),
             ):
                 bun_timeouts.check(graph, "HEAD", graph, problems)
-        # The tracked preload must resolve; only then can the audit reject these synthetic inputs.
+        # Each tracked preload must resolve; only then can the audit reject these synthetic inputs.
         self.assertEqual(len(problems), 1, problems)
         self.assertRegex(problems[0], r"^UNKNOWN: audited Bun table timeout inputs differ at \d+ path\(s\)")
         self.assertEqual(
             {key: value for key, value in resolved.items() if key.endswith(" resolved preloads")},
             {
-                "//packages/pi-legion:bun_test resolved preloads": '["packages/pi-legion/extra.ts"]',
-                "//packages/pi-legion:bun_test_plugin resolved preloads": '["packages/pi-legion/extra.ts"]',
+                "//packages/pi-legion:bun_test resolved preloads": f'["{added}","{directory}/extra.ts"]',
+                "//packages/pi-legion:bun_test_plugin resolved preloads": f'["{added}","{directory}/extra.ts"]',
             },
         )
 
@@ -1043,6 +1048,25 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(inherited_default([], 5_000, paths, ids, self.scans), 5_000)
         self.assertEqual(inherited_default(["--parallel=4"], 5_000, (), ids, self.scans), 5_000)
         self.assertIn("rose", self.results["worker_default_from_command_preloads"][0][0])
+
+    def test_a_preload_name_a_workspace_exports_is_that_export(self):
+        # Bun 1.4.4 loads a workspace export for a bare preload name, even one with a source
+        # suffix, and loads the file beside bunfig.toml only for a relative name.
+        tree = tree_of({
+            "package.json": '{"workspaces": ["extra", "fixtures"]}',
+            "extra/package.json": '{"name": "extra.ts", "exports": "./index.ts"}',
+            "extra/index.ts": "",
+            "fixtures/package.json": '{"name": "fixtures", "exports": {"./setup.ts": "./src/setup.ts"}}',
+            "fixtures/src/setup.ts": "",
+            f"{WORKER_DIRECTORY}/extra.ts": "",
+        })
+        for name, expected in (
+            ("extra.ts", "extra/index.ts"),
+            ("./extra.ts", f"{WORKER_DIRECTORY}/extra.ts"),
+            ("fixtures/setup.ts", "fixtures/src/setup.ts"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(preload_paths(WORKER_DIRECTORY, [f"--preload={name}"], {}, tree), (expected,))
 
     def test_only_static_census_rejects_stale_rows(self):
         case = (CENSUS_PATH, "scope", "removed")
