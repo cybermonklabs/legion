@@ -149,8 +149,8 @@ func promptRetryDue(m *Machine, ctx context.Context, _ Event) error {
 
 func providerErrorTask(cause string) string {
 	return "Your previous turn on this task stopped because of " + cause + ". Your work did not cause it. " +
-		"The daemon sends you the task again. Read what that turn already did in your workspace and on the " +
-		"issue's branch. Then continue the task."
+		"The daemon sends you the task again. Read what that turn already did in your working copy and on your " +
+		"task's branch. Then continue the task."
 }
 
 func (m *Machine) tellOfProviderErrors(model, cause, next string) {
