@@ -45,14 +45,18 @@ printf '{"commit":"%s","runnerClass":%s,"image":%s,"gvisor":%s,"cpus":%s,"node":
   "$commit" "$(quoted "${RUNNER_CLASS:-}")" "$(quoted "${RUNNER_IMAGE:-}")" "$gvisor" "$(nproc)" \
   "$(quoted "$node")" "$(quoted "$pod")" >"$out/head.json"
 
+if ! bash e2e/acceptance/browser-stack.sh "$out/browser-stack.env" >"$out/browser-stack.log" 2>&1; then
+  tail -c 3000 "$out/browser-stack.log"
+  exit 2
+fi
+# shellcheck disable=SC1091 # the file browser-stack.sh just wrote, under the run's own OUT
+. "$out/browser-stack.env"
+
 { bun run build:contracts &&
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=6144" bun run build:web; } >"$out/build.log" 2>&1 || {
   tail -c 3000 "$out/build.log"
   exit 2
 }
-if [[ -z "${DISPATCH_E2E_PG_BIN:-}" && -d /usr/lib/postgresql/18/bin ]]; then
-  export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-fi
 export DISPATCH_E2E_PROCESSES=2
 export INBOX_OPEN_PRESS_OUT="$out" INBOX_OPEN_PRESS_MODE="$mode" INBOX_OPEN_PRESS_PROBE="${PROBE:-off}"
 export INBOX_OPEN_PRESS_SAMPLES="${SAMPLES:-20}" INBOX_OPEN_PRESS_SEED="${SEED:-production}"

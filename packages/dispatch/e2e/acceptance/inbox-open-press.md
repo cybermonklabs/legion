@@ -9,7 +9,7 @@ it presses each kind of Inbox row (`e2e/inbox-open-press-seed.ts` lists the twel
 comment threads on an issue, anchored to its spec, anchored to a project document and on a project document with no anchor, an answered ask's thread, an issue message, an agent message, an open question, an approval request, a decision block, the Reply row of an answered decision block and an ordinary decision question in a retired issue document) over owners as large as production's largest, and judges the press by the page's own `dispatch.inbox.open` mark.
 The `retired-decision` rows use the decision rows' selector;
 both seed sizes open their questions before converting their pre-mortem document through `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`, the server's retirement path.
-It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are installed, a build Job, never an issue pod, from `packages/dispatch`:
+It runs where Go and Bun are installed, a build Job, never an issue pod, from `packages/dispatch`:
 
 ```bash
 OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
@@ -18,6 +18,21 @@ OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
 OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
   bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
 ```
+
+`e2e/acceptance/browser-stack.sh`, which the driver runs before the build, names the run's browser and its PostgreSQL: a `PLAYWRIGHT_BROWSERS_PATH` or a `DISPATCH_E2E_PG_BIN` the caller set, else the image's own browsers or its `/usr/lib/postgresql/18/bin`, and for each the image has not got, the file Bazel lays the repository's own tool out as — `@playwright_chromium_linux_amd64//:browsers` and `//bazel/postgres:postgres`, the Chromium and the PostgreSQL 18 tree every browser target runs (`_HOST_BROWSER_TOOLS` in `packages/dispatch/BUILD.bazel`, `bazel/tools/defs.bzl`).
+Where that machine has no `bazel` it fetches the one `.github/ci-tools.yaml` pins, and it stops the Bazel server before the press starts.
+It writes those variables into `$OUT/browser-stack.env`, which the driver reads, and its own log into `$OUT/browser-stack.log`; a run whose browser or database it cannot name exits 2 with that log's tail.
+The run needs the network the Bazel tools' archives are served from.
+On the build service, from the repository root:
+
+```bash
+legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus 6 --mem 12Gi \
+  --work-disk 32Gi --deadline 5400 --artifacts /work/out \
+  --sh "/work/bin/rt-npm-cache bun install --frozen-lockfile && cd packages/dispatch && \
+  OUT=/work/out/press MODE=gate SEED=small bash e2e/acceptance/inbox-open-press.sh"
+```
+
+That run takes no `--browser`: the runner reads the browser image from `.github/ci-images.yaml`, which `main` no longer carries, so the browser and the database come from the Bazel tools above instead.
 
 It builds the web app and runs `e2e/inbox-open-press.multiprocess.e2e.ts` on one worker against a
 stack of two Dispatch processes of its own, the one stack that serves browser RUM: the page's marks
@@ -783,7 +798,7 @@ TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh
   TIMING_NAMESPACE=<namespace> TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
   packages/dispatch/e2e/acceptance/timing-job-launch.sh launch --ref <head> --side candidate \
     --held "<reason>" --record press/run.json --out <new dir> -- \
-    --browser --cpus 6 --cpu-request 6 \
+    --cpus 6 --cpu-request 6 --work-disk 32Gi \
     --mem 12Gi --deadline 5400 --artifacts /work/out --sh "bun install --frozen-lockfile && \
     cd packages/dispatch && OUT=/work/out/press MODE=gate SEED=small bash e2e/acceptance/inbox-open-press.sh"
 TIMING_KUBECONFIG=<manager kubeconfig> \
