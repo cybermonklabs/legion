@@ -80,21 +80,27 @@ expect 'the same count with another member fails' "$(judge_schema_unchanged '[1,
 expect 'a changed fingerprint fails' "$(judge_schema_unchanged '[1,2]' '[1,2]' "$fp" '{"md5":"b","counts":{"column":3}}')" false
 expect 'nothing read before decides nothing' "$(judge_schema_unchanged '[]' '[]' "$fp" "$fp")" null
 
-stop_line='legion start: the upgrade precheck stopped the boot before any schema change: migration 20261225235303 condition claim.retired.stop_marked rows 1 issues PROOF-1'
-census_line='{"msg":"legion daemon: the upgrade precheck stopped the boot before any schema change","findings":["migration 0 condition another project'"'"'s daemon holds its hold key on this database rows 1 projects OTHER"]}'
+stop_finding='migration 20261225235303 condition claim.retired.stop_marked rows 1 issues PROOF-1'
+census_finding='migration 0 condition another project'"'"'s daemon holds its hold key on this database rows 1 projects OTHER'
+refused_json() { jq -cn --arg finding "$1" '{level: "ERROR", msg: "legion daemon: the upgrade precheck stopped the boot before any schema change", status: "refused", findings: [$finding]}'; }
+stop_line="legion daemon: the upgrade precheck stopped the boot before any schema change: $stop_finding"
 evidence=$scratch/evidence
 mkdir -p "$evidence/logs"
-printf '{"msg":"legion daemon starting"}\n%s\n' "$stop_line" >"$evidence/logs/refused.log"
+printf '{"msg":"legion daemon starting"}\n%s\n' "$(refused_json "$stop_finding")" >"$evidence/logs/refused.log"
 printf '{"msg":"legion start: open config: no such file"}\n' >"$evidence/logs/crashed.log"
-printf '%s\n' "$census_line" >"$evidence/logs/census.log"
+refused_json "$census_finding" >"$evidence/logs/census.log"
 printf 'panic: assignment to entry in nil map (OTHER)\n' >"$evidence/logs/panicked.log"
-expect 'a refusal line names the stop class and the issue' "$(refusal_line refused PROOF-1 'claim\.retired|retired')" "$stop_line"
+jq -cn --arg finding "$census_finding" '{level: "WARN", msg: "legion daemon: the upgrade precheck reports", status: "ok", findings: [$finding]}' >"$evidence/logs/mentioned.log"
+printf 'legion start: refused: %s\n' "$stop_finding" >"$evidence/logs/plain.log"
+expect 'a refusal names the stop class and the issue' "$(refusal_line refused PROOF-1 'claim\.retired|retired')" "$stop_line"
 expect 'a crash log names no stop' "$(refusal_line crashed PROOF-1 'claim\.retired|retired')" ''
 expect 'a refusal of another class names no stop' "$(refusal_line census PROOF-1 'claim\.retired|retired')" ''
+expect 'a plain line that only mentions the stop is no refusal' "$(refusal_line plain PROOF-1 'claim\.retired|retired')" ''
 census_reason=$(refusal_line census OTHER 'another project|writer_census')
 panic_reason=$(refusal_line panicked OTHER 'another project|writer_census')
 expect 'a census refusal names another project and OTHER' "$([ -n "$census_reason" ] && echo named || echo none)" named
 expect 'a panic that mentions OTHER names no census refusal' "$panic_reason" ''
+expect 'a report that is no refusal but mentions OTHER names no census refusal' "$(refusal_line mentioned OTHER 'another project|writer_census')" ''
 expect 'an unreadable log is no "named nothing"' "$( (rig_failure_file=$scratch/rig-failure; refusal_line missing PROOF-1 retired) >/dev/null 2>&1 && echo read || echo refused)" refused
 
 expect 'a refused boot: exit 1, no schema change, the stop named' "$(judge_boot_outcome exited 1 true "$stop_line")" refused
@@ -155,10 +161,34 @@ expect 'a list without the token fails' "$(judge_claims_list 0 '{"claims":[{"tok
 sql() { return 1; }
 expect 'a failed read of the source decides nothing' "$(source_kept db t operator)" null
 expect 'a failed read of the stop decides nothing' "$(stop_kept db t)" null
-sql() { case $2 in *to_regclass*) echo f ;; *suspended_by*) echo operator ;; esac; }
+source_store() {
+  sql() {
+    case $2 in
+      *information_schema.columns*) echo "$store_column" ;;
+      *suspended_by*) echo "$store_by" ;;
+      *to_regclass*) echo "$store_holds_table" ;;
+      *release_stopped*) echo "$store_release_stopped" ;;
+      *"'class' = '"[a-z]*) echo "$store_class_rows" ;;
+      *count*) echo "$store_any_rows" ;;
+    esac
+  }
+}
+source_store
+store_column=t store_by=operator store_holds_table=f store_release_stopped=f store_class_rows=0 store_any_rows=0
 expect 'a source still read as operator is kept' "$(source_kept db t operator)" true
-sql() { case $2 in *to_regclass*) echo f ;; *suspended_by*) echo daemon ;; esac; }
+store_by=daemon
 expect 'a source rewritten to daemon is gone' "$(source_kept db t operator)" false
+store_column=f store_by='' store_holds_table=t store_class_rows=1 store_any_rows=1
+expect 'a dropped column with a hold of the same class keeps the stop' "$(source_kept db t controller)" true
+store_class_rows=0
+expect 'a dropped column with a hold of another class decides nothing' "$(source_kept db t controller)" null
+store_any_rows=0 store_holds_table=f
+expect 'an operator stop with no column and no hold is gone' "$(source_kept db t operator)" false
+store_release_stopped=t
+expect 'a project release stop converted to release_stopped is kept' "$(source_kept db t project_release)" true
+store_release_stopped=f
+expect 'a project release stop with no form the driver reads decides nothing' "$(source_kept db t project_release)" null
+expect 'a released stop with no form the driver reads decides nothing' "$(source_kept db t released)" null
 unset -f sql
 expect 'a quote in SQL text is doubled' "$(sql_text "a'b")" "a''b"
 
@@ -168,8 +198,11 @@ claims_json() {
     {"token":"e","state":"suspended","suspended_by":"exit"},{"token":"f","state":"suspended","suspended_by":"daemon"},
     {"token":"g","state":"suspended","suspended_by":"oper"},{"token":"h","state":"ready","suspended_by":"operator"}]'
 }
-expect 'operator, controller, project_release and released are deliberate stops' "$(stopped_claims db | jq -r '[.[].token] | join(",")')" a,b,c,d
-expect 'exit, daemon and an unknown source are automatic' "$(automatic_claims db | jq -r '[.[].token] | join(",")')" e,f,g
+expect 'operator and controller are the deliberate stops' "$(stopped_claims db | jq -r '[.[].token] | join(",")')" a,b
+expect 'project_release, released, exit, daemon and an unknown source are not' "$(automatic_claims db | jq -r '[.[].token] | join(",")')" c,d,e,f,g
+expect 'false and then undecided stays false' "$(all_held "$(all_held true false)" null)" false
+expect 'undecided and then true stays undecided' "$(all_held "$(all_held true null)" true)" null
+expect 'every stop kept is kept' "$(all_held true true)" true
 unset -f claims_json
 
 checks_file=$scratch/checks.jsonl
@@ -191,14 +224,15 @@ migrations=packages/daemon/internal/store/migrations
 mkdir -p "$repo/$migrations"
 git -C "$repo" init -q
 git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m before
-touch "$repo/$migrations/20261225235259_suspension_removed.up.sql" "$repo/$migrations/20261225235301_claim_suspension_removed.up.sql" \
-  "$repo/$migrations/20261226063429_other.up.sql"
+touch "$repo/$migrations/20261225235258_idle_release_removed.up.sql" "$repo/$migrations/20261225235259_suspension_removed.up.sql" \
+  "$repo/$migrations/20261225235301_claim_suspension_removed.up.sql" "$repo/$migrations/20261225235303_stop_rule_marks_removed.up.sql" \
+  "$repo/$migrations/20261225235306_claims_release_stopped.up.sql" "$repo/$migrations/20261226063429_other.up.sql"
 git -C "$repo" add -A
 git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -q -m lossy
 lossy_commit=$(git -C "$repo" rev-parse HEAD)
 plain_commit=$(git -C "$repo" rev-parse HEAD~1)
-expect 'a tree with the released migrations names both' "$(root=$repo repair_commit=$lossy_commit lossy_migrations | paste -sd ' ')" \
-  '20261225235259_suspension_removed.up.sql 20261225235301_claim_suspension_removed.up.sql'
+expect 'a tree with the released migrations names the four that lose a stop' "$(root=$repo repair_commit=$lossy_commit lossy_migrations | paste -sd ' ')" \
+  '20261225235258_idle_release_removed.up.sql 20261225235259_suspension_removed.up.sql 20261225235301_claim_suspension_removed.up.sql 20261225235303_stop_rule_marks_removed.up.sql'
 expect 'a tree without them names none' "$(root=$repo repair_commit=$plain_commit lossy_migrations | paste -sd ' ')" ''
 
 work=$scratch/recorded-run
