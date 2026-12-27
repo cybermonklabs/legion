@@ -58,6 +58,7 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
+        "//packages/envoy/topology",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/organizations",

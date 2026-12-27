@@ -40,10 +40,7 @@ type hooks struct {
 	readAdmitted func(kind listenerwire.CatchupStoredReadKind, slots []int, at time.Duration, order uint64)
 	// readWaits is called when a stored read or a daemon read that found nothing to answer begins
 	// its wait, with the subject it reads. A message stored here is read only as the wait ends.
-	readWaits func(ctx context.Context, subject string)
-	// pagePassed is told of each pass a read makes of one page (readOnce), with the subject, the
-	// first sequence the page reads, the pass's number from 1, and whether a pass after the first
-	// fell short of the first pass's last item, so a test counts the leader passes of each page.
+	readWaits  func(ctx context.Context, subject string)
 	pagePassed func(ctx context.Context, subject string, firstSeq uint64, pass int, short bool)
 	// recordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after the reads the write is conditional on, with the record's subject: a write

@@ -17,8 +17,7 @@ import (
 // no later head had committed when the fence did, which a deposed leader that answered the read
 // cannot give. The key expects nothing of itself, so fences of different contexts of one session
 // never refuse each other. The bucket's source takes only head subjects and the sync subject, so
-// the key never reaches ENVOY_NOTIFICATIONS, and the collector deletes it with the session's last
-// head (collect.go).
+// the key never reaches ENVOY_NOTIFICATIONS. The collector removes it once the session has no head.
 
 // readFenceCause is why a reader fences its head, the cause label of ReadFencesSeries.
 type readFenceCause string

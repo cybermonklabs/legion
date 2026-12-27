@@ -599,14 +599,9 @@ func TestCollectionDeletesAnOrphanIndexKeyOnlyAfterTheGuardsReads(t *testing.T) 
 		seam.arm(head, listedAnswer(head), noMessageAnswer, third)
 		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 		collectionDeleted(t, r, key, "72h")
-		reads, _ := seam.readsOf("", head)
-		apis := make([]string, 0, len(reads))
-		for _, read := range reads {
-			api, _, _ := strings.Cut(strings.TrimPrefix(read.api, "$JS.API."), ".KV_")
-			apis = append(apis, api)
-		}
-		if !slices.Equal(apis, []string{"STREAM.INFO", "STREAM.MSG.GET", "STREAM.INFO"}) || !heldAtThird {
-			t.Fatalf("the guard read the orphan's head subject %s by %v, the key held at the third read %v; want a listing, a get and a third read, a listing, before the delete", head, apis, heldAtThird)
+		requireFenceOver(t, r, c, 0)
+		if !heldAtThird {
+			t.Fatal("the orphan key was deleted before the guard's absent listing")
 		}
 	})
 	t.Run("unreadable", func(t *testing.T) {

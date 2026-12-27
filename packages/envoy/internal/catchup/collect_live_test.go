@@ -3936,10 +3936,12 @@ func case26e(t *testing.T, scale time.Duration) {
 // and delete ages in the case's hours; MaxAge, the duplicates window and the marker's Nats-TTL are
 // delete. textRestore is the age past which a change stores a text again in the case's hours, zero
 // for textRestoreAge's rule. landingWait, requestTimeout, attemptLimit and skew, the replicas'
-// landing_wait, Hooks.RequestTimeout, T_a and S, keep real time. shortest is the shortest interval
-// between two events the case names, in the run's time: one pass, its landing waits included, must
-// take at most that interval less its margin (passLimit). order, where set, refuses the case's own
-// schedule of events at the case's ages and scale where it breaks R7's order (scaledOrderBreak).
+// landing_wait, Hooks.RequestTimeout, T_a and S, keep real time. shortest is the shortest time from
+// the start of a pass to the case's next event, the start of the next pass included, in the case's
+// hours: one pass, its landing waits included, must take at most that time less its margin
+// (passLimit), so it ends before that event changes what it reads. order, where set, refuses the
+// case's own schedule of events at the case's ages and scale where it breaks R7's order
+// (scaledOrderBreak).
 type scaledCase struct {
 	hour                        time.Duration
 	landingWait, requestTimeout time.Duration
@@ -4091,28 +4093,29 @@ func (h restoreSchedule) orderBreak(c scaledCase) error {
 // Both landing waits run at 1 s, the smallest whole second, or less in a case whose hours do not
 // fit its shard at 1 s. The hour is the smallest multiple of 125 ms at which 1.05 * (passAllowance
 // + 2 * landing_wait) = 1.05 * (330 ms + 2 * 1 s) = 2,446.5 ms fits the case's shortest interval:
-// 2.5 s where that interval is an hour. The bounds that keep real time keep production's order
-// beside landing_wait (scaledOrderBreak): each write's wait for its acknowledgement, half of
-// landing_wait and above landingGrace's 200 ms; request_time, the stored read's wait bound of
-// 62.5 ms beside landing_wait; the drain limit, 15.625 ms past it and at least the settings' 1 s;
-// T_a, 1.09375 s, or above the longest hold of a collection record in a case that holds one; and
-// S, 1.125 s, above the longest pass and below the hour, or 2.25 s in a case whose clock stands
-// across a restore or held turns, above the longest such hold. The age past which a change stores a
-// text again is a third of the delete age where that lies above the skip window with S and below
-// the refresh age, as R7's 24 hours lie between 65 minutes and 48 hours, and the middle of those two
-// otherwise. The refresh and delete ages are the fewest of the case's hours that keep its schedule
-// in R7's order and keep both above the skip window with S: 2 and 4 hours where a row names no
-// others. A deletion marker carries the delete age as its Nats-TTL header, and the marker check
-// compares that header with the same age (markerTTL), so the check holds at a rerun's slower hour
-// too, where the delete age need not be a whole number of seconds.
+// 2.5 s where that interval is an hour, and halfHourCase's 3 s where it is half an hour. The bounds
+// that keep real time keep production's order beside landing_wait (scaledOrderBreak): each write's
+// wait for its acknowledgement, half of landing_wait and above landingGrace's 200 ms; request_time,
+// the stored read's wait bound of 62.5 ms beside landing_wait; the drain limit, 15.625 ms past it
+// and at least the settings' 1 s; T_a, 1.09375 s, or above the longest hold of a collection record
+// in a case that holds one; and S, 1.125 s, above the longest pass and below the hour, or 2.25 s in
+// a case whose clock stands across a restore or held turns, above the longest such hold. The age
+// past which a change stores a text again is a third of the delete age where that lies above the
+// skip window with S and below the refresh age, as R7's 24 hours lie between 65 minutes and 48
+// hours, and the middle of those two otherwise. The refresh and delete ages are the fewest of the
+// case's hours that keep its schedule in R7's order and keep both above the skip window with S: 2
+// and 4 hours where a row names no others. A deletion marker carries the delete age as its Nats-TTL
+// header, and the marker check compares that header with the same age (markerTTL), so the check
+// holds at a rerun's slower hour too, where the delete age need not be a whole number of seconds.
 var scaledCases = map[string]scaledCase{
 	"TestTheFallbackSyncProvesADueHeadAndThePassCollects":                     hourCase(2*time.Hour, 4*time.Hour),
 	"TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff": hourCase(2*time.Hour, 4*time.Hour),
 	// (26c): the retirement 2 hours after the early text comes past the skip window with S and short
 	// of the refresh age of 4 hours, as R7's 2 hours are short of 48, and the outage of 3.5 hours,
 	// short of the refresh age as R7's 18 hours are, holds the passes half an hour and an hour and a
-	// half past the retirement's delete age of 6 hours.
-	"TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt": hourCase(4*time.Hour, 6*time.Hour),
+	// half past the retirement's delete age of 6 hours. The source resumes about half an hour after
+	// the second of them starts.
+	"TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt": halfHourCase(4*time.Hour, 6*time.Hour),
 	// (26d): steps 15 minutes apart, so 2,446.5 ms fits a quarter of a 10 s hour and the three steps
 	// take 45 minutes, inside one pass hour. The scan comes an hour past the delete age of 1.5 hours.
 	"TestAContextWrittenEveryFewMinutesStillLosesItsDueText": scaledCaseAt(10*time.Second, 15*time.Minute, 75*time.Minute, 90*time.Minute),
@@ -4186,6 +4189,12 @@ func hourCase(refresh, delete time.Duration) scaledCase {
 	return scaledCaseAt(2500*time.Millisecond, time.Hour, refresh, delete)
 }
 
+func halfHourCase(refresh, delete time.Duration) scaledCase {
+	c := scaledCaseAt(3*time.Second, 30*time.Minute, refresh, delete)
+	c.landingWait = 540 * time.Millisecond
+	return c
+}
+
 func heldClockCase(refresh, delete time.Duration) scaledCase {
 	c := hourCase(refresh, delete)
 	c.skew = heldClockSkew
@@ -4215,8 +4224,9 @@ func passLimit(scale, shortest time.Duration) time.Duration {
 }
 
 // requirePassFitsTheShortestInterval refuses a scale whose pass limit is shorter than
-// passAllowance and both landing waits at landingWait. shortest is the case's shortest interval
-// between two events in the run's time, and scale the real time of one hour of the run.
+// passAllowance and both landing waits at landingWait. shortest is the case's shortest time from the
+// start of a pass to its next event, the start of the next pass included, in the case's hours, and
+// scale the real time of one hour of the run.
 func requirePassFitsTheShortestInterval(scale, landingWait, shortest time.Duration) error {
 	bound, limit := passAllowance+2*landingWait, passLimit(scale, shortest)
 	if bound > limit {
@@ -4245,7 +4255,8 @@ func TestTheScaledMaxAgeRefusesAnHourLessOrMoreThanTheDeleteAge(t *testing.T) {
 // landing waits and refuses one whose limit does not, and every case of (26) declares a scale that
 // fits. With landing waits of 1 s, 1.05 * (330 ms + 2 s) is 2,446.5 ms: an hour of 2,446.5 ms has a
 // pass limit of exactly 2,330 ms and fits, one a nanosecond shorter does not, and 15 minutes of an
-// hour of 9,875 ms fit.
+// hour of 9,875 ms fit. With landing waits of 0.75 s, half of an hour of 3,843 ms fits and half of
+// one a nanosecond shorter does not.
 func TestTheScaleRefusesAPassThatOutlastsTheShortestInterval(t *testing.T) {
 	const fits = 2446500 * time.Microsecond
 	if err := requirePassFitsTheShortestInterval(fits, time.Second, time.Hour); err != nil {
@@ -4259,6 +4270,13 @@ func TestTheScaleRefusesAPassThatOutlastsTheShortestInterval(t *testing.T) {
 	}
 	if err := requirePassFitsTheShortestInterval(9750*time.Millisecond, time.Second, 15*time.Minute); err == nil {
 		t.Error("15 minutes of an hour of 9,750 ms, whose pass limit is below the bound, were taken")
+	}
+	const halfFits = 3843 * time.Millisecond
+	if err := requirePassFitsTheShortestInterval(halfFits, 750*time.Millisecond, 30*time.Minute); err != nil {
+		t.Errorf("30 minutes of an hour of %s, whose pass limit is the bound, were refused: %v", halfFits, err)
+	}
+	if err := requirePassFitsTheShortestInterval(halfFits-time.Nanosecond, 750*time.Millisecond, 30*time.Minute); err == nil {
+		t.Errorf("30 minutes of an hour of %s, whose pass limit is below the bound, were taken", halfFits-time.Nanosecond)
 	}
 	for name, c := range scaledCases {
 		if err := requirePassFitsTheShortestInterval(c.hour, c.landingWait, c.shortest); err != nil {
