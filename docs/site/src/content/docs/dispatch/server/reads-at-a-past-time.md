@@ -61,7 +61,7 @@ If the status has already gone out, abort the response rather than letting a par
 
 **The error of a cut.**
 Dispatch dates events, and append-only rows other than priority tuples, by transaction start time rather than commit time, so a write that begins before the cut and commits after it reads as made at its start.
-A priority tuple takes its handler's clock, so its error is at most the length of its transaction too.
+A priority tuple takes its handler's clock, so its error is at most the length of its transaction plus any difference between the server's clock and the database's.
 A close stamps `closed_at` with `clock_timestamp()`, so it can be later than the cut when the cut falls inside the close transaction.
 A close recorded by a build from before `as_of` carries its transaction's start, so `closed_at` at a cut can be earlier than the time the row held.
 Read the timestamp from the newest state event at the cut, not the present issue row, which can reflect a later close.
