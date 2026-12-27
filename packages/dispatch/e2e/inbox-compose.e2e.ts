@@ -24,6 +24,7 @@ import {
   queuedEnvelopesOf,
   replyToMessageDelivery,
 } from "./api";
+import { holdRelay, type RelayHold } from "./conditions";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
 import { inboxList, inboxPane } from "./inbox-pane";
@@ -517,6 +518,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
   await setSessionState(stalled.session_id, "unresponsive");
   await setSessionSendState(stalled.session_id, "stopped");
   const alice = await asUser(browser, "alice");
+  let relay: RelayHold | undefined;
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -609,6 +611,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     };
 
     await pickUnknownAlone();
+    relay = await holdRelay(page, unknown.session_id);
     const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
     const queuedReadAnswer = nextMessageRead(page);
     await dialog.getByRole("button", { name: "Send" }).click();
@@ -616,6 +619,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     const queuedReadResponse = await queuedReadAnswer;
     expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/messages/${queuedMessage.id}`);
     const queuedRead = (await queuedReadResponse.json()) as MessageRead;
+    await relay.answered;
     expect(queuedRead.message.deliveries?.at(-1)?.state).toBe("queued");
     const envelopes = await queuedEnvelopesOf(queuedMessage.id);
     expect(envelopes.map((envelope) => envelope.subject)).toEqual([
@@ -630,6 +634,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await dialog.getByRole("button", { name: "Done" }).click();
     await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
+    await relay.close();
 
     await pickUnknownAlone();
     const failure = `no live session ${unknown.session_id}`;
@@ -729,7 +734,11 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await sleep(ABSENCE_MARGIN_MS);
     expect(crowdWrites, `the writes a refused Send made:\n${described(crowdWrites)}`).toEqual([]);
   } finally {
-    await alice.close();
+    try {
+      await relay?.close();
+    } finally {
+      await alice.close();
+    }
   }
 });
 
