@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -17,8 +20,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -32,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -40,8 +46,9 @@ import (
 )
 
 const (
-	removalProject    = "RMV"
-	removalAgentToken = "agent-token"
+	removalProject       = "RMV"
+	removalAgentToken    = "agent-token"
+	removalListenerToken = "removal-listener-token"
 )
 
 //nolint:paralleltest // its servers together hold more than one slot's connections (testdb.SlotConnections)
@@ -66,6 +73,8 @@ func TestARemovalIsRequestedUntilTheProgramReportsIt(t *testing.T) {
 		{"(17) a second press where only a request names the session", removalRow17},
 		{"(18) more open requests than one page", removalRow18},
 		{"(19) a token without the project and one that only names the session", removalRow19},
+		{"(20) the issue is closed", removalRow20},
+		{"(21) an earlier event waits for another session", removalRow21},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,7 +108,9 @@ func (rig *removalRig) requireCarriedOut(
 	program.SendReports(t)
 	issue.RequireEnded(t, "after the program's report", session, false, request)
 
-	report, later := issue.Reports(t, session, request)[0].EventID(), issue.Touch(t)
+	report := issue.Reports(t, session, request)[0].EventID()
+	setIssueStatus(t, rig.handler, issue.Key, "todo")
+	later := issue.Touch(t)
 	var read []string
 	for !slices.Contains(read, later) {
 		read = append(read, second.Take(t).Envelope.EventID)
@@ -273,7 +284,7 @@ func removalRow8(t *testing.T, rig *removalRig) {
 func removalRow12(t *testing.T, rig *removalRig) {
 	database := storetest.Open(t)
 	moveEventIDs(t, database, -time.Hour)
-	server, stop := rig.serve(t, database)
+	server, _, stop := rig.serve(t, database)
 	unsubscribetest.NewProject(t, server, "RMB")
 	issue := unsubscribetest.NewIssue(t, server, "RMB", "A restore")
 	program := rig.program(t, issue, "ses_removal_12")
@@ -542,6 +553,104 @@ func removalRow19(t *testing.T, rig *removalRig) {
 	}
 }
 
+func removalRow20(t *testing.T, rig *removalRig) {
+	for _, closed := range []struct {
+		name, session string
+		press         func(t *testing.T, issue unsubscribetest.Issue, session string) unsubscribetest.Answer
+	}{
+		{"before the press", "ses_removal_20a", func(t *testing.T, issue unsubscribetest.Issue, session string) unsubscribetest.Answer {
+			closeIssue(t, rig.handler, issue.Key)
+			return issue.Press(t, session)
+		}},
+		{"between the press and the report", "ses_removal_20b", func(t *testing.T, issue unsubscribetest.Issue, session string) unsubscribetest.Answer {
+			answer := issue.Press(t, session)
+			closeIssue(t, rig.handler, issue.Key)
+			return answer
+		}},
+	} {
+		t.Run(closed.name, func(t *testing.T) {
+			issue := rig.issue(t, "Closed "+closed.name)
+			program := rig.program(t, issue, closed.session)
+			program.Start(t)
+			rig.requireCarriedOut(t, issue, program, func() unsubscribetest.Answer { return closed.press(t, issue, program.Session) })
+		})
+	}
+}
+
+func removalRow21(t *testing.T, rig *removalRig) {
+	issue := rig.issue(t, "An earlier event waits")
+	testwait.Until(t, "the outbox to publish the issue's first events (how many wait)", func() (int, bool) {
+		waiting := unpublishedEvents(t, issue.Database, issue.Key)
+		return waiting, waiting == 0
+	})
+	const other = "ses_removal_21_other"
+	rig.refused.Store(contracts.LegacyAgentSubject(other), true)
+	issue.RouteTo(t, other)
+	earlier := testwait.Until(t, "the outbox to back off the event that owes "+other+" alone a send", func() (int64, bool) {
+		var id int64
+		err := issue.Database.Pool.QueryRow(t.Context(), `
+			update events set next_attempt_at = now() + interval '6 hours'
+			where issue_key = $1 and published_at is null and next_attempt_at > now() and owed_keys = array[$2::text]
+			returning id
+		`, issue.Key, contracts.LegacyAgentSubject(other)).Scan(&id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("put the next try of the event that owes %s a send six hours away: %v", other, err)
+		}
+		return id, err == nil
+	})
+
+	program := rig.program(t, issue, "ses_removal_21")
+	program.Follow(t, issue.Topic())
+	program.HoldsReports = true
+	request := issue.Requested(t, program.Session, issue.Press(t, program.Session))
+	program.TakesRequest(t, request)
+
+	mentioned := rig.program(t, issue, "ses_removal_21_mentioned")
+	comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, issue.Key, map[string]any{
+		"body": "Read this.", "mentions": []map[string]any{{"target": "session:" + mentioned.Session}},
+	}))
+	if tries := settledCommentDeliveries(t, issue.Database, comment.ID); len(tries) != 1 || tries[0].State != model.DeliveryStateFailed {
+		t.Fatalf("the mention of a session that never registered has the tries %+v, want one, failed", tries)
+	}
+	mentioned.Start(t)
+	mentioned.Stop(t)
+	testwait.Until(t, "each waiting event to rest until the earlier one's next try, on a record as new as the issue's newest event (how many do not)", func() (int, bool) {
+		var unsettled int
+		if err := issue.Database.Pool.QueryRow(t.Context(), `
+			select count(*) from events e join issues i on i.key = e.issue_key
+			where i.key = $1 and e.published_at is null
+			  and (e.owed_seq is distinct from i.last_seq or e.next_attempt_at is null or e.next_attempt_at < now() + interval '1 hour')
+		`, issue.Key).Scan(&unsettled); err != nil {
+			t.Fatalf("read the outbox's records of %s: %v", issue.Key, err)
+		}
+		return unsettled, unsettled == 0
+	})
+
+	program.SendReports(t)
+	issue.RequireReported(t, "before the mention is sent again", program.Session, request)
+	retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries",
+		map[string]any{"delivery": "steer"}, "alice")
+	if retried.Code != http.StatusCreated {
+		t.Fatalf("send the mention again: status=%d body=%s, want 201", retried.Code, retried.Body.String())
+	}
+	tries := settledCommentDeliveries(t, issue.Database, comment.ID)
+	if last := tries[len(tries)-1]; len(tries) != 2 || last.State != model.DeliveryStateQueued {
+		t.Fatalf("the last of the mention's %d tries is %s (%s), want a second one queued for the stopped session",
+			len(tries), last.State, receiptError(last.Error))
+	}
+	mentioned.Start(t)
+	if message := mentioned.Take(t); message.Subject != contracts.LegacyAgentSubject(mentioned.Session) ||
+		!strings.Contains(message.Envelope.Payload, comment.ID) {
+		t.Fatalf("%s took %+v, want the mention of comment %s on its own agent subject", mentioned.Session, message, comment.ID)
+	}
+	var waits bool
+	if err := issue.Database.Pool.QueryRow(t.Context(), `
+		select published_at is null and next_attempt_at > now() from events where id = $1
+	`, earlier).Scan(&waits); err != nil || !waits {
+		t.Fatalf("the event that owes %s a send still waits for its next try: %t (%v), want the mention to go out before it", other, waits, err)
+	}
+}
+
 func requireNothingElseOfTheIssue(t *testing.T, answer unsubscribetest.Answer, names ...string) {
 	t.Helper()
 	var page struct {
@@ -570,12 +679,46 @@ type removalRig struct {
 	broker   *ciphertokentest.StubBroker
 	dispatch string
 	server   unsubscribetest.Issue
+	handler  http.Handler
+	refused  sync.Map
+}
+
+type refusingPublisher struct {
+	*bus.Client
+	refused *sync.Map
+}
+
+func (p refusingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+	return refusingSender{Sender: p.Client.WindowUntil(deadline), refused: p.refused}
+}
+
+type refusingSender struct {
+	bus.Sender
+	refused *sync.Map
+}
+
+func (s refusingSender) PublishAsync(item contracts.Envelope) <-chan error {
+	if _, refused := s.refused.Load(item.Topic); !refused {
+		return s.Sender.PublishAsync(item)
+	}
+	answer := make(chan error, 1)
+	answer <- errors.New("the test refuses the send")
+	return answer
 }
 
 func newRemovalRig(t *testing.T) *removalRig {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
-	listener := listenertest.Start(t, listenertest.Options{NATSURL: natsURL, MachineID: "removal"})
+	issuer := oidctest.New(t)
+	const principal, audience = "system:serviceaccount:dispatch:example-dispatch", "removal-listener"
+	dispatchIdentity := issuer.Mint(t, issuer.PublishKey(t, "removal-key"), issuer.Claims(principal, audience))
+	listener := listenertest.Start(t, listenertest.Options{
+		NATSURL: natsURL, MachineID: "removal", Token: removalListenerToken,
+		Env: []string{
+			"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + audience, "ENVOY_OIDC_ACCOUNTS=" + principal,
+			"ENVOY_DISPATCH_PRINCIPAL=" + principal,
+		},
+	})
 	listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)
 	conn := testnats.Connect(t, natsURL)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -589,18 +732,35 @@ func newRemovalRig(t *testing.T) *removalRig {
 		t.Fatalf("provision the CI evidence streams: %v", err)
 	}
 	rig := &removalRig{
-		natsURL: natsURL, conn: conn, listener: listener.URL,
-		front: unsubscribetest.NewFront(t, listener.URL), broker: ciphertokentest.NewStubBroker(t),
+		natsURL: natsURL, conn: conn, listener: listenerAs(t, listener.URL, removalListenerToken),
+		front: unsubscribetest.NewFront(t, listenerAs(t, listener.URL, dispatchIdentity)), broker: ciphertokentest.NewStubBroker(t),
 		dispatch: cmdtest.BuildCommand(t, cmdtest.Command{
 			Name: "envoy-dispatch", Dir: "../../../cmd/dispatch", Flags: []string{"-tags", "testhooks"},
 		}),
 	}
-	rig.server, _ = rig.serve(t, storetest.Open(t))
+	rig.server, rig.handler, _ = rig.serve(t, storetest.Open(t))
 	unsubscribetest.NewProject(t, rig.server, removalProject)
 	return rig
 }
 
-func (rig *removalRig) serve(t *testing.T, database *store.Store) (unsubscribetest.Issue, func()) {
+func listenerAs(t *testing.T, listener, bearer string) string {
+	t.Helper()
+	target, err := url.Parse(listener)
+	if err != nil {
+		t.Fatalf("parse the listener's address %q: %v", listener, err)
+	}
+	server := httptest.NewServer(&httputil.ReverseProxy{
+		Transport: http.DefaultTransport.(*http.Transport).Clone(),
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.SetURL(target)
+			request.Out.Header.Set("Authorization", "Bearer "+bearer)
+		},
+	})
+	testcleanup.Add(t, server.Close)
+	return server.URL
+}
+
+func (rig *removalRig) serve(t *testing.T, database *store.Store) (unsubscribetest.Issue, http.Handler, func()) {
 	t.Helper()
 	handler, deps, served, stopServer := newStoppableTestServer(t, testServerOptions{
 		store: database, envoyURL: rig.front.URL, envoyTimeout: pastAnyRun, brokerTokens: stubBrokerTokens(t, rig.broker),
@@ -613,7 +773,7 @@ func (rig *removalRig) serve(t *testing.T, database *store.Store) (unsubscribete
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: client, Broker: deps.Events, Listen: database.Pool.Listener,
+			Store: database, Publisher: refusingPublisher{Client: client, refused: &rig.refused}, Broker: deps.Events, Listen: database.Pool.Listener,
 			RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: served.background().RelayIntent,
 		}).Run(ctx)
 	}()
@@ -624,7 +784,7 @@ func (rig *removalRig) serve(t *testing.T, database *store.Store) (unsubscribete
 		stopServer()
 	})
 	testcleanup.Add(t, stop)
-	return unsubscribetest.Issue{Dispatch: web.URL, Database: database, NATS: rig.conn, Login: "alice"}, stop
+	return unsubscribetest.Issue{Dispatch: web.URL, Database: database, NATS: rig.conn, Login: "alice"}, handler, stop
 }
 
 func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (unsubscribetest.Issue, *cmdtest.Process) {

@@ -1052,39 +1052,6 @@ func TestTheReportOfTheOnlyRequestTakesTheSessionOutOfTheList(t *testing.T) {
 	}
 }
 
-func TestAnUnsubscribeAndItsReportAreTakenOnAnIssueThatIsDone(t *testing.T) {
-	t.Parallel()
-	rig := newUnsubscribeRig(t, testServerOptions{})
-	closeIssue(t, rig.handler, *rig.places[0].own.IssueKey)
-	for index, place := range rig.places {
-		if place.own.IssueKey == nil {
-			continue
-		}
-		t.Run(place.name, func(t *testing.T) {
-			session := fmt.Sprintf("ses_done_%d", index)
-			rig.register(session, "planner", 200)
-			rig.follow(session, place.topic)
-			rig.requireUnsubscribeTaken(t, "unsubscribe from a done issue", place, session, rig.press(t, place, session))
-			request := rig.requireRequests(t, place, session, []string{place.topic})[0]
-
-			reported := agentRequest(t, rig.handler, http.MethodPut,
-				fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests/dispatch-%d/report", session, request.ID),
-				map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "agent-token")
-			if reported.Code != http.StatusNoContent {
-				t.Fatalf("report the request on a done issue: status=%d body=%s, want 204", reported.Code, reported.Body.String())
-			}
-			stored := rig.stored(t, place, session)
-			if len(stored) != 2 || stored[1].Type != "subscription.removed" || stored[1].Payload["reported"] != true ||
-				stored[1].Payload["request_event_id"] != float64(request.ID) {
-				t.Fatalf("subscription events of %s = %+v, want request %d and one report that names it", session, stored, request.ID)
-			}
-			if rows := rig.rowsOf(t, place, session); len(rows) != 0 {
-				t.Fatalf("rows of %s after the report = %+v, want none", session, rows)
-			}
-		})
-	}
-}
-
 func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1096,6 +1063,9 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 			rig.follow(session, place.topic)
 			rig.requireUnsubscribeTaken(t, "the first press", place, session, rig.press(t, place, session))
 			request := rig.requireRequests(t, place, session, []string{place.topic})[0]
+			if follows := rig.follows(session); len(follows) != 0 {
+				t.Fatalf("the listener's record of %s holds %v, want no topic once the first press took it out", session, follows)
+			}
 
 			report, err := rig.database.Pool.Begin(ctx)
 			if err != nil {
@@ -1107,6 +1077,10 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 				SessionID: session, By: program, Topics: []string{place.topic}, RequestEventID: request.ID, Reported: true,
 			})); err != nil {
 				t.Fatalf("append the report: %v", err)
+			}
+			var logged int
+			if err := report.QueryRow(ctx, `select count(*) from events`).Scan(&logged); err != nil {
+				t.Fatalf("count the events with the report: %v", err)
 			}
 			press := newDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
 			pressed := make(chan *httptest.ResponseRecorder, 1)
@@ -1126,8 +1100,12 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 			if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != apicode.SubscriberNotFound.Name() {
 				t.Fatalf("a press that waited behind the report: status=%d body=%s, want 404 SUBSCRIBER_NOT_FOUND", refused.Code, refused.Body.String())
 			}
-			if stored := rig.stored(t, place, session); len(stored) != 2 {
-				t.Fatalf("subscription events of %s = %+v, want the first request and its report alone", session, stored)
+			var after int
+			if err := rig.database.Pool.QueryRow(ctx, `select count(*) from events`).Scan(&after); err != nil {
+				t.Fatalf("count the events after the press: %v", err)
+			}
+			if after != logged {
+				t.Fatalf("the event log holds %d events after the refused press, want the %d with the report", after, logged)
 			}
 		})
 	}
@@ -1140,10 +1118,10 @@ func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing
 	seedExec(t, rig.database, "report each request of the session as it is stored", `
 		create function report_unsubscribe_request() returns trigger language plpgsql as $$
 		begin
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, published_at)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values (new.issue_key, new.artifact_id, new.project_key, new.seq + 1000000, 'subscription.removed', new.actor,
 				jsonb_build_object('session_id', new.payload ->> 'session_id', 'topics', new.payload -> 'topics',
-					'request_event_id', new.id, 'reported', true), now());
+					'request_event_id', new.id, 'reported', true), false, now());
 			return null;
 		end $$;
 		create trigger report_unsubscribe_request after insert on events for each row
