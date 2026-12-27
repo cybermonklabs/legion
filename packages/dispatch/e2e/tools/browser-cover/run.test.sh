@@ -139,17 +139,24 @@ metadata stub
 rm "$work/res/gocover/c/server/both~row1.files"
 assemble
 jq -e '.files as $f | .rows[0].goRow == [] and (.rows[0].js | map($f[.])) == ["view.ts"]' "$work/out.json" >/dev/null
-for invalid in '.meta.suiteExit=1' 'del(.meta.suiteExit)' '.meta.shard=2' '.meta.stack="real"' '.rows=[]' \
-  '.rows[0].js=[]' '.rows[0].js=[-1]' '.rows[0].js=[99]' '.files=[""]' '.rows[0].status="skipped"' \
-  '.rows[0] |= (.js=[] | .goRow=[0])' '.,.'; do
+for invalid in '.meta.suiteExit=1' 'del(.meta.suiteExit)' '.meta.sha=("b"*40)' '.meta.stack="real"' \
+  '.meta.shard=2' '.meta.shards=2' '.rows=[]' '.rows[0].status="skipped"' '.rows[0].js=[]' \
+  '.rows[0].js=[-1]' '.rows[0].js=[0.5]' '.rows[0].js=[99]' '.rows[0].goRow=[99]' \
+  '.files[.rows[0].js[0]] = ""' '.rows[0] |= (.js=[] | .goRow=[0])' '.,.'; do
   jq "$invalid" "$work/out.json" >"$work/invalid.json"
   frame "$work/invalid.json" >"$work/report"
   reject_result "$invalid"
 done
 { frame "$work/out.json"; frame "$work/out.json"; } >"$work/report"
 reject_result 'duplicate log frames'
+frame "$work/out.json" | awk 'NR == 1 {$0 = "BS-RESULT-BEGIN unknown bytes"} {print}' >"$work/report"
+reject_result 'malformed frame header'
+{ echo BS-SETUP-FAILED; frame "$work/out.json"; } >"$work/report"
+reject_result 'setup failure'
 { echo BS-RESULT-BEGIN; gzip -c "$work/out.json" | base64; echo BS-DONE; } >"$work/report"
 reject_result 'missing end marker'
+frame "$work/out.json" | awk '$0 != "BS-DONE"' >"$work/report"
+reject_result 'missing final marker'
 frame "$work/out.json" >"$work/report"
 BS_WORKER_CONTEXTS='{"other":"elsewhere"}' shard && fail 'accepted unmapped worker'
 [[ -f $work/deleted && ! -f $work/result-stub-1.json ]] || fail 'unmapped worker was not cleaned up'
