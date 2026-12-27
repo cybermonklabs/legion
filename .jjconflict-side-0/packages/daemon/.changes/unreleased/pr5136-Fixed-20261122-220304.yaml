@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+    The leak guard reads only the commits a push to a URL adds. For `git push <url>` git hands the
+    pre-push hook the URL where a remote's name goes, and the guard held the remote-tracking refs of
+    a remote of that name, which has none, so it read all the history the destination already held:
+    one such push to GitHub ran 83.7 minutes in the guard and was refused over a commit already on
+    main, where the same push to `origin` took 18 s. The guard reads a URL's host from its authority
+    alone, which ends at the first `/`, `?` or `#` as it does for git, and only for git's network
+    schemes, so a URL whose path, query or fragment holds `@github.com` names no GitHub repository,
+    and a push to it is scanned. A push from a shallow repository whose commits run down to a
+    shallow commit is refused at once, naming the commit and the fetch that brings in its parents
+    from the push's destination:
+    `git fetch --unshallow <remote>` for a push to a remote, and the push's URL, without its
+    userinfo, for a push to a URL. The guard read the destination's commits beneath the shallow
+    boundary as the push's own.
+time: 2026-11-22T22:03:04Z
+custom:
+    Issue: pr5136

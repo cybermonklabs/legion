@@ -1,0 +1,440 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/apifixture"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+const onItsWayHolder = "LEGION-208"
+
+type onItsWayRig struct {
+	*seeding
+	now time.Time
+	cfg config.Config
+}
+
+func newOnItsWayRig(t *testing.T) *onItsWayRig {
+	t.Helper()
+	r := &onItsWayRig{seeding: newSeeding(t), now: time.Now().UTC().Truncate(time.Second),
+		cfg: apifixture.LoadSettings(t, apiSettings(t, "settingsFixtureFile"))}
+	holder := record.Issue{Key: onItsWayHolder, Tree: onItsWayHolder, Project: "LEGION", Title: onItsWayHolder, Phase: phase.Implementing,
+		Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, LastDispatchSeq: 4,
+		Repo: "sjawhar/legion-smoke", DefaultBranch: "main", GitHubRepo: "sjawhar/legion-smoke", HandedOver: true}
+	r.putRecorded(recorded{holder, record.DispatchReading{Key: onItsWayHolder, Project: "LEGION", Seq: 4, Status: record.Carry("in_progress"),
+		Parent: record.Carry(""), Blockers: record.Carry([]string{}), Applied: true}, r.before(3 * time.Hour)})
+	r.in("the slot of "+onItsWayHolder, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutSlot(ctx, tx, record.Slot{Issue: onItsWayHolder, Index: 0, AdmittedAt: r.before(3 * time.Hour)})
+	})
+	r.openTrees("LEGION", onItsWayHolder)
+	return r
+}
+
+func (r *onItsWayRig) before(d time.Duration) time.Time {
+	return r.now.Add(-d)
+}
+
+func (r *onItsWayRig) claim(role claim.Role, state supervise.ClaimState, at time.Time, shape func(*supervise.Claim)) supervise.Claim {
+	r.t.Helper()
+	return r.claimAt(at, r.shapedClaim(role, state, shape))
+}
+
+func (r *onItsWayRig) shapedClaim(role claim.Role, state supervise.ClaimState, shape func(*supervise.Claim)) supervise.Claim {
+	r.t.Helper()
+	token := r.token("LEGION", onItsWayHolder, role)
+	c := supervise.Claim{Token: token, Project: "legion", Tree: onItsWayHolder, Issue: onItsWayHolder,
+		Role: role, Generation: 1, ServingGeneration: 1, State: state, Session: "ses_" + string(role)}
+	if state != supervise.StateQueued && state != supervise.StateLaunchUncertain && !supervise.IsGone(state) {
+		c.Locator = controllerClaimPodLocator(token, "legion-legion-legion-208", "6e1f0b3a-2c94-4d7e-9a58-1b3c5d7e9f20", runtime.IssuePodContainer)
+	}
+	if shape != nil {
+		shape(&c)
+	}
+	return c
+}
+
+func turnEndedAt(end time.Time) func(*supervise.Claim) {
+	return func(c *supervise.Claim) { c.LastTurnStart, c.LastTurnEnd = end.Add(-5*time.Minute), end }
+}
+
+func taskQueuedAt(queued time.Time) func(*supervise.Claim) {
+	return func(c *supervise.Claim) {
+		c.GivenEntry = 1
+		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "Implement " + onItsWayHolder + ".", Phase: phase.Implementing,
+			QueuedAt: queued, Generation: 1, Entry: 1}
+	}
+}
+
+func (r *onItsWayRig) moved(role claim.Role, from supervise.ClaimState, shapeFrom func(*supervise.Claim),
+	to supervise.ClaimState, shapeTo func(*supervise.Claim)) time.Time {
+	r.t.Helper()
+	r.claim(role, from, time.Time{}, shapeFrom)
+	c := r.claimMovedTo(r.shapedClaim(role, to, shapeTo))
+	var at time.Time
+	if err := r.st.Pool().QueryRow(r.ctx, `select updated_at from claims where token = $1`, string(c.Token)).Scan(&at); err != nil {
+		r.t.Fatalf("read when the claim %s moved from %s to %s: %v", c.Token, from, to, err)
+	}
+	return at.UTC()
+}
+
+func (r *onItsWayRig) start(role claim.Role, shape func(*record.SuperviseRequest)) (int64, time.Time) {
+	r.t.Helper()
+	request := record.SuperviseRequest{Op: "start", Tree: onItsWayHolder, Role: role, Generation: 1}
+	if role != claim.RoleArchitect {
+		request.Phase, request.Entry, request.Task = phase.Implementing, 1, "Implement "+onItsWayHolder+"."
+	}
+	if shape != nil {
+		shape(&request)
+	}
+	id := r.enqueue(onItsWayHolder, request, r.now)
+	var queued time.Time
+	if err := r.st.Pool().QueryRow(r.ctx, `select created_at from outbox where id = $1`, id).Scan(&queued); err != nil {
+		r.t.Fatalf("read when start row %d was queued: %v", id, err)
+	}
+	return id, queued.UTC()
+}
+
+func (r *onItsWayRig) released(role claim.Role) {
+	r.t.Helper()
+	_, _, err := r.st.RecordPodRelease(r.ctx, store.PodRelease{Project: "legion", Issue: onItsWayHolder, Generation: 1,
+		Roles: []string{string(role)}, At: r.before(time.Hour)})
+	r.must("the release of "+onItsWayHolder+"'s pod", err)
+}
+
+func (r *onItsWayRig) woken(role claim.Role, at time.Time) int64 {
+	r.t.Helper()
+	taken, err := r.st.TakePodWake(r.ctx, "legion", onItsWayHolder, r.token("LEGION", onItsWayHolder, role), role, pods.WakeRoleMessage, at, 0)
+	r.must("the wake of "+onItsWayHolder+"'s "+string(role), err)
+	if !taken {
+		r.t.Fatalf("seed the wake of %s's %s: the store took none", onItsWayHolder, role)
+	}
+	var id int64
+	if err := r.st.Pool().QueryRow(r.ctx, `select id from pod_resumes where issue = $1 and role = $2 and first_turn_at is null
+		and closed_at is null`, onItsWayHolder, string(role)).Scan(&id); err != nil {
+		r.t.Fatalf("read the resume of %s's %s: %v", onItsWayHolder, role, err)
+	}
+	return id
+}
+
+func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
+	r.t.Helper()
+	var state api.State
+	if err := json.Unmarshal(r.served(composition{cfg: r.cfg, now: r.now, startedAt: r.before(4 * time.Hour), armed: true}), &state); err != nil {
+		r.t.Fatalf("decode the state: %v", err)
+	}
+	return state.Issues[onItsWayHolder].Slot, state.Admission.Slots
+}
+
+func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		seed func(r *onItsWayRig) (string, time.Time)
+	}{
+		{name: "a first start of a role no lane has run, before its claim is written", seed: func(r *onItsWayRig) (string, time.Time) {
+			_, queued := r.start(claim.RoleArchitect, nil)
+			return "working", queued
+		}},
+		{name: "a start a lane runs, of a role idle since its last turn", seed: func(r *onItsWayRig) (string, time.Time) {
+			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, turnEndedAt(r.before(30*time.Minute)))
+			id, queued := r.start(claim.RoleImplementer, nil)
+			r.lease(id, r.now, 10*time.Minute)
+			return "working", queued
+		}},
+		{name: "a start waiting on its backoff to try again, of a role idle since its last turn", seed: func(r *onItsWayRig) (string, time.Time) {
+			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, turnEndedAt(r.before(30*time.Minute)))
+			id, queued := r.start(claim.RoleImplementer, nil)
+			ran := r.lease(id, r.now, time.Minute)
+			r.in("the refused try of the start", func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.RetryOutbox(ctx, tx, ran.ID, ran.LeaseToken, r.now.Add(5*time.Minute), "the runtime refuses this launch", nil)
+			})
+			return "working", queued
+		}},
+		{name: "a first start of a role a project's pause holds", seed: func(r *onItsWayRig) (string, time.Time) {
+			_, queued := r.start(claim.RoleArchitect, nil)
+			_, err := pauseService(r.seeding, r.cfg, r.now).Pause(r.ctx, store.PauseActor{Kind: store.PauseByController, Session: "ses_controller"},
+				"the model provider is refusing every turn")
+			r.must("the pause", err)
+			return "working", queued
+		}},
+		{name: "a phase worker's start marked as one that waits for the slot", seed: func(r *onItsWayRig) (string, time.Time) {
+			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, turnEndedAt(r.before(30*time.Minute)))
+			_, queued := r.start(claim.RoleImplementer, func(request *record.SuperviseRequest) { request.NeedsSlot = true })
+			return "working", queued
+		}},
+		{name: "a claim queued, holding its task", seed: startingWithTask(supervise.StateQueued)},
+		{name: "a claim whose launch is uncertain, holding its task", seed: startingWithTask(supervise.StateLaunchUncertain)},
+		{name: "a claim launching, holding its task", seed: startingWithTask(supervise.StateLaunching)},
+		{name: "a claim whose shim connected, holding its task", seed: startingWithTask(supervise.StateShimConnected)},
+		{name: "a claim registered, holding its task", seed: startingWithTask(supervise.StateRegistered)},
+		{name: "an architect retried or woken with no task, launching since its start began", seed: func(r *onItsWayRig) (string, time.Time) {
+			began := r.before(25 * time.Minute)
+			r.claim(claim.RoleArchitect, supervise.StateLaunching, began, nil)
+			return "working", began
+		}},
+		{name: "a ready claim holding a task no turn took", seed: func(r *onItsWayRig) (string, time.Time) {
+			queued := r.before(20 * time.Minute)
+			r.claim(claim.RoleImplementer, supervise.StateReady, time.Time{}, taskQueuedAt(queued))
+			return "working", queued
+		}},
+		{name: "an idle claim holding a task no turn took", seed: func(r *onItsWayRig) (string, time.Time) {
+			queued := r.before(20 * time.Minute)
+			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, func(c *supervise.Claim) {
+				turnEndedAt(r.before(30 * time.Minute))(c)
+				taskQueuedAt(queued)(c)
+			})
+			return "working", queued
+		}},
+		{name: "a released pod a wake is bringing back for its role", seed: func(r *onItsWayRig) (string, time.Time) {
+			r.claim(claim.RoleImplementer, supervise.StateSuspended, r.before(time.Hour), func(c *supervise.Claim) {
+				turnEndedAt(r.before(70 * time.Minute))(c)
+				c.SuspendedBy = supervise.SuspendedByReleased
+			})
+			r.released(claim.RoleImplementer)
+			wake := r.before(2 * time.Minute)
+			r.woken(claim.RoleImplementer, wake)
+			return "working", wake
+		}},
+		{name: "a woken role ready again in its pod before its first turn", seed: func(r *onItsWayRig) (string, time.Time) {
+			r.claim(claim.RoleImplementer, supervise.StateReady, time.Time{}, nil)
+			r.released(claim.RoleImplementer)
+			wake := r.before(3 * time.Minute)
+			r.woken(claim.RoleImplementer, wake)
+			return "working", wake
+		}},
+		{name: "a released pod whose wake ran out with no turn is stopped", seed: func(r *onItsWayRig) (string, time.Time) {
+			stopped := r.before(time.Hour)
+			r.claim(claim.RoleImplementer, supervise.StateSuspended, stopped, func(c *supervise.Claim) {
+				turnEndedAt(r.before(70 * time.Minute))(c)
+				c.SuspendedBy = supervise.SuspendedByReleased
+			})
+			r.released(claim.RoleImplementer)
+			r.woken(claim.RoleImplementer, r.before(30*time.Minute))
+			return "stopped", stopped
+		}},
+		{name: "a start of a role the operator's suspension holds is stopped", seed: func(r *onItsWayRig) (string, time.Time) {
+			stopped := r.before(time.Hour)
+			r.claim(claim.RoleImplementer, supervise.StateSuspended, stopped, func(c *supervise.Claim) {
+				turnEndedAt(r.before(70 * time.Minute))(c)
+				c.SuspendedBy = supervise.SuspendedByOperator
+			})
+			r.start(claim.RoleImplementer, nil)
+			return "stopped", stopped
+		}},
+		{name: "a role whose wake a stuck pass marked is idle", seed: func(r *onItsWayRig) (string, time.Time) {
+			end := r.before(40 * time.Minute)
+			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, turnEndedAt(end))
+			r.released(claim.RoleImplementer)
+			resume := r.woken(claim.RoleImplementer, r.before(20*time.Minute))
+			r.must("the stuck mark of the wake", r.st.MarkPodResumeStuck(r.ctx, resume))
+			return "idle", end
+		}},
+		{name: "a failed claim a retry moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
+			moved := r.moved(claim.RoleArchitect, supervise.StateFailed, func(c *supervise.Claim) {
+				turnEndedAt(r.before(70 * time.Minute))(c)
+				c.Failure, c.FailureCause, c.FailedAt = "its process died until its deaths ran out", supervise.CauseDied, r.before(time.Hour)
+			}, supervise.StateLaunching, func(c *supervise.Claim) {
+				turnEndedAt(r.before(70 * time.Minute))(c)
+				c.Generation, c.Locator = 2, nil
+			})
+			return "working", moved
+		}},
+		{name: "a claim its root's exit suspended, a paced wake moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
+			moved := r.moved(claim.RoleArchitect, supervise.StateSuspended, func(c *supervise.Claim) {
+				turnEndedAt(r.before(70 * time.Minute))(c)
+				c.SuspendedBy = supervise.SuspendedByExit
+			}, supervise.StateLaunching, func(c *supervise.Claim) {
+				turnEndedAt(r.before(70 * time.Minute))(c)
+				c.Locator = nil
+			})
+			return "working", moved
+		}},
+		{name: "a claim a relaunch moved to launching, holding the handshake of an earlier task", seed: func(r *onItsWayRig) (string, time.Time) {
+			served := func(c *supervise.Claim) {
+				turnEndedAt(r.before(90 * time.Minute))(c)
+				c.GivenEntry = 1
+				c.Handshake = supervise.EntryHandshake{Entry: 1, Generation: 1, QueuedAt: r.before(2 * time.Hour),
+					ConfirmedAt: r.before(95 * time.Minute)}
+			}
+			moved := r.moved(claim.RoleImplementer, supervise.StateIdle, served, supervise.StateLaunching, func(c *supervise.Claim) {
+				served(c)
+				c.Generation, c.Locator = 2, nil
+			})
+			return "working", moved
+		}},
+		{name: "a ready claim holding a task no turn took, beside a later start of another role", seed: func(r *onItsWayRig) (string, time.Time) {
+			queued := r.before(40 * time.Minute)
+			r.claim(claim.RoleImplementer, supervise.StateReady, time.Time{}, taskQueuedAt(queued))
+			r.start(claim.RoleArchitect, nil)
+			return "working", queued
+		}},
+		{name: "a claim stored working while its session is compacted, holding a task no turn took", seed: func(r *onItsWayRig) (string, time.Time) {
+			queued := r.before(20 * time.Minute)
+			r.claim(claim.RoleImplementer, supervise.StateWorking, time.Time{}, func(c *supervise.Claim) {
+				c.LastTurnStart, c.LastTurnEnd = r.before(3*time.Hour), r.before(time.Hour)
+				taskQueuedAt(queued)(c)
+			})
+			return "working", queued
+		}},
+		{name: "a claim stored working while its session is compacted, owing nothing, is idle", seed: func(r *onItsWayRig) (string, time.Time) {
+			end := r.before(time.Hour)
+			r.claim(claim.RoleImplementer, supervise.StateWorking, time.Time{}, func(c *supervise.Claim) {
+				c.LastTurnStart, c.LastTurnEnd = r.before(3*time.Hour), end
+			})
+			return "idle", end
+		}},
+		{name: "a claim whose process died in its turn, holding no task, its relaunch parked", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			h.observe(runtime.Gone, nil)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "a claim whose pod was ended from outside in its turn, holding no task, its relaunch parked", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			h.observe(runtime.Gone, outsideObservation)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "a claim whose process died while idle, holding no task, keeps its restart raise through launching and unready", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
+			raised := h.clock.Now()
+			initial := h.m.Claim()
+			if known, err := r.st.PutClaimActivity(r.ctx, initial.Token, initial.Generation, claim.SessionActivity{At: raised}); err != nil || !known {
+				r.t.Fatalf("record the idle process's empty activity report: known %v, %v", known, err)
+			}
+			h.observe(runtime.Gone, nil)
+			h.parked()
+			r.wantSlot("paced after idle death", "working", raised)
+			h.runWake()
+			c := h.m.Claim()
+			if c.State != supervise.StateLaunching || c.Locator == nil || !h.clock.Now().After(raised) {
+				r.t.Fatalf("the paced restart left %+v at %s, want launching after %s", c, h.clock.Now(), raised)
+			}
+			r.wantSlot("launching after the pacing", "working", raised)
+			h.observe(runtime.Alive, nil)
+			r.wantSlot("the replacement process reports running before ready", "working", raised)
+			h.handle(supervise.StreamHello{Claim: c.Token, Generation: c.Generation})
+			r.wantSlot("shim connected", "working", raised)
+			h.handle(supervise.RequestRegister{Claim: c.Token, Generation: c.Generation,
+				Session: c.Session, SessionFile: c.SessionFile, PluginContract: 24})
+			r.wantSlot("registered", "working", raised)
+			h.handle(supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session})
+			if p := h.m.Claim().Pending; p != nil {
+				r.t.Fatalf("the ready of an idle process with no background work owes an unexpected task: %+v", p)
+			}
+			return "idle", c.LastTurnEnd
+		}},
+		{name: "a claim displaced in its turn, holding no task, reads since its relaunch", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			h.observe(runtime.Gone, displacedObservation)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "another runtime's process taken over in its turn reads since its relaunch", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			h.observe(runtime.NotRecordedProcess, displacedObservation)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "an idle displaced process with no task owes its queued restart", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
+			h.observe(runtime.Gone, displacedObservation)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "an idle pod ended from outside with no task owes its queued restart", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
+			h.observe(runtime.Gone, outsideObservation)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "gone under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.Gone)},
+		{name: "not recorded under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.NotRecordedProcess)},
+		{name: "gone under a live stall backstop keeps the original replacement raise", seed: goneUnderReplacement("stall", runtime.Gone)},
+		{name: "gone under an idle plugin replacement keeps the original replacement raise", seed: goneUnderReplacement("plugin", runtime.Gone)},
+		{name: "gone under a stale registration replacement keeps the original replacement raise", seed: goneUnderReplacement("registration", runtime.Gone)},
+		{name: "gone under a reviewer replacement keeps the original replacement raise", seed: goneUnderReplacement("reviewer", runtime.Gone)},
+		{name: "a dead turn with its take-back refused has no queued restart", seed: takeBackRefusedBeforeStart},
+		{name: "a dead turn with its lifecycle-refused relaunch has no queued restart", seed: deathWithRefusedLaunch(supervise.StateWorking, false)},
+		{name: "an already idle process with its lifecycle-refused relaunch keeps its last turn end", seed: deathWithRefusedLaunch(supervise.StateIdle, false)},
+		{name: "a dead turn with its task taken back and its relaunch refused still owes that task", seed: deathWithRefusedLaunch(supervise.StateWorking, true)},
+		{name: "a restart spent by lifecycle refusal leaves no fictitious start", seed: restartRefusedAtTurn},
+		{name: "a false death's running report restores its own still-open turn", seed: falseDeathRestoresTurn},
+		{name: "an independent replacement survives a false gone report and a later death", seed: independentReplacementSurvivesRunning},
+		{name: "an uncharged displaced restart and repeated reports keep the first queue time", seed: displacedRestartKeepsTime},
+		{name: "a paced replacement's runtime failure and retry keep the first queue time", seed: failedStartKeepsTime("runtime")},
+		{name: "a paced replacement waiting for its pod round keeps the first queue time", seed: failedStartKeepsTime("pod")},
+		{name: "a paced replacement waiting for its session store keeps the first queue time", seed: failedStartKeepsTime("session")},
+		{name: "a live idle process waiting for replacement stays idle", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
+			end := h.m.Claim().LastTurnEnd
+			h.observe(runtime.StaleAddress, nil)
+			h.parked()
+			return "idle", end
+		}},
+		{name: "a live turn waiting for a repoint remains its own turn", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			start := h.m.Claim().LastTurnStart
+			h.observe(runtime.StaleAddress, nil)
+			h.parked()
+			return "working", start
+		}},
+		{name: "a live turn's forgotten replacement does not date its death after restart", seed: liveReplacementRestartDatesLaterDeath(supervise.StateWorking)},
+		{name: "a live idle process's forgotten replacement does not date its death after restart", seed: liveReplacementRestartDatesLaterDeath(supervise.StateIdle)},
+		{name: "a canceled live replacement does not date a later death after restart", seed: canceledLiveReplacementDoesNotDateLaterWork},
+		{name: "a stall replacement forgotten after the turn ends does not date a later death", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.Gone)},
+		{name: "a stall replacement forgotten after the turn ends does not date a later launch", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.StaleAddress)},
+		{name: "a store outage at a dead process's parked relaunch keeps its original raise", seed: parkedDeathRelaunchSurvivesStoreOutage},
+		{name: "an idle claim holding a task a turn confirmed, whose result is pending, is idle since that turn's end", seed: func(r *onItsWayRig) (string, time.Time) {
+			end := r.before(time.Hour)
+			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, func(c *supervise.Claim) {
+				c.LastTurnStart, c.LastTurnEnd = r.before(2*time.Hour), end
+				taskQueuedAt(r.before(150 * time.Minute))(c)
+				c.Pending.ConfirmedAt = r.before(2 * time.Hour)
+			})
+			return "idle", end
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOnItsWayRig(t)
+			want, since := row.seed(r)
+			slot, reading := r.slot()
+			if slot == nil {
+				t.Fatalf("%s holds no slot in the state", onItsWayHolder)
+			}
+			if slot.State != want || slot.Since == nil || !slot.Since.Equal(since) {
+				t.Fatalf("%s's slot = %s since %v, want %s since %s", onItsWayHolder, slot.State, slot.Since, want, since.Format(time.RFC3339Nano))
+			}
+			if reading == nil {
+				t.Fatal("the state carries no admission.slots")
+			}
+			counts := map[string]int{"working": reading.Working.Count, "stopped": reading.Stopped.Count, "idle": reading.Idle.Count}
+			if reading.InUse != 1 || counts[want] != 1 {
+				t.Fatalf("admission.slots = %+v, want its one holder %s", reading, want)
+			}
+		})
+	}
+}
+
+func startingWithTask(state supervise.ClaimState) func(r *onItsWayRig) (string, time.Time) {
+	return func(r *onItsWayRig) (string, time.Time) {
+		queued := r.before(20 * time.Minute)
+		r.claim(claim.RoleImplementer, state, time.Time{}, taskQueuedAt(queued))
+		return "working", queued
+	}
+}

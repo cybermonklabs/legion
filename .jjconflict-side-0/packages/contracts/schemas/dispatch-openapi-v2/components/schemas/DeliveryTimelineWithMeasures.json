@@ -1,0 +1,126 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "color_counts": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "components": {
+      "additionalProperties": {
+        "$ref": "#/components/schemas/DeliveryComponent"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "facet_counts": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "freshness": {
+      "$ref": "#/components/schemas/DeliveryFreshnessView"
+    },
+    "issue_titles": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "measures": {
+      "$ref": "#/components/schemas/DeliveryMeasuresResponse"
+    },
+    "prs": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryPR"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryRun"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_groups": {
+      "items": {
+        "$ref": "#/components/schemas/DeliverySessionGroup"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_pr_counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "session_titles": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "waiting": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryWaitingPR"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "window": {
+      "$ref": "#/components/schemas/DeliveryWindowView"
+    }
+  },
+  "required": [
+    "window",
+    "prs",
+    "waiting",
+    "runs",
+    "facet_counts",
+    "color_counts",
+    "components",
+    "issue_titles",
+    "freshness",
+    "session_groups",
+    "session_titles",
+    "session_pr_counts",
+    "measures"
+  ],
+  "type": "object"
+}

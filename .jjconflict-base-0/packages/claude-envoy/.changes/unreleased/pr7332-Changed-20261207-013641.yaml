@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  asking-well puts its steps in the order a session does them: draft the ask with the decision
+  and its facts before the question, give the draft to a fresh subagent and fix its valid
+  findings, and only then put the checked draft in Dispatch. It now shows the form of an ask
+  block. The using-dispatch skill points to asking-well for how to ask, which requires neither a
+  recommendation, two choices nor a question-first ask block. The dispatch command keeps the
+  commands that change and reply on an ask. A worker's finding ask follows asking-well and no
+  longer requires a recommendation.
+time: 2026-12-07T01:36:41Z
+custom:
+  Issue: pr7332

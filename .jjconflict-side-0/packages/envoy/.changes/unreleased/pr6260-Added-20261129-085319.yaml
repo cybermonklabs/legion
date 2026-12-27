@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `gcp:ClusteredNatsHub` and `gcp:Dispatch` take a new optional input, `tailnetIdentity`: a Tailscale
+  federated identity's `clientId` and `audience`, and the Google service account
+  (`googleServiceAccount`) whose token the pods obtain from the GKE metadata server. With it,
+  the hub's tailnet hosts or Dispatch's front-door nodes join by Tailscale workload identity
+  federation. Containerboot reads `TS_CLIENT_ID=<clientId>?ephemeral=true&preauthorized=true`
+  and `TS_AUDIENCE`. The pod's ServiceAccount carries `iam.gke.io/gcp-service-account`.
+  The component creates no auth-key Secret, so there is no stored auth key to expire.
+
+  With the hub's `tailnet` block or Dispatch's tailnet group, set exactly one of
+  `tailnetIdentity` and `tailnetAuthKey`. Both components refuse an empty client ID or audience,
+  whitespace or control characters in either, and `?` or `&` in the client ID. They also refuse
+  a Google service account email that is not `<account>@<project>.iam.gserviceaccount.com` with
+  valid Google IAM account and project IDs, and an nkey seed in any of the three fields.
+  The component creates neither the IAM binding nor the Tailscale federated identity.
+  The README lists the prerequisites and shows how to switch from an auth key in one update.
+  The auth-key mode and `gcp:NatsHub` render as before.
+time: 2026-11-29T08:53:19Z
+custom:
+    Issue: pr6260

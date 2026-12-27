@@ -1,0 +1,5 @@
+kind: Fixed
+body: The envoy-infra Pulumi plugin renders the bundled NATS chart without reaching the chart repository.
+time: 2026-12-01T07:13:41.000000000Z
+custom:
+  Issue: bundled-nats-chart

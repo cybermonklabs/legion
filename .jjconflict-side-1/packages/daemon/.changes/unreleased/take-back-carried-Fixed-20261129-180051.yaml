@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    A task the daemon took back from a role (a provider error, a refused or busy prompt) is no
+    longer retired as served after a daemon restart when the database did not take the write that
+    records the take-back. Until a write of the claim and its task lands, every write of the claim
+    carries the task in the same transaction, so the database never holds the claim's turn as over
+    beside the task still confirmed, which a restart read as a finished task: the task was dropped
+    and the deaths counted against it were reset. A restart while every such write fails still
+    reads the claim and the task from before the take-back, as a crash between a decision and its
+    write does.
+time: 2026-11-29T18:00:51Z
+custom:
+    Issue: take-back-carried

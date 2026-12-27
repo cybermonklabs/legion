@@ -1,0 +1,201 @@
+package daemon
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func architectStalledWakes(t *testing.T, pool *store.Pool, issue string) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
+		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
+		issue, string(record.OutboxKindControllerNotice), string(record.ArchitectStalledNotice))
+	if err != nil {
+		t.Fatalf("list the architect wakes of %s: %v", issue, err)
+	}
+	defer rows.Close()
+	var reasons []string
+	for rows.Next() {
+		var reason string
+		if err := rows.Scan(&reason); err != nil {
+			t.Fatalf("read an architect wake of %s: %v", issue, err)
+		}
+		reasons = append(reasons, reason)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("list the architect wakes of %s: %v", issue, err)
+	}
+	return reasons
+}
+
+func architectStallArmsOf(t *testing.T, pool *store.Pool, admission *admit.Admission, root string) []record.ArchitectStallArm {
+	t.Helper()
+	var arms []record.ArchitectStallArm
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := admission.ArchitectStallArms(context.Background(), tx)
+		arms = held[root]
+		return err
+	}); err != nil {
+		t.Fatalf("read the architect-stalled arms of %s: %v", root, err)
+	}
+	return arms
+}
+
+func dropArchitectStarts(t *testing.T, r *mainPathRig) {
+	t.Helper()
+	tag, err := r.pool.Exec(r.ctx, `delete from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'role' = 'architect'`, r.key)
+	if err != nil {
+		t.Fatalf("drop the architect start rows of %s: %v", r.key, err)
+	}
+	if tag.RowsAffected() == 0 {
+		t.Fatalf("no architect start row of %s to drop: the premise of this proof is a start the lane never ran", r.key)
+	}
+}
+
+func architectStartCount(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var held int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1
+		and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'`, issue).Scan(&held); err != nil {
+		t.Fatalf("count the architect start rows of %s: %v", issue, err)
+	}
+	return held
+}
+
+type leftAloneClaim struct {
+	issue       string
+	tree        string
+	stands      phase.Phase
+	role        claim.Role
+	state       supervise.ClaimState
+	suspendedBy supervise.SuspendSource
+	why         string
+}
+
+func seedLeftAlone(t *testing.T, r *mainPathRig, index int, row leftAloneClaim) claim.Token {
+	t.Helper()
+	issue := record.Issue{Key: row.issue, Tree: row.tree, Repo: "acme/widgets", DefaultBranch: "main",
+		GitHubRepo: "acme/widgets", Project: mainPathProject, Title: row.issue, Phase: row.stands, Generation: 1,
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: row.issue, HandedOver: true, LastDispatchSeq: 1}
+	if row.tree != row.issue {
+		parent := row.tree
+		issue.Parent = &parent
+	}
+	r.put(issue)
+	token := mustClaimToken(t, row.issue, row.role)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutSlot(r.ctx, tx, record.Slot{Issue: row.issue, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: row.issue, Role: row.role, Claim: token,
+			Entry: 1, EntryTask: "Carry " + row.issue + " on.", EntryRaisedAt: time.Now().UTC()})
+	}); err != nil {
+		t.Fatalf("seed the slot and the phases row of %s: %v", row.issue, err)
+	}
+	if err := r.trees.PutClaim(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: row.tree, Issue: row.issue,
+		Role: row.role, Generation: 1, State: row.state, SuspendedBy: row.suspendedBy}); err != nil {
+		t.Fatalf("record the %s claim of %s: %v", row.role, row.issue, err)
+	}
+	return token
+}
+
+func TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask(t *testing.T) {
+	t.Parallel()
+	r := newMainPathRig(t, true)
+	r.put(r.waitingRoot())
+	r.admitPass()
+	dropArchitectStarts(t, r)
+	r.launchArchitect()
+	r.recordClaim()
+	if given := r.machine().Claim().GivenEntry; given != 0 {
+		t.Fatalf("the architect's claim was given entry %d before the pass, want 0: this proof is of a claim queued no entry", given)
+	}
+	if row := rolePhaseRow(t, r.pool, mainPathRoot, claim.RoleArchitect); row.Entry != 1 || row.EntryTask == "" {
+		t.Fatalf("the architect's phases row = entry %d carrying %q, want entry 1 carrying that entry's work", row.Entry, row.EntryTask)
+	}
+	aside := []leftAloneClaim{
+		{issue: "LEGION-452", tree: mainPathRoot, stands: phase.Admitted, role: claim.RoleArchitect,
+			state: supervise.StateIdle, why: "a child's own sub-architect claim is outside the rule, since its start carries no task and raises no entry"},
+		{issue: "LEGION-453", tree: "LEGION-453", stands: phase.Admitted, role: claim.RoleArchitect,
+			state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator,
+			why: "`legion claims suspend` suspended that architect, and an operator's suspension holds against every rule of the daemon's (supervise's Claim.RuleHolds)"},
+		{issue: "LEGION-454", tree: mainPathRoot, stands: phase.Implementing, role: claim.RoleImplementer,
+			state: supervise.StateRetired, why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped"},
+	}
+	left := map[string]claim.Token{}
+	for index, row := range aside {
+		left[row.issue] = seedLeftAlone(t, r, index+1, row)
+	}
+	before := len(r.prompts())
+
+	r.admitPass()
+	if held := architectStartCount(t, r.pool, mainPathRoot); held != 1 {
+		t.Fatalf("the pass wrote %d architect start rows of %s, want the one carrying the work of its entry", held, mainPathRoot)
+	}
+	r.runStarts()
+
+	pending := r.machine().Claim().Pending
+	if pending == nil || pending.Task == "" {
+		t.Fatalf("the architect's pending task after the pass = %#v, want the work of the entry its row names", pending)
+	}
+	if pending.Entry != 1 {
+		t.Fatalf("the architect holds a task of entry %d, want the 1 its phases row names: the start carries the entry it serves", pending.Entry)
+	}
+	if given := r.machine().Claim().GivenEntry; given != 1 {
+		t.Fatalf("the architect's claim was given entry %d, want 1: the delivery records the entry it carried", given)
+	}
+	prompts := r.prompts()
+	if len(prompts) != before+1 || prompts[len(prompts)-1].Message != pending.Task {
+		t.Fatalf("the architect was prompted %#v, want the one task of its entry", prompts[before:])
+	}
+	if held := architectStartCount(t, r.pool, mainPathRoot); held != 0 {
+		t.Fatalf("%s holds %d architect start rows after its own was run, want none", mainPathRoot, held)
+	}
+
+	registerProjectController(t, r.pool, mainPathProject)
+	for range 4 {
+		r.admitPass()
+	}
+
+	if held := architectStartCount(t, r.pool, mainPathRoot); held != 0 {
+		t.Fatalf("four more passes wrote %d architect start rows of %s, want none: a task the claim has not confirmed is a start "+
+			"already on its way, and passes run again and again (the pass rule, admit's Admission.Apply)", held, mainPathRoot)
+	}
+	if given := r.machine().Claim().GivenEntry; given != 1 {
+		t.Fatalf("the architect's claim was given entry %d after four more passes, want the 1 it was given once", given)
+	}
+	if got := len(r.prompts()); got != before+1 {
+		t.Fatalf("the architect was prompted %d times, want the one prompt of its entry: one entry reaches a claim once", got-before)
+	}
+	if reasons := architectStalledWakes(t, r.pool, mainPathRoot); len(reasons) != 0 {
+		t.Fatalf("the architect wakes of %s = %q, want none: its architect holds the task of its entry", mainPathRoot, reasons)
+	}
+	if arms := architectStallArmsOf(t, r.pool, r.admission, mainPathRoot); len(arms) != 0 {
+		t.Fatalf("the architect-stalled arms of %s = %v, want none: its architect holds the task of its entry", mainPathRoot, arms)
+	}
+
+	for _, row := range aside {
+		if starts := entryStartRows(t, r.pool, row.issue); len(starts) != 0 {
+			t.Fatalf("the start rows written for %s = %+v, want none: %s", row.issue, starts, row.why)
+		}
+		var given int64
+		if err := r.pool.QueryRow(r.ctx, `select given_entry from claims where token = $1`,
+			string(left[row.issue])).Scan(&given); err != nil {
+			t.Fatalf("read the claim of %s: %v", row.issue, err)
+		}
+		if given != 0 {
+			t.Fatalf("the claim of %s was given entry %d, want 0: %s", row.issue, given, row.why)
+		}
+	}
+}

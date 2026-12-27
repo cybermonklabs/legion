@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A session relay resets its retry backoff after a healthy run, so a later failure does not inherit an older doubled delay.
+time: 2026-12-09T00:45:32Z
+custom:
+    Issue: pr8268

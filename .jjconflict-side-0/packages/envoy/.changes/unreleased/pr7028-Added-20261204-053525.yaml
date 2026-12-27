@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Every web build of Dispatch writes a hidden source map of each JavaScript chunk, the Web
+  Workers' bundles among them, into `dist/source-maps`, outside `dist/assets`; no chunk names its
+  map, and CI holds each map to the 8 MiB a publish stores. Each release stores its maps with its
+  assets, under `source-maps/<file name>`, and the prune deletes them with those assets. A signed-in caller,
+  by browser sign-in or bearer token, reads a map at `GET /api/v2/source-maps/{file}` (for example
+  `index-<hash>.js.map`): 401 `NO_IDENTITY` with no credential, 404 `SOURCE_MAP_NOT_FOUND` for a
+  name no build stored, and 503 `SOURCE_MAPS_BUSY` with `Retry-After: 1` for a read that cannot
+  start within 3 seconds while the process runs 4 map reads at once or whose read of the database
+  does not end within 3 seconds. No static path answers a map:
+  `/source-maps` and every path below it, and `/assets/<chunk>.js.map`, answer 404 to every caller.
+  The Delivery chart loads only the ECharts parts it draws, so its ECharts chunk falls from
+  1,134,772 to 541,778 bytes, and CI's chunk check holds the ECharts chunks to 600,000 bytes.
+time: 2026-12-04T05:35:25Z
+custom:
+    Issue: pr7028

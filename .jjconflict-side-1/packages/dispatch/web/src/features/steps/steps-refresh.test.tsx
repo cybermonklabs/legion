@@ -1,0 +1,314 @@
+import { expect, spyOn, test } from "bun:test";
+import { focusManager, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, within } from "@testing-library/react";
+
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
+import type { DispatchEvent, IssueSteps } from "../../api/types";
+import { StepsTab } from "./StepsTab";
+import { stepRecord } from "./step-record-fixture";
+
+const NO_STEPS: IssueSteps = { issue: "CORE-1", tasks: [] };
+
+const released: DispatchEvent = {
+  actor: { id: "legion-daemon:CORE", kind: "session" },
+  created_at: "2026-11-16T09:40:00Z",
+  id: 12,
+  issue_key: "CORE-1",
+  notify: false,
+  payload: {
+    claim: null,
+    key: "CORE-1",
+    previous_claim: {
+      actor: { id: "legion-core-core-1-implementer", kind: "session" },
+      at: "2026-11-16T09:00:00Z",
+    },
+    reason: "released",
+    repo: null,
+    resolved_repo: null,
+    status: "in_progress",
+  },
+  project: "CORE",
+  seq: 4,
+  type: "issue.released",
+};
+
+function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = true) {
+  const fetchedAt: number[] = [];
+  const listSteps = spyOn(api, "listSteps").mockImplementation(async () => {
+    fetchedAt.push(Date.now());
+    return read();
+  });
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
+  });
+  const tab = (active: boolean) => (
+    <QueryClientProvider client={client}>
+      <StepsTab active={active} issueKey="CORE-1" />
+    </QueryClientProvider>
+  );
+  const view = render(tab(shown));
+  return {
+    deliver: () => refreshQueries(client, eventRefreshTargets(released)),
+    deliverAll: () => refreshQueries(client),
+    fetchedAt,
+    listSteps,
+    restore: () => {
+      view.unmount();
+      client.clear();
+      listSteps.mockRestore();
+    },
+    show: (active: boolean) => view.rerender(tab(active)),
+  };
+}
+
+function columnsReading(text: string): string[] {
+  const table = screen.getByRole("table", { name: "Steps of task default" });
+  const headers = within(table)
+    .getAllByRole("columnheader")
+    .map((header) => header.textContent ?? "");
+  return within(table)
+    .getAllByRole("row")
+    .slice(1)
+    .flatMap((row) =>
+      within(row)
+        .getAllByRole("cell")
+        .flatMap((cell, index) => (cell.textContent === text ? [headers[index] ?? ""] : []))
+    );
+}
+
+test("an event of the issue redraws the Steps tab's rows with what the records now hold", async () => {
+  await onFakeClock(async () => {
+    let answer: IssueSteps = {
+      issue: "CORE-1",
+      tasks: [
+        {
+          document: null,
+          needs: null,
+          steps: [stepRecord({ ended_at: null, id: "implement-1", result: "" })],
+          task: "default",
+        },
+      ],
+    };
+    const tab = renderLiveTab(() => answer);
+    try {
+      await tick(0);
+      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+      expect(columnsReading("running")).toEqual(["Result", "Answered by"]);
+
+      answer = {
+        issue: "CORE-1",
+        tasks: [
+          {
+            document: null,
+            needs: null,
+            steps: [stepRecord({ id: "implement-1" })],
+            task: "default",
+          },
+        ],
+      };
+      tab.deliver();
+      await tick(1_500);
+      expect(screen.getByRole("cell", { name: "passed" })).toBeDefined();
+      expect(screen.queryByRole("cell", { name: "running" })).toBeNull();
+      expect(tab.listSteps).toHaveBeenCalledTimes(2);
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+test("a record written 30 seconds after its event shows with no other event and no reload", async () => {
+  await onFakeClock(async () => {
+    let answer = NO_STEPS;
+    const tab = renderLiveTab(() => answer);
+    try {
+      await tick(301_000, 1_000);
+      tab.deliver();
+      await tick(0);
+      expect(screen.getByRole("region", { name: "Steps empty state" })).toBeDefined();
+
+      await tick(30_000, 1_000);
+      answer = {
+        issue: "CORE-1",
+        tasks: [
+          { document: null, needs: null, steps: [stepRecord({ id: "late-run" })], task: "default" },
+        ],
+      };
+      await tick(14_000, 1_000);
+      expect(screen.queryByRole("table")).toBeNull();
+      await tick(1_000);
+      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+      expect(screen.getByRole("cell", { name: "passed" })).toBeDefined();
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+test("one event with nothing new makes seven reads in ten minutes and none after the 300th second", async () => {
+  await onFakeClock(async () => {
+    const tab = renderLiveTab(() => NO_STEPS);
+    try {
+      await tick(301_000, 1_000);
+      const before = tab.listSteps.mock.calls.length;
+      const start = Date.now();
+      tab.deliver();
+      await tick(300_000, 1_000);
+      expect(tab.fetchedAt.slice(before).map((at) => at - start)).toEqual([
+        0, 2_000, 5_000, 15_000, 45_000, 120_000, 300_000,
+      ]);
+      await tick(300_000, 1_000);
+      expect(tab.listSteps).toHaveBeenCalledTimes(before + 7);
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+test("a refresh of the whole cache, as after a gap in the feed, starts a catch-up", async () => {
+  await onFakeClock(async () => {
+    const tab = renderLiveTab(() => NO_STEPS);
+    try {
+      await tick(301_000, 1_000);
+      const before = tab.listSteps.mock.calls.length;
+      const start = Date.now();
+      tab.deliverAll();
+      await tick(300_000, 1_000);
+      expect(tab.fetchedAt.slice(before).map((at) => at - start)).toEqual([
+        0, 2_000, 5_000, 15_000, 45_000, 120_000, 300_000,
+      ]);
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+test("a second event during a catch-up stops the first list and runs its own whole", async () => {
+  await onFakeClock(async () => {
+    const tab = renderLiveTab(() => NO_STEPS);
+    try {
+      await tick(301_000, 1_000);
+      const before = tab.listSteps.mock.calls.length;
+      const firstAt = Date.now();
+      tab.deliver();
+      await tick(8_000, 1_000);
+      const secondAt = Date.now();
+      tab.deliver();
+      await tick(600_000, 1_000);
+      const reads = tab.fetchedAt.slice(before);
+      expect(reads.filter((at) => at < secondAt).map((at) => at - firstAt)).toEqual([
+        0, 2_000, 5_000,
+      ]);
+      expect(reads.filter((at) => at >= secondAt).map((at) => at - secondAt)).toEqual([
+        0, 2_000, 5_000, 15_000, 45_000, 120_000, 300_000,
+      ]);
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
+test("a tab not shown and a hidden page read nothing, and each catches up once shown", async () => {
+  await onFakeClock(async () => {
+    const tab = renderLiveTab(() => NO_STEPS, false);
+    try {
+      await tick(0);
+      tab.deliver();
+      await tick(600_000, 1_000);
+      expect(tab.listSteps).not.toHaveBeenCalled();
+
+      tab.show(true);
+      const shownAt = Date.now();
+      await tick(600_000, 1_000);
+      expect(tab.fetchedAt.map((at) => at - shownAt)).toEqual([
+        0, 2_000, 5_000, 15_000, 45_000, 120_000, 300_000,
+      ]);
+
+      tab.deliver();
+      await tick(3_000, 1_000);
+      const beforeHiding = tab.listSteps.mock.calls.length;
+      act(() => focusManager.setFocused(false));
+      tab.deliver();
+      await tick(600_000, 1_000);
+      expect(tab.listSteps).toHaveBeenCalledTimes(beforeHiding);
+
+      act(() => focusManager.setFocused(true));
+      const visibleAt = Date.now();
+      await tick(600_000, 1_000);
+      expect(tab.fetchedAt.slice(beforeHiding).map((at) => at - visibleAt)).toEqual([
+        0, 2_000, 5_000, 15_000, 45_000, 120_000, 300_000,
+      ]);
+    } finally {
+      tab.restore();
+      focusManager.setFocused(undefined);
+    }
+  });
+});
+
+test("a catch-up read that fails after one that answered keeps the rows, under the failure and Retry", async () => {
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    let failing = false;
+    const tab = renderLiveTab(() => {
+      if (failing) {
+        throw new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
+      }
+      return {
+        issue: "CORE-1",
+        tasks: [
+          {
+            document: null,
+            needs: null,
+            steps: [stepRecord({ id: "implement-1" })],
+            task: "default",
+          },
+        ],
+      };
+    });
+    const rowsUnderFailure = () => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain(
+        "Couldn't load the steps of CORE-1: the database is busy"
+      );
+      const table = screen.getByRole("table", { name: "Steps of task default" });
+      expect(within(table).getByRole("cell", { name: "passed" })).toBeDefined();
+      expect(alert.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      return alert;
+    };
+    try {
+      await tick(0);
+      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+
+      failing = true;
+      await tick(2_000, 1_000);
+      expect(tab.listSteps).toHaveBeenCalledTimes(2);
+      rowsUnderFailure();
+      failing = false;
+      await tick(3_000, 1_000);
+      expect(tab.listSteps).toHaveBeenCalledTimes(3);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+
+      failing = true;
+      await tick(295_000, 1_000);
+      expect(tab.listSteps).toHaveBeenCalledTimes(7);
+      await tick(3_600_000, 60_000);
+      expect(tab.listSteps).toHaveBeenCalledTimes(7);
+      const alert = rowsUnderFailure();
+
+      failing = false;
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(tab.listSteps).toHaveBeenCalledTimes(8);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+    } finally {
+      tab.restore();
+    }
+  });
+});

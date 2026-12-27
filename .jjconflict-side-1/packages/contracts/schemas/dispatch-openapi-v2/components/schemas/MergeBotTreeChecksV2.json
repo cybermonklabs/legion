@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "tree_checks": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotTreeCheckV2"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "tree_checks"
+  ],
+  "type": "object"
+}

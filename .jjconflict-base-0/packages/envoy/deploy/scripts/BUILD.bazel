@@ -1,0 +1,69 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+filegroup(
+    name = "files",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "autodeploy_test.sh",
+            "up-dispatch_test.sh",
+        ],
+    ),
+)
+
+tool_harness_test(
+    name = "autodeploy_test",
+    size = "medium",
+    src = "autodeploy_test.sh",
+    data = [
+        ":files",
+        "//bazel/postgres:locale",
+        "//bazel/postgres:locale_ctype",
+        "//packages/envoy:deploy_compose",
+    ],
+    deadline = 900,
+    env = {"AUTODEPLOY_TEST_LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)"},
+    parts = "--groups",
+    shard_count = 2,
+    tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+    ],
+)
+
+tool_harness_test(
+    name = "up_dispatch_test",
+    size = "medium",
+    timeout = "short",
+    src = "up-dispatch_test.sh",
+    data = [
+        ":files",
+        "//packages/envoy:deploy_compose",
+    ],
+    tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+    ],
+)
+
+exports_files(
+    [
+        "autodeploy.sh",
+        "autodeploy_test.sh",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["compose-2.12.2_test.sh"],
+    visibility = ["//visibility:private"],
+)
+
+all_files()

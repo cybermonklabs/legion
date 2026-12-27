@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+    The worker image pins the shared public leak check at `leak-check-v49`, replacing
+    `leak-check-v47`. `legion gh`'s read rule is proven against the new tag.
+    The check no longer refuses Theorem's names, hosts or session ids: its opt-in categories,
+    private repository names (`PUBLIC_LEAK_CHECK_REPO_NAMES`) and internal references
+    (`PUBLIC_LEAK_CHECK_INTERNAL`), are gone, and a value of either variable is ignored. A push to
+    cybermonklabs/legion, or its old name sjawhar/legion, no longer refuses Theorem's repository
+    names or the Dispatch tailnet host (the rule `leak-check-v44` added); it gets the scope of any
+    public push, and it is scanned whatever its cached visibility. Credentials, the customer's
+    name, private code and held fuzz targets are refused as before.
+    The pin also includes `leak-check-v48`'s `--build-bytecode-for -- DIR` mode, so a pre-push
+    call whose remote is named `--build-bytecode-for` is refused (exit 2), as a remote named for
+    any other mode word already is.
+    The `gh` read classification, visibility and fork-parent lookups, and install command forms
+    are unchanged.
+
+    A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
+    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v49`'s
+    manifest digest, `59832e349b01f6e56a6a5fa712b6f1b09b5dbe3e1ecfbe89ff044de81296abc6`, in the
+    same change as the image. Under the old digest, a pod on this image starts no role agent.
+time: 2026-12-15T22:14:00Z
+custom:
+    Issue: INFRA-4192

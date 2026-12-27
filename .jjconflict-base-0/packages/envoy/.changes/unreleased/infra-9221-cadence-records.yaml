@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  Dispatch excludes merge train acceptance records from a session's unanswered-write count and omits that count when the write itself is an acceptance record.
+time: 2026-12-20T21:44:30Z

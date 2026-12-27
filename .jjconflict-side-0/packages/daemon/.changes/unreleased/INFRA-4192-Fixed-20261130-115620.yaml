@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A phase worker whose task names no pull request no longer takes a fork's pull request for the issue's. The worker prompt found the pull request with `gh pr list --head legion/<issue>`, which also lists a fork's pull request on a branch of that name, newest first, so a fork opened after the issue's own pull request was read as it: the worker compared the fork's head with the commit it pushed, pushed an empty commit to carry it, and then stopped with a WAITING line instead of completing. The lookup now asks for `isCrossRepository` and takes only a pull request whose head is in the repository itself, as the daemon's own reads have since #6369.
+time: 2026-11-30T11:56:20Z
+custom:
+  Issue: INFRA-4192

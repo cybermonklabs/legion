@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+    `legionIssue` takes `pullRequests`, each pull request of the issue's set, the pull request of
+    its task and each pull request the issue links, in any repository, each the pull request view
+    with `task` and `linked`. `pullRequest` is the task's own pull request, open or merged, or the
+    newest open pull request of the set where the issue has none, and its `repo` can name any
+    repository for a linked
+    pull request. `legionCloseWait` takes `pullRequests`, each pull request of the issue's set that
+    holds its close, with `repo`, `number`, `hold` and `since`. The daemon API fixtures hold the
+    entry 20261204221307 pull-requests (`contracts/20261204221307_pull-requests.json`).
+time: 2026-12-04T21:04:25Z
+custom:
+    Issue: pr5781

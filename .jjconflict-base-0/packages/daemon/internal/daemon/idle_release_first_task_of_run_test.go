@@ -1,0 +1,150 @@
+package daemon
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTaskOfItsRun(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []struct {
+		name string
+		arm  func(r *pauseRig, issue record.Issue, implementer supervise.Claim) int64
+	}{
+		{name: "the release", arm: func(r *pauseRig, _ record.Issue, implementer supervise.Claim) int64 {
+			r.putClaim(implementer)
+			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
+				now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			issue, err := runner.issue(r.ctx, pauseIssue)
+			if err != nil {
+				r.t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
+			}
+			if err := runner.armBackstops(r.ctx, issue); err != nil {
+				r.t.Fatalf("arm the backstops of %s's release: %v", pauseIssue, err)
+			}
+			return 0
+		}},
+		{name: "the stop transaction", arm: func(r *pauseRig, _ record.Issue, implementer supervise.Claim) int64 {
+			held := r.pauseLegion()
+			r.mustStop(implementer, supervise.PauseStop{Pause: held.ID})
+			return held.ID
+		}},
+		{name: "a cancel of its release while paused", arm: func(r *pauseRig, issue record.Issue, implementer supervise.Claim) int64 {
+			r.markReleased(implementer)
+			if _, err := r.pool.Exec(r.ctx, `update issue_releases set generation = $2 where issue = $1`, pauseIssue,
+				int64(issue.Generation)); err != nil {
+				r.t.Fatalf("mark the release of %s at run %d: %v", pauseIssue, issue.Generation, err)
+			}
+			held := r.pauseLegion()
+			r.cancelRelease()
+			return held.ID
+		}},
+	} {
+		for _, c := range []struct {
+			name                          string
+			generation, servingGeneration uint64
+			rowEntry                      int64
+			completed                     bool
+			backstop                      bool
+			why                           string
+			noServedEntry                 bool
+			noTask, confirmed             bool
+			taskGeneration                uint64
+			taskPhase                     phase.Phase
+		}{
+			{name: "the sixth control: a claim that has retired no run holds the first task of run 1",
+				generation: 1, servingGeneration: 0, rowEntry: 1, backstop: true,
+				why: "nothing sends its first task again, so the backstop is the one wake that delivers it"},
+			{name: "the sixth control: a claim kept across run 2 still serving run 1 holds the first task of run 2",
+				generation: 2, servingGeneration: 1, rowEntry: 2, backstop: true,
+				why: "nothing sends its first task again, so the backstop is the one wake that delivers it"},
+			{name: "a claim that has retired no run holds the first task of run 1, and its row records its completion",
+				generation: 1, servingGeneration: 0, rowEntry: 1, completed: true,
+				why: "its completion of its row's entry stands, so it owes nothing a wake could bring back"},
+			{name: "a claim kept across run 2 still serving run 1 holds the first task of run 2, and its row records its completion",
+				generation: 2, servingGeneration: 1, rowEntry: 2, completed: true,
+				why: "its completion of its row's entry stands, so it owes nothing a wake could bring back"},
+			{name: "a claim kept across run 2 still serving run 1, which served no entry, holds the first task of run 2",
+				generation: 2, servingGeneration: 1, rowEntry: 2, noServedEntry: true, backstop: true,
+				why: "it is level with its row's entry and still serves an earlier run, and nothing sends its first task again"},
+			{name: "a claim kept across run 2 still serving run 1, which served no entry, holds the first task of run 2, and its row records its completion",
+				generation: 2, servingGeneration: 1, rowEntry: 2, noServedEntry: true, completed: true,
+				why: "its completion of its row's entry stands, so it owes nothing a wake could bring back"},
+			{name: "a claim kept across run 2 holds the first task of run 2 confirmed",
+				generation: 2, servingGeneration: 1, rowEntry: 2, confirmed: true, backstop: true,
+				why: "a turn confirmed the task, so the claim serves run 2 and entry 2, level with its row, and owes its phase"},
+			{name: "a claim kept across run 2 still serving run 1 holds no task",
+				generation: 2, servingGeneration: 1, rowEntry: 2, noTask: true,
+				why: "it holds no task for a wake to deliver and owes nothing"},
+			{name: "a claim kept across run 2 still serving run 1 holds a task of run 1 unconfirmed",
+				generation: 2, servingGeneration: 1, rowEntry: 2, taskGeneration: 1,
+				why: "the task it holds is of another run, so it is no task of the issue's run for a wake to deliver"},
+			{name: "a claim kept across run 2 still serving run 1 holds a task of run 2's retro unconfirmed",
+				generation: 2, servingGeneration: 1, rowEntry: 2, taskPhase: phase.Retro,
+				why: "the task it holds is of another phase, so it is no task of the issue's phase for a wake to deliver"},
+			{name: "a claim that has retired no run holds no task",
+				generation: 1, servingGeneration: 0, rowEntry: 1, noTask: true,
+				why: "it holds no task of the issue's run, so it serves no run and owes nothing"},
+			{name: "a claim that has retired no run holds a task of run 1 unconfirmed, and the issue stands at run 2",
+				generation: 2, servingGeneration: 0, rowEntry: 1, taskGeneration: 1,
+				why: "the task it holds is of another run, so it serves no run and owes nothing"},
+			{name: "a claim that has retired no run holds a task of run 1's retro unconfirmed",
+				generation: 1, servingGeneration: 0, rowEntry: 1, taskPhase: phase.Retro,
+				why: "the task it holds is of another phase, so it serves no run and owes nothing"},
+		} {
+			t.Run(writer.name+"/"+c.name, func(t *testing.T) {
+				r := newPauseRig(t, claim.RoleImplementer)
+				issue := podIssueRecord()
+				issue.Generation = c.generation
+				putOutboxIssue(t, r.pool, r.pauses.records, issue)
+				implementer := r.claim(claim.RoleImplementer, supervise.StateSuspended)
+				implementer.Generation, implementer.ServingGeneration = c.generation, c.servingGeneration
+				implementer.ServedEntry = 0
+				if c.servingGeneration != 0 {
+					implementer.ServedEntry = c.rowEntry - 1
+				}
+				if c.noServedEntry {
+					implementer.ServedEntry = 0
+				}
+				task := undeliveredTask(phase.Implementing, c.rowEntry)
+				task.Generation = c.generation
+				implementer.GivenEntry, implementer.Pending = c.rowEntry, task
+				if c.taskGeneration != 0 {
+					task.Generation = c.taskGeneration
+				}
+				if c.taskPhase != "" {
+					task.Phase = c.taskPhase
+				}
+				if c.confirmed {
+					task.DeliveredAt = task.LastSendFailureAt.Add(time.Minute)
+					task.ConfirmedAt = task.DeliveredAt
+				}
+				if c.noTask {
+					implementer.Pending = nil
+				}
+				r.putPhaseRow(claim.RoleImplementer, c.rowEntry, c.completed)
+
+				if held := writer.arm(r, issue, implementer); held != 0 {
+					if got := r.stops(held, claim.RoleImplementer); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped}) {
+						t.Fatalf("the implementer's stops = %+v, want one stopped and owed no launch", got)
+					}
+				}
+
+				armed := r.count(`select count(*) from pod_wake_backstops where issue = $1 and role = 'implementer' and not fired`, pauseIssue)
+				want := 0
+				if c.backstop {
+					want = 1
+				}
+				if armed != want {
+					t.Errorf("%s of %s's implementer armed %d open backstops, want %d: %s", writer.name, pauseIssue, armed, want, c.why)
+				}
+			})
+		}
+	}
+}

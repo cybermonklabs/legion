@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The load test drives Dispatch's two polls, the question map and the answers list, at ten times
+  production's mean rates (`loadtest/routes-polls.txt`, 641.7 and 374.1 requests a second).
+  `loadgen seed-polls` writes the fixtures those reads need through Dispatch, reads each count back
+  and records them in `polls-seed.json`: question blocks on 300 specs, 60 documents that copy a
+  spec's ask, reply chains of depths 1, 5 and 50, asks, issue messages, and 200 filled answers
+  windows beside 200 empty ones. `stack.sh seed --polls` runs it and links the chains' replies.
+  `loadgen run` fills the mix's placeholders from that file (`-polls-seed`) and refuses a mix that
+  names one the file cannot fill. `run-step.sh --before-window <script>` runs a check after the
+  reset and refuses the step before its window when the check fails, and `polls-check.sh` is that
+  check for a polls step. Each route's entry in `summary.json` counts the arrivals scheduled in the
+  window (`scheduled`) and those the in-flight cap dropped (`dropped_inflight_cap`).
+  `loadgen server-latency` reads a step's `dispatch.log` and judges each listed route's server
+  time (p95 at most 300 ms, p99 at most 1 s, at most one 5xx in 1,000), and with `--scheduled`
+  its 200s against 95% of what the step scheduled; a step `summary.json` sets aside gets no
+  verdict. `polls-limits.sh` runs both polls and a writes step at two commits on one seed.
+time: 2026-12-03T22:04:08Z
+custom:
+    Issue: loadtest-polls

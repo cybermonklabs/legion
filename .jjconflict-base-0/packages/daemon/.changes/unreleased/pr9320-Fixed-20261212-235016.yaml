@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The removal of a tree a role can write (`rolefile.RemoveTree`) reads every directory's names into
+  one buffer for the whole walk, where it read each directory through an `os.File` with a buffer of
+  its own. Removing a chain of directories 20,000 deep now allocates 0.9 MB of heap, where it
+  allocated 3.7 MB; under `-race`, whose `sync.Pool` drops one return of `os`'s directory buffer in
+  four, it allocates 1.8 MB, where it allocated 46 MB, past its test's 32 MiB bound.
+time: 2026-12-12T23:50:16Z
+custom:
+    Issue: pr9320

@@ -1,0 +1,5 @@
+kind: Changed
+body: '`dispatch_result` needs `issue`, `check`, `verdict` and `commit`, and its example names no role. Its `role` argument is taken for one release and the command does not send it; a retraction and the `project` form still refuse it.'
+time: 2026-11-30T14:12:37.321465952Z
+custom:
+    Issue: pr6484

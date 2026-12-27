@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The no-act carry tests (`internal/dispatch/docs`, `seededActDocument`) shut their document
+  service down through `docstest.Shutdown`, so a shutdown that never returns fails the test by
+  name. Before, the cleanup called `Shutdown` directly: on the held clock the service now runs on,
+  its drain budget is armed on a clock nothing moves, so a stalled shutdown hung the test binary
+  until `go test`'s timeout.
+time: 2026-12-10T09:51:10Z
+custom:
+    Issue: no-act-carry-settlement

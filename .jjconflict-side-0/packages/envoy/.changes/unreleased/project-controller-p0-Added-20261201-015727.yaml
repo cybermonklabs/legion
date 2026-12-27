@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A project's registered Legion controller can make work P0 in that project without the
+  `p0` scope. Its broker credential must prove the registered session. Dispatch stores that
+  session only when the project's daemon proves its identity and holds `legion-status`.
+  The shared agent token cannot publish a session or use the controller's P0 exception.
+  An issue event carries `p0_role: controller` when the write used the exception.
+time: 2026-12-01T01:57:27Z
+custom:
+    Issue: project-controller-p0

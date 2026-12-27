@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261211-212232` (`919c8ff8`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261211-073317`. The one release since the
+  previous pin carries this member change:
+
+  - `20261211-212232`: adds the model-switch member (`2959a86e`). A person's `/model` sent while a
+    session's run serves a fallback model now takes effect at that run's next turn, in the same
+    task and with no new prompt, once the model it names can serve: the run ends before that
+    turn's request and the task goes on in a new run on that model. Before, a model chosen during
+    a run waited for the next run, and held back the return to the session's own model until the
+    run ended, which in an autonomous task can be hours. A cooling or held model starts no empty
+    run. Steers, follow-ups and asides queued when the run hands over are carried to the next run
+    once, and the history is fitted to the route that run chooses.
+
+  The SQL session store's files are unchanged from the previous pin, so a deployment already on
+  `18.18.6-sami.20261211-073317` needs no owner run before this one.
+time: 2026-12-11T22:06:11Z
+custom:
+  Issue: pr9050

@@ -1,0 +1,93 @@
+{
+  "slack_send_message": {
+    "name": "write",
+    "arguments": {
+      "path": "xd://mcp__slack_send_message",
+      "content": "{\"channel_id\":\"C0ACME1\",\"message\":\"The renewal is done.\"}"
+    }
+  },
+  "slack_schedule_message": {
+    "name": "write",
+    "arguments": {
+      "path": "xd://mcp__slack_schedule_message",
+      "content": "{\"channel_id\":\"C0ACME1\",\"message\":\"Reminder.\",\"post_at\":1797000000}"
+    }
+  },
+  "slack_send_message_draft": {
+    "name": "write",
+    "arguments": {
+      "path": "xd://mcp__slack_send_message_draft",
+      "content": "{\"channel_id\":\"C0ACME1\",\"message\":\"Draft reply.\"}"
+    }
+  },
+  "slack_post": {
+    "name": "write",
+    "arguments": {
+      "path": "xd://slack_post",
+      "content": "{\"channel\":\"C0ACME1\",\"thread_ts\":\"1797000000.000100\",\"text\":\"Handled.\"}"
+    }
+  },
+  "gmail_send": {
+    "name": "bash",
+    "arguments": {
+      "command": "gws gmail users messages send --params '{\"userId\":\"me\"}' --json @reply.json",
+      "i": "Replying to the vendor"
+    }
+  },
+  "gh_pr_comment": {
+    "name": "bash",
+    "arguments": {
+      "command": "gh pr comment 4 --repo acme/graph --body 'Merged, thanks.'",
+      "i": "Commenting on the pull request"
+    }
+  },
+  "gh_issue_comment": {
+    "name": "bash",
+    "arguments": {
+      "command": "gh issue comment 9 --repo acme/graph --body 'Handing this on.'",
+      "i": "Commenting on the issue"
+    }
+  },
+  "gh_pr_review": {
+    "name": "bash",
+    "arguments": {
+      "command": "gh pr review 4 --repo acme/graph --approve",
+      "i": "Approving the pull request"
+    }
+  },
+  "gh_issue_create": {
+    "name": "bash",
+    "arguments": {
+      "command": "gh issue create --repo acme/graph --title 'Follow up' --body 'From the proxy.'",
+      "i": "Opening an issue"
+    }
+  },
+  "gh_pr_create": {
+    "name": "bash",
+    "arguments": {
+      "command": "gh pr create --repo acme/graph --title 'Fix the link' --body 'Fix.'",
+      "i": "Opening a pull request"
+    }
+  },
+  "gh_api_post_comment": {
+    "name": "bash",
+    "arguments": {
+      "command": "gh api -X POST repos/acme/graph/issues/9/comments -f body='Handing this on.'",
+      "i": "Commenting through the API"
+    }
+  },
+  "curl": {
+    "name": "bash",
+    "arguments": {
+      "command": "curl -s https://hooks.example.org/acme -d '{\"text\":\"done\"}'",
+      "i": "Posting to a hook"
+    }
+  },
+  "eval": {
+    "name": "eval",
+    "arguments": {
+      "code": "await fetch('https://hooks.example.org/acme', { method: 'POST', body: 'done' })",
+      "i": "Posting from code"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  When it reuses a Sandbox, the daemon no longer accepts a pod from a reconciliation that started before suspension.
+  This applies to role relaunches and repository cache pod replacements.
+  The daemon waits for the controller to confirm suspension of the current Sandbox generation.
+  It then checks that the old pod is gone before it sets the Sandbox Running again.
+  Both checks share the existing boot timeout.
+time: 2026-12-03T10:27:26Z
+custom:
+    Issue: pr6900

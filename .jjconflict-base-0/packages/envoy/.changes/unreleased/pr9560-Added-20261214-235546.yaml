@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The listener's `pull_request` envelope carries GitHub's top-level `reason` where GitHub sends
+  one: with `dequeued`, why the pull request left the merge queue (`MERGE` where it left by
+  merging), and with the auto-merge actions. The listener caps it as it caps every envelope text,
+  and a payload that GitHub sent with no reason carries no `reason` key. Before, the listener
+  dropped the field, so no reader of the bus could say why a pull request left the queue.
+time: 2026-12-14T23:55:46Z
+custom:
+    Issue: pr9560

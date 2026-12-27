@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The `dispatch` skill no longer says that a one-project credential links only its own issues: it
+  can link an issue of another project, but not of a private project that it does not name. The
+  skill also says that `dispatch proxy` exits with the status of its command, or with 2 when it
+  cannot start, and that the usage error of `dispatch proxy` and of `dispatch login` names only
+  the first bad argument. The `envoy` skill's `references/check-settlement.md` says that each
+  `check_runs` entry of a settlement holds `conclusion`, GitHub's own word for that run.
+time: 2026-12-02T06:43:16Z
+custom:
+    Issue: pr6718

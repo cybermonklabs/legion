@@ -1,0 +1,74 @@
+# gazelle:ignore
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+exports_files(
+    ["graph.py"],
+    visibility = ["//bazel:__pkg__"],
+)
+
+go_library(
+    name = "check_lib",
+    srcs = ["check.go"],
+    importpath = "github.com/sjawhar/legion/bazel/casecap",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "check",
+    embed = [":check_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# Fabricated completion records and JUnit; no test body waits on the clock.
+go_test(
+    name = "check_test",
+    size = "small",
+    srcs = ["check_test.go"],
+    embed = [":check_lib"],
+)
+
+# Millisecond graph controls without invoking Bazel.
+harness_test(
+    name = "graph_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.graph_test",
+        "casecap.seed_test",
+    ],
+    data = [
+        "graph.py",
+        "graph_test.py",
+        "seed.py",
+        "seed_test.py",
+        "stale.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel:size_ratchet.py",
+    ],
+)
+
+# Graph controls using the pinned TypeScript syntax tree reader.
+tool_harness_test(
+    name = "bun_timeouts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.bun_timeouts_test",
+    ],
+    data = [
+        "bun-timeout-ast.cjs",
+        "bun_timeouts.py",
+        "bun_timeouts_test.py",
+        "graph.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/bun:typescript",
+    ],
+    env = {
+        "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)",
+    },
+    tools = ["node"],
+)

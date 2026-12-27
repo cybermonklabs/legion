@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents describe the `approve` field in sign-in lists and the
+  `machine_account` and `thumbprint` fields for box sign-in approval lookups.
+  The CLI and web app use a shared short-thumbprint test fixture.
+time: 2026-11-29T14:09:40Z
+custom:
+    Issue: pr6279

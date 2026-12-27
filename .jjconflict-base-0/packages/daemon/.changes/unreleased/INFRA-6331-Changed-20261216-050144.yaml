@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The role prompts stop review and test rounds at three.
+  A tester's fail and a reviewer's request for changes each count as a round.
+  After the third round no round starts again: the planner, the tester and the reviewer step back, talk on Envoy and write one new plan that fixes the root cause of all the findings, and then the implementer, the tester and the reviewer work through it together on Envoy in one pass.
+  The architect gives them its diagnosis, and no longer lets converging rounds run; `skill://legion-stalled-work` drops its "accept the rounds" choice.
+  No size ceiling applies to the composed role prompts any more: the size test and the live proof's ceiling step and controls are deleted, as the owner deleted the size test on the role rebuild's pull request.
+time: 2026-12-16T05:01:44Z
+custom:
+    Issue: INFRA-6331

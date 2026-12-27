@@ -1,0 +1,501 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	refusedPadMargin    = 64 << 10
+	refusedTextSlack    = 8 << 10
+	listenerBodyLimit   = 4 << 20
+	natsRefusal         = "too large to publish whole"
+	refusedWithin       = 5 * time.Minute
+	refusedSettle       = 2*outboxLease + 10*time.Second
+	refusedRoundReasons = "the live proof of the listener's refusal opens this round so that an update ask has a round to ask about"
+)
+
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
+func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
+	p := &refusalProof{}
+	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, supervising: p.supervising})
+	p.rig = r
+	p.key = r.cfg.Project + "-1"
+	p.merger, p.architect, p.controller = r.token(p.key, claim.RoleMerger), r.token(p.key, claim.RoleArchitect), claim.ControllerToken(r.project)
+	r.seed(rigSeed{issue: p.key, phase: phase.Merging, role: claim.RoleMerger, task: rigSmokeTask})
+	p.seedArchitect()
+	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
+	p.publishes = &rigPublishes{next: http.DefaultTransport}
+	r.front.proxy.Transport = p.publishes
+	p.levels = &syncBuffer{}
+	r.daemon = newRecordingLog(slog.New(slog.NewMultiHandler(r.daemon.inner, slog.NewJSONHandler(p.levels, nil))))
+	r.boot()
+	r.step("the-merger-the-architect-and-the-controller-hold-their-roles", p.rolesHeld)
+	r.step("each-kind-is-set-up-to-reach-its-publish-past-the-max-payload", p.setUp)
+	r.step("the-listener-answers-each-large-publish-413-once", p.refusedOnce)
+	r.step("each-large-row-leaves-the-outbox", p.rowsLeft)
+	r.step("the-daemon-logs-each-refusal-once-at-error-and-no-failure", p.loggedOnce)
+	r.step("a-small-role-message-reaches-the-mergers-session", p.smallDelivered)
+}
+
+type refusalProof struct {
+	*rig
+	key                           string
+	merger, architect, controller claim.Token
+	publishes                     *rigPublishes
+	levels                        *syncBuffer
+
+	mu  sync.Mutex
+	sup *supervisor
+
+	rows []refusedRow
+}
+
+type refusedRow struct {
+	id    int64
+	kind  record.OutboxKind
+	topic string
+	key   string
+}
+
+func (p *refusalProof) supervising(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sup = sup
+}
+
+func (p *refusalProof) heldSupervisor() *supervisor {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sup
+}
+
+func (p *refusalProof) seedArchitect() {
+	t := p.t
+	t.Helper()
+	writePrompt(t, p.cfg, p.admitLaunching(p.key, claim.RoleArchitect))
+	p.note("seeded %s's architect %s mid-launch, with no task pending", p.key, p.architect)
+}
+
+func (p *refusalProof) rolesHeld() {
+	for _, token := range []claim.Token{p.merger, p.architect, p.controller} {
+		session := p.registered("registration", token)
+		var holder, state string
+		var err error
+		if !testwait.Holds(time.Minute, time.Second, func() bool {
+			holder, state, err = p.roleHolder(token)
+			return err == nil && holder == session && state == notify.StateLive
+		}) {
+			p.fails("role-holder", "the listener names %q (%q) the holder of %s, want its session %s, live (%v)", holder, state, token, session, err)
+		}
+		p.note("GET /v1/roles/%s names %s, %s", token, holder, state)
+	}
+	for _, token := range []claim.Token{p.merger, p.architect} {
+		var held api.OperatorClaim
+		if !testwait.Holds(paneReady, time.Second, func() bool {
+			held = p.claim(token)
+			return held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle)
+		}) {
+			p.fails("ready", "%s is %s after %s, want ready or idle; its workers' output is under %s", token, held.State, paneReady, p.rt.paneLogs)
+		}
+		p.note("%s is %s in session %s", token, held.State, held.Session)
+	}
+}
+
+func (p *refusalProof) setUp() {
+	maxPayload := p.nats.js.Conn().MaxPayload()
+	if maxPayload <= 0 {
+		p.fails("max-payload", "the rig's nats-server answers a max payload of %d bytes", maxPayload)
+	}
+	pad := strings.Repeat("x", int(maxPayload)+refusedPadMargin)
+	request := 2 * (len(pad) + refusedTextSlack)
+	if request >= listenerBodyLimit {
+		p.fails("http-limit", "a message past the max payload of %d bytes makes a request of up to %d bytes, which the listener's body bound of %d bytes refuses before NATS is asked",
+			maxPayload, request, listenerBodyLimit)
+	}
+	p.note("the rig's nats-server takes a message of at most %d bytes whole; each large row's padded field is %d bytes, and its request at most %d of the listener's %d",
+		maxPayload, len(pad), request, listenerBodyLimit)
+
+	sup := p.heldSupervisor()
+	if sup == nil {
+		p.fails("update-round", "the boot handed the proof no supervisor")
+	}
+	pod := "rig-refusal-" + strings.ToLower(randomSuffix(p.t))
+	round := supervise.PodRound(pod)
+	if !sup.post(p.merger, supervise.PodUpdateOpen{Claim: p.merger, Round: round, Reasons: refusedRoundReasons}) {
+		p.fails("update-round", "the supervisor took no event for %s", p.merger)
+	}
+	var recorded string
+	if !testwait.Holds(time.Minute, time.Second, func() bool {
+		recorded = p.claim(p.merger).UpdateRound
+		return recorded == round
+	}) {
+		p.fails("update-round", "%s records the update round %q a minute after the post of %s", p.merger, recorded, round)
+	}
+	p.note("%s records the update round %s", p.merger, round)
+
+	forward, conflict := "rig-forward-"+pad, "rig-conflict-"+pad
+	now := time.Now()
+	removed := record.PullRequest{
+		Issue: p.key, Repo: liveRepo, Number: 86, Branch: claim.IssueBranch(p.key), Base: "main",
+		HeadSHA: forward, HeadUpdatedAt: now, State: record.PullRequestOpen, Failing: []string{}, CheckRuns: []record.AttemptRun{},
+		ConflictingHead: forward, Mergeability: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+	}
+	conflicting := record.PullRequest{
+		Issue: p.key, Repo: liveRepo, Number: 87, Branch: "rig-refusal-conflict", Base: "main",
+		HeadSHA: conflict, HeadUpdatedAt: now, State: record.PullRequestOpen, Failing: []string{}, CheckRuns: []record.AttemptRun{},
+		ConflictingHead: conflict, Mergeability: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+		ConflictNotice: &record.ConflictNoticeState{Head: conflict, Generation: 1, Phase: phase.Merging, Owner: p.merger},
+	}
+	ctx := context.Background()
+	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := p.records.PutPullRequest(ctx, tx, removed); err != nil {
+			return err
+		}
+		return p.records.PutPullRequest(ctx, tx, conflicting)
+	}); err != nil {
+		p.fails("pull-requests", "record pull requests 86 and 87 of %s: %v", p.key, err)
+	}
+	p.note("recorded %s#86 for the merge-queue removal and %s#87 for the conflict notice assigned to %s",
+		liveRepo, liveRepo, p.merger)
+
+	mergerTopic := notify.RoleTopicPrefix + string(p.merger)
+	large := []struct {
+		payload record.OutboxPayload
+		topic   string
+		padded  int
+	}{
+		{record.Notice{Kind: "phase-finished", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
+			notify.RoleTopicPrefix + string(p.architect), len(pad)},
+		{record.ControllerNotice{Kind: "held", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
+			notify.RoleTopicPrefix + string(p.controller), len(pad)},
+		{record.MergeQueueRemoval{Number: 86, Head: forward}, mergerTopic, len(forward)},
+		{record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Reviewing, To: phase.Implementing,
+			Count: 1, Counts: map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 1}, Prompt: pad}, mergerTopic, len(pad)},
+		{record.PhaseEnded{Role: claim.RoleMerger, From: phase.Merging, To: phase.AwaitingChildren, Reason: pad}, mergerTopic, len(pad)},
+		{record.CapPrompt{Role: claim.RoleMerger, Claim: p.merger, Body: pad}, mergerTopic, len(pad)},
+		{record.RoleMessage{Role: string(p.merger), Body: record.ConflictNotice(&conflicting), Conflict: &record.ConflictDelivery{
+			Generation: 1, Phase: phase.Merging, Repo: liveRepo, Number: 87, Head: conflict}}, mergerTopic, len(conflict)},
+		{record.UpdateAsk{Role: claim.RoleMerger, Claim: p.merger, Round: round, Pod: pod, Text: pad}, mergerTopic, len(pad)},
+	}
+	rows := make([]record.OutboxRow, 0, len(large))
+	for _, each := range large {
+		row, err := record.NewOutboxRow(p.key, each.payload, time.Now())
+		if err != nil {
+			p.fails("payload", "a %s row of %s: %v", each.payload.OutboxKind(), p.key, err)
+		}
+		rows = append(rows, row)
+	}
+	ids := make([]int64, len(rows))
+	created := make([]time.Time, len(rows))
+	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for at, row := range rows {
+			id, err := p.records.EnqueueID(ctx, tx, row)
+			if err != nil {
+				return err
+			}
+			ids[at] = id
+			if err := tx.QueryRow(ctx, `select created_at from outbox where id = $1`, id).Scan(&created[at]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		p.fails("enqueue", "put the eight rows of %s on the outbox: %v", p.key, err)
+	}
+	p.rows = p.rows[:0]
+	for at, row := range rows {
+		key := record.OutboxPublishKey(ids[at], created[at])
+		if ask, ok := large[at].payload.(record.UpdateAsk); ok {
+			key = record.UpdateAskKey(ask.Claim, ids[at], created[at])
+		}
+		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, key: key})
+		p.note("row %d (%s), its padded field %d bytes, publishes to %s", ids[at], row.Kind, large[at].padded, large[at].topic)
+	}
+}
+
+func (p *refusalProof) refusedOnce() {
+	if len(p.rows) != 8 {
+		p.fails("publish", "the proof put %d large rows on the outbox, want eight", len(p.rows))
+	}
+	testwait.Holds(refusedWithin, time.Second, func() bool {
+		for _, row := range p.rows {
+			if len(p.publishes.of(row.key)) == 0 {
+				return false
+			}
+		}
+		return true
+	})
+	var missing []string
+	for _, row := range p.rows {
+		if len(p.publishes.of(row.key)) == 0 {
+			missing = append(missing, p.rowState(row))
+		}
+	}
+	if len(missing) > 0 {
+		p.keepPublishes()
+		p.fails("publish", "no publish of %d of the eight rows reached the front within %s: %s", len(missing), refusedWithin, strings.Join(missing, "; "))
+	}
+	var last time.Time
+	for _, row := range p.rows {
+		first := p.publishes.of(row.key)[0]
+		switch {
+		case first.topic != row.topic:
+			p.fails("topic", "row %d (%s) was published to %s, want %s", row.id, row.kind, first.topic, row.topic)
+		case first.size >= listenerBodyLimit:
+			p.fails("http-limit", "row %d (%s) was a request of %d bytes, past the listener's body bound of %d", row.id, row.kind, first.size, listenerBodyLimit)
+		case first.status != http.StatusRequestEntityTooLarge:
+			p.fails("413", "the listener answered row %d (%s) %d, want 413: %s", row.id, row.kind, first.status, first.answer)
+		case !strings.Contains(first.answer, natsRefusal):
+			p.fails("nats-refusal", "the listener's 413 for row %d (%s) is %s, which is not NATS's refusal of a message too large (%q)",
+				row.id, row.kind, first.answer, natsRefusal)
+		}
+		if first.at.After(last) {
+			last = first.at
+		}
+		p.note("row %d (%s): a request of %d bytes to %s, answered %d at %s: %s",
+			row.id, row.kind, first.size, first.topic, first.status, clockAt(first.at), strings.TrimSpace(first.answer))
+	}
+	time.Sleep(time.Until(last.Add(refusedSettle)))
+	p.keepPublishes()
+	var again []string
+	for _, row := range p.rows {
+		seen := p.publishes.of(row.key)
+		if len(seen) == 1 {
+			continue
+		}
+		statuses := make([]string, 0, len(seen))
+		for _, each := range seen {
+			statuses = append(statuses, fmt.Sprintf("%d at %s", each.status, clockAt(each.at)))
+		}
+		again = append(again, fmt.Sprintf("row %d (%s) %d times (%s)", row.id, row.kind, len(seen), strings.Join(statuses, ", ")))
+	}
+	if len(again) > 0 {
+		p.fails("413-once", "%s after the last first refusal at %s, the listener was sent %s; want each row once", refusedSettle, clockAt(last), strings.Join(again, "; "))
+	}
+	p.note("%s after the last first refusal at %s, each of the eight rows had been published once", refusedSettle, clockAt(last))
+}
+
+func (p *refusalProof) rowsLeft() {
+	var still []string
+	for _, row := range p.rows {
+		var there bool
+		if err := p.st.Pool().QueryRow(context.Background(), "select exists(select 1 from outbox where id = $1)", row.id).Scan(&there); err != nil {
+			p.fails("row-left", "read outbox row %d: %v", row.id, err)
+		}
+		if there {
+			still = append(still, p.rowState(row))
+		}
+	}
+	if len(still) > 0 {
+		p.fails("row-left", "%d of the eight rows are still on the outbox after the listener refused them: %s", len(still), strings.Join(still, "; "))
+	}
+	p.note("none of the eight rows is on the outbox")
+}
+
+func (p *refusalProof) loggedOnce() {
+	logs := p.levels.String()
+	refused := loggedMessages(p.t, logs, messageRefusedLine)
+	failed := loggedMessages(p.t, logs, "outbox row failed")
+	for _, row := range p.rows {
+		named := func(line map[string]any) bool { return line["row"] == float64(row.id) }
+		var lines []map[string]any
+		for _, line := range refused {
+			if named(line) {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 {
+			p.fails("refusal-line", "the daemon logged %q %d times for row %d (%s), want once: %v", messageRefusedLine, len(lines), row.id, row.kind, lines)
+		}
+		line := lines[0]
+		reason, _ := line["error"].(string)
+		_, counted := line["attempts"].(float64)
+		if line["level"] != "ERROR" || line["kind"] != string(row.kind) || line["issue"] != p.key || !counted || !strings.Contains(reason, natsRefusal) {
+			p.fails("refusal-line", "the line for row %d is %v, want it at ERROR naming kind %s, issue %s, its attempts and an error carrying %q",
+				row.id, line, row.kind, p.key, natsRefusal)
+		}
+		if i := slices.IndexFunc(failed, named); i >= 0 {
+			p.fails("no-failure-line", "the daemon logged %v for row %d (%s), a failure it would retry", failed[i], row.id, row.kind)
+		}
+		p.note("row %d (%s): %q at %v, attempts %v, error %q", row.id, row.kind, messageRefusedLine, line["level"], line["attempts"], reason)
+	}
+	p.note("no line %q names any of the eight rows", "outbox row failed")
+}
+
+func (p *refusalProof) smallDelivered() {
+	held := p.claim(p.merger)
+	if held.Session == "" {
+		p.fails("session", "%s holds no session the message could reach", p.merger)
+	}
+	marker := "RIG-REFUSAL-" + randomSuffix(p.t)
+	row, err := record.NewOutboxRow(p.key, record.RoleMessage{Role: string(p.merger), Body: "the message after the refused ones: " + marker}, time.Now())
+	if err != nil {
+		p.fails("enqueue", "a role message of %s: %v", p.key, err)
+	}
+	var id int64
+	var createdAt time.Time
+	if err := store.Transact(context.Background(), p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if id, err = p.records.EnqueueID(ctx, tx, row); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select created_at from outbox where id = $1`, id).Scan(&createdAt)
+	}); err != nil {
+		p.fails("enqueue", "put the role message of %s on the outbox: %v", p.key, err)
+	}
+	p.note("row %d (%s) to %s carries %s", id, row.Kind, p.merger, marker)
+	var cards []string
+	if !testwait.Holds(3*time.Minute, time.Second, func() bool {
+		cards = rigCards(p.claim(p.merger).SessionFile, marker)
+		return len(cards) > 0
+	}) {
+		p.fails("delivery", "no Envoy card of %s's transcript (session %s) holds %s within 3m of row %d; %s",
+			p.merger, held.Session, marker, id, p.rowState(refusedRow{id: id, kind: row.Kind}))
+	}
+	if len(cards) != 1 {
+		p.fails("delivery", "%d Envoy cards of %s's transcript hold %s, want one:\n%s", len(cards), p.merger, marker, strings.Join(cards, "\n---\n"))
+	}
+	if now := p.claim(p.merger).Session; now != held.Session {
+		p.fails("session", "%s names session %s now, not %s, the session whose transcript the step read", p.merger, now, held.Session)
+	}
+	p.note("the transcript of %s's session %s holds the message once:\n%s", p.merger, held.Session, indentOutput(cards[0]))
+	for _, seen := range p.publishes.of(record.OutboxPublishKey(id, createdAt)) {
+		p.note("its publish to %s was answered %d at %s", seen.topic, seen.status, clockAt(seen.at))
+	}
+}
+
+func (p *refusalProof) rowState(row refusedRow) string {
+	var attempts int
+	var next time.Time
+	var last string
+	err := p.st.Pool().QueryRow(context.Background(), "select attempts, next_at, coalesce(last_error, '') from outbox where id = $1", row.id).Scan(&attempts, &next, &last)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return fmt.Sprintf("row %d (%s) has left the outbox", row.id, row.kind)
+	case err != nil:
+		return fmt.Sprintf("row %d (%s) could not be read: %v", row.id, row.kind, err)
+	}
+	return fmt.Sprintf("row %d (%s) is on the outbox after %d attempts, due at %s, its last error %q", row.id, row.kind, attempts, clockAt(next), last)
+}
+
+func (p *refusalProof) keepPublishes() {
+	type kept struct {
+		Row          int64  `json:"row"`
+		Kind         string `json:"kind"`
+		Topic        string `json:"topic"`
+		At           string `json:"at"`
+		RequestBytes int    `json:"request_bytes"`
+		Status       int    `json:"status"`
+		Answer       string `json:"answer"`
+	}
+	var all []kept
+	for _, row := range p.rows {
+		for _, seen := range p.publishes.of(row.key) {
+			all = append(all, kept{Row: row.id, Kind: string(row.kind), Topic: seen.topic, At: seen.at.UTC().Format(time.RFC3339Nano),
+				RequestBytes: seen.size, Status: seen.status, Answer: seen.answer})
+		}
+	}
+	body, err := json.MarshalIndent(all, "", "  ")
+	if err != nil {
+		p.t.Fatalf("encode the rows' publishes: %v", err)
+	}
+	writeProofFile(p.t, filepath.Join(p.evidence, "refused-publishes.json"), string(body)+"\n")
+}
+
+const rigPublishAnswerBound = 4 << 10
+
+type rigPublishes struct {
+	next http.RoundTripper
+
+	mu   sync.Mutex
+	seen []rigPublish
+}
+
+type rigPublish struct {
+	at     time.Time
+	key    string
+	topic  string
+	size   int
+	status int
+	answer string
+}
+
+func (f *rigPublishes) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Method != http.MethodPost || request.URL.Path != "/v1/messages/publish" || request.Body == nil {
+		return f.next.RoundTrip(request)
+	}
+	body, err := io.ReadAll(request.Body)
+	request.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	passed := request.Clone(request.Context())
+	passed.Body = io.NopCloser(bytes.NewReader(body))
+	passed.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	passed.ContentLength = int64(len(body))
+	var named struct {
+		Topic     string `json:"topic"`
+		DedupeKey string `json:"dedupe_key"`
+	}
+	_ = json.Unmarshal(body, &named)
+	response, err := f.next.RoundTrip(passed)
+	seen := rigPublish{key: named.DedupeKey, topic: named.Topic, size: len(body)}
+	if err == nil {
+		var answer []byte
+		answer, err = io.ReadAll(response.Body)
+		response.Body.Close()
+		response.Body = io.NopCloser(bytes.NewReader(answer))
+		seen.status, seen.answer = response.StatusCode, string(answer[:min(len(answer), rigPublishAnswerBound)])
+	}
+	if err != nil {
+		seen.answer = err.Error()
+	}
+	seen.at = time.Now()
+	f.mu.Lock()
+	f.seen = append(f.seen, seen)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return response, nil
+}
+
+func (f *rigPublishes) of(key string) []rigPublish {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []rigPublish
+	for _, seen := range f.seen {
+		if seen.key == key {
+			out = append(out, seen)
+		}
+	}
+	return out
+}

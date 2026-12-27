@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The operator guides describe all three token-shaped runs that the daemon withholds.
+    At boot a token-shaped `provider_keys` variable is named `provider_keys entry <n>`,
+    with entries counted from 1, not `provider_keys.<VAR>`.
+time: 2026-11-29T11:38:58Z
+custom:
+    Issue: provider-key-redaction-docs

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The results read takes GitHub's 422 `not_available` on a compare (a diff too long to generate)
+  as GitHub's answer that the branch does not carry the commit, or that the commit does not hold
+  the merge, and no longer as a failed read: a commit whose history holds the other leaves an
+  empty diff, so GitHub cannot fail to build it. Where no other branch carries a result's commit,
+  the Verification tab now reads `other_commit` for it, not `unknown`, and a merge's landing and a
+  check's basis no longer stay unknown on such a commit.
+time: 2026-12-07T13:18:00Z
+custom:
+    Issue: pr7747

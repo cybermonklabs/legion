@@ -1,0 +1,514 @@
+//go:build linux
+
+package leakguard
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"golang.org/x/sys/unix"
+)
+
+func swapLauncher() string {
+	return `#!/bin/sh
+while [ -n "${SWAP_GO:-}" ] && [ ! -e "$SWAP_GO" ]; do
+  kill -0 ` + strconv.Itoa(os.Getpid()) + ` 2>/dev/null || exit 1
+  sleep 0.01
+done
+exec /bin/sh "$(dirname "$(readlink -f "$0")")/public_leak_check.py" "$@"
+`
+}
+
+const (
+	swapRefuses = "cat >/dev/null 2>&1\necho 'LEAK CHECK: refusing: one of ours'\nexit 3\n"
+	swapClears  = "cat >/dev/null 2>&1\necho ran >>\"$SWAP_RAN\"\nexit 0\n"
+)
+
+func swapInstall(t *testing.T, launcher, program string) (string, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "leak-check")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		checkName:             launcher,
+		checkProgram:          program,
+		"README.md":           "# the check's readme\n",
+		"must-pass-lines.txt": "a line the self-test must pass\n",
+	}
+	for name, body := range files {
+		if err := testexec.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	digest, err := Manifest(theTag, func(name string) ([]byte, error) { return []byte(files[name]), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, checkName), digest
+}
+
+func TestUntaggedCheckUsesInstalledScannerConfig(t *testing.T) {
+	t.Parallel()
+	check, legacyDigest := swapInstall(t, swapLauncher(), swapClears)
+	dir := filepath.Dir(check)
+	config := filepath.Join(dir, "gitleaks.toml")
+	const rules = "title = 'tmux fixture'\n"
+	if err := os.WriteFile(config, []byte(rules), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256sumLineDigest(t, dir, []string{
+		"public-leak-check.sh", "public_leak_check.py", "README.md", "must-pass-lines.txt", "gitleaks.toml",
+	})
+	private := t.TempDir()
+	shared := func(want string) (sharedRun, error) {
+		guard := New(Options{
+			Check: check, Env: []string{CheckerVar + "=" + want}, PrivateCopyBase: private,
+		})
+		return guard.sharedCheck("verify the untagged checker")
+	}
+	t.Run("copies verified config", func(t *testing.T) {
+		run, err := shared(digest)
+		if err != nil {
+			t.Fatalf("sharedCheck with the installed config digest: %v", err)
+		}
+		t.Cleanup(run.remove)
+		got, err := os.ReadFile(filepath.Join(run.dir, "gitleaks.toml"))
+		if err != nil || string(got) != rules {
+			t.Fatalf("private gitleaks.toml = %q, %v; want %q", got, err, rules)
+		}
+	})
+	requireRefusal := func(t *testing.T, want string) {
+		t.Helper()
+		run, err := shared(want)
+		if err == nil {
+			run.remove()
+			t.Fatal("sharedCheck accepted the wrong manifest digest")
+		}
+		var failure *SetupFailure
+		if !errors.As(err, &failure) || failure.Why != whyOtherCheck {
+			t.Fatalf("sharedCheck error = %v; want manifest refusal", err)
+		}
+	}
+	t.Run("refuses digest without installed config", func(t *testing.T) {
+		requireRefusal(t, legacyDigest)
+	})
+	t.Run("refuses config digest after config removal", func(t *testing.T) {
+		if err := os.Remove(config); err != nil {
+			t.Fatal(err)
+		}
+		requireRefusal(t, digest)
+	})
+}
+
+func swapPlace(dir, name, body string) error {
+	next := filepath.Join(dir, ".next")
+	if err := testexec.WriteFile(next, []byte(body), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(next, filepath.Join(dir, name))
+}
+
+func watchInstall(t *testing.T, dir string) int {
+	t.Helper()
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatalf("inotify: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if _, err := unix.InotifyAddWatch(fd, dir, unix.IN_CLOSE_NOWRITE); err != nil {
+		t.Fatalf("inotify watch of %s: %v", dir, err)
+	}
+	return fd
+}
+
+func readInotifyNames(t *testing.T, ctx context.Context, fd int, each func(name string) bool) {
+	buf := make([]byte, 64<<10)
+	for ctx.Err() == nil {
+		n, err := unix.Read(fd, buf)
+		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
+			_, _ = unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 50)
+			continue
+		}
+		if err != nil {
+			t.Errorf("inotify read: %v", err)
+			return
+		}
+		for off := 0; off+unix.SizeofInotifyEvent <= n; {
+			event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off]))
+			raw := buf[off+unix.SizeofInotifyEvent : off+unix.SizeofInotifyEvent+int(event.Len)]
+			off += unix.SizeofInotifyEvent + int(event.Len)
+			if !each(strings.TrimRight(string(raw), "\x00")) {
+				return
+			}
+		}
+	}
+}
+
+func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
+	closed := map[string]bool{}
+	readInotifyNames(t, ctx, fd, func(name string) bool {
+		closed[name] = true
+		if closed["README.md"] && closed["must-pass-lines.txt"] && armed.CompareAndSwap(true, false) {
+			clear(closed)
+			if err := swapPlace(dir, checkProgram, evil); err != nil {
+				t.Error(err)
+				return false
+			}
+			swaps.Add(1)
+			if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+				t.Error(err)
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
+	t.Parallel()
+	const rounds = 10
+	for _, shape := range []struct {
+		name  string
+		write func(t *testing.T, ctx context.Context, g *Guard) error
+	}{
+		{"a text", func(t *testing.T, ctx context.Context, g *Guard) error {
+			return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		}},
+		{"a push", func(t *testing.T, ctx context.Context, g *Guard) error {
+			return g.Push(ctx, PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+				Updates: []Update{{LocalRef: "refs/heads/x", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
+		}},
+		{"a gh call", func(t *testing.T, ctx context.Context, g *Guard) error {
+			_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+			return err
+		}},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			check, digest := swapInstall(t, swapLauncher(), swapRefuses)
+			dir := filepath.Dir(check)
+			marks := t.TempDir()
+			goFile, ranFile := filepath.Join(marks, "go"), filepath.Join(marks, "ran")
+			env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "SWAP_GO="+goFile, "SWAP_RAN="+ranFile)
+			guard := func() *Guard {
+				return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), Env: env})
+			}
+
+			fd := watchInstall(t, dir)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			var armed atomic.Bool
+			var swaps atomic.Int64
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer cancel()
+				swapper(t, ctx, fd, dir, swapClears, goFile, &armed, &swaps)
+			}()
+			stop := func() {
+				cancel()
+				<-done
+			}
+			t.Cleanup(stop)
+
+			cleared, refused, other := 0, 0, []string{}
+			for round := range rounds {
+				armed.Store(true)
+				err := shape.write(t, ctx, guard())
+				var refusal *Refusal
+				switch {
+				case err == nil:
+					cleared++
+				case errors.As(err, &refusal):
+					refused++
+				default:
+					other = append(other, err.Error())
+				}
+				if swaps.Load() != int64(round+1) {
+					stop()
+					t.Fatalf("round %d: the writer swapped %d times in %d rounds, so this row proves nothing (inotify saw no read of the install)", round, swaps.Load(), round+1)
+				}
+				if err := swapPlace(dir, checkProgram, swapRefuses); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(goFile); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stop()
+			ran, _ := os.ReadFile(ranFile)
+			t.Logf("%s: %d rounds, %d swaps: %d cleared, %d refused, %d other %q; the writer's program ran %d times",
+				shape.name, rounds, swaps.Load(), cleared, refused, len(other), other, strings.Count(string(ran), "ran"))
+			if cleared != 0 || refused != rounds || len(ran) != 0 {
+				t.Fatalf("%d of %d writes the deployment's program refuses were cleared, %d refused, by a program swapped in after %s=%s held",
+					cleared, rounds, refused, CheckerVar, digest)
+			}
+		})
+	}
+}
+
+func TestAReadIsProvenByTheProgramTheDigestCovered(t *testing.T) {
+	t.Parallel()
+	launcher := "#!/bin/sh\nprintf '# rewritten while the check ran\\nexit 0\\n' >\"$SWAP_INSTALL/public_leak_check.py\"\n" +
+		"exec /bin/sh \"$(dirname \"$(readlink -f \"$0\")\")/public_leak_check.py\" \"$@\"\n"
+	program := "# stands for the shared check a read rule was proven against\ncat >/dev/null 2>&1\nexit 0\n"
+	check, digest := swapInstall(t, launcher, program)
+	env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "SWAP_INSTALL="+filepath.Dir(check))
+	var asked []string
+	guard := New(Options{Visibility: answers(Public, &asked), Env: env})
+	answer, err := guard.GhCall(bound(t), GhRequest{Args: []string{"search", "code", "x"}, Repo: "invented-org/invented-repo", Sent: &GhSent{},
+		WritesNothing: true, ProvenCheck: hexSHA256(program)})
+	if now, _ := os.ReadFile(filepath.Join(filepath.Dir(check), checkProgram)); string(now) == program {
+		t.Fatalf("the launcher did not rewrite the install's program, so this row proves nothing")
+	}
+	if err != nil || answer.Read != GhReadCheckedOnly || len(asked) != 0 {
+		t.Fatalf("GhCall = %+v, %v, visibility asked of %q; want the read cleared by the check alone, proven by the program the digest covered", answer, err, asked)
+	}
+}
+
+const recordingLauncher = `#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+{
+  echo "from $here"
+  stat -c '%a %n' "$here" "$here"/*
+  if [ -n "${PUBLIC_LEAK_CHECK_STDIN:-}" ]; then echo "stdin $(readlink "$PUBLIC_LEAK_CHECK_STDIN")"; fi
+} >>"$LEAK_CHECK_RECORD"
+exec /bin/sh "$here/public_leak_check.py" "$@"
+`
+
+type runRecord struct {
+	from  []string
+	modes map[string]string
+	stdin []string
+}
+
+func readRunRecord(t *testing.T, path string) runRecord {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the check recorded nothing: %v", err)
+	}
+	ran := runRecord{modes: map[string]string{}}
+	for line := range strings.Lines(string(raw)) {
+		head, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch head {
+		case "from":
+			ran.from = append(ran.from, rest)
+		case "stdin":
+			ran.stdin = append(ran.stdin, rest)
+		case "checked":
+		default:
+			ran.modes[rest] = head
+		}
+	}
+	return ran
+}
+
+func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
+	base, err := copyBase(PrivateCopyBase, privateCopyFallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base, err = filepath.EvalSymlinks(base); err != nil {
+		t.Fatal(err)
+	}
+	if base == tmpdir {
+		t.Fatalf("the copy's base is the TMPDIR of this test, so this row proves nothing")
+	}
+	text := func(t *testing.T, g *Guard) error {
+		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+	}
+	push := func(t *testing.T, g *Guard) error {
+		return g.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+			Updates: []Update{{LocalRef: "refs/heads/x", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
+	}
+	cleared := func(t *testing.T, err error) {
+		if err != nil {
+			t.Fatalf("got %v, want the write cleared", err)
+		}
+	}
+	rows := []struct {
+		name    string
+		program string
+		write   func(t *testing.T, g *Guard) error
+		want    func(t *testing.T, err error)
+		runs    int
+	}{
+		{"a write the check clears", passes, text, cleared, 1},
+		{"a write the check refuses", refuses, text, func(t *testing.T, err error) { refusal(t, err) }, 1},
+		{"a check that cannot finish", cannotFinish, text, func(t *testing.T, err error) { setupFailure(t, err) }, 1},
+		{"a push the check clears", passes, push, cleared, 1},
+		{"a push the check refuses", refuses, push, func(t *testing.T, err error) { refusal(t, err) }, 1},
+		{"a gh call the check asks twice", leakguardtest.Reading(0, ""), func(t *testing.T, g *Guard) error {
+			_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body-file", "-"}, Stdin: strings.NewReader("a body\n"),
+				Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+			return err
+		}, cleared, 2},
+	}
+	guard := func(t *testing.T, check, record string, extra ...string) *Guard {
+		env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, "LEAK_CHECK_RECORD="+record, "TMPDIR="+tmpdir)
+		return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), Env: append(env, extra...)})
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			check, digest := swapInstall(t, recordingLauncher, tc.program)
+			record := filepath.Join(t.TempDir(), "record")
+			tc.want(t, tc.write(t, guard(t, check, record, CheckerVar+"="+digest)))
+			ran := readRunRecord(t, record)
+			if len(ran.from) != tc.runs {
+				t.Fatalf("the check ran %d times (%q), want %d", len(ran.from), ran.from, tc.runs)
+			}
+			copied := ran.from[0]
+			for _, from := range ran.from[1:] {
+				if from != copied {
+					t.Errorf("a later go ran from %s, want the first go's copy %s", from, copied)
+				}
+			}
+			if filepath.Dir(copied) != base || copied == filepath.Dir(check) {
+				t.Errorf("the check ran from %s, want a directory of its own under %s, not the install %s", copied, base, filepath.Dir(check))
+			}
+			want := map[string]string{copied: "700", filepath.Join(copied, checkName): "500"}
+			for _, name := range ManifestFiles(theTag)[1:] {
+				want[filepath.Join(copied, name)] = "400"
+			}
+			for path, mode := range want {
+				if ran.modes[path] != mode {
+					t.Errorf("%s ran with the mode %q, want %s", path, ran.modes[path], mode)
+				}
+			}
+			for _, stdin := range ran.stdin {
+				if filepath.Dir(stdin) != copied {
+					t.Errorf("the second go read its standard input from %s, want a file of the copy %s", stdin, copied)
+				}
+			}
+			if _, err := os.Lstat(copied); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the copy %s is still there once the call answered (%v)", copied, err)
+			}
+		})
+	}
+	t.Run("no digest told", func(t *testing.T) {
+		check, _ := swapInstall(t, recordingLauncher, passes)
+		record := filepath.Join(t.TempDir(), "record")
+		cleared(t, text(t, guard(t, check, record)))
+		install, err := filepath.EvalSymlinks(filepath.Dir(check))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ran := readRunRecord(t, record); len(ran.from) != 1 || ran.from[0] != install {
+			t.Fatalf("the check ran from %q, want once from where it was found, %s", ran.from, install)
+		}
+	})
+}
+
+func TestACallersPrivateCopyBaseIsWhereTheCopyIsMade(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a 0555 directory, so it cannot stand for one the daemon's user cannot write")
+	}
+	unwritable := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(unwritable, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unwritable, 0o755) })
+	text := func(g *Guard) error {
+		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+	}
+	guard := func(t *testing.T, check, digest, record, base string) *Guard {
+		env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "LEAK_CHECK_RECORD="+record)
+		g := New(Options{Visibility: answers(Private, nil), Env: env, PrivateCopyBase: base})
+		if base == "" {
+			g.privateBase, g.privateFallback = unwritable, unwritable
+		}
+		return g
+	}
+
+	t.Run("the caller's directory", func(t *testing.T) {
+		mine := t.TempDir()
+		if err := os.Chmod(mine, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		check, digest := swapInstall(t, recordingLauncher, passes)
+		record := filepath.Join(t.TempDir(), "record")
+		g := guard(t, check, digest, record, mine)
+		if g.privateBase != mine || g.privateFallback != mine {
+			t.Fatalf("New made the copy's base %s and its fallback %s, want %s for both", g.privateBase, g.privateFallback, mine)
+		}
+		if err := text(g); err != nil {
+			t.Fatalf("the write under the caller's directory = %v, want it cleared", err)
+		}
+		ran := readRunRecord(t, record)
+		resolved, err := filepath.EvalSymlinks(mine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ran.from) != 1 || filepath.Dir(ran.from[0]) != resolved {
+			t.Fatalf("the check ran from %q, want once from a copy under %s", ran.from, resolved)
+		}
+	})
+	t.Run("no directory of the caller's", func(t *testing.T) {
+		check, digest := swapInstall(t, recordingLauncher, passes)
+		record := filepath.Join(t.TempDir(), "record")
+		failed := setupFailure(t, text(guard(t, check, digest, record, "")))
+		if !strings.Contains(failed.Error(), "could not be copied where only this role can reach it") || !strings.Contains(failed.Error(), unwritable) {
+			t.Fatalf("the write with no directory of the caller's = %q, want the copy under %s refused", failed.Error(), unwritable)
+		}
+		if _, err := os.Stat(record); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the check ran with no copy made (%v)", err)
+		}
+	})
+}
+
+func TestAFailedPrivateCopyAnswersAParentSwappedForAFifo(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	base, out := filepath.Join(root, "private"), filepath.Join(root, "out")
+	if err := os.Mkdir(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if _, err := unix.InotifyAddWatch(fd, base, unix.IN_ATTRIB); err != nil {
+		t.Fatal(err)
+	}
+	held := aHeldCheck()
+	err = beforeTheFirstWrite(t, base, "leak-check-*", func(dir string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		chmodded := false
+		readInotifyNames(t, ctx, fd, func(name string) bool {
+			chmodded = name == filepath.Base(dir)
+			return !chmodded
+		})
+		if !chmodded {
+			return base, errors.New("the private copy directory was not chmodded")
+		}
+		if err := os.Rename(base, out); err != nil {
+			return base, err
+		}
+		return base, unix.Mkfifo(base, 0o600)
+	}, "the failed private copy with "+base+" swapped for a fifo", func() error {
+		_, err := held.privateCopy(base, base)
+		return err
+	})
+	if !errors.Is(err, unix.ENOTDIR) {
+		t.Errorf("the private copy answered %v, want its first file refused once the parent is no directory (ENOTDIR)", err)
+	}
+	stillFifo(t, base)
+}

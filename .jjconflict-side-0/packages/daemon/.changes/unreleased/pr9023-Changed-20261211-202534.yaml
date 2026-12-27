@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+    The worker image pins the shared public leak check at `leak-check-v45` (`ARG LEAK_CHECK_TAG`),
+    in place of `leak-check-v44`, and `legion gh`'s list of reads is proven against `leak-check-v45`
+    (`ghroute.ReadsProvenCheckTag`, `ghroute.ReadsProvenCheckSHA256`). `leak-check-v45` carries
+    `leak-check-v44`'s rule for pushes to `cybermonklabs/legion` unchanged, and changes only how a
+    push reads the destination's branches before it counts what the destination holds: it reads the
+    default-branch tip even where the destination advertises no `HEAD` symref (it falls back to an
+    advertised `main`, then `master`), retries a failed read of the destination's branches once,
+    names in a refusal a tip it still cannot read with the `git fetch` that fixes it, and never
+    fetches the old tip of a branch the push updates or deletes. `leak-check-v44` fetched the
+    default branch's tip even when the push updated or deleted that branch, so a push that
+    force-updates or deletes the destination's default branch, from a clone that lacks its tip,
+    now counts less as held and can be refused for a line `leak-check-v44` cleared. The check's
+    read of which `gh` calls are reads, its visibility read, its fork-parent lookup, the launcher
+    (`public-leak-check.sh`), its `--help` output and `must-pass-lines.txt` are `leak-check-v44`'s,
+    so the call forms, exit statuses and install Legion depends on are unchanged.
+
+    A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
+    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v45`'s
+    manifest digest, `11a4deaab8af0aa37cc27bb8df200c7cc69d3ee583b8ae0d2bba00046aa356e9`, in the
+    same change as the image. Under the old digest, a pod on this image starts no role agent.
+time: 2026-12-11T20:25:34Z
+custom:
+    Issue: pr9023

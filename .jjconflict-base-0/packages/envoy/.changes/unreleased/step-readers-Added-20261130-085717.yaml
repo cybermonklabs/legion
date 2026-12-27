@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The issue page's Steps tab shows each run's commits, each cut to ten characters and both whole
+  in its title, and marks a fix with the check it fixes.
+time: 2026-11-30T08:57:17Z
+custom:
+  Issue: step-readers

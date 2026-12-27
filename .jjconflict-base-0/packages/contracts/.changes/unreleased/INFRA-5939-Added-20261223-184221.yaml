@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  GET /api/v1/issues/{key} takes artifacts=documents to list only documents and give the count of all live artifacts. The issue read and its artifact list take versions=latest to give the latest and most recently reviewed version rows with a count of the complete history. Requests without these parameters get the same response as before.
+time: 2026-12-23T18:42:21Z
+custom:
+    Issue: INFRA-5939

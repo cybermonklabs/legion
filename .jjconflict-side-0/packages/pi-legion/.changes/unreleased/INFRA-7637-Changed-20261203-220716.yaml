@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    The `legion-worker` skill's new `references/repository-guides.md` explains where to find
+    a repository's guides and what each role does with them. The `legion-architect` plan
+    reference tells the architect to list the matched guides in each task it writes. The
+    `references/pr-body.md` reference tells the implementer to include the repository's own
+    sections and lines in the pull request body alongside Legion's.
+time: 2026-12-03T22:07:16Z
+custom:
+    Issue: INFRA-7637

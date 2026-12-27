@@ -26,6 +26,7 @@ func (c *mergeCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id 
 	c.installationsRead = append(c.installationsRead, id)
 	if FreshToken(ctx) {
 		c.freshListings++
+		FreshTokenMinted(ctx)
 	}
 	if c.listingErr != nil {
 		return nil, c.listingErr

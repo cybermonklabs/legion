@@ -1,0 +1,517 @@
+package embedqueue
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+//go:embed testdata/main_coverage_query.sql
+var mainCoverageQuery string
+
+type coverageRow struct {
+	kind                   string
+	indexed                bool
+	items, current, failed int64
+	oldest                 *int64
+}
+
+func (r coverageRow) String() string {
+	oldest := "null"
+	if r.oldest != nil {
+		oldest = strconv.FormatInt(*r.oldest, 10)
+	}
+	return fmt.Sprintf("%s indexed=%t items=%d current=%d failed=%d oldest=%s", r.kind, r.indexed, r.items, r.current, r.failed, oldest)
+}
+
+func coverageRowsOf(t *testing.T, tx pgx.Tx, statement, identity string) ([]string, map[string]coverageRow) {
+	t.Helper()
+	rows, err := tx.Query(context.Background(), statement, identity)
+	if err != nil {
+		t.Fatalf("run the coverage statement for %q: %v", identity, err)
+	}
+	defer rows.Close()
+	var rendered []string
+	byKind := map[string]coverageRow{}
+	for rows.Next() {
+		var row coverageRow
+		if err := rows.Scan(&row.kind, &row.indexed, &row.items, &row.current, &row.failed, &row.oldest); err != nil {
+			t.Fatalf("scan a coverage row: %v", err)
+		}
+		if row.oldest != nil && *row.oldest < 0 {
+			*row.oldest = 0
+		}
+		rendered = append(rendered, row.String())
+		byKind[row.kind] = row
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the coverage statement for %q: %v", identity, err)
+	}
+	slices.Sort(rendered)
+	return rendered, byKind
+}
+
+func reportRowsOf(report model.SearchCoverage) ([]string, map[string]coverageRow) {
+	var rendered []string
+	byKind := map[string]coverageRow{}
+	for kind, counts := range map[string]model.SearchCoverageCounts{
+		"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock, "comment_block": report.Kinds.CommentBlock,
+		"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart,
+	} {
+		if counts == (model.SearchCoverageCounts{}) {
+			continue
+		}
+		row := coverageRow{kind: kind, indexed: true, items: counts.Items, current: counts.Current, failed: counts.Failed, oldest: counts.OldestLackingSeconds}
+		line := row.String()
+		if counts.Lacking != counts.Items-counts.Current-counts.Failed {
+			line += fmt.Sprintf(" lacking=%d", counts.Lacking)
+		}
+		rendered = append(rendered, line)
+		byKind[kind] = row
+	}
+	for _, kind := range report.NotIndexed {
+		row := coverageRow{kind: kind.Kind, items: kind.Items}
+		rendered = append(rendered, row.String())
+		byKind[kind.Kind] = row
+	}
+	slices.Sort(rendered)
+	return rendered, byKind
+}
+
+func inSavepoint(t *testing.T, tx pgx.Tx, read func(savepoint pgx.Tx)) {
+	t.Helper()
+	ctx := context.Background()
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open a savepoint: %v", err)
+	}
+	defer func() { _ = savepoint.Rollback(ctx) }()
+	read(savepoint)
+}
+
+func headRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
+	t.Helper()
+	inSavepoint(t, tx, func(savepoint pgx.Tx) {
+		ctx := context.Background()
+		if err := planCoverage(ctx, savepoint); err != nil {
+			t.Fatalf("plan Coverage's read as Coverage does: %v", err)
+		}
+		report, err := coverageRead(ctx, savepoint, identity)
+		if err != nil {
+			t.Fatalf("Coverage's read (coverageRead) for %q answers %v, want the counts", identity, err)
+		}
+		rendered, byKind = reportRowsOf(report)
+	})
+	return rendered, byKind
+}
+
+func mainRouteRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
+	t.Helper()
+	inSavepoint(t, tx, func(savepoint pgx.Tx) {
+		mustExec(t, savepoint, mainRouteCoverageSettings)
+		rendered, byKind = coverageRowsOf(t, savepoint, mainRouteCoverageStatement, identity)
+	})
+	return rendered, byKind
+}
+
+const (
+	headSide      = "Coverage's read (coverageRead)"
+	mainRouteSide = "main's route statement (mainRouteCoverageStatement)"
+	mainSide      = "the statement before it (mainCoverageQuery)"
+)
+
+func requireCoverageSidesAgree(t *testing.T, tx pgx.Tx, stage, identity string) (mains, heads map[string]coverageRow) {
+	t.Helper()
+	mainRows, mains := coverageRowsOf(t, tx, mainCoverageQuery, identity)
+	routeRows, _ := mainRouteRowsOf(t, tx, identity)
+	headRows, heads := headRowsOf(t, tx, identity)
+	headRoute, headMain, routeMain := slices.Equal(headRows, routeRows), slices.Equal(headRows, mainRows), slices.Equal(routeRows, mainRows)
+	var differs string
+	switch {
+	case headRoute && headMain:
+		return mains, heads
+	case routeMain:
+		differs = headSide + " differs from the other two"
+	case headMain:
+		differs = mainRouteSide + " differs from the other two"
+	case headRoute:
+		differs = mainSide + " differs from the other two"
+	default:
+		differs = "all three sides differ"
+	}
+	t.Errorf("%s, identity %q, in one snapshot: %s:\n%s:\n  %s\n%s:\n  %s\n%s:\n  %s", stage, identity, differs,
+		headSide, strings.Join(headRows, "\n  "), mainRouteSide, strings.Join(routeRows, "\n  "), mainSide, strings.Join(mainRows, "\n  "))
+	return mains, heads
+}
+
+func requireMainsAnswer(t *testing.T, database *store.Store, stage string) (mains, heads map[string]coverageRow) {
+	t.Helper()
+	return requireMainsAnswerFor(t, database, stage, configuredIdentity)
+}
+
+func requireMainsAnswerFor(t *testing.T, database *store.Store, stage, identity string) (mains, heads map[string]coverageRow) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("%s: begin the snapshot every side reads: %v", stage, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	identities := []string{identity, "", foreignIdentity}
+	if identity != configuredIdentity {
+		identities = append(identities, configuredIdentity)
+	}
+	for _, compared := range identities {
+		mainKinds, headKinds := requireCoverageSidesAgree(t, tx, stage, compared)
+		if compared == identity {
+			mains, heads = mainKinds, headKinds
+		}
+	}
+	return mains, heads
+}
+
+func updateRow(t *testing.T, q querier, kind, id, set string, args ...any) {
+	t.Helper()
+	tag, err := q.Exec(context.Background(), `update embeddings set `+set+` where kind = $1 and id = $2`, append([]any{kind, id}, args...)...)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("update %s %s set %s: %v (rows %d)", kind, id, set, err, tag.RowsAffected())
+	}
+}
+
+func embedRowAs(t *testing.T, q querier, kind, id, identity string) {
+	t.Helper()
+	updateRow(t, q, kind, id, `embedding = $3::vector, model = $4, embedded_hash = content_hash, embedded_at = now()`,
+		embed.Literal(oneVector()), identity)
+}
+
+func seedWindowStates(t *testing.T, q querier) {
+	t.Helper()
+	for position, kind := range windowCoverageKinds {
+		owner := kind + "/oracle"
+		window := func(state, text string) string {
+			t.Helper()
+			enqueueWindow(t, q, kind, owner, state, text, "b1")
+			return owner + "#" + state
+		}
+		waited := func(hours int) string { return strconv.Itoa(position+hours) + " hours" }
+		embedRowAs(t, q, kind, window("current", "A window embedded at its current text"), configuredIdentity)
+		updateRow(t, q, kind, window("pending", "A window waiting for its first vector"), `pending_since = now() - $3::interval`, waited(1))
+		updateRow(t, q, kind, window("dead", "A window whose text the model refused"),
+			`dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $3`, configuredIdentity)
+		older := window("dead-older", "A window that died at a text after the one it was embedded at")
+		embedRowAs(t, q, kind, older, configuredIdentity)
+		updateRow(t, q, kind, older, `embedded_hash = 'an older text', dead = true, confirmed_failures = 10, dead_model = $3`, configuredIdentity)
+		embedRowAs(t, q, kind, window("foreign", "A window another identity embedded"), foreignIdentity)
+		stale := window("stale", "A window embedded at an older text")
+		embedRowAs(t, q, kind, stale, configuredIdentity)
+		updateRow(t, q, kind, stale, `embedded_hash = 'an older text', pending_since = now() - $3::interval`, waited(2))
+		updateRow(t, q, kind, window("blank", " \n\t "), `pending_since = now() - $3::interval`, waited(30))
+		embedRowAs(t, q, kind, window("blank-embedded", "\t"), configuredIdentity)
+		embedRowAs(t, q, kind, window("leading-space", "\n  A window that begins with white space"), configuredIdentity)
+		updateRow(t, q, kind, window("non-ascii", "Ünïcödé, a window that begins outside ASCII"), `pending_since = now() - $3::interval`, waited(5))
+	}
+}
+
+type coverageStates struct {
+	titleRestored, specRestored, specRestoredDocument string
+	titleEdited, specVersioned, specVersionedDocument string
+	rowGone                                           string
+}
+
+func seedEveryCoverageState(t *testing.T, database *store.Store) coverageStates {
+	t.Helper()
+	const project = "ORCL"
+	q := database.Pool
+	number := 0
+	issue := func(title, spec string) (key, document string) {
+		t.Helper()
+		number++
+		key = fmt.Sprintf("%s-%d", project, number)
+		seedIssue(t, database, project, key, title)
+		if spec != "" {
+			document = seedSpec(t, q, project, key, spec)
+		}
+		return key, document
+	}
+	current := func(title, spec string) string {
+		t.Helper()
+		key, _ := issue(title, spec)
+		embedRowAs(t, q, "issue", key, configuredIdentity)
+		return key
+	}
+
+	current("An issue embedded at its title and spec", "## Summary\n\nThe spec it was embedded at.\n")
+	current("An issue with no primary document", "")
+	noVersion, _ := issue("An issue whose primary document has no version", "")
+	mustExec(t, q, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, $2, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')`, noVersion, project)
+	embedRowAs(t, q, "issue", noVersion, configuredIdentity)
+	current("An issue whose spec is blank", " \n\t\n")
+	current("", "A spec under a blank title")
+	current("\t", "A spec under a white-space title")
+	issue("", "")
+	issue(" \t ", "")
+	current("  A title that begins with white space", "")
+	current("Ünïcödé, a title that begins outside ASCII", "## Summary\n\nNaïve café.\n")
+	dead, _ := issue("An issue whose text the model refused", "")
+	updateRow(t, q, "issue", dead, `dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $3`, configuredIdentity)
+	pending, _ := issue("An issue waiting for its first vector", "")
+	updateRow(t, q, "issue", pending, `pending_since = now() - interval '3 hours'`)
+	foreign, _ := issue("An issue another identity embedded", "")
+	embedRowAs(t, q, "issue", foreign, foreignIdentity)
+	older := current("An issue embedded at an older text", "")
+	updateRow(t, q, "issue", older, `embedded_hash = 'an older text'`)
+	noRow, _ := issue("An issue the queue holds no row of", "")
+	mustExec(t, q, `delete from embeddings where kind = 'issue' and id = $1`, noRow)
+	mustExec(t, q, `update issues set created_at = now() - interval '7 hours' where key = $1`, noRow)
+
+	var states coverageStates
+	states.titleRestored = current("A title the trigger saw", "## Summary\n\nA spec.\n")
+	states.specRestored, states.specRestoredDocument = issue("A spec changed in place", "## Summary\n\nThe first version.\n")
+	addVersion(t, q, states.specRestoredDocument, 2, "## Summary\n\nThe latest version, as it was embedded.\n")
+	embedRowAs(t, q, "issue", states.specRestored, configuredIdentity)
+	states.titleEdited = current("A title its trigger sees edited", "")
+	states.specVersioned, states.specVersionedDocument = issue("A spec that takes a new version", "## Summary\n\nThe first version.\n")
+	embedRowAs(t, q, "issue", states.specVersioned, configuredIdentity)
+	states.rowGone = current("An issue whose row goes once its source is recorded", "")
+
+	seedWindowStates(t, q)
+	return states
+}
+
+func changeInputsAfterRecording(t *testing.T, database *store.Store, states coverageStates) {
+	t.Helper()
+	withTableTriggersOff(t, database, "issues", func(q querier) {
+		mustExec(t, q, `update issues set title = 'A title restored with its trigger off' where key = $1`, states.titleRestored)
+	})
+	withTableTriggersOff(t, database, "artifact_versions", func(q querier) {
+		mustExec(t, q, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 2`,
+			states.specRestoredDocument, "## Summary\n\nThe latest version, changed in place.\n")
+	})
+	mustExec(t, database.Pool, `update issues set title = 'A title edited with its trigger on' where key = $1`, states.titleEdited)
+	addVersion(t, database.Pool, states.specVersionedDocument, 2, "## Summary\n\nA new version.\n")
+	mustExec(t, database.Pool, `delete from embeddings where kind = 'issue' and id = $1`, states.rowGone)
+	seedIssue(t, database, "ORCL", "ORCL-UNRECORDED", "An issue embedded after the record run")
+	embedRowAs(t, database.Pool, "issue", "ORCL-UNRECORDED", configuredIdentity)
+	enqueueWindow(t, database.Pool, "document_block", "document_block/oracle", "current", "A window rewritten at a new text", "b1")
+}
+
+func trustedIssues(t *testing.T, database *store.Store, identity string) (trusted, stale int64) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*), count(*) filter (where e.content_hash <> `+contentHash(issueText)+`)
+		from issues i join embeddings e on e.kind = 'issue' and e.id = i.key
+		where not `+nothingToEmbed(issueText)+`
+		  and e.embedding is not null and e.model = $1 and e.embedded_hash = e.content_hash`, identity,
+	).Scan(&trusted, &stale); err != nil {
+		t.Fatalf("count the issues whose row holds a vector of %q at its content_hash: %v", identity, err)
+	}
+	return trusted, stale
+}
+
+func TestCoverageAnswersWhatMainsStatementAnswers(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	states := seedEveryCoverageState(t, database)
+	fillCounts(t, database)
+	requireIssuesCurrent := func(stage string, mains, heads map[string]coverageRow, want int64) {
+		t.Helper()
+		for name, rows := range map[string]map[string]coverageRow{"main's statement": mains, "Coverage's read": heads} {
+			if got := rows["issue"].current; got != want {
+				t.Errorf("%s: %s counts %d issues current, want %d: %v", stage, name, got, want, rows["issue"])
+			}
+		}
+	}
+
+	var sources int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embedding_issue_sources`).Scan(&sources); err != nil || sources != 0 {
+		t.Fatalf("embedding_issue_sources holds %d rows before any record run (%v), want none", sources, err)
+	}
+	requireMainsAnswer(t, database, "before any record run")
+
+	if recordOnce(t, database) == 0 {
+		t.Fatal("the record step recorded no issue's source, so the refresh would read no hash from a row")
+	}
+	mains, heads := requireMainsAnswer(t, database, "after the record step")
+	trusted, stale := trustedIssues(t, database, configuredIdentity)
+	if stale != 0 {
+		t.Fatalf("after the record step %d issues hold a vector at a content_hash that is not their text's, want none yet", stale)
+	}
+	requireIssuesCurrent("after the record step", mains, heads, trusted)
+
+	changeInputsAfterRecording(t, database, states)
+	if err := (CountsDeps{Store: database}).recount(ctx); err != nil {
+		t.Fatalf("recount after the inputs changed: %v", err)
+	}
+	mains, heads = requireMainsAnswer(t, database, "after the inputs changed and one recount")
+	trusted, stale = trustedIssues(t, database, configuredIdentity)
+	if stale != 2 {
+		t.Fatalf("after the inputs changed %d issues hold a vector at a content_hash that is not their text's, want the 2 changed with their triggers off", stale)
+	}
+	requireIssuesCurrent("after the inputs changed and one recount", mains, heads, trusted-stale)
+}
+
+var coverageCostProfiles = []struct{ name, settings string }{
+	{"planCoverage's settings alone", ""},
+	{"random reads nearly free, tuples and operators dear",
+		"set local random_page_cost = 0.001; set local cpu_tuple_cost = 10; set local cpu_operator_cost = 10"},
+	{"random reads dear, sequential reads nearly free, index tuples dear",
+		"set local random_page_cost = 10000; set local seq_page_cost = 0.001; set local cpu_index_tuple_cost = 100"},
+	{"every page nearly free, index tuples free, tuples and operators dear, the whole table cached",
+		"set local random_page_cost = 0.001; set local seq_page_cost = 0.001; set local cpu_tuple_cost = 100; " +
+			"set local cpu_index_tuple_cost = 0.00001; set local cpu_operator_cost = 100; set local effective_cache_size = '1TB'"},
+}
+
+const (
+	windowEmbeddedIndex   = "embeddings_window_embedded_since"
+	windowUnembeddedIndex = "embeddings_window_unembedded_since"
+)
+
+func TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedEveryCoverageState(t, database)
+	for _, statistics := range []struct{ name, statement string }{
+		{"as seeded", ""},
+		{"analyzed", "analyze embeddings"},
+	} {
+		if statistics.statement != "" {
+			mustMaintain(t, database.Pool, statistics.statement)
+		}
+		for _, profile := range coverageCostProfiles {
+			stage := statistics.name + ", " + profile.name
+			plan := explainPlannedUnder(t, database, profile.settings)
+			if explaintest.SeqScansRelation(t, plan, "embeddings") {
+				t.Errorf("%s: the recount's window statement's plan reads embeddings by a Seq Scan:\n%s", stage, plan)
+			}
+			var windows int
+			for _, scan := range explaintest.BitmapHeapScans(t, plan, "embeddings") {
+				if scan.OrOf(windowEmbeddedIndex, windowUnembeddedIndex) {
+					windows++
+				}
+			}
+			var textFilters []string
+			for _, node := range explaintest.Nodes(t, plan) {
+				if node.Relation == "embeddings" && (strings.Contains(node.Filter, "text_snapshot") || strings.Contains(node.Filter, "~")) {
+					textFilters = append(textFilters, node.Type+" (Filter: "+node.Filter+")")
+				}
+			}
+			if windows != 1 {
+				t.Errorf("%s: the recount's window statement's plan holds %d Bitmap Heap Scans of embeddings over a BitmapOr of %s and %s, want one:\n%s",
+					stage, windows, windowEmbeddedIndex, windowUnembeddedIndex, plan)
+			}
+			if len(textFilters) > 0 {
+				t.Errorf("%s: the recount's window statement tests windows' text in a filter of embeddings: %s\n%s", stage, strings.Join(textFilters, "; "), plan)
+			}
+		}
+	}
+}
+
+func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedEveryCoverageState(t, database)
+	mustMaintain(t, database.Pool, `analyze embeddings`)
+	for _, profile := range coverageCostProfiles {
+		plan := func() json.RawMessage {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("%s: begin the transaction that drops the window indexes: %v", profile.name, err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			for _, window := range []string{windowEmbeddedIndex, windowUnembeddedIndex} {
+				mustExec(t, tx, `drop index `+window)
+			}
+			return explainPlannedIn(t, tx, profile.settings)
+		}()
+		var windowsSeqScanned bool
+		var otherReads []string
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "embeddings" {
+				continue
+			}
+			switch node.Type {
+			case "Seq Scan":
+				if strings.Contains(node.Filter, "text_snapshot") {
+					windowsSeqScanned = true
+				}
+			case "Bitmap Heap Scan":
+			default:
+				otherReads = append(otherReads, node.Type+" using "+node.Index+" (Index Cond: "+node.IndexCond+")")
+			}
+		}
+		for _, scan := range explaintest.BitmapHeapScans(t, plan, "embeddings") {
+			otherReads = append(otherReads, scan.Scan.Type+" (Recheck Cond: "+scan.Scan.RecheckCond+")")
+			for _, index := range scan.BitmapIndexScans {
+				otherReads = append(otherReads, index.Type+" on "+index.Index+" (Index Cond: "+index.IndexCond+")")
+			}
+		}
+		if !windowsSeqScanned {
+			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads the window rows by no Seq Scan of embeddings:\n%s", profile.name, plan)
+		}
+		if len(otherReads) > 0 {
+			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads embeddings by %s; that read is a path to the window rows the planner may choose by its estimates:\n%s",
+				profile.name, strings.Join(otherReads, "; "), plan)
+		}
+	}
+}
+
+func recountWindowGroup(t *testing.T) countsGroup {
+	t.Helper()
+	for _, group := range countsGroups {
+		if group.planned {
+			return group
+		}
+	}
+	t.Fatal("countsGroups holds no group the recount runs under planCoverage's settings")
+	return countsGroup{}
+}
+
+func explainPlanned(t *testing.T, database *store.Store) json.RawMessage {
+	t.Helper()
+	return explainPlannedUnder(t, database, "")
+}
+
+func explainPlannedUnder(t *testing.T, database *store.Store, profile string) json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the recount's window statement's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return explainPlannedIn(t, tx, profile)
+}
+
+func explainPlannedIn(t *testing.T, tx pgx.Tx, profile string) json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
+	if err := planCoverage(ctx, tx); err != nil {
+		t.Fatalf("plan the recount's window statement as the recount does: %v", err)
+	}
+	if profile != "" {
+		mustExec(t, tx, profile)
+	}
+	group := recountWindowGroup(t)
+	var raw []byte
+	if err := tx.QueryRow(ctx, `explain (format json) `+group.statement, group.kinds).Scan(&raw); err != nil {
+		t.Fatalf("explain the recount's window statement: %v", err)
+	}
+	return explaintest.OnePlan(t, raw)
+}

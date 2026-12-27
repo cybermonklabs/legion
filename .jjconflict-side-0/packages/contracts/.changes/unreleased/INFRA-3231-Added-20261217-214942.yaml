@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents describe `GET /api/v1/asks/{id}/rewrites/stream` and its
+  `/api/v2` twin: a Rewrite's draft as server-sent events to the person who pressed,
+  `event: draft` frames with `{"body": …}` and one `event: end` frame, which alone reaches any
+  other caller who reads the ask.
+time: 2026-12-17T21:49:42Z
+custom:
+  Issue: INFRA-3231

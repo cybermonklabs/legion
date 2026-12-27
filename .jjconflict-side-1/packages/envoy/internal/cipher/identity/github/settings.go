@@ -1,0 +1,235 @@
+package github
+
+import (
+	"context"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
+
+var (
+	_ identity.ProviderConfig        = Config{}
+	_ identity.SharingConfig         = Config{}
+	_ identity.CheckingConfig        = Config{}
+	_ identity.ResultWorkflowsConfig = Config{}
+)
+
+func LoadConfig(getenv func(string) string) (Config, error) {
+	issuer, audience, err := oidc.ConfigFromEnv(getenv, "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE")
+	if err != nil {
+		return Config{}, err
+	}
+	c := Config{Issuer: issuer, Audience: audience}
+	if c.Workflows, err = parseWorkflows("BROKER_EXCHANGE_WORKFLOWS", getenv("BROKER_EXCHANGE_WORKFLOWS")); err != nil {
+		return Config{}, err
+	}
+	if len(c.Workflows) > 0 && c.Issuer == "" {
+		return Config{}, fmt.Errorf("BROKER_EXCHANGE_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
+	}
+	// BROKER_EXCHANGE_JOB_WORKFLOWS: the GitHub workflows whose runs are a job that writes for no
+	// person, whitespace-separated <repository>=<workflow path>=<ref>=<projects>[=<session>] entries,
+	// such as example-org/example-repo=.github/workflows/sweep.yaml=refs/heads/main=public. The
+	// repository, the workflow and the ref are compared exactly, as BROKER_EXCHANGE_WORKFLOWS compares
+	// them, and the projects are spelled as BROKER_EXCHANGE_JOB_ACCOUNTS spells them. The token minted
+	// for a run names the workflow, <repository>/<workflow path>@<ref>, as its service and no person,
+	// holds no OAuth scope, and carries the entry's projects whatever the request names, as a job
+	// account's token does. It writes under the session the entry fixes; an entry that fixes none
+	// requires the run to name its own session. The session is everything after the fourth "=", so it
+	// alone may carry one. Refused at start, naming the setting and the entry: an entry not of that
+	// form or with a blank repository, workflow or ref; a workflow listed twice; projects of any other
+	// spelling; and a workflow BROKER_EXCHANGE_WORKFLOWS lists too, since one workflow run has one
+	// answer. Needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens
+	// its runs present. A broker of a build older than this setting does not read it, so it mints
+	// those runs no token at all. Unset, no workflow exchanges for a job's token.
+	jobs, err := parseJobWorkflows("BROKER_EXCHANGE_JOB_WORKFLOWS", getenv("BROKER_EXCHANGE_JOB_WORKFLOWS"))
+	if err != nil {
+		return Config{}, err
+	}
+	if len(jobs) > 0 && c.Issuer == "" {
+		return Config{}, fmt.Errorf("BROKER_EXCHANGE_JOB_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
+	}
+	listed := make(map[string]bool, len(c.Workflows))
+	for _, entry := range c.Workflows {
+		listed[workflowName(entry)] = true
+	}
+	for _, entry := range jobs {
+		if name := workflowName(entry); listed[name] {
+			return Config{}, fmt.Errorf("BROKER_EXCHANGE_JOB_WORKFLOWS and BROKER_EXCHANGE_WORKFLOWS both name the workflow %s; one workflow run has one answer, a token that acts for its person or a job's that names none, so name it in one of them", name)
+		}
+	}
+	c.Workflows = append(c.Workflows, jobs...)
+	if c.Results, err = parseResultWorkflows("BROKER_EXCHANGE_RESULT_WORKFLOWS", getenv("BROKER_EXCHANGE_RESULT_WORKFLOWS")); err != nil {
+		return Config{}, err
+	}
+	if len(c.Results) > 0 && c.Issuer == "" {
+		return Config{}, fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
+	}
+	return c, nil
+}
+
+func (c Config) Check() error {
+	if len(c.Results) > 0 && c.ProfilesFile == "" {
+		return fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_PROFILES_FILE: a result entry's run is granted a proxy placeholder, which the proxy block of the profile %s, of kind %s, makes a write to Dispatch", oauthwire.AirlockResultsName, policy.ProxyBlockKindDPoP)
+	}
+	return nil
+}
+
+func workflowName(entry WorkflowEntry) string {
+	return entry.Repository + "=" + entry.Workflow + "=" + entry.Ref
+}
+
+func parseWorkflows(setting, value string) ([]WorkflowEntry, error) {
+	var entries []WorkflowEntry
+	seen := map[string]bool{}
+	for _, text := range strings.Fields(value) {
+		fields, ok := exchange.EntryFields(text, 6)
+		if !ok || fields[0] == "" || fields[1] == "" || fields[2] == "" || fields[3] == "" || fields[4] == "" {
+			return nil, fmt.Errorf("%s must be <repository>=<workflow path>=<ref>=<project>=<person>[=<session>] entries, the session everything after the fifth =, got %q", setting, text)
+		}
+		entry := WorkflowEntry{Repository: fields[0], Workflow: fields[1], Ref: fields[2], Project: fields[3], Person: fields[4], Session: fields[5]}
+		key := workflowName(entry)
+		if seen[key] {
+			return nil, fmt.Errorf("%s names the workflow %s twice; one workflow run writes as one identity, so name it once", setting, key)
+		}
+		seen[key] = true
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func parseJobWorkflows(setting, value string) ([]WorkflowEntry, error) {
+	var entries []WorkflowEntry
+	seen := map[string]bool{}
+	for _, text := range strings.Fields(value) {
+		fields, ok := exchange.EntryFields(text, 5)
+		if !ok || fields[0] == "" || fields[1] == "" || fields[2] == "" {
+			return nil, fmt.Errorf("%s must be <repository>=<workflow path>=<ref>=<projects>[=<session>] entries, the session everything after the fourth =, got %q", setting, text)
+		}
+		job, err := exchange.ParseSettingJobProjects(setting, text, fields[3])
+		if err != nil {
+			return nil, err
+		}
+		entry := WorkflowEntry{Repository: fields[0], Workflow: fields[1], Ref: fields[2], Job: job, Session: fields[4]}
+		key := workflowName(entry)
+		if seen[key] {
+			return nil, fmt.Errorf("%s names the workflow %s twice, got %q again; one workflow run writes as one identity, so name it once", setting, key, text)
+		}
+		seen[key] = true
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+const resultWorkflowsForm = "<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>"
+
+func parseResultWorkflows(setting, value string) ([]ResultEntry, error) {
+	var entries []ResultEntry
+	seen := map[string]bool{}
+	for _, text := range strings.Fields(value) {
+		fields := strings.Split(text, "=")
+		if len(fields) == 5 {
+			return nil, fmt.Errorf("%s entries are %s, got %q, of the old form <repository>=<workflow path>=<ref pattern>=<project>=<person>: an entry now names the ref it takes its workflow at, the repository's default branch, since the old form took each branch's own copy of the workflow, which a push to the branch changes", setting, resultWorkflowsForm, text)
+		}
+		if len(fields) != 6 || slices.Contains(fields, "") {
+			return nil, fmt.Errorf("%s must be %s entries, every field required, got %q", setting, resultWorkflowsForm, text)
+		}
+		if err := CheckWorkflowRef(fields[2]); err != nil {
+			return nil, fmt.Errorf("%s: %w, got %q", setting, err, text)
+		}
+		if err := CheckRefPattern(fields[3]); err != nil {
+			return nil, fmt.Errorf("%s: %w, got %q", setting, err, text)
+		}
+		key := fields[0] + "=" + fields[1] + "=" + fields[3]
+		if seen[key] {
+			return nil, fmt.Errorf("%s names the workflow and ref pattern %s twice, got %q again; one workflow run writes as one identity, so name it once", setting, key, text)
+		}
+		seen[key] = true
+		entries = append(entries, ResultEntry{
+			Repository: fields[0], Workflow: fields[1], WorkflowRef: fields[2], RefPattern: fields[3],
+			Project: fields[4], Person: fields[5],
+		})
+	}
+	return entries, nil
+}
+
+func CheckRefPattern(pattern string) error {
+	segments := strings.Split(pattern, "/")
+	switch {
+	case len(segments) < 3 || slices.Contains(segments, ""):
+		return fmt.Errorf("the ref pattern %q is not refs/<kind>/<pattern>, with no segment empty", pattern)
+	case segments[0] != "refs" || strings.ContainsAny(segments[1], `*?[\`):
+		return fmt.Errorf("the ref pattern %q does not begin with refs/ and a kind of ref spelled out, such as refs/heads/, so it could match a ref of every kind", pattern)
+	}
+	if _, err := path.Match(pattern, ""); err != nil {
+		return fmt.Errorf("the ref pattern %q is not a pattern: %w", pattern, err)
+	}
+	return nil
+}
+
+func CheckWorkflowRef(ref string) error {
+	name, ok := strings.CutPrefix(ref, "refs/heads/")
+	switch {
+	case !ok || name == "" || slices.Contains(strings.Split(name, "/"), ""):
+		return fmt.Errorf("the workflow ref %q is not a branch's ref, refs/heads/<name>, with no segment empty", ref)
+	case strings.ContainsFunc(name, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		return fmt.Errorf("the workflow ref %q holds a space or a control character, which no branch's name holds", ref)
+	case strings.ContainsAny(name, `*?[\`):
+		return fmt.Errorf("the workflow ref %q is a pattern, and an entry takes its workflow at one branch, the repository's default", ref)
+	case strings.Contains(name, oauthwire.JobBranchMark):
+		return fmt.Errorf("the workflow ref %q holds %s in its branch's name, so a run's job_workflow_ref would not say where the workflow's path ends", ref, oauthwire.JobBranchMark)
+	}
+	return nil
+}
+
+func ResultSession(repository, workflow string) string {
+	return "ci-results:" + repository + "/" + workflow
+}
+
+func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
+	if c.Issuer != "" {
+		var err error
+		if c.Keys, err = keys(c.Issuer); err != nil {
+			return identity.Opened{}, err
+		}
+	}
+	p, err := New(c)
+	if err != nil {
+		return identity.Opened{}, err
+	}
+	return identity.Opened{Provider: p}, nil
+}
+
+func (c Config) ExchangeListings() ([]exchange.Listing, error) {
+	provider, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	return provider.Listings(), nil
+}
+
+func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
+	c.ProfilesFile = shared.ProfilesFile
+	return c
+}
+
+func (c Config) Exchanges() bool { return c.Issuer != "" }
+
+func (c Config) ExchangeFields() []any {
+	jobs := 0
+	for _, entry := range c.Workflows {
+		if entry.Job.Listed() {
+			jobs++
+		}
+	}
+	return []any{"github", c.Issuer != "", "workflows", len(c.Workflows) - jobs, "job_workflows", jobs,
+		"result_workflows", len(c.Results)}
+}
+
+func (c Config) ResultWorkflows() bool { return len(c.Results) > 0 }

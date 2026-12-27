@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Meaning search retains its candidate reach when an issue, ask or message vector-index walk
+  stops early on near-duplicate vectors or narrow filters. Each arm counts its bounded walk
+  once and replaces a short walk with an exact sort of the same qualifying rows. A full walk
+  keeps the fast path without running the exact sort. The search oracle uses an exact-sort
+  reference, so it rejects both missing candidates and reachable counts above the exact result.
+time: 2026-12-06T08:53:21Z
+custom:
+    Issue: INFRA-6601

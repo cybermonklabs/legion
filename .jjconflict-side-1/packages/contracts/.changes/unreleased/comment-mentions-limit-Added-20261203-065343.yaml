@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  `@legion/contracts/dispatch-tools-constants` exports `MAX_COMMENT_MENTIONS`, the limit of 10 delivery targets per comment shared by the Dispatch comment tool, the Inbox compose dialog and the Go API (`contracts.MaxCommentMentions`).
+  The API still refuses an eleventh target with `mentions allow at most 10 targets`.
+time: 2026-12-03T06:53:43Z

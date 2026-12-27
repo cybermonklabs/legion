@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The checks settlement (`notifications.github.{owner}.{repo}.pr.{number}.checks`) can carry
+  `concluded_runs`: for a check whose `check_runs` run GitHub concluded `skipped`, the newest older
+  run of that check that concluded otherwise, as `{name, id, conclusion, group}`. It is left out
+  when there is none, and a consumer that does not read it decides as before.
+time: 2026-12-12T17:54:24Z
+custom:
+    Issue: INFRA-6469

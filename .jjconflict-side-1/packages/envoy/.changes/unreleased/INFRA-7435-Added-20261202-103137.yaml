@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A Dispatch request served at a past time logs `cut=as_of` when the query sets the cut or
+  `cut=token` when the caller's read-only token sets it. The token's cut wins if the request
+  sends both. The line carries no `cut` for a present-time request, including a cut token's
+  identity read, or for a request refused before it was served at a cut. The line does not
+  log the time of the cut.
+time: 2026-12-02T10:31:37Z
+custom:
+    Issue: INFRA-7435

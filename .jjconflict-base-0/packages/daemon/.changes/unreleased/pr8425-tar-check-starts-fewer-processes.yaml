@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The worker image's `tar-check.sh` starts fewer processes, so its jail cases in
+  `scripts/e2e/lib/worker-tar.test.ts` stay within Bun's 5,000 ms test deadline on a busy runner.
+  It reads every mode under a tree with one `find -exec stat` in place of one `stat` for each path,
+  it starts `sed` only for a command that printed output, and it reads the source tree's modes once
+  in place of once for each tree it compares. Every line it prints, its verdicts and its exit
+  statuses stay the same.
+time: 2026-12-09T21:26:46Z
+custom:
+    Issue: pr8425

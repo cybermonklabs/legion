@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The rule of the `end-child-rule.json` fixture moves each issue blocked_by a folded child onto
+    the carrier with `dispatch issue blocker add` first, then `dispatch issue blocker remove`, so
+    the issue always has a blocker. The fixture's shape does not change.
+time: 2026-12-13T01:00:00Z
+custom:
+    Issue: LINUX-3556

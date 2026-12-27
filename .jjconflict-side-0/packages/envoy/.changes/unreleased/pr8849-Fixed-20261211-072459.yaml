@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The NATS task health-check tests fail with the container command's own error, or with the error
+  of reading its output, instead of waiting the whole 30 s and failing with "monitoring never
+  answered on 127.0.0.1:8222".
+time: 2026-12-11T07:24:59Z
+custom:
+    Issue: pr8849

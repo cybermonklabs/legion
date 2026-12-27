@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  The repository authority payloads document installation `created` and `unsuspend` and installation_repositories `added`. Their payloads carry `kind`, `action`, `installation_id` and `account` alone, with no `repository_ids` and no `repositories_truncated`, so a reader that ends authority by those fields ends none for them.
+custom:
+  Issue: INFRA-3663

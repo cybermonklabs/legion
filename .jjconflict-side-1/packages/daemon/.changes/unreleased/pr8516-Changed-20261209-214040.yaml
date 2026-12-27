@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `apply-patches.sh`, which the worker image's `tar` stage runs, checks the header of each added
+  patch with one `awk`, where it ran `awk` and up to two `grep`s. Its output, the patches it
+  applies or refuses, its own messages and its exit status are the same. A message that the shell
+  itself prints for the script, such as for a redirect that fails, may give a different line
+  number.
+time: 2026-12-09T21:40:40Z
+custom:
+  Issue: pr8516

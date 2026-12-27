@@ -1,0 +1,5 @@
+kind: Fixed
+body: A Send in the agent live view keeps the same transcript row while history loads, when Dispatch stores it, and when the agent takes it up. The live view keeps following as the transcript shrinks and resumes following whenever the reader reaches the end, even when the whole transcript fits. Oh My Pi shell command reports appear once in the command's own row, including when the live view first opens. Command refusals still appear as separate replies.
+time: 2026-12-04T09:04:04Z
+custom:
+  Issue: pr7080

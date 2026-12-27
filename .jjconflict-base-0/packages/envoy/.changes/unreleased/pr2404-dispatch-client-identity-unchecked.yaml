@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Dispatch's client of the Envoy listener makes a call again on Dispatch's identity token, not on
+    the shared token, when the listener answers `503` with the code `identity_unchecked`, saying it
+    could not check the token: after the `Retry-After` the listener names, where that wait ends
+    within 5 seconds of the call's first try. The client tries no other `503` again.
+time: 2026-11-21T20:30:00.000000000Z
+custom:
+    Issue: pr2404

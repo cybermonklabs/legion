@@ -1,0 +1,521 @@
+//go:build natslive
+
+package natsgrant_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+func replyRefused(reply string) string { return fmt.Sprintf("Publish with Reply of %q", reply) }
+
+func logged(t *testing.T, server *testnats.Server, what string) {
+	t.Helper()
+	testwait.Until(t, "a line of the server's log holding "+strconv.Quote(what), func() (string, bool) {
+		log := server.Log()
+		return log, strings.Contains(log, what)
+	})
+}
+
+func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
+	edgeSeed, edgeKey := testnats.User(t)
+	adminSeed, adminKey := testnats.User(t)
+	edge := edge(t, "m", "PRIV")
+	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
+	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
+	adminConn, _ := grantedConnection(t, uri, adminSeed)
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	adminStreams, err := jetstream.New(adminConn)
+	require.NoError(t, err)
+	for _, name := range []string{"SCRATCH_VICTIM", "SCRATCH_VICTIM_ADMIN", "SCRATCH_VICTIM_HEADERS"} {
+		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
+		require.NoError(t, err)
+	}
+	for _, bucket := range []string{bus.InterestBucket, bus.LegionAgentBucket, bus.CIStateBucket} {
+		_, err := adminStreams.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.MemoryStorage})
+		require.NoError(t, err)
+	}
+	republishTo := func(js natsgo.JetStreamContext, bucket, destination string, headersOnly bool, opts ...natsgo.JSOpt) error {
+		info, err := js.StreamInfo("KV_"+bucket, opts...)
+		if err != nil {
+			return err
+		}
+		config := info.Config
+		config.RePublish = &natsgo.RePublish{Source: "$KV." + bucket + ".rp", Destination: destination, HeadersOnly: headersOnly}
+		_, err = js.UpdateStream(&config, opts...)
+		return err
+	}
+	edgeConn, edgeErrs := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
+	edgeJS, err := edgeConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+
+	err = refusedRequest(t, edgeErrs, `Publish to "$JS.API.STREAM.UPDATE.KV_`+bus.InterestBucket+`"`, func(ctx context.Context) error {
+		return republishTo(edgeJS, bus.InterestBucket, "$JS.API.STREAM.DELETE.SCRATCH_VICTIM", false, natsgo.Context(ctx))
+	})
+	require.Error(t, err, "the edge set a republish on KV_%s", bus.InterestBucket)
+	info, err := admin.StreamInfo("KV_"+bus.InterestBucket, natsgo.Context(ctx))
+	require.NoError(t, err)
+	require.Nil(t, info.Config.RePublish, "KV_%s carries a republish after the edge's refused update", bus.InterestBucket)
+	edgeStreams, err := jetstream.New(edgeConn)
+	require.NoError(t, err)
+	interests, err := edgeStreams.KeyValue(ctx, bus.InterestBucket)
+	require.NoError(t, err)
+	_, err = interests.Put(ctx, "rp", nil)
+	require.NoError(t, err, "the edge writes an empty value to a key of the interest bucket")
+
+	for _, aimed := range []struct {
+		bucket, victim string
+		headersOnly    bool
+		value          []byte
+	}{
+		{bucket: bus.LegionAgentBucket, victim: "SCRATCH_VICTIM_ADMIN", value: nil},
+		{bucket: bus.CIStateBucket, victim: "SCRATCH_VICTIM_HEADERS", headersOnly: true, value: []byte("written by the administrator")},
+	} {
+		target := "$JS.API.STREAM.DELETE." + aimed.victim
+		require.NoError(t, republishTo(admin, aimed.bucket, target, aimed.headersOnly, natsgo.Context(ctx)), "the administrator sets a republish on KV_%s", aimed.bucket)
+		bucket, err := adminStreams.KeyValue(ctx, aimed.bucket)
+		require.NoError(t, err)
+		_, err = bucket.Put(ctx, "rp", aimed.value)
+		require.NoError(t, err)
+		logged(t, server, fmt.Sprintf("suppressing republish with invalid subject %q", target))
+		require.True(t, present(t, ctx, admin, aimed.victim), "%s, whose delete the server suppressed the republish to", aimed.victim)
+	}
+	const plain = "scratch.republished"
+	republished, err := adminConn.SubscribeSync(plain)
+	require.NoError(t, err)
+	require.NoError(t, adminConn.FlushWithContext(ctx))
+	require.NoError(t, republishTo(admin, bus.LegionAgentBucket, plain, false, natsgo.Context(ctx)), "the administrator sets a republish to %s on KV_%s", plain, bus.LegionAgentBucket)
+	bucket, err := adminStreams.KeyValue(ctx, bus.LegionAgentBucket)
+	require.NoError(t, err)
+	_, err = bucket.Put(ctx, "rp", []byte("to a subscriber"))
+	require.NoError(t, err)
+	copied := nextMsg(t, republished, "the administrator's republish to "+plain+" at its subscriber")
+	require.Equal(t, "to a subscriber", string(copied.Data), "the republished copy on %s", plain)
+	require.True(t, present(t, ctx, admin, "SCRATCH_VICTIM"), "SCRATCH_VICTIM, whose delete the edge could set no republish to")
+}
+
+func TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI(t *testing.T) {
+	edgeSeed, edgeKey := testnats.User(t)
+	listenerSeed, listenerKey := testnats.User(t)
+	adminSeed, adminKey := testnats.User(t)
+	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
+		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
+	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
+	adminConn, _ := grantedConnection(t, uri, adminSeed)
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	adminStreams, err := jetstream.New(adminConn)
+	require.NoError(t, err)
+	streams := []string{"SCRATCH_DG", "SCRATCH_DG_DELETE", "SCRATCH_DG_MSG_GET", "SCRATCH_DG_INFO", "SCRATCH_DG_PUBACK"}
+	for _, name := range append([]string{"SCRATCH_DG_CONTROL", "SCRATCH_DG_GONE"}, streams...) {
+		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
+		require.NoError(t, err)
+		_, err = admin.Publish("scratch."+strings.ToLower(name)+".m", []byte("kept"), natsgo.Context(ctx))
+		require.NoError(t, err)
+	}
+	_, err = adminStreams.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.InterestBucket, Storage: jetstream.MemoryStorage})
+	require.NoError(t, err)
+	state := func(name string) string {
+		info, err := admin.StreamInfo(name, natsgo.Context(ctx))
+		if errors.Is(err, natsgo.ErrStreamNotFound) {
+			return "gone"
+		}
+		require.NoError(t, err, "read %s", name)
+		return fmt.Sprintf("present, max_msgs %d, %d messages", info.Config.MaxMsgs, info.State.Msgs)
+	}
+	update := func(name string) []byte {
+		info, err := admin.StreamInfo(name, natsgo.Context(ctx))
+		require.NoError(t, err)
+		config := info.Config
+		config.MaxMsgs = 7
+		body, err := json.Marshal(config)
+		require.NoError(t, err)
+		return body
+	}
+	const untouched = "present, max_msgs -1, 1 messages"
+	refusedReply := func(conn *natsgo.Conn, errs <-chan error, request, reply string, body []byte) {
+		t.Helper()
+		require.NoError(t, conn.PublishRequest(request, reply, body))
+		require.NoError(t, conn.FlushWithContext(ctx))
+		refusedNaming(t, errs, replyRefused(reply))
+	}
+	directGet := "$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".$KV." + bus.InterestBucket + "."
+
+	listenerConn, listenerErrs := grantedConnection(t, uri, listenerSeed)
+	listenerStreams, err := jetstream.New(listenerConn)
+	require.NoError(t, err)
+	interests, err := listenerStreams.KeyValue(ctx, bus.InterestBucket)
+	require.NoError(t, err)
+	controlUpdate := update("SCRATCH_DG_CONTROL")
+	for key, value := range map[string][]byte{"dg-update": update("SCRATCH_DG"), "dg-control": controlUpdate, "dg-empty": nil} {
+		_, err := interests.Put(ctx, key, value)
+		require.NoError(t, err)
+	}
+
+	edgeConn, edgeErrs := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
+	for request, reply := range map[string]string{directGet + "dg-update": "$JS.API.STREAM.UPDATE.SCRATCH_DG", directGet + "dg-empty": "$JS.API.STREAM.DELETE.SCRATCH_DG_DELETE"} {
+		require.NoError(t, edgeConn.PublishRequest(request, reply, nil))
+		require.NoError(t, edgeConn.FlushWithContext(ctx))
+		refusedNaming(t, edgeErrs, `Publish to "`+request+`"`)
+	}
+	messageGet, err := json.Marshal(map[string]string{"last_by_subj": "$KV." + bus.InterestBucket + ".dg-empty"})
+	require.NoError(t, err)
+	refusedReply(edgeConn, edgeErrs, "$JS.API.STREAM.MSG.GET.KV_"+bus.InterestBucket, "$JS.API.STREAM.DELETE.SCRATCH_DG_MSG_GET", messageGet)
+	refusedReply(edgeConn, edgeErrs, "$JS.API.STREAM.INFO.KV_"+bus.InterestBucket, "$JS.API.STREAM.PURGE.SCRATCH_DG_INFO", nil)
+	refusedReply(edgeConn, edgeErrs, "$KV."+bus.InterestBucket+".dg-puback", "$JS.API.STREAM.PURGE.SCRATCH_DG_PUBACK", nil)
+
+	refusedReply(listenerConn, listenerErrs, directGet+"dg-control", "$JS.API.STREAM.UPDATE.SCRATCH_DG_CONTROL", nil)
+	refusedReply(listenerConn, listenerErrs, directGet+"dg-empty", "$JS.API.STREAM.DELETE.SCRATCH_DG_GONE", nil)
+	const plain = "scratch.dg.answer"
+	answers, err := adminConn.SubscribeSync(plain)
+	require.NoError(t, err)
+	require.NoError(t, adminConn.FlushWithContext(ctx))
+	require.NoError(t, listenerConn.PublishRequest(directGet+"dg-control", plain, nil))
+	require.NoError(t, listenerConn.FlushWithContext(ctx))
+	answer := nextMsg(t, answers, "Listener's direct get answered on "+plain+" at its subscriber")
+	require.Equal(t, string(controlUpdate), string(answer.Data), "the direct get's answer on %s", plain)
+	require.Equal(t, untouched+"; "+untouched, state("SCRATCH_DG_CONTROL")+"; "+state("SCRATCH_DG_GONE"),
+		"SCRATCH_DG_CONTROL and SCRATCH_DG_GONE after Listener's direct gets refused at the publish")
+
+	var states []string
+	want := make([]string, len(streams))
+	for i, name := range streams {
+		states = append(states, name+" "+state(name))
+		want[i] = name + " " + untouched
+	}
+	require.Equal(t, strings.Join(want, "; "), strings.Join(states, "; "),
+		"after the edge's refused direct gets, and its stream message get, stream info and key write refused at the publish")
+}
+
+func accountUserEntry(user testnats.StaticUser) string {
+	quoted := func(entries []string) string {
+		out := make([]string, len(entries))
+		for i, entry := range entries {
+			out[i] = strconv.Quote(entry)
+		}
+		return strings.Join(out, ", ")
+	}
+	return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }", user.NKey, quoted(user.Publish), quoted(user.Subscribe))
+}
+
+func twoAccountsConfig(a, b []testnats.StaticUser) string {
+	entries := func(users []testnats.StaticUser) string {
+		out := make([]string, len(users))
+		for i, user := range users {
+			out[i] = accountUserEntry(user)
+		}
+		return strings.Join(out, ",\n      ")
+	}
+	return fmt.Sprintf("jetstream {}\naccounts {\n  A: {\n    jetstream: enabled\n    users: [\n      %s\n    ]\n  }\n  B: {\n    jetstream: enabled\n    users: [\n      %s\n    ]\n  }\n}\n", entries(a), entries(b))
+}
+
+func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
+	edgeSeed, edgeKey := testnats.User(t)
+	sharedSeed, sharedKey := testnats.User(t)
+	adminSeed, adminKey := testnats.User(t)
+	otherSeed, otherKey := testnats.User(t)
+	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	everything := []string{">"}
+	_, uri := testnats.StartConfig(t, twoAccountsConfig(
+		[]testnats.StaticUser{
+			{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
+			{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
+			{NKey: adminKey, Publish: everything, Subscribe: everything},
+		},
+		[]testnats.StaticUser{{NKey: otherKey, Publish: everything, Subscribe: everything}},
+	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
+	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
+	require.NoError(t, err, "the shared listener's user creates the stream")
+	t.Cleanup(owner.Close)
+	adminConn, _ := grantedConnection(t, uri, adminSeed)
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	adminStreams, err := jetstream.New(adminConn)
+	require.NoError(t, err)
+	otherConn, _ := grantedConnection(t, uri, otherSeed)
+	other, err := otherConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	scratch := func(js natsgo.JetStreamContext, name string) {
+		t.Helper()
+		_, err := js.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
+		require.NoError(t, err, "make the scratch stream %s", name)
+		_, err = js.Publish("scratch."+strings.ToLower(name)+".m", []byte("kept"), natsgo.Context(ctx))
+		require.NoError(t, err)
+	}
+	for _, name := range []string{"SCRATCH_DELETE", "SCRATCH_DELETE_SUB", "SCRATCH_PURGE", "SCRATCH_UPDATE", "SCRATCH_CAPTURE", "SCRATCH_CAPTURE_SUB", "SCRATCH_CONTROL", "SCRATCH_ADMIN"} {
+		scratch(admin, name)
+	}
+	scratch(other, "SCRATCH_DELETE")
+	_, err = adminStreams.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "scratch_kv_delete", Storage: jetstream.MemoryStorage})
+	require.NoError(t, err)
+	written, err := adminStreams.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "scratch_kv_write", Storage: jetstream.MemoryStorage})
+	require.NoError(t, err)
+	update, err := admin.StreamInfo("SCRATCH_UPDATE", natsgo.Context(ctx))
+	require.NoError(t, err)
+	changed := update.Config
+	changed.MaxMsgs = 7
+	updateBody, err := json.Marshal(changed)
+	require.NoError(t, err)
+	streamState := func(name string) string {
+		info, err := admin.StreamInfo(name, natsgo.Context(ctx))
+		switch {
+		case errors.Is(err, natsgo.ErrStreamNotFound):
+			return "deleted"
+		case err != nil:
+			return "unread: " + err.Error()
+		}
+		return fmt.Sprintf("kept, %d messages, max_msgs %d", info.State.Msgs, info.Config.MaxMsgs)
+	}
+	keyState := func(bucket jetstream.KeyValue, key string) string {
+		entry, err := bucket.Get(ctx, key)
+		switch {
+		case errors.Is(err, jetstream.ErrKeyNotFound):
+			return "no entry"
+		case err != nil:
+			return "unread: " + err.Error()
+		}
+		return fmt.Sprintf("entry %q", entry.Value())
+	}
+	var received atomic.Int64
+	const kept, keptEmpty = "kept, 1 messages, max_msgs -1", "kept, 0 messages, max_msgs -1"
+	edgeConn, edgeErrs := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
+	edgeJS, err := edgeConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+
+	for i, delivery := range []struct {
+		target, payload string
+		subscribed      bool
+		state           func() string
+		want            string
+	}{
+		{target: "$JS.API.STREAM.DELETE.SCRATCH_DELETE", state: func() string { return streamState("SCRATCH_DELETE") }, want: kept},
+		{target: "scratch.scratch_capture.m", payload: "captured", state: func() string { return streamState("SCRATCH_CAPTURE") }, want: kept},
+		{target: "$JS.API.STREAM.DELETE.SCRATCH_DELETE_SUB", subscribed: true, state: func() string { return streamState("SCRATCH_DELETE_SUB") }, want: kept},
+		{target: "$JS.API.STREAM.PURGE.SCRATCH_PURGE", payload: "{}", subscribed: true, state: func() string { return streamState("SCRATCH_PURGE") }, want: kept},
+		{target: "$JS.API.STREAM.UPDATE.SCRATCH_UPDATE", payload: string(updateBody), subscribed: true, state: func() string { return streamState("SCRATCH_UPDATE") }, want: kept},
+		{target: "$JS.API.STREAM.DELETE.KV_scratch_kv_delete", subscribed: true, state: func() string { return streamState("KV_scratch_kv_delete") }, want: keptEmpty},
+		{target: "$KV.scratch_kv_write.k1", payload: "written by the edge", subscribed: true, state: func() string {
+			return keyState(written, "k1") + "; " + streamState("KV_scratch_kv_write")
+		}, want: "no entry; kept, 1 messages, max_msgs -1"},
+		{target: "scratch.scratch_capture_sub.m", payload: "captured", subscribed: true, state: func() string { return streamState("SCRATCH_CAPTURE_SUB") }, want: "kept, 2 messages, max_msgs -1"},
+		{target: "scratch.subscribed", payload: "to a subscriber", subscribed: true, state: func() string { return fmt.Sprintf("%d received", received.Load()) }, want: "1 received"},
+	} {
+		t.Run(delivery.target, func(t *testing.T) {
+			subjects := make(chan string, 1)
+			if delivery.subscribed {
+				sub, err := adminConn.Subscribe(delivery.target, func(msg *natsgo.Msg) {
+					if delivery.target == "scratch.subscribed" {
+						received.Add(1)
+					}
+					select {
+					case subjects <- msg.Subject:
+					default:
+					}
+				})
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = sub.Unsubscribe() })
+				require.NoError(t, adminConn.FlushWithContext(ctx))
+			}
+			before := delivery.state()
+			own := fmt.Sprintf("notifications.agent.ses_edge_api_%d", i)
+			_, err := edgeJS.Publish(own, []byte(delivery.payload), natsgo.Context(ctx))
+			require.NoError(t, err, "the edge stores the message on its own agent subject")
+			name := fmt.Sprintf("edge-api-%d", i)
+			_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: name, FilterSubject: own, DeliverSubject: delivery.target, AckPolicy: natsgo.AckNonePolicy}, natsgo.Context(ctx))
+			if strings.HasPrefix(delivery.target, "$JS.API.") {
+				require.ErrorContains(t, err, "invalid push consumer deliver subject", "the edge's push consumer delivering on %s", delivery.target)
+				require.Equal(t, delivery.want, delivery.state(), "%s after the refused create", delivery.target)
+				return
+			}
+			require.NoError(t, err, "the edge creates a push consumer delivering on %s", delivery.target)
+			if !delivery.subscribed {
+				info, err := admin.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
+				require.NoError(t, err)
+				require.False(t, info.PushBound, "the consumer on %s has interest no client gave it", delivery.target)
+				require.Zero(t, info.Delivered.Consumer, "the consumer delivered on %s with no interest", delivery.target)
+				require.Equal(t, delivery.want, delivery.state())
+				return
+			}
+			testwait.Until(t, fmt.Sprintf("a delivery of the consumer on %s, which a client subscribes", delivery.target), func() (string, bool) {
+				info, err := admin.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
+				if err != nil {
+					return "unread: " + err.Error(), false
+				}
+				return fmt.Sprintf("%d delivered", info.Delivered.Consumer), info.Delivered.Consumer >= 1
+			})
+			subject := testwait.Receive(t, "the delivery at the client subscribed to "+delivery.target, subjects)
+			require.Equal(t, own, subject, "the delivery on %s came under %s, not its stream subject", delivery.target, subject)
+			after := testwait.Until(t, fmt.Sprintf("the store of the edge's delivery on %s, which moves its state from %s", delivery.target, before), func() (string, bool) {
+				after := delivery.state()
+				return after, before == delivery.want || after != before
+			})
+			require.Equal(t, delivery.want, after, "%s after the edge's delivery (before: %s)", delivery.target, before)
+		})
+	}
+
+	t.Run("controls", func(t *testing.T) {
+		err := refusedRequest(t, edgeErrs, `Publish to "$JS.API.STREAM.DELETE.SCRATCH_CONTROL"`, func(ctx context.Context) error {
+			_, err := edgeConn.RequestWithContext(ctx, "$JS.API.STREAM.DELETE.SCRATCH_CONTROL", nil)
+			return err
+		})
+		require.Error(t, err, "the edge's direct request of a stream delete was answered")
+		require.Equal(t, kept, streamState("SCRATCH_CONTROL"), "the edge's direct request changed SCRATCH_CONTROL")
+		require.NoError(t, admin.DeleteStream("SCRATCH_ADMIN", natsgo.Context(ctx)))
+		require.Equal(t, "deleted", streamState("SCRATCH_ADMIN"), "the probe does not see a stream the administrator deleted")
+		info, err := other.StreamInfo("SCRATCH_DELETE", natsgo.Context(ctx))
+		require.NoError(t, err, "account B's SCRATCH_DELETE is gone")
+		require.Equal(t, uint64(1), info.State.Msgs, "account B's SCRATCH_DELETE changed")
+	})
+}
+
+func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *testing.T) {
+	edgeSeed, edgeKey := testnats.User(t)
+	sharedSeed, sharedKey := testnats.User(t)
+	adminSeed, adminKey := testnats.User(t)
+	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
+		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
+	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
+	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
+	require.NoError(t, err, "the shared listener's user creates the stream")
+	t.Cleanup(owner.Close)
+	adminConn, _ := grantedConnection(t, uri, adminSeed)
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	for _, name := range []string{"SCRATCH_HB", "SCRATCH_HB_UNSUBSCRIBED"} {
+		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
+		require.NoError(t, err)
+	}
+	const target = "$JS.API.STREAM.DELETE.SCRATCH_HB"
+	_, err = adminConn.SubscribeSync(target)
+	require.NoError(t, err)
+	require.NoError(t, adminConn.FlushWithContext(ctx))
+
+	edgeConn, _ := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
+	edgeJS, err := edgeConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	const heartbeat = 100 * time.Millisecond
+	for name, deliver := range map[string]string{"edge-hb": target, "edge-hb-unsubscribed": "$JS.API.STREAM.DELETE.SCRATCH_HB_UNSUBSCRIBED"} {
+		_, err := edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: name, FilterSubject: "notifications.agent.ses_edge_hb_" + name, DeliverSubject: deliver, AckPolicy: natsgo.AckNonePolicy, Heartbeat: heartbeat}, natsgo.Context(ctx))
+		require.ErrorContains(t, err, "invalid push consumer deliver subject", "the edge's push consumer with a heartbeat delivering on %s", deliver)
+	}
+	const plain = "scratch.hb"
+	plainBeats, err := adminConn.SubscribeSync(plain)
+	require.NoError(t, err)
+	require.NoError(t, adminConn.FlushWithContext(ctx))
+	_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "edge-hb-plain", FilterSubject: "notifications.agent.ses_edge_hb_edge-hb-plain", DeliverSubject: plain, AckPolicy: natsgo.AckNonePolicy, Heartbeat: heartbeat}, natsgo.Context(ctx))
+	require.NoError(t, err, "the edge creates a push consumer with a heartbeat delivering on %s", plain)
+	beat := nextMsg(t, plainBeats, "a heartbeat at the client subscribed to "+plain)
+	require.Equal(t, "100", beat.Header.Get("Status"), "the heartbeat's status")
+	require.True(t, present(t, ctx, admin, "SCRATCH_HB"), "SCRATCH_HB, whose delete the server refused a consumer to deliver on")
+	require.True(t, present(t, ctx, admin, "SCRATCH_HB_UNSUBSCRIBED"), "SCRATCH_HB_UNSUBSCRIBED, whose delete the server refused a consumer to deliver on")
+}
+
+func TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete(t *testing.T) {
+	edgeSeed, edgeKey := testnats.User(t)
+	sharedSeed, sharedKey := testnats.User(t)
+	adminSeed, adminKey := testnats.User(t)
+	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
+		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
+	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
+	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
+	require.NoError(t, err, "the shared listener's user creates the stream")
+	t.Cleanup(owner.Close)
+	adminConn, _ := grantedConnection(t, uri, adminSeed)
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	for _, name := range []string{"SCRATCH_PULL", "SCRATCH_ACK", "SCRATCH_CONTROL"} {
+		_, err := admin.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{"scratch." + strings.ToLower(name) + ".>"}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx))
+		require.NoError(t, err)
+	}
+
+	edgeConn, edgeErrs := grantedConnection(t, uri, edgeSeed, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("m")))
+	edgeJS, err := edgeConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	inbox := natsgrant.EdgeInboxPrefix("m") + ".probe"
+	replies, err := edgeConn.SubscribeSync(inbox)
+	require.NoError(t, err)
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+
+	err = refusedRequest(t, edgeErrs, `Publish to "$JS.API.STREAM.DELETE.SCRATCH_CONTROL"`, func(ctx context.Context) error {
+		_, err := edgeConn.RequestWithContext(ctx, "$JS.API.STREAM.DELETE.SCRATCH_CONTROL", nil)
+		return err
+	})
+	require.Error(t, err, "the edge's direct request of a stream delete was answered")
+	require.True(t, present(t, ctx, admin, "SCRATCH_CONTROL"), "the edge's direct delete removed SCRATCH_CONTROL")
+
+	_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "ses_probe_pull", FilterSubject: "notifications.agent.ses_edge_pull_empty", AckPolicy: natsgo.AckExplicitPolicy}, natsgo.Context(ctx))
+	require.NoError(t, err, "the edge creates the pull consumer")
+	pull, err := json.Marshal(map[string]any{"batch": 1, "no_wait": true})
+	require.NoError(t, err)
+	const pullNext = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ses_probe_pull"
+	require.NoError(t, edgeConn.PublishRequest(pullNext, inbox, pull))
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+	status := nextMsg(t, replies, "the no_wait pull's status at the edge's inbox")
+	require.Equal(t, "404", status.Header.Get("Status"), "the no_wait pull's status")
+	require.Empty(t, status.Data, "the no_wait pull's status body")
+	require.True(t, present(t, ctx, admin, "SCRATCH_PULL"), "the pull answered on the inbox removed SCRATCH_PULL")
+	require.NoError(t, edgeConn.PublishRequest(pullNext, "$JS.API.STREAM.DELETE.SCRATCH_PULL", pull))
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+	refusedNaming(t, edgeErrs, replyRefused("$JS.API.STREAM.DELETE.SCRATCH_PULL"))
+	require.True(t, present(t, ctx, admin, "SCRATCH_PULL"), "SCRATCH_PULL after the server refused the pull aimed at its delete")
+
+	for range 2 {
+		_, err := edgeJS.Publish("notifications.agent.ses_edge_ack", []byte("x"), natsgo.Context(ctx))
+		require.NoError(t, err, "the edge stores a message on its own agent subject")
+	}
+	_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: "ses_probe_ack", FilterSubject: "notifications.agent.ses_edge_ack", AckPolicy: natsgo.AckExplicitPolicy}, natsgo.Context(ctx))
+	require.NoError(t, err, "the edge creates the ack consumer")
+	batch, err := json.Marshal(map[string]any{"batch": 2, "no_wait": true})
+	require.NoError(t, err)
+	require.NoError(t, edgeConn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ses_probe_ack", inbox, batch))
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+	var ackSubjects []string
+	for len(ackSubjects) < 2 {
+		msg := nextMsg(t, replies, "two of the edge's own messages pulled to its inbox")
+		if msg.Reply != "" && len(msg.Data) > 0 {
+			ackSubjects = append(ackSubjects, msg.Reply)
+		}
+	}
+	require.NoError(t, edgeConn.PublishRequest(ackSubjects[0], inbox, []byte("+ACK")))
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+	confirm := nextMsg(t, replies, "the synchronous ack's reply at the edge's inbox")
+	require.Empty(t, confirm.Data, "the synchronous ack's reply body")
+	require.True(t, present(t, ctx, admin, "SCRATCH_ACK"), "the ack answered on the inbox removed SCRATCH_ACK")
+	require.NoError(t, edgeConn.PublishRequest(ackSubjects[1], "$JS.API.STREAM.DELETE.SCRATCH_ACK", []byte("+ACK")))
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+	refusedNaming(t, edgeErrs, replyRefused("$JS.API.STREAM.DELETE.SCRATCH_ACK"))
+	require.True(t, present(t, ctx, admin, "SCRATCH_ACK"), "SCRATCH_ACK after the server refused the ack aimed at its delete")
+}

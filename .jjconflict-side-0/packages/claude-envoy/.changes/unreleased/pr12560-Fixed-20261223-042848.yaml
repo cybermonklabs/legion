@@ -1,0 +1,5 @@
+kind: Fixed
+body: A worker starting during a daemon restart retries registration only when the connection was refused. If registration fails and might already have reached the daemon, the worker stops without sending it again.
+time: 2026-12-23T04:28:48.555453711Z
+custom:
+    Issue: pr12560

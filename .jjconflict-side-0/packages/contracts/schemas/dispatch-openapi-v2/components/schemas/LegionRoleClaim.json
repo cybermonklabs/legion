@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "role": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "state"
+  ],
+  "type": "object"
+}

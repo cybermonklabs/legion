@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch's intake of Legion state events keeps each project to 16 messages waiting on its
+  runner after a take-over of its durable too. A take-over creates the durable, and NATS delivers
+  it the messages past its start at once, so the intake can take them before the take-over has
+  run its callback. That callback set each project's count of waiting messages back to 0, so a
+  message taken before it was counted nowhere, and a project could keep more than 16 messages
+  waiting, each one more message of the durable's window of 256. The counts now start again
+  before NATS can deliver the new subscription a message.
+time: 2026-11-30T14:43:34Z
+custom:
+    Issue: INFRA-6854

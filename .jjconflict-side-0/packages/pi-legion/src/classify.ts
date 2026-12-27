@@ -1,0 +1,56 @@
+import { isStepRole, type LegionStepRole } from "@legion/contracts";
+import { holdSecret } from "@legion/contracts/held-secrets";
+import { readSecretFile } from "@legion/envoy-client/secret-file";
+
+export type LegionSessionKind =
+  | { kind: "controller" }
+  | { kind: "root-architect"; tree: string }
+  | { kind: "phase-worker"; role: LegionStepRole; tree: string; issue: string }
+  | { kind: "not-legion" };
+
+export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
+  if (env.LEGION_CONTROLLER !== undefined && env.LEGION_TREE !== undefined) {
+    throw new Error("Legion session has both controller and tree launch markers");
+  }
+
+  if (env.LEGION_CONTROLLER === "1") return { kind: "controller" };
+
+  if (env.LEGION_ROLE === undefined) return { kind: "not-legion" };
+
+  if (!isStepRole(env.LEGION_ROLE)) {
+    throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not an issue role`);
+  }
+  const tree = requiredEnvironment(env, "LEGION_TREE");
+  const issue = requiredEnvironment(env, "LEGION_ISSUE");
+  if (env.LEGION_ROLE === "architect" && issue === tree) {
+    return { kind: "root-architect", tree };
+  }
+  return { kind: "phase-worker", role: env.LEGION_ROLE, tree, issue };
+}
+
+export function requiredEnvironment(env: NodeJS.ProcessEnv, key: string): string {
+  const value = env[key];
+  if (!value) throw new Error(`${key} is required for Legion`);
+  return value;
+}
+
+export async function requiredSecret(env: NodeJS.ProcessEnv, key: string): Promise<string> {
+  const fileKey = `${key}_FILE`;
+  const file = env[fileKey];
+  if (file !== undefined) return readSecretFile(fileKey, file);
+  return holdSecret(requiredEnvironment(env, key));
+}
+
+export async function requiredControllerCapability(env: NodeJS.ProcessEnv): Promise<string> {
+  if (env.LEGION_CONTROLLER_SECRET_FILE !== undefined) {
+    return readSecretFile("LEGION_CONTROLLER_SECRET_FILE", env.LEGION_CONTROLLER_SECRET_FILE);
+  }
+  const secret = env.LEGION_CONTROLLER_SECRET;
+  if (!secret) {
+    throw new Error(
+      "LEGION_CONTROLLER_SECRET or LEGION_CONTROLLER_SECRET_FILE is required to claim the controller. " +
+        "Launch OMP with one of them in its environment before running /legion-claim-controller."
+    );
+  }
+  return holdSecret(secret);
+}

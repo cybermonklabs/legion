@@ -1,0 +1,415 @@
+package store
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"fmt"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+)
+
+func JSONKeys(t reflect.Type) []string {
+	keys := make([]string, 0, t.NumField())
+	for i := range t.NumField() {
+		field := t.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		switch name {
+		case "-":
+			continue
+		case "":
+			name = field.Name
+		}
+		keys = append(keys, name)
+	}
+	return keys
+}
+
+func DecodeKeeping(data []byte, value any, known []string) (map[string]json.RawMessage, error) {
+	if err := json.Unmarshal(data, value); err != nil {
+		return nil, err
+	}
+	if onlyKnownKeys(data, known) {
+		return nil, nil
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, err
+	}
+	for _, key := range known {
+		delete(all, key)
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	return all, nil
+}
+
+func onlyKnownKeys(data []byte, known []string) bool {
+	scanner, held := keyScanners.Get().(*keyScanner)
+	if !held {
+		scanner = &keyScanner{}
+		scanner.decoder = jsontext.NewDecoder(&scanner.reader)
+	}
+	defer keyScanners.Put(scanner)
+	scanner.reader.Reset(data)
+	scanner.decoder.Reset(&scanner.reader)
+	if scanner.decoder.PeekKind() != '{' {
+		return false
+	}
+	if _, err := scanner.decoder.ReadToken(); err != nil {
+		return false
+	}
+	for scanner.decoder.PeekKind() == '"' {
+		name, err := scanner.decoder.ReadValue()
+		if err != nil || !slices.Contains(known, string(name[1:len(name)-1])) {
+			return false
+		}
+		if err := scanner.decoder.SkipValue(); err != nil {
+			return false
+		}
+	}
+	_, err := scanner.decoder.ReadToken()
+	return err == nil
+}
+
+type keyScanner struct {
+	reader  bytes.Reader
+	decoder *jsontext.Decoder
+}
+
+var keyScanners sync.Pool
+
+func EncodeKeeping(value any, unknown map[string]json.RawMessage) ([]byte, error) {
+	known, err := json.Marshal(value)
+	if err != nil || len(unknown) == 0 {
+		return known, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(known, &fields); err != nil {
+		return nil, err
+	}
+	all := maps.Clone(unknown)
+	maps.Copy(all, fields)
+	return json.Marshal(all)
+}
+
+type Registry struct {
+	requestWait           time.Duration
+	kvMu                  sync.RWMutex
+	roleKV                bus.KeyValue
+	log                   *slog.Logger
+	now                   func() time.Time
+	epochNow              func() time.Time
+	openedAt              time.Time
+	restoredRoleRevisions map[string]uint64
+	mu                    sync.RWMutex
+	cache                 kvwatch.Copy[storedRow]
+	chunks                *kvchunk.Chunks
+	index                 *subjectIndex
+	watcher               *kvwatch.Watcher
+	roleWatcher           *kvwatch.Watcher
+	holdersMu             sync.RWMutex
+	roleHolders           kvwatch.Copy[string]
+	roleRepair            roleClaimRepair
+	renewalFailures       renewalFailures
+	legacySubjects        LegacySubjectCounter
+	timers                clock.Clock
+	reaperCounters        ReaperCounters
+}
+
+type OpenOption func(*openOpts)
+
+type openOpts struct {
+	replicas       int
+	now            func() time.Time
+	epochNow       func() time.Time
+	timers         clock.Clock
+	log            *slog.Logger
+	roleWatch      []kvwatch.Option
+	legacySubjects LegacySubjectCounter
+	reaperCounters ReaperCounters
+	bucketWrap     func(bus.KeyValue) bus.KeyValue
+	roleScan       roleScanSeams
+	requestWait    time.Duration
+	staleBound     time.Duration
+}
+
+func newOpenOpts(options []OpenOption) openOpts {
+	opts := openOpts{replicas: 1, now: time.Now, epochNow: time.Now, log: slog.Default(), requestWait: registryRequestWait}
+	for _, o := range options {
+		o(&opts)
+	}
+	return opts
+}
+
+func WithLogger(log *slog.Logger) OpenOption {
+	return func(o *openOpts) { o.log = log }
+}
+
+func WithReplicas(n int) OpenOption {
+	return func(o *openOpts) { o.replicas = n }
+}
+
+func WithClock(now func() time.Time) OpenOption {
+	return func(o *openOpts) { o.now = now }
+}
+
+func WithEpochClock(now func() time.Time) OpenOption {
+	return func(o *openOpts) { o.epochNow = now }
+}
+
+func WithTimerClock(c clock.Clock) OpenOption {
+	return func(o *openOpts) { o.timers = c }
+}
+
+type ReaperCounters struct {
+	Stopped, Deleted, ChunksCollected kvchunk.Sent
+}
+
+func WithReaperCounters(counters ReaperCounters) OpenOption {
+	return func(o *openOpts) { o.reaperCounters = counters }
+}
+
+func WithBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) OpenOption {
+	return func(o *openOpts) { o.bucketWrap = wrap }
+}
+
+func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
+	return func(o *openOpts) { o.roleWatch = append(o.roleWatch, options...) }
+}
+
+const registryRequestWait = 10 * time.Second
+
+func WithRequestWait(d time.Duration) OpenOption {
+	return func(o *openOpts) {
+		if d > 0 {
+			o.requestWait = d
+		}
+	}
+}
+
+func WithInterestStaleBound(d time.Duration) OpenOption {
+	return func(o *openOpts) {
+		if d > 0 {
+			o.staleBound = d
+		}
+	}
+}
+
+type LegacySubjectCounter interface {
+	Inc(labels ...[2]string)
+}
+
+func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
+	return func(o *openOpts) { o.legacySubjects = counter }
+}
+
+func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
+	opts := newOpenOpts(options)
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
+	if err != nil {
+		return nil, err
+	}
+	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
+	if err != nil {
+		return nil, err
+	}
+	if opts.bucketWrap != nil {
+		kv = opts.bucketWrap(kv)
+	}
+	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
+	if err != nil {
+		return nil, err
+	}
+	restoredRoleRevisions, err := scanRoleClaims(conn, roleKV, kvwatch.ScanIdleTimeout, opts.log, opts.roleScan)
+	if err != nil {
+		return nil, err
+	}
+	r := &Registry{
+		requestWait:           opts.requestWait,
+		roleKV:                roleKV,
+		log:                   opts.log,
+		index:                 newSubjectIndex(),
+		now:                   opts.now,
+		epochNow:              opts.epochNow,
+		timers:                opts.timers,
+		openedAt:              opts.now(),
+		restoredRoleRevisions: restoredRoleRevisions,
+		legacySubjects:        opts.legacySubjects,
+		reaperCounters:        opts.reaperCounters,
+	}
+	r.cache = newInterestCopy(r)
+	r.chunks = kvchunk.NewChunks(r.now)
+	r.roleHolders = newRoleHolderCopy(r)
+	interestWatch := []kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait)}
+	if opts.staleBound > 0 {
+		interestWatch = append(interestWatch, kvwatch.WithStaleBound(opts.staleBound))
+	}
+	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
+	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
+	r.watcher.Start()
+	r.roleWatcher.Start()
+	return r, nil
+}
+
+func (r *Registry) newRoleWatcher(kv bus.KeyValue, options ...kvwatch.Option) *kvwatch.Watcher {
+	options = append([]kvwatch.Option{kvwatch.WithLogger(r.log), kvwatch.WithScheduledRead(roleClaimRepairInterval), kvwatch.WithRequestWait(r.requestWait)}, options...)
+	return kvwatch.New("role claims", kv, roleCache{r}, options...)
+}
+
+func (r *Registry) Ping() error {
+	if err := r.watcher.Check(); err != nil {
+		return err
+	}
+	if err := r.roleWatcher.Check(); err != nil {
+		return err
+	}
+	return r.WatchErr()
+}
+
+func (r *Registry) Servable() error {
+	return r.watcher.Servable()
+}
+
+func (r *Registry) NeedsRead() bool {
+	return r.watcher.NeedsRead() || r.roleWatcher.NeedsRead()
+}
+
+func (r *Registry) Disconnected() {
+	r.watcher.Disconnected()
+	r.roleWatcher.Disconnected()
+}
+
+func (r *Registry) WatchErr() error {
+	if err := r.watcher.Err(); err != nil {
+		return err
+	}
+	return r.roleWatcher.Err()
+}
+
+func (r *Registry) StopWatch() {
+	r.watcher.Stop()
+	r.roleWatcher.Stop()
+}
+
+func (r *Registry) EndWatch(ctx context.Context) {
+	var ended sync.WaitGroup
+	ended.Go(func() { r.watcher.End(ctx) })
+	ended.Go(func() { r.roleWatcher.End(ctx) })
+	ended.Wait()
+}
+
+func (r *Registry) interests() bus.KeyValue {
+	return r.watcher.KV()
+}
+
+func (r *Registry) logger() *slog.Logger {
+	if r.log == nil {
+		return slog.Default()
+	}
+	return r.log
+}
+
+func (r *Registry) timerClock() clock.Clock {
+	return cmp.Or[clock.Clock](r.timers, clock.Real())
+}
+
+func (r *Registry) Logger() *slog.Logger {
+	return r.logger()
+}
+
+func (r *Registry) roles() bus.KeyValue {
+	r.kvMu.RLock()
+	defer r.kvMu.RUnlock()
+	return r.roleKV
+}
+
+func (r *Registry) Rewatch(ctx context.Context, conn *nats.Conn) error {
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(r.requestWait))
+	if err != nil {
+		return fmt.Errorf("open role registry JetStream: %w", err)
+	}
+	roleKV, err := bus.OpenKeyValue(ctx, conn, js, r.roles().Bucket())
+	if err != nil {
+		return fmt.Errorf("open role KV bucket: %w", err)
+	}
+	if err := r.watcher.Rewatch(ctx, conn); err != nil {
+		return err
+	}
+	r.kvMu.Lock()
+	r.roleKV = roleKV
+	r.kvMu.Unlock()
+	return r.roleWatcher.Rewatch(ctx, conn)
+}
+
+type WatcherCache struct {
+	r     *Registry
+	roles bool
+}
+
+func (r *Registry) InterestCache() WatcherCache { return WatcherCache{r: r} }
+
+func (r *Registry) RoleClaimCache() WatcherCache { return WatcherCache{r: r, roles: true} }
+
+func (c WatcherCache) watcher() *kvwatch.Watcher {
+	if c.roles {
+		return c.r.roleWatcher
+	}
+	return c.r.watcher
+}
+
+func (c WatcherCache) Ping() error {
+	if err := c.watcher().Check(); err != nil {
+		return err
+	}
+	return c.watcher().Err()
+}
+
+func (c WatcherCache) WatchErr() error { return c.watcher().Err() }
+
+func (c WatcherCache) NeedsRead() bool { return c.watcher().NeedsRead() }
+
+func (c WatcherCache) Disconnected() { c.watcher().Disconnected() }
+
+func (c WatcherCache) StopWatch() { c.watcher().Stop() }
+
+func (c WatcherCache) EndWatch(ctx context.Context) { c.watcher().End(ctx) }
+
+func (c WatcherCache) Rewatch(ctx context.Context, conn *nats.Conn) error {
+	if !c.roles {
+		return c.r.watcher.Rewatch(ctx, conn)
+	}
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(10*time.Second))
+	if err != nil {
+		return fmt.Errorf("open role registry JetStream: %w", err)
+	}
+	roleKV, err := bus.OpenKeyValue(ctx, conn, js, c.r.roles().Bucket())
+	if err != nil {
+		return fmt.Errorf("open role KV bucket: %w", err)
+	}
+	c.r.kvMu.Lock()
+	c.r.roleKV = roleKV
+	c.r.kvMu.Unlock()
+	return c.r.roleWatcher.Rewatch(ctx, conn)
+}
+
+func (r *Registry) CachedInterest(sessionID string) (Interest, bool) {
+	return r.Cached(sessionID)
+}

@@ -1,0 +1,261 @@
+package api
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	documentSearchTableMigration   = "20261101182447_document_search.up.sql"
+	documentSearchTriggerMigration = "20261101182454_artifact_versions_document_search_trigger.up.sql"
+)
+
+func applyStoreMigration(t *testing.T, database *store.Store, name string) {
+	t.Helper()
+	sql, err := os.ReadFile("../store/migrations/" + name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), string(sql)); err != nil {
+		t.Fatalf("apply %s: %v", name, err)
+	}
+}
+
+func undoDocumentSearch(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, statement := range []string{
+		"drop trigger artifact_versions_document_search on artifact_versions",
+		"drop function artifact_versions_document_search()",
+		"drop table document_search",
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+func fillDocumentSearch(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	written, err := database.FillDocumentSearch(context.Background(), versions.HeadForm)
+	if err != nil {
+		t.Fatalf("fill document_search: %v", err)
+	}
+	return written
+}
+
+func documentsWithMarkdown(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var documents int64
+	if err := database.Pool.QueryRow(context.Background(),
+		"select count(distinct artifact_id) from artifact_versions where markdown is not null").Scan(&documents); err != nil {
+		t.Fatalf("count the documents to fill: %v", err)
+	}
+	return documents
+}
+
+func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	if err := database.Pool.QueryRow(context.Background(), statement, args...).Scan(&count); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return count
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "FILL", "Range survey", "The herd crosses the plateau in spring.")
+	undoDocumentSearch(t, database)
+
+	notes := uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
+	uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nZebra sightings in the north.\n")
+	uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nZebra sightings on the plateau.\n")
+	atlas := uploadIssueDocument(t, handler, issue.Key, "atlas.md", "# Atlas\n\nOryx ranges of the plateau.\n")
+
+	applyStoreMigration(t, database, documentSearchTableMigration)
+	applyStoreMigration(t, database, documentSearchTriggerMigration)
+	if _, found := readDocumentSearchRow(t, database, notes.ID); found {
+		t.Fatal("document_search holds the field notes before the fill ran")
+	}
+
+	uploadIssueDocument(t, handler, issue.Key, "atlas.md", "# Atlas\n\nZebra ranges of the plateau.\n")
+	requireDocumentSearchRow(t, database, atlas.ID, 2, "zebra", "oryx")
+
+	if written := fillDocumentSearch(t, database); written == 0 {
+		t.Fatal("the fill wrote no row, so it filled nothing")
+	}
+	requireDocumentSearchRow(t, database, notes.ID, 3, "plateau", "quagga")
+	requireDocumentSearchRow(t, database, atlas.ID, 2, "zebra", "oryx")
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
+		t.Fatalf("analyze the filled database: %v", err)
+	}
+
+	weighted := searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
+	for _, word := range []string{"zebra", "plateau", "quagga"} {
+		t.Run(word, func(t *testing.T) {
+			subject := searchParameters{text: word, project: "FILL", limit: searchDefaultLimit, viewer: everyProjectViewer}
+			arguments := searchQueryArguments(ctx, subject)
+			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
+			got := readStatementAnswer(t, ctx, database, weighted, arguments, nil).uncapped
+			if !slices.Equal(got, want) {
+				t.Fatalf("search for %q over the filled table answered\n%v\nwant main's rows\n%v", word, got, want)
+			}
+			answer := strings.Join(want, "\n")
+			switch word {
+			case "quagga":
+				if strings.Contains(answer, notes.ID) {
+					t.Fatalf("search for %q named the field notes, whose first version alone holds it:\n%v", word, want)
+				}
+			default:
+				if !strings.Contains(answer, notes.ID) || !strings.Contains(answer, atlas.ID) {
+					t.Fatalf("search for %q named neither document, so the comparison decided nothing:\n%v", word, want)
+				}
+			}
+		})
+	}
+}
+
+func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "BATCH", "Range survey", "The herd crosses the plateau in spring.")
+	undoDocumentSearch(t, database)
+
+	seeded := store.DocumentSearchFillBatch + 2
+	if _, err := database.Pool.Exec(ctx, `
+		with seeded as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select $1, 'BATCH', 'seeded-' || n, 'seeded-' || n || '.md', 'doc', false,
+				'{"kind":"user","id":"alice"}'
+			from generate_series(1, $2) n
+			returning id
+		)
+		insert into artifact_versions (artifact_id, number, markdown)
+		select seeded.id, version.number,
+			case version.number when 1 then 'Quagga sightings in the north.' else 'Zebra sightings on the plateau.' end
+		from seeded, generate_series(1, 2) version(number)
+	`, issue.Key, seeded); err != nil {
+		t.Fatalf("seed %d documents: %v", seeded, err)
+	}
+
+	applyStoreMigration(t, database, documentSearchTableMigration)
+	applyStoreMigration(t, database, documentSearchTriggerMigration)
+
+	documents := documentsWithMarkdown(t, database)
+	if documents <= int64(store.DocumentSearchFillBatch) {
+		t.Fatalf("%d documents to fill, want more than one batch of %d", documents, store.DocumentSearchFillBatch)
+	}
+	written, err := database.FillDocumentSearch(ctx, versions.HeadForm)
+	if err != nil {
+		t.Fatalf("fill document_search over %d documents: %v", documents, err)
+	}
+	if written != documents {
+		t.Fatalf("the fill wrote %d rows, want one for each of the %d documents", written, documents)
+	}
+
+	if rows := countRows(t, database, "select count(*) from document_search"); rows != documents {
+		t.Fatalf("document_search holds %d rows after the fill, want %d, one for each document", rows, documents)
+	}
+	behind := countRows(t, database, `
+		select count(*) from document_search d
+		 where d.number <> (select max(v.number) from artifact_versions v
+		                     where v.artifact_id = d.artifact_id and v.markdown is not null)
+	`)
+	if behind != 0 {
+		t.Fatalf("%d of the filled rows name a version that is not their document's latest", behind)
+	}
+	if done := countRows(t, database, "select count(*) from document_search_backfill where done"); done != 1 {
+		t.Fatal("the pass did not record itself finished")
+	}
+}
+
+func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
+	issue := createInteractionIssue(t, handler, "RACE", "Range survey", "The herd crosses the plateau in spring.")
+	undoDocumentSearch(t, database)
+	notes := uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
+	applyStoreMigration(t, database, documentSearchTableMigration)
+	applyStoreMigration(t, database, documentSearchTriggerMigration)
+	documents := documentsWithMarkdown(t, database)
+
+	writing, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the version write: %v", err)
+	}
+	defer writing.Rollback(ctx)
+	if _, err := writing.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		values ($1, 2, 'Zebra sightings on the plateau.')
+	`, notes.ID); err != nil {
+		t.Fatalf("write the second version: %v", err)
+	}
+
+	type filled struct {
+		written int64
+		err     error
+	}
+	done := make(chan filled, 1)
+	go func() {
+		written, err := database.FillDocumentSearch(context.Background(), versions.HeadForm)
+		done <- filled{written: written, err: err}
+	}()
+	awaitFillQueued(t, database)
+	if err := writing.Commit(ctx); err != nil {
+		t.Fatalf("commit the version write: %v", err)
+	}
+
+	answer := testwait.Receive(t, "the fill's answer once the version write committed", done)
+	if answer.err != nil {
+		t.Fatalf("fill document_search beside a committing version write: %v", answer.err)
+	}
+	if answer.written != documents-1 {
+		t.Fatalf("the fill wrote %d rows over %d documents, want one for every document but the raced one, whose row names a higher version than the fill read",
+			answer.written, documents)
+	}
+	requireDocumentSearchRow(t, database, notes.ID, 2, "zebra", "quagga")
+}
+
+func awaitFillQueued(t *testing.T, database *store.Store) {
+	t.Helper()
+	testwait.Until(t, "the fill's batch to queue behind the open version write (the sessions its statement has waiting on a lock)", func() (int, bool) {
+		waiting, err := storetest.CountLockWaits(context.Background(), database, "%document_search_backfill for update%")
+		if err != nil {
+			t.Fatalf("read the sessions waiting on a lock: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+}
+
+func TestAFillAfterThePassIsFinishedReadsOneRowAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createInteractionIssue(t, handler, "BOOT", "Range survey", "The herd crosses the plateau in spring.")
+	if written := fillDocumentSearch(t, database); written == 0 {
+		t.Fatal("the first fill wrote no row, so the second run proves nothing")
+	}
+	rows := countRows(t, database, "select count(*) from document_search")
+
+	if written := fillDocumentSearch(t, database); written != 0 {
+		t.Fatalf("the second fill wrote %d rows, want none", written)
+	}
+	if after := countRows(t, database, "select count(*) from document_search"); after != rows {
+		t.Fatalf("document_search holds %d rows after the second fill, want the %d it held", after, rows)
+	}
+}

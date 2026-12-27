@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The broker's local stack can point the azure-login TokenRequest path at a stand-in cluster with
+  three settings of its own: `BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS`, the cluster API's
+  `<host>:<port>` in place of `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT`, so the
+  broker's own `KUBERNETES_SERVICE_HOST` stays empty; `BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE`,
+  the pod token the mint presents; and `BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE`, the CA it trusts
+  the API by. An address with no host or no port refuses the start, quoting no value, and a
+  production start, one whose `BROKER_SECRETS_STORE` is no development store, refuses each of the
+  three, naming it. Unset, each is the address and the mounted file a pod reads, as before.
+time: 2026-12-12T02:33:54Z
+custom:
+  Issue: pr9115

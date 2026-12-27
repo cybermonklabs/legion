@@ -64,8 +64,10 @@ type Record struct {
 	NextReadAt int64  `json:"next_read_at,omitempty"`
 	// FreshRead marks the record's first claim or resolution after an installation event, which
 	// reads with a token minted for it (FreshToken): a token cached from before repositories were
-	// added to an installation may not see them. The claim or resolution clears it, so a read that
-	// fails for another cause retries with the token that read minted.
+	// added to an installation may not see them. A read or listing that drops the cached token
+	// spends it (FreshTokenMinted), so one that fails before then, as an installations listing
+	// GitHub answers 502 does, leaves it for the next try, and one that fails after then retries
+	// with the token it minted.
 	FreshRead bool `json:"fresh_read,omitempty"`
 	// AwaitsEvent names the event a read waits for instead of the 30-second ladder:
 	// AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.

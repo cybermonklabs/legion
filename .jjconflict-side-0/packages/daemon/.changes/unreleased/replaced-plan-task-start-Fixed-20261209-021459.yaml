@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A relaunched phase worker now receives the start of the plan task that replaced a stopped
+    task, rather than the removed task's text. A newer entry's start of another plan task in the
+    same run replaces an untaken held delivery, including a resume task with no entry. The
+    replacement is stored before the relaunch can send a task, including when the agent reports
+    ready before the outbox hands over the start. A prompt still awaiting its result keeps its
+    delivery until that result arrives.
+time: 2026-12-09T02:14:59Z
+custom:
+    Issue: replaced-plan-task-start

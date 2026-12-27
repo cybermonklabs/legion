@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Added `GET /api/v2/repositories/{owner}/{repo}/forward-merge` (`base`, `from`, `to`) on Dispatch.
+  The route resolves the supplied base branch once per request with Dispatch's repository contents-read GitHub App token, delegates one pair call to the shared merge-window conflict worker client without retrying, and returns `{read, base, from, to, forward_merge_only, conflict_merges, reason}` with tokens omitted from all responses.
+  Worker access, branch resolution, timeout, per-answer error, and older-worker missing-inventory conditions return `read: false` with a reason rather than a false clean or valid negative verdict.
+time: 2026-12-08T19:06:41Z
+custom:
+    Issue: forward-merge-read

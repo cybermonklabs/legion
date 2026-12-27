@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+    The worker image carries Oh My Pi `18.18.6-sami.20261130-161159` of cybermonklabs/oh-my-pi,
+    which `.omp-pin` names, in place of `18.18.6-sami.20261128-225428`. When a `session_stop`
+    handler of a role's session asks to continue a turn and the host takes the continuation, and
+    the hidden continuation turn then starts no run because the usage preflight under the
+    fail-closed reserve policy or the cost cap (`session.maxCost`) refuses it, the host now
+    publishes one terminal `agent_end` for that turn: the role's prompt gets its result, and the
+    role reports the turn's activity and its outcome there. Before, that turn never ended. A
+    `tool_call` handler can set a `deadlineMs` for a tool's execution, which no part of Legion
+    sets. Finished subagents, closed sessions, the MCP manager and native `AbortSignal` wraps
+    keep less memory. Its SQL session store makes and checks the same tables, indexes and grants
+    as `18.18.6-sami.20261128-225428`, so a deployment already on that pin needs no owner run
+    before this one.
+time: 2026-11-30T19:01:29Z
+custom:
+    Issue: INFRA-6895

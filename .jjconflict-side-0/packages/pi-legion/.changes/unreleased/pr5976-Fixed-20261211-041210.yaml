@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Give the forwarded-command namespace test the process and device mounts used by the rig, so Bun starts before the test checks reads from the caller''s private /tmp.'
+time: 2026-12-11T04:12:10Z
+custom:
+    Issue: pr5976

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The Legion live-view tests now follow dirty views through their scheduled recomputes on the
+  test's still clock. They settle the initial event feed before storing a change, then follow
+  late feed marks, listener reconnections and failed-read retries through each due moment.
+  The shared wait bounds this work and names dirty views and their due moments on failure;
+  clock moves never go backward. The same due loop settles the hub before a measurement and
+  handles the live rows' controlled reconnection, while the timing lane keeps its real clock.
+time: 2026-12-06T13:57:54Z
+custom:
+    Issue: pr8038

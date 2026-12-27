@@ -1,0 +1,1708 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+func hostEnviron(t *testing.T, add ...string) []string {
+	t.Helper()
+	environ := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + t.TempDir(),
+		testMainEnv + "=1",
+	}
+	environ = append(environ, legionCopyEnviron()...)
+	return append(environ, add...)
+}
+
+type helper struct {
+	t      *testing.T
+	cmd    *exec.Cmd
+	input  io.WriteCloser
+	output *bufio.Reader
+	said   bytes.Buffer
+}
+
+func startHelper(t *testing.T, environ []string, op string) *helper {
+	t.Helper()
+	h := &helper{t: t, cmd: exec.Command(legionCopy(t), "worker-shim", "host", op)}
+	h.cmd.Env = environ
+	h.cmd.Stderr = &h.said
+	h.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	input, err := h.cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("the helper's input: %v", err)
+	}
+	h.input = input
+	output, err := h.cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("the helper's output: %v", err)
+	}
+	h.output = bufio.NewReader(output)
+	if err := h.cmd.Start(); err != nil {
+		t.Fatalf("start the helper: %v", err)
+	}
+	ctx := testwait.Context(t)
+	t.Cleanup(func() {
+		_ = h.input.Close()
+		if h.cmd.ProcessState != nil {
+			return
+		}
+		if err := paneuser.EndSession(ctx, h.cmd.Process.Pid); err != nil {
+			t.Errorf("end the session of the helper %d: %v", h.cmd.Process.Pid, err)
+		}
+		_ = h.cmd.Wait()
+	})
+	return h
+}
+
+func (h *helper) ask(request paneuser.Request) {
+	h.t.Helper()
+	line, err := json.Marshal(request)
+	if err != nil {
+		h.t.Fatalf("the request: %v", err)
+	}
+	if _, err := h.input.Write(append(line, '\n')); err != nil {
+		h.t.Fatalf("write the request: %v", err)
+	}
+}
+
+func (h *helper) answers() []string {
+	h.t.Helper()
+	var lines []string
+	for {
+		line, err := h.output.ReadString('\n')
+		if line = strings.TrimRight(line, "\n"); line != "" {
+			lines = append(lines, line)
+		}
+		if err != nil {
+			return lines
+		}
+	}
+}
+
+func (h *helper) ended() (int, string) {
+	h.t.Helper()
+	_ = h.input.Close()
+	var exit *exec.ExitError
+	if err := h.cmd.Wait(); err != nil && !errors.As(err, &exit) {
+		h.t.Fatalf("wait for the helper: %v", err)
+	}
+	return h.cmd.ProcessState.ExitCode(), h.said.String()
+}
+
+func oneAnswer(t *testing.T, h *helper, answer any) {
+	t.Helper()
+	every := make(chan []string, 1)
+	go func() { every <- h.answers() }()
+	lines := testwait.Receive(t, "the helper to answer and end its output", every)
+	code, said := h.ended()
+	if code != 0 || len(lines) != 1 {
+		t.Fatalf("the helper exited %d with the lines %q and the standard error %q, want 0 and one line", code, lines, said)
+	}
+	if err := json.Unmarshal([]byte(lines[0]), answer); err != nil {
+		t.Fatalf("read the answer %q: %v", lines[0], err)
+	}
+}
+
+const heldSpell = 500 * time.Millisecond
+
+func (h *helper) heldSelfTest(answer *paneuser.SelfTestAnswer, how string, release func() error) {
+	h.t.Helper()
+	line, err := h.output.ReadString('\n')
+	if err != nil {
+		code, said := h.ended()
+		h.t.Fatalf("the self-test wrote %q and its output ended (%v); it exited %d with the standard error %q, want one answer line", line, err, code, said)
+	}
+	if err := json.Unmarshal([]byte(line), answer); err != nil {
+		h.t.Fatalf("read the answer %q: %v", line, err)
+	}
+	rest := make(chan []string, 1)
+	go func() { rest <- h.answers() }()
+	select {
+	case lines := <-rest:
+		h.t.Fatalf("the self-test's output ended at its answer, after the lines %q, want the helper held until the daemon replies or its input ends", lines)
+	case <-time.After(heldSpell):
+	}
+	if err := release(); err != nil {
+		h.t.Fatalf("release the self-test (%s): %v", how, err)
+	}
+	if lines := testwait.Receive(h.t, "the self-test's output to end once "+how, rest); len(lines) != 0 {
+		h.t.Errorf("the self-test wrote %q once %s, want nothing more", lines, how)
+	}
+	if code, said := h.ended(); code != 0 {
+		h.t.Errorf("the self-test exited %d with the standard error %q once %s, want 0", code, said, how)
+	}
+}
+
+func body(t *testing.T, request any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("the op's request: %v", err)
+	}
+	return raw
+}
+
+const printsItsPlace = "#!/bin/sh\npwd\necho \"$ELAN_HOME\"\necho 'and this on standard error' >&2\nexit 3\n"
+
+const sleepsInItsGroup = "#!/bin/sh\necho $$ >\"$1\"\nsleep 86400 &\necho $! >>\"$1\"\nwait\n"
+
+const groupEnded = "process group was ended"
+
+func pidsIn(t *testing.T, path string) []int {
+	t.Helper()
+	read, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, line := range strings.Fields(string(read)) {
+		pid, err := strconv.Atoi(line)
+		if err != nil {
+			t.Fatalf("%s holds %q, which is no pid", path, line)
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+func alive(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func waitForTheGroupToGo(t testing.TB, pids []int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the run's whole process group %v to go (the last read lists those still there)", pids), func() (string, bool) {
+		left := slices.DeleteFunc(slices.Clone(pids), func(pid int) bool { return !alive(pid) })
+		return fmt.Sprint(left), len(left) == 0
+	})
+}
+
+func TestWorkerShimHostAnswersEachOp(t *testing.T) {
+	t.Parallel()
+
+	t.Run("self-test", func(t *testing.T) {
+		t.Parallel()
+		environ := hostEnviron(t, "ELAN_HOME=/opt/elan")
+		h := startHelper(t, environ, paneuser.OpSelfTest)
+		h.ask(paneuser.Request{Op: paneuser.OpSelfTest, Path: os.Getenv("PATH")})
+
+		var answer paneuser.SelfTestAnswer
+		h.heldSelfTest(&answer, "the daemon replied", func() error {
+			_, err := h.input.Write([]byte("{}\n"))
+			return err
+		})
+
+		if answer.UID != os.Getuid() || answer.GID != os.Getgid() {
+			t.Errorf("the self-test answers uid %d gid %d, want %d and %d", answer.UID, answer.GID, os.Getuid(), os.Getgid())
+		}
+		if answer.PID != h.cmd.Process.Pid {
+			t.Errorf("the self-test answers the pid %d, want the helper's own %d", answer.PID, h.cmd.Process.Pid)
+		}
+		mine, err := os.Getgroups()
+		if err != nil {
+			t.Fatalf("read this process's groups: %v", err)
+		}
+		slices.Sort(mine)
+		answered := slices.Clone(answer.Groups)
+		slices.Sort(answered)
+		if !slices.Equal(answered, mine) {
+			t.Errorf("the self-test answers the groups %v, want this process's own %v", answered, mine)
+		}
+		var names []string
+		for _, entry := range environ {
+			name, _, _ := strings.Cut(entry, "=")
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(answer.Names, names) {
+			t.Errorf("the self-test answers the names %q, want the names it was given, %q", answer.Names, names)
+		}
+		for _, entry := range environ {
+			if _, value, _ := strings.Cut(entry, "="); value != "" && slices.Contains(answer.Names, value) {
+				t.Errorf("the self-test answers the value %q, and it answers names alone", value)
+			}
+		}
+	})
+
+	t.Run("self-test whose input ends with no reply", func(t *testing.T) {
+		t.Parallel()
+		h := startHelper(t, hostEnviron(t), paneuser.OpSelfTest)
+		h.ask(paneuser.Request{Op: paneuser.OpSelfTest, Path: os.Getenv("PATH")})
+
+		var answer paneuser.SelfTestAnswer
+		h.heldSelfTest(&answer, "its input ended with no reply", h.input.Close)
+	})
+
+	t.Run("can-read", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		readable, unreadable, absent := filepath.Join(dir, "readable"), filepath.Join(dir, "unreadable"), filepath.Join(dir, "absent")
+		for path, mode := range map[string]os.FileMode{readable: 0o600, unreadable: 0} {
+			if err := testexec.WriteFile(path, []byte("a key the daemon read"), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h := startHelper(t, hostEnviron(t), paneuser.OpCanRead)
+		h.ask(paneuser.Request{Op: paneuser.OpCanRead, Path: os.Getenv("PATH"),
+			Body: body(t, paneuser.CanReadRequest{Paths: []string{readable, unreadable, absent}})})
+
+		lines := h.answers()
+		if code, said := h.ended(); code != 0 || len(lines) != 3 {
+			t.Fatalf("the helper exited %d with the lines %q and the standard error %q, want 0 and one line a path", code, lines, said)
+		}
+		for i, want := range []paneuser.CanReadAnswer{
+			{Path: readable, Readable: true},
+			{Path: unreadable, Readable: os.Getuid() == 0},
+			{Path: absent, Readable: false},
+		} {
+			var answer paneuser.CanReadAnswer
+			if err := json.Unmarshal([]byte(lines[i]), &answer); err != nil {
+				t.Fatalf("read the answer %q: %v", lines[i], err)
+			}
+			switch {
+			case answer.Path != want.Path || answer.Readable != want.Readable:
+				t.Errorf("can-read answered %+v, want %s readable %t", answer, want.Path, want.Readable)
+			case answer.Readable && answer.Why != "":
+				t.Errorf("can-read says %s is readable and gives the reason %q", answer.Path, answer.Why)
+			case !answer.Readable && answer.Why == "":
+				t.Errorf("can-read says %s is unreadable and says nothing of why", answer.Path)
+			}
+		}
+	})
+
+	t.Run("run", func(t *testing.T) {
+		t.Parallel()
+		tools, where := t.TempDir(), t.TempDir()
+		if err := execfile.Write(filepath.Join(tools, "prints-its-place"), []byte(printsItsPlace), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := startHelper(t, hostEnviron(t), paneuser.OpRun)
+		h.ask(paneuser.Request{Op: paneuser.OpRun, Path: tools,
+			Body: body(t, paneuser.RunRequest{Argv: []string{"prints-its-place"}, Dir: where, Env: map[string]string{"ELAN_HOME": "/opt/elan"}})})
+
+		var answer paneuser.RunAnswer
+		oneAnswer(t, h, &answer)
+
+		if answer.Exit != 3 || answer.Error != "" {
+			t.Errorf("the run answered the status %d and the error %q, want 3 and none", answer.Exit, answer.Error)
+		}
+		if want := where + "\n/opt/elan\n"; answer.Stdout != want {
+			t.Errorf("the run answered the output %q, want %q", answer.Stdout, want)
+		}
+		if want := "and this on standard error\n"; answer.Stderr != want {
+			t.Errorf("the run answered the standard error %q, want %q", answer.Stderr, want)
+		}
+	})
+
+	t.Run("workspace prepare-review", func(t *testing.T) {
+		t.Parallel()
+		state := t.TempDir()
+		refused := func(at paneuser.WorkspaceAt) string {
+			t.Helper()
+			wanted := paneuser.WorkspaceRequest{
+				Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": filepath.Join(state, "bin", "git")},
+				Workspace: at, Base: strings.Repeat("b", 40), Head: strings.Repeat("a", 40),
+			}
+			h := startHelper(t, hostEnviron(t), paneuser.OpWorkspace)
+			h.ask(paneuser.Request{Op: paneuser.OpWorkspace, Path: os.Getenv("PATH"), Body: body(t, wanted)})
+			var done paneuser.ActLine
+			oneAnswer(t, h, &done)
+			if done.Kind != paneuser.LineDone {
+				t.Fatalf("the prepare-review act wrote a %s line, want the act's own done line", done.Kind)
+			}
+			return done.Error
+		}
+
+		if said := refused(paneuser.WorkspaceAt{Repo: "acme/widgets"}); !strings.Contains(said, "names no workspace directory") {
+			t.Errorf("the prepare-review act answered %q, want the refusal of a request that names no workspace directory", said)
+		}
+		dir := filepath.Join(state, "workspaces", "acme", "widgets", "widgets-42")
+		if said := refused(paneuser.WorkspaceAt{Dir: dir, Repo: "widgets"}); !strings.Contains(said, `"widgets"`) {
+			t.Errorf("the prepare-review act answered %q, want the refusal naming the repository %q it was given", said, "widgets")
+		}
+	})
+}
+
+func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
+	t.Parallel()
+	tools, where := t.TempDir(), t.TempDir()
+	pids := filepath.Join(where, "pids")
+	if err := execfile.Write(filepath.Join(tools, "sleeps-in-its-group"), []byte(sleepsInItsGroup), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := startHelper(t, hostEnviron(t), paneuser.OpRun)
+	h.ask(paneuser.Request{Op: paneuser.OpRun, Path: tools + string(filepath.ListSeparator) + os.Getenv("PATH"),
+		Body: body(t, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where})})
+
+	testwait.Eventually(t, "the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
+	group := pidsIn(t, pids)
+
+	if err := h.input.Close(); err != nil {
+		t.Fatalf("close the helper's input: %v", err)
+	}
+
+	var answer paneuser.RunAnswer
+	oneAnswer(t, h, &answer)
+	if answer.Exit != -1 || !strings.Contains(answer.Error, groupEnded) {
+		t.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
+	}
+	waitForTheGroupToGo(t, group)
+}
+
+func TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
+	t.Parallel()
+	endsTheGroupAtTheDeadline(t, t, "sleeps-in-its-group", sleepsInItsGroup)
+}
+
+func endsTheGroupAtTheDeadline(t *testing.T, report testing.TB, name, program string) {
+	t.Helper()
+	tools := t.TempDir()
+	if err := execfile.Write(filepath.Join(tools, name), []byte(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	answer, group, _ := atItsDeadline(t, report, func(_ int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
+		where := t.TempDir()
+		pids := filepath.Join(where, "pids")
+		h := startHelper(t, hostEnviron(t), paneuser.OpRun)
+		h.ask(paneuser.Request{Op: paneuser.OpRun, Path: tools + string(filepath.ListSeparator) + os.Getenv("PATH"),
+			Deadline: deadline, Body: body(t, paneuser.RunRequest{Argv: []string{name, pids}, Dir: where})})
+		var answer paneuser.RunAnswer
+		oneAnswer(t, h, &answer)
+		return answer, pidsIn(t, pids), nil
+	})
+	if want := "the request's deadline passed, and the program's whole process group was ended"; answer.Exit != -1 || answer.Error != want {
+		report.Errorf("the run answered the status %d and the error %q, want -1 and %q", answer.Exit, answer.Error, want)
+	}
+	if len(group) != 2 {
+		report.Fatalf("the run the row judges wrote the pids %v, want both, its program's own and its child's", group)
+	}
+	waitForTheGroupToGo(report, group)
+}
+
+func endsTheGroupThroughTheSwitch(t *testing.T, report testing.TB, host paneuser.Switch, where, name string) {
+	t.Helper()
+	answer, group, err := atItsDeadline(t, report, func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
+		pids := filepath.Join(where, fmt.Sprintf("pids-%d", attempt))
+		ctx, passed := context.WithDeadline(t.Context(), deadline)
+		defer passed()
+		var got [][]byte
+		done := make(chan error, 1)
+		go func() {
+			done <- host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: []string{name, pids}, Dir: where}, func(line []byte) error {
+				got = append(got, slices.Clone(line))
+				return nil
+			})
+		}()
+		err := testwait.Receive(t, "the run to end at its deadline", done)
+		var answer paneuser.RunAnswer
+		if len(got) > 1 {
+			t.Fatalf("the run answered %d lines, want one", len(got))
+		}
+		if len(got) == 1 {
+			if err := json.Unmarshal(got[0], &answer); err != nil {
+				t.Fatalf("read the answer %q: %v", got[0], err)
+			}
+		}
+		return answer, pidsIn(t, pids), err
+	})
+	if err != nil {
+		report.Fatalf("the run op: %v", err)
+	}
+	if answer.Exit != -1 || !strings.Contains(answer.Error, groupEnded) {
+		report.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
+	}
+	if len(group) != 2 {
+		report.Fatalf("the run the row judges wrote the pids %v, want both, its program's own and its child's", group)
+	}
+	waitForTheGroupToGo(report, group)
+}
+
+func atItsDeadline(t *testing.T, report testing.TB, run func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error)) (paneuser.RunAnswer, []int, error) {
+	report.Helper()
+	for attempt, span := 1, firstDeadline; ; attempt, span = attempt+1, 2*span {
+		deadline := time.Now().Add(span)
+		answer, pids, err := run(attempt, deadline)
+		if ended := time.Now(); ended.Before(deadline) {
+			report.Fatalf("run %d ended at %s, before its deadline %s (the answer %+v, the pids %v, the op's error %v)", attempt, ended.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano), answer, pids, err)
+		}
+		switch {
+		case len(pids) == 2:
+			return answer, pids, err
+		case len(pids) > 2:
+			report.Fatalf("run %d wrote the pids %v, more than the two of its program and its child", attempt, pids)
+		}
+		if 2*span > min(paneuser.Bound(paneuser.OpRun), testwait.Remaining(t)/2) {
+			report.Fatalf("on each of %d runs, the last with a deadline of %s, the program wrote fewer than its two pids (the last run wrote %d, %v; its answer %+v, the op's error %v): it started too late to write both before its deadline, so the row reached no whole group", attempt, span, len(pids), pids, answer, err)
+		}
+		report.Logf("run %d: the program wrote %d of its two pids under a deadline of %s (the pids %v, the answer %+v, the op's error %v): it started too late to write both before the deadline, so the run reached no whole group; running again with %s", attempt, len(pids), span, pids, answer, err, 2*span)
+	}
+}
+
+const firstDeadline = 5 * time.Second
+
+type fatalRecorder struct {
+	testing.TB
+	message string
+	logged  []string
+}
+
+func (f *fatalRecorder) Fatalf(format string, args ...any) {
+	f.message = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+func (f *fatalRecorder) Logf(format string, args ...any) {
+	f.TB.Helper()
+	f.logged = append(f.logged, fmt.Sprintf(format, args...))
+	f.TB.Logf(format, args...)
+}
+
+func (f *fatalRecorder) Deadline() (time.Time, bool) {
+	return time.Now().Add(testwait.Margin + recordedWaitSpan), true
+}
+
+const recordedWaitSpan = 2 * time.Second
+
+func underARecorder(t *testing.T, row func(report testing.TB)) *fatalRecorder {
+	t.Helper()
+	recorder := &fatalRecorder{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		row(recorder)
+	}()
+	testwait.Receive(t, "the deadline row under the recorder to end", done)
+	return recorder
+}
+
+const endsBeforeItsDeadline = "#!/bin/sh\necho $$ >\"$1\"\nsleep 86400 &\necho $! >>\"$1\"\nkill $!\n"
+
+func lateStartRetries(t *testing.T, recorder *fatalRecorder) int {
+	t.Helper()
+	for i, line := range recorder.logged {
+		if !strings.HasPrefix(line, fmt.Sprintf("run %d: the program wrote 0 of its two pids ", i+1)) &&
+			!strings.HasPrefix(line, fmt.Sprintf("run %d: the program wrote 1 of its two pids ", i+1)) {
+			t.Errorf("the row logged %q, want only retries of runs whose program wrote fewer than both its pids", line)
+		}
+	}
+	return len(recorder.logged) + 1
+}
+
+func failedRunOneEarly(t *testing.T, recorder *fatalRecorder) {
+	t.Helper()
+	run := lateStartRetries(t, recorder)
+	if !strings.HasPrefix(recorder.message, fmt.Sprintf("run %d ended at ", run)) || !strings.Contains(recorder.message, ", before its deadline ") {
+		t.Errorf("the row failed with %q, want its run %d failed for ending before its deadline", recorder.message, run)
+	}
+}
+
+func paneUserForTheSwitch(t *testing.T) (paneuser.Account, string, string) {
+	t.Helper()
+	name, sudo, legion := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO"), os.Getenv("LEGION_TEST_LEGION")
+	var missing []string
+	for _, variable := range []struct{ name, value string }{
+		{"LEGION_TEST_PANE_USER", name}, {"LEGION_TEST_SUDO", sudo}, {"LEGION_TEST_LEGION", legion},
+	} {
+		if variable.value == "" {
+			missing = append(missing, variable.name)
+		}
+	}
+	switch len(missing) {
+	case 0:
+		account, err := paneuser.Lookup(name)
+		if err != nil {
+			t.Fatalf("LEGION_TEST_PANE_USER names %s: %v", name, err)
+		}
+		for variable, path := range map[string]string{"LEGION_TEST_SUDO": sudo, "LEGION_TEST_LEGION": legion} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("%s is %s: %v", variable, path, err)
+			}
+			if !filepath.IsAbs(path) || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+				t.Fatalf("%s is %s, which is no absolute executable file", variable, path)
+			}
+		}
+		return account, sudo, legion
+	case 3:
+	default:
+		t.Fatalf("not set: %s. A run of these rows as another user needs all three of LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION", strings.Join(missing, ", "))
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatalf("read this process's own user: %v", err)
+	}
+	uid, err := strconv.Atoi(me.Uid)
+	if err != nil {
+		t.Fatalf("this process's uid is %q, which is no number", me.Uid)
+	}
+	gid, err := strconv.Atoi(me.Gid)
+	if err != nil {
+		t.Fatalf("this process's gid is %q, which is no number", me.Gid)
+	}
+	own, err := filepath.Abs(legionCopy(t))
+	if err != nil {
+		t.Fatalf("the path of this test binary: %v", err)
+	}
+	return paneuser.Account{Name: me.Username, UID: uid, GID: gid, Home: me.HomeDir}, "", own
+}
+
+func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
+	t.Helper()
+	dir := filepath.Join(under, name)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
+	t.Parallel()
+	account, sudo, legion := paneUserForTheSwitch(t)
+	under := testtmp.Dir(t, "")
+	if err := os.Chmod(under, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := paneDir(t, under, "state", 0o755)
+	tools := paneDir(t, under, "tools", 0o755)
+	if err := execfile.Write(filepath.Join(tools, "prints-its-place"), []byte(printsItsPlace), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, program := range map[string]string{"sleeps-in-its-group": sleepsInItsGroup, "ends-before-its-deadline": endsBeforeItsDeadline} {
+		if err := execfile.Write(filepath.Join(tools, name), []byte(program), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const planted = "a-value-no-pane-may-hold"
+	dsn := "postgres://acme:" + planted + "@db.internal.example/widgets"
+	theDaemonsOwn := []string{
+		"LEGION_POSTGRES_DSN=" + dsn,
+		"PGPASSWORD=" + planted,
+		"NATS_DAEMON_NKEY_SEED=" + planted,
+		"ELAN_HOME=/opt/elan",
+		"PATH=" + tools + string(filepath.ListSeparator) + os.Getenv("PATH"),
+		"HOME=" + t.TempDir(),
+	}
+	theDaemonsKeys := []string{"LEGION_POSTGRES_DSN", "PGPASSWORD", "NATS_DAEMON_NKEY_SEED"}
+
+	var paneEnviron []string
+	for name, value := range tmux.PaneUserEnvironment(theDaemonsOwn, account) {
+		paneEnviron = append(paneEnviron, name+"="+value)
+	}
+	slices.Sort(paneEnviron)
+	if sudo == "" {
+		paneEnviron = append(paneEnviron, testMainEnv+"=1")
+	}
+	paneEnviron = append(paneEnviron, legionCopyEnviron()...)
+
+	host, err := paneuser.NewSwitch(account, paneEnviron, sudo, legion)
+	if err != nil {
+		t.Fatalf("the switch: %v", err)
+	}
+	if sudo != "" {
+		t.Cleanup(func() { openThePaneUsersTrees(t, host, account, under) })
+	}
+
+	lines := func(got *[][]byte) func([]byte) error {
+		return func(line []byte) error {
+			*got = append(*got, slices.Clone(line))
+			return nil
+		}
+	}
+
+	t.Run("self-test", func(t *testing.T) {
+		t.Parallel()
+		var read error
+		answer, err := paneuser.HostOneHeld(t.Context(), host, paneuser.OpSelfTest, nil, func(answer paneuser.SelfTestAnswer) {
+			_, read = os.ReadFile(fmt.Sprintf("/proc/%d/stat", answer.PID))
+		})
+		if err != nil {
+			t.Fatalf("the self-test op: %v", err)
+		}
+		if answer.UID != account.UID || answer.GID != account.GID {
+			t.Errorf("the helper ran as uid %d gid %d, want the pane user %s, uid %d gid %d", answer.UID, answer.GID, account.Name, account.UID, account.GID)
+		}
+		if answer.PID <= 0 {
+			t.Errorf("the self-test answers the pid %d", answer.PID)
+		}
+		if read != nil {
+			t.Errorf("the daemon could not read the self-test helper's /proc/%d/stat while that helper held: %v", answer.PID, read)
+		}
+	})
+
+	t.Run("can-read", func(t *testing.T) {
+		t.Parallel()
+		key := filepath.Join(stateDir, "a-key-of-the-daemons")
+		if err := os.WriteFile(key, []byte("the daemon's own"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		open := filepath.Join(stateDir, "a-file-every-pane-reads")
+		if err := os.WriteFile(open, []byte("a launch's own"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var got [][]byte
+		if err := host.Host(t.Context(), paneuser.OpCanRead, paneuser.CanReadRequest{Paths: []string{open, key}}, lines(&got)); err != nil {
+			t.Fatalf("the can-read op: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("can-read answered %d lines, want one a path", len(got))
+		}
+		for i, want := range []string{open, key} {
+			var answer paneuser.CanReadAnswer
+			if err := json.Unmarshal(got[i], &answer); err != nil {
+				t.Fatalf("read the answer %q: %v", got[i], err)
+			}
+			readable := want == open || sudo == ""
+			if answer.Path != want || answer.Readable != readable {
+				t.Errorf("can-read answered %+v, want %s readable %t", answer, want, readable)
+			}
+		}
+	})
+
+	t.Run("run", func(t *testing.T) {
+		t.Parallel()
+		where := paneDir(t, under, "run", 0o777)
+		var got [][]byte
+		request := paneuser.RunRequest{Argv: []string{"prints-its-place"}, Dir: where, Env: map[string]string{"ELAN_HOME": "/srv/elan"}}
+		if err := host.Host(t.Context(), paneuser.OpRun, request, lines(&got)); err != nil {
+			t.Fatalf("the run op: %v", err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("the run answered %d lines, want one", len(got))
+		}
+		var answer paneuser.RunAnswer
+		if err := json.Unmarshal(got[0], &answer); err != nil {
+			t.Fatalf("read the answer %q: %v", got[0], err)
+		}
+		if answer.Exit != 3 || answer.Error != "" {
+			t.Errorf("the run answered the status %d and the error %q, want 3 and none", answer.Exit, answer.Error)
+		}
+		if want := where + "\n/srv/elan\n"; answer.Stdout != want {
+			t.Errorf("the run answered the output %q, want %q", answer.Stdout, want)
+		}
+		if want := "and this on standard error\n"; answer.Stderr != want {
+			t.Errorf("the run answered the standard error %q, want %q", answer.Stderr, want)
+		}
+	})
+
+	t.Run("a deadline ends the child's group", func(t *testing.T) {
+		t.Parallel()
+		endsTheGroupThroughTheSwitch(t, t, host, paneDir(t, under, "deadline", 0o777), "sleeps-in-its-group")
+	})
+
+	t.Run("the deadline row fails a run that ends before its deadline", func(t *testing.T) {
+		t.Parallel()
+		where := paneDir(t, under, "deadline-early", 0o777)
+		failedRunOneEarly(t, underARecorder(t, func(report testing.TB) {
+			endsTheGroupThroughTheSwitch(t, report, host, where, "ends-before-its-deadline")
+		}))
+	})
+
+	t.Run("the daemon's own keys reach no helper", func(t *testing.T) {
+		t.Parallel()
+		answer, err := paneuser.HostOneHeld(t.Context(), host, paneuser.OpSelfTest, nil, func(paneuser.SelfTestAnswer) {})
+		if err != nil {
+			t.Fatalf("the self-test op: %v", err)
+		}
+		for _, name := range theDaemonsKeys {
+			if slices.Contains(answer.Names, name) {
+				t.Errorf("the helper was given %s, which is the daemon's own", name)
+			}
+		}
+		if !slices.Contains(answer.Names, "ELAN_HOME") {
+			t.Errorf("the helper was given the names %q, and the operator's own ELAN_HOME is not among them", answer.Names)
+		}
+
+		where := paneDir(t, under, "proc", 0o777)
+		reads := paneDir(t, under, "proc-tools", 0o755)
+		if err := execfile.Write(filepath.Join(reads, "reads-its-parent"),
+			[]byte("#!/bin/sh\ntr '\\000' '\\n' </proc/$PPID/environ\necho ---\ntr '\\000' ' ' </proc/$PPID/cmdline\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var got [][]byte
+		request := paneuser.RunRequest{Argv: []string{filepath.Join(reads, "reads-its-parent")}, Dir: where}
+		if err := host.Host(t.Context(), paneuser.OpRun, request, lines(&got)); err != nil {
+			t.Fatalf("the run op: %v", err)
+		}
+		var ran paneuser.RunAnswer
+		if err := json.Unmarshal(got[0], &ran); err != nil {
+			t.Fatalf("read the answer %q: %v", got[0], err)
+		}
+		if ran.Exit != 0 {
+			t.Fatalf("the read of the helper's own /proc exited %d: %s%s", ran.Exit, ran.Stdout, ran.Stderr)
+		}
+		held, argv, _ := strings.Cut(ran.Stdout, "\n---\n")
+		for _, name := range theDaemonsKeys {
+			for _, entry := range strings.Split(held, "\n") {
+				if held, _, _ := strings.Cut(entry, "="); held == name {
+					t.Errorf("the helper holds %s, which is the daemon's own", name)
+				}
+			}
+		}
+		if strings.Contains(ran.Stdout, planted) {
+			t.Error("the helper holds a value only the daemon may hold")
+		}
+		if !strings.Contains(argv, "worker-shim host "+paneuser.OpRun) {
+			t.Errorf("the helper's command line is %q, want the op it was started for", argv)
+		}
+	})
+
+	t.Run("configure-credential", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "credential", 0o777)
+		state := paneDir(t, row, "state", 0o777)
+		git := theProgramOf(t, fixturegit.CompiledGit(t))
+		host := paneSwitchOn(t, account, sudo, legion, paneEnviron, fixtureenv.Isolated(paneDir(t, row, "home", 0o777))...)
+		gitAsThePaneUser := func(argv ...string) string {
+			t.Helper()
+			ran := asThePaneUser(t, t.Context(), host, append([]string{git}, argv...)...)
+			if ran.Exit != 0 {
+				t.Fatalf("git %q as the pane user exited %d: %s%s", argv, ran.Exit, ran.Error, ran.Stderr)
+			}
+			return strings.TrimSpace(ran.Stdout)
+		}
+
+		var clones []string
+		for _, name := range []string{"acme/widgets", "zeta/tools"} {
+			located, err := workspace.Location(state, ghrepo.MustParse(name), "WIDGETS-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(located.Clone, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(located.Clone, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			gitAsThePaneUser(fixturegit.InitWorkTree(located.Clone, "main")[1:]...)
+			gitAsThePaneUser("--git-dir="+filepath.Join(located.Clone, ".git"), "config", "--add", "credential.helper", "!gh auth git-credential")
+			clones = append(clones, located.Clone)
+		}
+
+		var kept keptRecords
+		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpConfigureCredential,
+			paneuser.ConfigureCredentialRequest{StateDir: state, Tools: map[string]string{"git": git}},
+			daemon.PaneAnswers{Wrote: paneuser.Entries{Log: slog.New(&kept), Message: "the helper rewrote a clone"}, CloneRoot: workspace.CloneRoot(state)})
+		if err != nil {
+			t.Fatalf("the configure-credential op: %v", err)
+		}
+		if line.Kind != paneuser.LineDone {
+			t.Errorf("the act answered a %s line, want its done line", line.Kind)
+		}
+		if wrote := kept.values("clone"); !slices.Equal(wrote, clones) {
+			t.Errorf("the helper named the clones %q, want both of them, %q", wrote, clones)
+		}
+		for _, clone := range clones {
+			helper := gitAsThePaneUser("--git-dir="+filepath.Join(clone, ".git"), "config", "--get-all", "credential.helper")
+			if !strings.HasSuffix(helper, workspace.GitHubCredentialHelper) {
+				t.Errorf("the credential helper of %s reads %q, want it to end in %q", clone, helper, workspace.GitHubCredentialHelper)
+			}
+			if path := gitAsThePaneUser("--git-dir="+filepath.Join(clone, ".git"), "config", "credential.useHttpPath"); path != "true" {
+				t.Errorf("credential.useHttpPath of %s = %q, want true", clone, path)
+			}
+		}
+	})
+
+	t.Run("workspace", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneWorkspaceRig(t, under, account, sudo, legion, paneEnviron, false)
+
+		t.Run("a provision takes the daemon's store lock, checkout place and token", func(t *testing.T) {
+			store, places := &countingLock{}, &countingPlaces{}
+			line, err := rig.provision(t, daemon.PaneAnswers{Store: store, Slot: places.take, Token: rig.mint})
+			if err != nil {
+				t.Fatalf("the workspace provision: %v", err)
+			}
+			if line.Workspace.Dir != rig.located.Dir || line.Workspace.Clone != rig.located.Clone {
+				t.Errorf("the provision answered %+v, want the workspace %+v", line.Workspace, rig.located)
+			}
+			if store.held() != 0 || store.taken() == 0 {
+				t.Errorf("the helper took the store lock %d times and holds it %d times over at the end; want it taken and let go", store.taken(), store.held())
+			}
+			if places.held() != 0 || places.taken() != 1 {
+				t.Errorf("the helper took %d checkout places and holds %d at the end; want one taken for the checkout and let go", places.taken(), places.held())
+			}
+			if rig.minted() == 0 {
+				t.Error("the helper minted no token: a provision reaches GitHub under the daemon's own App token")
+			}
+			if body, err := os.ReadFile(filepath.Join(rig.located.Dir, "tracked.txt")); err != nil || string(body) != "tracked\n" {
+				t.Errorf("the workspace holds tracked.txt = %q, %v; want the file the stand-in's repository holds", body, err)
+			}
+			if _, err := os.Stat(filepath.Join(rig.located.Clone, ".jj")); err != nil {
+				t.Errorf("the shared clone was not made: %v", err)
+			}
+			if steps := rig.steps(); !slices.Contains(steps, "workspace-registration") || !slices.Contains(steps, "checkout") {
+				t.Errorf("the provision began the steps %q, want the registration and the checkout among them", steps)
+			}
+		})
+
+		t.Run("the git child runs on the pane's own environment and never on the token", func(t *testing.T) {
+			recorded, err := os.ReadFile(rig.record)
+			if err != nil {
+				t.Fatalf("the recording git wrote nothing: %v", err)
+			}
+			ran := string(recorded)
+			for _, name := range theDaemonsKeys {
+				if slices.Contains(strings.Fields(ran), name) {
+					t.Errorf("a git of the provision was given %s, which is the daemon's own", name)
+				}
+			}
+			if !strings.Contains(ran, "GIT_ASKPASS") {
+				t.Errorf("the provision's git holds none of the one-shot credential's names: %s", ran)
+			}
+			if strings.Contains(ran, rig.token) || strings.Contains(ran, "the token was in") {
+				t.Errorf("the provision's git was given the token in its argv or its environment: %s", ran)
+			}
+		})
+
+		t.Run("the log and step lines reach the request's Log and Steps", func(t *testing.T) {
+			entry := filepath.Join(rig.located.Clone, ".git", "worktrees", filepath.Base(rig.located.Dir))
+			if err := os.RemoveAll(entry); err != nil {
+				t.Fatal(err)
+			}
+			rig.kept.reset()
+			rig.begun = nil
+			store := &countingLock{}
+			if _, err := rig.provision(t, daemon.PaneAnswers{Store: store, Token: rig.mint}); err != nil {
+				t.Fatalf("the second provision: %v", err)
+			}
+			if logged := rig.kept.messages(); !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "had lost its git worktree entry") }) {
+				t.Errorf("the request's Log was given %q, want the line the restore logs", logged)
+			}
+			if steps := rig.steps(); !slices.Contains(steps, "configuration") {
+				t.Errorf("the request's Steps began %q, want the provision's own steps", steps)
+			}
+		})
+
+		t.Run("the state read", func(t *testing.T) {
+			state, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: rig.tools, Workspace: rig.at()},
+				daemon.PaneAnswers{})
+			if err != nil || state.Reason != "" {
+				t.Errorf("the state act answered %q, %v; want nothing to provision", state.Reason, err)
+			}
+			absent := rig.at()
+			absent.Dir = filepath.Join(filepath.Dir(absent.Dir), "widgets-43")
+			missing, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: rig.tools, Workspace: absent},
+				daemon.PaneAnswers{})
+			if err != nil || missing.Reason != "missing" {
+				t.Errorf("the state act answered %q, %v for a workspace that is not there; want \"missing\"", missing.Reason, err)
+			}
+		})
+
+		t.Run("a review preparation reads its commits in the shared clone", func(t *testing.T) {
+			store := &countingLock{}
+			before, err := os.ReadFile(rig.record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+				Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": rig.tools["git"]},
+				CredentialDir: paneuser.CredentialsDir(rig.stateDir),
+				OriginURL:     workspace.GitHubURL(rig.located.Repo),
+				Workspace:     rig.at(), Base: rig.head, Head: rig.head,
+			}, daemon.PaneAnswers{Store: store, Token: rig.mint}); err != nil {
+				t.Fatalf("the review preparation: %v", err)
+			}
+			if store.held() != 0 || store.taken() == 0 {
+				t.Errorf("the helper took the store lock %d times and holds it %d times over at the end; want it taken and let go", store.taken(), store.held())
+			}
+			recorded, err := os.ReadFile(rig.record)
+			if err != nil || len(recorded) <= len(before) {
+				t.Fatalf("the recording git wrote nothing for the preparation: %v", err)
+			}
+			if ran := string(recorded[len(before):]); !strings.Contains(ran, "cat-file") || strings.Contains(ran, rig.token) || strings.Contains(ran, "the token was in") {
+				t.Errorf("the preparation's git ran %q; want its object reads, with no token in its argv or its environment", ran)
+			}
+		})
+
+		t.Run("a removal takes the workspace off this host", func(t *testing.T) {
+			store := &countingLock{}
+			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: rig.tools, Workspace: rig.at()},
+				daemon.PaneAnswers{Store: store}); err != nil {
+				t.Fatalf("the workspace removal: %v", err)
+			}
+			if _, err := os.Stat(rig.located.Dir); !os.IsNotExist(err) {
+				t.Errorf("the workspace %s is still there after the removal: %v", rig.located.Dir, err)
+			}
+			if store.held() != 0 || store.taken() == 0 {
+				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
+			}
+		})
+
+		t.Run("an issue removal discovers and removes its owner's task copies", func(t *testing.T) {
+			if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
+				t.Fatalf("provision the issue again: %v", err)
+			}
+			task, err := workspace.TaskLocation(rig.located, rig.located.Bookmark+".extra")
+			if err != nil {
+				t.Fatal(err)
+			}
+			aside, unrelated := task.Dir+".removing", rig.located.Dir+".join"
+			if made := asThePaneUser(t, t.Context(), rig.host, "mkdir", "-m", "0700", task.Dir, aside, unrelated); made.Exit != 0 {
+				t.Fatalf("make the pane user's task copy and interrupted removal: %+v", made)
+			}
+			store := &countingLock{}
+			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue, Tools: rig.tools, Workspace: rig.at()},
+				daemon.PaneAnswers{Store: store}); err != nil {
+				t.Fatalf("the issue and task workspace removal: %v", err)
+			}
+			for _, dir := range []string{task.Dir, aside, rig.located.Dir} {
+				if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+					t.Errorf("the working copy or interrupted removal %s remains: %v", dir, err)
+				}
+			}
+			if _, err := os.Stat(unrelated); err != nil {
+				t.Errorf("the non-task directory %s was not kept: %v", unrelated, err)
+			}
+			if store.held() != 0 || store.taken() < 2 {
+				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end, want both copies removed under it and none held", store.taken(), store.held())
+			}
+		})
+	})
+
+	t.Run("workspace at the configured git origin", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneWorkspaceRig(t, paneDir(t, under, "origin", 0o755), account, sudo, legion, paneEnviron, true)
+		if sudo != "" {
+			if read := asThePaneUser(t, t.Context(), rig.host, "test", "-r", rig.origin.CAFile); read.Exit == 0 {
+				t.Fatal("the pane user can read the operator's original CA file")
+			}
+		}
+		ca := rig.ca
+		rig.ca = ""
+		if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err == nil {
+			t.Fatal("a provision without the origin's CA trusted its certificate")
+		}
+		rig.ca = ca
+		if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
+			t.Fatalf("provision from the configured origin with its CA: %v", err)
+		}
+		if body, err := os.ReadFile(filepath.Join(rig.located.Dir, "tracked.txt")); err != nil || string(body) != "tracked\n" {
+			t.Fatalf("the origin's workspace holds tracked.txt = %q, %v", body, err)
+		}
+		read := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "--git-dir="+filepath.Join(rig.located.Clone, ".git"), "config", "remote.origin.url")
+		if want := rig.origin.URL(rig.located.Repo); read.Exit != 0 || strings.TrimSpace(read.Stdout) != want {
+			t.Fatalf("the clone's origin is %q, exit %d: %s%s; want %s", read.Stdout, read.Exit, read.Error, read.Stderr, want)
+		}
+		trusted := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "--git-dir="+filepath.Join(rig.located.Clone, ".git"), "config", "--get-urlmatch", "http.sslCAInfo", rig.origin.URL(rig.located.Repo))
+		if want := filepath.Join(rig.located.Clone, ".git", "legion-origin-ca.pem"); trusted.Exit != 0 || strings.TrimSpace(trusted.Stdout) != want {
+			t.Fatalf("the clone trusts %q for its origin, exit %d: %s%s; want its kept CA copy %s", trusted.Stdout, trusted.Exit, trusted.Error, trusted.Stderr, want)
+		}
+		git := fixturegit.Isolated(t, t.TempDir()).With(
+			"GIT_AUTHOR_NAME=Legion test", "GIT_AUTHOR_EMAIL=legion-test@example.invalid",
+			"GIT_COMMITTER_NAME=Legion test", "GIT_COMMITTER_EMAIL=legion-test@example.invalid")
+		newHead := git.Run(filepath.Dir(rig.remote), "git", "--git-dir="+rig.remote, "commit-tree", rig.head+"^{tree}", "-p", rig.head, "-m", "the review's head")
+		git.Run(filepath.Dir(rig.remote), "git", "--git-dir="+rig.remote, "update-ref", "refs/heads/main", newHead)
+		prepare := func(bundle string) error {
+			_, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+				Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": rig.tools["git"]},
+				CredentialDir: paneuser.CredentialsDir(rig.stateDir), Workspace: rig.at(),
+				Base: rig.head, Head: newHead, OriginURL: rig.origin.URL(rig.located.Repo),
+				GitBase: rig.origin.Base, GitCA: bundle,
+			}, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint})
+			return err
+		}
+		if err := prepare(""); err == nil {
+			t.Fatal("a review fetch without the origin's CA trusted its certificate or found the remote-only commit locally")
+		}
+		if err := prepare(ca); err != nil {
+			t.Fatalf("fetch the missing review commit from the configured origin with its CA: %v", err)
+		}
+		found := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "--git-dir="+filepath.Join(rig.located.Clone, ".git"), "cat-file", "-e", newHead+"^{commit}")
+		if found.Exit != 0 {
+			t.Fatalf("the review fetch left its head absent from the shared store: %s%s", found.Error, found.Stderr)
+		}
+		if info, err := os.Stat(rig.origin.CAFile); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("the operator's original CA file has info %v, %v; want its private mode unchanged", info, err)
+		}
+		entries, err := os.ReadDir(paneuser.CredentialsDir(rig.stateDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "git-origin-ca-") {
+				t.Errorf("the act left its CA copy %s", entry.Name())
+			}
+		}
+		recorded, err := os.ReadFile(rig.record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(recorded), rig.token) || strings.Contains(string(recorded), "the token was in") {
+			t.Errorf("a configured-origin git received the token in argv or environment: %s", recorded)
+		}
+	})
+
+	t.Run("gate", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "gate", 0o777)
+		home := paneDir(t, row, "home", 0o755)
+		profile := filepath.Join(home, ".omp", "profiles", "gate")
+		writePluginManifest(t, filepath.Join(profile, "plugins", "node_modules", "@sjawhar", "pi-legion", "package.json"),
+			`{"name":"@sjawhar/pi-legion","version":"1.57.0","legion":{"daemonApiVersion":`+strconv.Itoa(theGatesContract)+`}}`)
+		writePluginManifest(t, filepath.Join(profile, "plugins", "node_modules", "@sjawhar", "pi-envoy", "package.json"),
+			`{"name":"@sjawhar/pi-envoy","version":"1.57.0"}`)
+		loaded := filepath.Join(row, "loaded")
+		omp := filepath.Join(paneDir(t, row, "bin", 0o755), "omp")
+		if err := execfile.Write(omp, []byte(answersTheLoadProbe(loaded)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		asked := paneuser.GateRequest{
+			Env:        map[string]string{"HOME": home, "OMP_PROFILE": "gate", "PATH": os.Getenv("PATH")},
+			WorkDir:    paneDir(t, row, "panes", 0o777),
+			Invocation: shellprefix.Word(omp),
+			Timeout:    testwait.Bounded(t, 30*time.Second, time.Minute),
+			Contract:   theGatesContract,
+		}
+		var kept keptRecords
+		gate := func() error {
+			line, err := daemon.PaneAct(t.Context(), host, paneuser.OpGate, asked,
+				daemon.PaneAnswers{Log: paneuser.Lines{Log: slog.New(&kept)}})
+			if line.Kind != paneuser.LineDone {
+				t.Errorf("the gate act answered a %s line, want its done line", line.Kind)
+			}
+			return err
+		}
+
+		want := "pi-legion 1.57.0 is installed but not loaded by omp (disabled or unregistered): run OMP_PROFILE=gate omp plugin list"
+		if err := gate(); err == nil || err.Error() != want {
+			t.Fatalf("the gate as the pane user = %v, want the refusal %q", err, want)
+		}
+
+		if err := os.WriteFile(loaded, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := gate(); err != nil {
+			t.Fatalf("the gate as the pane user refused a loaded plugin of its contract: %v", err)
+		}
+		passed := "boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"
+		if logged := kept.messages(); !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, passed) }) {
+			t.Errorf("the act logged %q, want the gate's own pass line (%q) among them", logged, passed)
+		}
+	})
+
+	t.Run("warm-codegraph", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "warm", 0o777)
+		panes, workspaceDir := paneDir(t, row, "panes", 0o777), paneDir(t, row, "workspace", 0o777)
+		calls, release := filepath.Join(row, "codegraph.calls"), filepath.Join(row, "release")
+		bin := paneDir(t, row, "bin", 0o755)
+		if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(buildsWhileItIsHeld(calls, release)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+		environ := slices.DeleteFunc(slices.Clone(paneEnviron), func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return name == "PATH"
+		})
+		host := paneSwitchOn(t, account, sudo, legion, environ, "PATH="+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+		said := filepath.Join(panes, "codegraph-warm-"+filepath.Base(workspaceDir)+".log")
+		t.Cleanup(func() {
+			if t.Failed() {
+				read := asThePaneUser(t, context.Background(), host, "cat", said)
+				t.Logf("the build's own log %s (exit %d, %s):\n%s", said, read.Exit, read.Stderr, read.Stdout)
+			}
+		})
+
+		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpWarmCodegraph,
+			paneuser.WarmCodegraphRequest{Dir: workspaceDir, LogDir: panes}, daemon.PaneAnswers{})
+		if err != nil || line.Kind != paneuser.LineDone {
+			t.Fatalf("the warm-codegraph op answered a %s line, %v; want its done line and no error", line.Kind, err)
+		}
+
+		lease := filepath.Join(workspaceDir, ".codegraph", "legion-warm.lock")
+		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+			"the detached build to read the index's state and begin it", func() bool {
+				return slices.Equal(logLines(t, calls), []string{"status --json", "init"})
+			})
+		if !thePaneUserFinds(t, host, lease) {
+			t.Errorf("the build the helper started holds no lease at %s", lease)
+		}
+		if _, err := os.Stat(said); err != nil {
+			t.Errorf("the build's log file is not under %s: %v", panes, err)
+		}
+
+		if err := os.WriteFile(release, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+			"the build to end and let its lease go", func() bool { return !thePaneUserFinds(t, host, lease) })
+	})
+
+	t.Run("find-session", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "find", 0o755)
+		sessions := paneDir(t, row, "sessions", 0o755)
+		carried := filepath.Join(paneDir(t, sessions, carriedFolder, 0o755), carriedSession)
+		if err := os.WriteFile(carried, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pane := []paneuser.SearchedDir{{Dir: sessions, What: "the pane's sessions directory"}}
+		recorded := filepath.Join(row, "pod", "--pod-work--", carriedSession)
+
+		answer := func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			var got [][]byte
+			if err := host.Host(t.Context(), paneuser.OpFindSession, wanted, lines(&got)); err != nil {
+				t.Fatalf("the find-session op: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("the find-session op answered %d lines, want one", len(got))
+			}
+			var answered paneuser.FindSessionAnswer
+			if err := json.Unmarshal(got[0], &answered); err != nil {
+				t.Fatalf("read the answer %q: %v", got[0], err)
+			}
+			return answered
+		}
+
+		byPath := answer(paneuser.FindSessionRequest{Recorded: recorded, Dirs: pane})
+		if byPath.Found != carried || byPath.Error != "" {
+			t.Errorf("the search for %s answered %q, %q; want %s", recorded, byPath.Found, byPath.Error, carried)
+		}
+		if want := []paneuser.SearchedDir{{Dir: filepath.Dir(filepath.Dir(recorded))}, pane[0]}; !slices.Equal(byPath.Searched, want) {
+			t.Errorf("the search answered the directories %+v, want %+v", byPath.Searched, want)
+		}
+
+		byID := answer(paneuser.FindSessionRequest{ID: carriedSessionID, Dirs: pane})
+		if byID.Found != carried || byID.Error != "" {
+			t.Errorf("the search for the session %s answered %q, %q; want %s", carriedSessionID, byID.Found, byID.Error, carried)
+		}
+		gone := answer(paneuser.FindSessionRequest{ID: "4f3b0b6c-0000-7000-8000-000000000000", Dirs: pane})
+		if gone.Found != "" || gone.Error != "" || !slices.Equal(gone.Searched, pane) {
+			t.Errorf("the search for a session this host holds no file of answered %+v; want nothing found in %s and no error", gone, sessions)
+		}
+	})
+
+	t.Run("carry-session", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "carry", 0o755)
+		folder := paneDir(t, paneDir(t, row, "sessions", 0o777), carriedFolder, 0o777)
+		recorded := filepath.Join(row, "recorded.jsonl")
+		held := bytes.Repeat([]byte(`{"role":"user","content":"a line of the transcript"}`+"\n"), 12_000)
+		if err := os.WriteFile(recorded, held, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		written := time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC)
+		if err := os.Chtimes(recorded, written, written); err != nil {
+			t.Fatal(err)
+		}
+		wanted := paneuser.CarrySessionRequest{Dir: folder, Name: carriedSession, Modified: written}
+		carry := func(t *testing.T, from io.Reader) string {
+			t.Helper()
+			path, err := tmux.SendSession(t.Context(), host, wanted, from)
+			if err != nil {
+				t.Fatalf("the carry-session op: %v", err)
+			}
+			return path
+		}
+
+		file, err := os.Open(recorded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := carry(t, file)
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if want := filepath.Join(folder, carriedSession); path != want {
+			t.Errorf("the carry answered the path %q, want %q", path, want)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("the carried session: %v", err)
+		}
+		if info.Size() != int64(len(held)) {
+			t.Errorf("the carried session is %d bytes, want the %d the daemon holds", info.Size(), len(held))
+		}
+		if !info.ModTime().Equal(written) {
+			t.Errorf("the carried session was last modified %s, want the recorded session's own %s", info.ModTime(), written)
+		}
+		if sudo == "" {
+			if body, err := os.ReadFile(path); err != nil || !bytes.Equal(body, held) {
+				t.Errorf("the carried session holds %d bytes, %v; want the %d the daemon streamed", len(body), err, len(held))
+			}
+		}
+
+		again := carry(t, bytes.NewReader([]byte("{}\n")))
+
+		if again != path {
+			t.Errorf("the second carry answered %q, want the path the first wrote, %q", again, path)
+		}
+		kept, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("the carried session: %v", err)
+		}
+		if kept.Size() != info.Size() || !kept.ModTime().Equal(info.ModTime()) {
+			t.Errorf("the second carry left %d bytes last modified %s, want the first's %d and %s", kept.Size(), kept.ModTime(), info.Size(), info.ModTime())
+		}
+	})
+}
+
+const (
+	carriedSessionID = "01a1f5de-4835-7667-b005-e99e3e17edd3"
+	carriedSession   = "2026-11-19T22-12-27-829Z_" + carriedSessionID + ".jsonl"
+	carriedFolder    = "--legion-workspaces-acme-widgets-legion-43--"
+)
+
+const theGatesContract = 3
+
+func writePluginManifest(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func answersTheLoadProbe(loaded string) string {
+	return `#!/bin/sh
+root="$HOME/.omp"
+[ -n "${OMP_PROFILE:-}" ] && root="$root/profiles/$OMP_PROFILE"
+if [ ! -e ` + shellprefix.Literal(loaded) + ` ]; then
+  echo LEGION_PLUGIN_LOADED=no >&2
+  exit 0
+fi
+legion=$(cd "$root/plugins/node_modules/@sjawhar/pi-legion" && pwd -P)
+envoy=$(cd "$root/plugins/node_modules/@sjawhar/pi-envoy" && pwd -P)
+{
+  echo "LEGION_PLUGIN_LOADED=yes"
+  echo "LEGION_PLUGIN_LOADED_FROM=file://$legion/dist/legion.js?mtime=1"
+  echo "LEGION_PLUGIN_ENVOY_INTERFACE=1"
+  echo "LEGION_ENVOY_INTERFACE=1"
+  echo "LEGION_ENVOY_LOADED_FROM=file://$envoy/dist/envoy.js?mtime=1"
+} >&2
+exit 0
+`
+}
+
+func buildsWhileItIsHeld(calls, release string) string {
+	return `#!/bin/sh
+printf '%s\n' "$*" >>` + shellprefix.Literal(calls) + `
+case "$1" in
+status) echo '{"version":"1.6.4","initialized":false}' ;;
+init) while [ ! -e ` + shellprefix.Literal(release) + ` ]; do sleep 0.05; done ;;
+esac
+exit 0
+`
+}
+
+func paneSwitchOn(t *testing.T, account paneuser.Account, sudo, legion string, environ []string, add ...string) paneuser.Switch {
+	t.Helper()
+	host, err := paneuser.NewSwitch(account, append(slices.Clone(environ), add...), sudo, legion)
+	if err != nil {
+		t.Fatalf("the switch: %v", err)
+	}
+	return host
+}
+
+func theProgramOf(t *testing.T, tool string) string {
+	t.Helper()
+	program, err := filepath.EvalSymlinks(tool)
+	if err != nil {
+		t.Fatalf("read the program %s names: %v", tool, err)
+	}
+	return program
+}
+
+func asThePaneUser(t *testing.T, ctx context.Context, host paneuser.Switch, argv ...string) paneuser.RunAnswer {
+	t.Helper()
+	var got [][]byte
+	collect := func(line []byte) error { got = append(got, slices.Clone(line)); return nil }
+	if err := host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: argv, Dir: "/"}, collect); err != nil {
+		t.Fatalf("run %q as the pane user: %v", argv, err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("the run of %q answered %d lines, want one", argv, len(got))
+	}
+	var answer paneuser.RunAnswer
+	if err := json.Unmarshal(got[0], &answer); err != nil {
+		t.Fatalf("read the answer %q: %v", got[0], err)
+	}
+	return answer
+}
+
+func thePaneUserFinds(t *testing.T, host paneuser.Switch, path string) bool {
+	t.Helper()
+	answer := asThePaneUser(t, t.Context(), host, "test", "-e", path)
+	switch answer.Exit {
+	case 0:
+		return true
+	case 1:
+		return false
+	}
+	t.Fatalf("`test -e %s` as the pane user exited %d: %s%s", path, answer.Exit, answer.Error, answer.Stderr)
+	return false
+}
+
+func openThePaneUsersTrees(t *testing.T, host paneuser.Switch, account paneuser.Account, root string) {
+	t.Helper()
+	var trees []string
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) == account.UID {
+			trees = append(trees, path)
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	if len(trees) == 0 {
+		return
+	}
+	opened := asThePaneUser(t, context.Background(), host, append([]string{"chmod", "-R", "a+rwX", "--"}, trees...)...)
+	if opened.Exit != 0 {
+		t.Errorf("the pane user's chmod of its own trees %q exited %d: %s%s", trees, opened.Exit, opened.Error, opened.Stderr)
+	}
+}
+
+type countingLock struct {
+	mu    sync.Mutex
+	locks int
+	net   int
+}
+
+func (l *countingLock) Lock() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.locks, l.net = l.locks+1, l.net+1
+}
+
+func (l *countingLock) Unlock() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.net--
+}
+
+func (l *countingLock) taken() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.locks
+}
+
+func (l *countingLock) held() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.net
+}
+
+type countingPlaces struct {
+	mu    sync.Mutex
+	slots int
+	net   int
+}
+
+func (p *countingPlaces) take(context.Context) (func(), error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.slots, p.net = p.slots+1, p.net+1
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.net--
+	}, nil
+}
+
+func (p *countingPlaces) taken() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.slots
+}
+
+func (p *countingPlaces) held() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.net
+}
+
+type paneWorkspaceRig struct {
+	host     paneuser.Switch
+	stateDir string
+	tools    map[string]string
+	located  workspace.Workspace
+	head     string
+	remote   string
+	origin   workspace.GitOrigin
+	ca       string
+	record   string
+	token    string
+
+	mu    sync.Mutex
+	mints int
+	kept  keptRecords
+	begun []string
+}
+
+const recordsThenRunsGit = "#!/bin/sh\n" +
+	"{ echo \"argv: $*\"; env | sed 's/=.*//' | sort | tr '\\n' ' '; echo; } >>@record@\n" +
+	"env | grep -qF -- @minted@ && echo 'the token was in this process environment' >>@record@\n" +
+	"exec @git@ \"$@\"\n"
+
+func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, sudo, legion string, environ []string, atOrigin bool) *paneWorkspaceRig {
+	t.Helper()
+	row := paneDir(t, under, "workspace", 0o777)
+	rig := &paneWorkspaceRig{
+		stateDir: paneDir(t, row, "state", 0o777),
+		record:   filepath.Join(paneDir(t, row, "record", 0o777), "git"),
+		token:    "ghs_" + strings.Repeat("w", 16),
+	}
+	home := paneDir(t, row, "home", 0o777)
+	seeded, head := seedGitHubRepository(t, paneDir(t, row, "github", 0o700))
+	rig.head, rig.remote = head, seeded
+	var reach []string
+	if atOrigin {
+		origin := fixturegit.ServeGitHost(t, theProgramOf(t, fixturegit.CompiledGit(t)), "git.example.test")
+		repository := filepath.Join(origin.Root, "mirror", "acme", "widgets")
+		if err := os.MkdirAll(filepath.Dir(repository), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(seeded, repository); err != nil {
+			t.Fatal(err)
+		}
+		rig.origin.Base = origin.URL("mirror")
+		for _, pair := range origin.Env {
+			if ca, found := strings.CutPrefix(pair, "GIT_SSL_CAINFO="); found {
+				rig.origin.CAFile = ca
+				body, err := os.ReadFile(ca)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rig.ca = string(body)
+			} else {
+				reach = append(reach, pair)
+			}
+		}
+	} else {
+		github := fixturegit.NewGitHubStandIn(t, seeded, false, rig.token)
+		reach = certificateEveryUserReads(t, github.Env, paneDir(t, row, "certificate", 0o755))
+	}
+
+	recording := filepath.Join(paneDir(t, row, "bin", 0o755), "git")
+	script := strings.NewReplacer(
+		"@record@", shellprefix.Literal(rig.record),
+		"@minted@", shellprefix.Literal(rig.token),
+		"@git@", shellprefix.Literal(theProgramOf(t, fixturegit.CompiledGit(t))),
+	).Replace(recordsThenRunsGit)
+	if err := execfile.Write(recording, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rig.tools = map[string]string{"git": recording, "jj": theProgramOf(t, fixturegit.CompiledJJ(t))}
+	rig.host = paneSwitchOn(t, account, sudo, legion, environ, slices.Concat(
+		fixtureenv.Home(home),
+		[]string{
+			"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid",
+			"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		},
+		reach,
+	)...)
+
+	if err := paneuser.PrepareStateDir(rig.stateDir, paneuser.ModesFor(account), tmux.StateDirLayout(rig.stateDir), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("prepare the state directory: %v", err)
+	}
+	repo := ghrepo.MustParse("acme/widgets")
+	located, err := workspace.Location(rig.stateDir, repo, "WIDGETS-42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.located = located
+	for _, dir := range []string{filepath.Dir(located.Dir), filepath.Dir(located.Clone)} {
+		if err := os.MkdirAll(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rig
+}
+
+func certificateEveryUserReads(t *testing.T, env []string, dir string) []string {
+	t.Helper()
+	copied := slices.Clone(env)
+	for i, pair := range copied {
+		ca, found := strings.CutPrefix(pair, "GIT_SSL_CAINFO=")
+		if !found {
+			continue
+		}
+		body, err := os.ReadFile(ca)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readable := filepath.Join(dir, "github-stand-in-ca.pem")
+		if err := os.WriteFile(readable, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(readable, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		copied[i] = "GIT_SSL_CAINFO=" + readable
+	}
+	return copied
+}
+
+func (r *paneWorkspaceRig) provision(t *testing.T, answers daemon.PaneAnswers) (paneuser.ActLine, error) {
+	t.Helper()
+	answers.Log = paneuser.Lines{Log: slog.New(&r.kept)}
+	answers.Step = func(name string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.begun = append(r.begun, name)
+	}
+	answers.Located = r.at()
+	return daemon.PaneAct(t.Context(), r.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+		Act: paneuser.ActProvision, Tools: r.tools, StateDir: r.stateDir,
+		Repo: r.located.Repo.String(), Issue: "WIDGETS-42", DefaultBranch: "main",
+		CredentialHelper: workspace.GitHubCredentialHelper,
+		CredentialDir:    paneuser.CredentialsDir(r.stateDir),
+		GitBase:          r.origin.Base, GitCA: r.ca,
+	}, answers)
+}
+
+func (r *paneWorkspaceRig) mint(context.Context) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mints++
+	return r.token, nil
+}
+
+func (r *paneWorkspaceRig) minted() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.mints
+}
+
+func (r *paneWorkspaceRig) steps() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.begun)
+}
+
+func (r *paneWorkspaceRig) at() paneuser.WorkspaceAt {
+	return paneuser.WorkspaceAt{
+		Dir: r.located.Dir, Bookmark: r.located.Bookmark, Clone: r.located.Clone,
+		Repo: r.located.Repo.String(), DefaultBranch: "main",
+	}
+}
+
+type keptRecords struct {
+	mu      sync.Mutex
+	records []keptRecord
+}
+
+type keptRecord struct {
+	message string
+	values  map[string]string
+}
+
+func (*keptRecords) Enabled(context.Context, slog.Level) bool { return true }
+
+func (k *keptRecords) Handle(_ context.Context, record slog.Record) error {
+	kept := keptRecord{message: record.Message, values: map[string]string{}}
+	record.Attrs(func(attr slog.Attr) bool {
+		kept.values[attr.Key] = attr.Value.String()
+		return true
+	})
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.records = append(k.records, kept)
+	return nil
+}
+
+func (k *keptRecords) WithAttrs([]slog.Attr) slog.Handler { return k }
+
+func (k *keptRecords) WithGroup(string) slog.Handler { return k }
+
+func (k *keptRecords) messages() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	messages := make([]string, 0, len(k.records))
+	for _, record := range k.records {
+		messages = append(messages, record.message)
+	}
+	return messages
+}
+
+func (k *keptRecords) values(key string) []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var values []string
+	for _, record := range k.records {
+		if value, ok := record.values[key]; ok {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+func (k *keptRecords) reset() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.records = nil
+}
+
+func seedGitHubRepository(t *testing.T, root string) (remote, head string) {
+	t.Helper()
+	fixture := fixturegit.Isolated(t, filepath.Join(root, "home"))
+	remote = filepath.Join(root, "remote.git")
+	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
+	seed := filepath.Join(root, "seed")
+	fixture.Run(root, fixturegit.JJInit(seed, true)...)
+	if err := os.WriteFile(filepath.Join(seed, "tracked.txt"), []byte("tracked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixture.Run(seed, "jj", "describe", "-m", "the tree GitHub holds", "-R", seed)
+	fixture.Run(seed, "jj", "git", "remote", "add", "origin", remote, "-R", seed)
+	fixture.Run(seed, "jj", "bookmark", "set", "main", "-R", seed)
+	fixture.Run(seed, "jj", "git", "push", "--remote", "origin", "--bookmark", "exact:main", "--allow-empty-description", "-R", seed)
+	return remote, strings.TrimSpace(fixture.Out(root, "git", "--git-dir="+remote, "rev-parse", "refs/heads/main"))
+}

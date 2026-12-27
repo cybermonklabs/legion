@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The architect role prompts (`roles/architect-root.md`, `roles/architect.md`) no longer send the architect to `skill://legion-architect/references/wake-routing.md` for who hears a child''s notices, or to its `phase-finished` row for a worker that reports no surface for the changed path. The skill no longer holds that text, and each prompt states both rules itself.'
+time: 2026-12-02T04:54:30Z
+custom:
+    Issue: pr6718

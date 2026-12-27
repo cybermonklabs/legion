@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  The secrets broker's grant list (`GET /v1/grants`, Dispatch's **Live grants** and
+  `agent-secrets grant list`) holds only the grants that relate to the person: each live grant
+  whose recorded approver is the person, the model judge's approvals in their stead included, or a
+  group that lists them, and each grant of a session that acts for them now. It no longer lists to
+  every signed-in person a grant the model judge approved for a shared secret, which records
+  `anyone` as its approver, or an automatic grant of a pod that acts for no person. Such a grant is
+  listed only to the person whose session holds it, so an automatic grant of a service's pod is on
+  no list. The former person of a pod `BROKER_POD_OPERATORS` no longer maps lists only the pod's
+  grants whose recorded approver is that person or one of their groups. Revocation by id is
+  unchanged: a full member who may see a grant whose approver is `anyone` still ends it, and an
+  automatic grant of a service's pod still ends with its machine login. The judge check `k10f`
+  now expects the owned judged grant on its owner's list alone and the shared judged grant on
+  neither login's list, and still ends the shared grant by its id.
+  The outside-person browser acceptance gate now needs `OUTSIDE_GRANTS_SELF_COMMAND`, an
+  operator's read-only adapter to an existing enrolled service pod that prints that pod's
+  `agent-secrets self --json`. The gate runs it before and after the workflow, and takes the pod's
+  live grant with no approver as its revoke probe only when both reads show the same pod and the
+  same grant. Without the command, its grants row reads UNKNOWN. The adapter enrolls nothing,
+  requests no secret, and creates, extends or revokes no grant. The gate no longer reads a full
+  member's grant list to find the probe.
+time: 2026-12-08T07:00:29Z
+custom:
+    Issue: INFRA-8520

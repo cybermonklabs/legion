@@ -1,0 +1,39 @@
+kind: Added
+body: |-
+  The merge window can cap a repository's merge queue. `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`
+  (`owner/name=<cap>`, each a repository of `DISPATCH_MERGE_WINDOW_REPOS`) gives a repository a
+  cap, and the `gcp:Dispatch` input `mergeWindowQueueCaps` renders it. With a cap, the window frees
+  a pull request for the queue only while the queue holds fewer entries than the cap: the ready
+  ones first, by delivery rank, then by the earliest approval, and a pull request that is not ready
+  only with a place no ready one takes. Every entry counts, one put in against a held verdict
+  included, and so does a pull request on its way in: its queue place waits for a read after a
+  move and the record does not name it yet. One the record names whose move waits for a read keeps
+  the run published at its head until the read answers, where the cap alone decides its verdict
+  and the queue and GitHub are read; else it gets the window's own verdict. A layer of a stack is
+  freed only with every layer below it queued or freed, the lower layer first; a layer whose lower
+  layer is neither waits for that layer, not for the cap: it gets the failure
+  `Waiting for #<lower>, a layer below it, to enter first`, and its summary line names that layer
+  and no number of the queue. A pull request that waits for a place gets the failure
+  `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>`; its summary names
+  the queue's length, the cap and how many pull requests wait above it, and the window patches
+  those numbers in place, so a queue movement wakes no merger. In a pass every repository's new
+  runs post before any patch, and those patches post stalest first across repositories and only
+  within half of each post limit, so new runs always keep the other half. A repository with no
+  entry is judged as before. The reconcile now records
+  each queue read whole, each entry with its place and its state
+  (migration `20261205141619_merge_window_queues`), and a record older than the last complete read,
+  than 15 minutes, or than a queue fact read after it, or whose order disagrees with GitHub's
+  positions, is not read; the evaluator reads the facts and the record in one read-only snapshot.
+  Each evaluator pass logs the queue's length, its cap, the entries put in against a held verdict
+  and the admission list, each entry with its rank, readiness and reason. The read-only
+  `envoy-dispatch merge-window-tail <owner/name>` prints the one removal of a queue's tail when a
+  cap first applies: every entry behind the hindmost one GitHub builds a merge group for (any state
+  but `QUEUED`), tail first, with its place and its state, and how to dequeue them. The read-only
+  route `GET /api/v1/merge-window/repos/{owner}/{name}/tail` serves the same plan to any
+  authenticated caller, a read-only token included, at the repository's cap in the process that
+  answers: `{repo, queue_read_at, github_read_at, made_at, queue_entries, queue_cap, refused,
+  building, remove}`, a plan that lists nothing a 200 with `refused` set, and a repository the
+  window does not serve there 404 `NOT_FOUND`.
+time: 2026-12-05T14:29:31Z
+custom:
+    Issue: merge-window-queue-cap

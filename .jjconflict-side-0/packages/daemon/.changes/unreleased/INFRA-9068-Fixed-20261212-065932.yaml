@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Task confirmations now share the paced admission pass rather than each running a pass. A root
+  whose architect confirmed its task still enters its wait on a person in the next owed pass.
+time: 2026-12-12T06:59:32Z
+custom:
+  Issue: INFRA-9068

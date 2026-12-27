@@ -1,0 +1,38 @@
+package main
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+)
+
+func TestTheSecondNamedIssuersTokenOfAListedAudienceEnrolsAPod(t *testing.T) {
+	t.Parallel()
+	a, b := oidctest.New(t), oidctest.New(t)
+	a.PublishKey(t, "cluster-key")
+	bKey := b.PublishKey(t, "cluster-key")
+	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b),
+		"BROKER_K8S_OIDC_AUDIENCE="+enrolmentAudience+" "+podAudienceOld,
+		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonB+"=b",
+	)})
+	client := namedClient{t: t, base: "http://" + broker.Addr}
+
+	got, login := client.tokenLogin(clusterToken(t, b, bKey, namedDaemonB, ""), proofKey(t))
+	if got.status != http.StatusOK || login.credentialID == "" {
+		t.Fatalf("B's daemon's token login with B's token of the first listed audience answered %s, want 200 with a credential", got)
+	}
+	t.Run("B's pod token of the second listed audience enrolls", func(t *testing.T) {
+		got, p := client.enroll(login, "pod-of-b-listed", audienceToken(t, b, bKey, namedWorker, podAudienceOld, "pod-of-b-listed", false))
+		if got.status != http.StatusCreated || got.code != "" || p.enrollmentID == "" {
+			t.Fatalf("answered %s, want 201 with an enrollment", got)
+		}
+	})
+	expect(t, "B's pod token ", []namedRoute{
+		{"of an audience the setting does not list is refused", func() reply {
+			got, _ := client.enroll(login, "pod-of-b-unlisted", audienceToken(t, b, bKey, namedWorker, unlistedPodAudience, "pod-of-b-unlisted", false))
+			return got
+		}, http.StatusForbidden, "POD_IDENTITY_MISMATCH"},
+	})
+}

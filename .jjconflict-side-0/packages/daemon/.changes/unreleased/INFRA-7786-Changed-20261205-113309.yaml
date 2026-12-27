@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The daemon reads its claims through indexes, and each read asks only for the claims its answer
+  needs: one claim by its token, one issue's or a set of issues' claims, one session's claims, one
+  tree's live claims, or the project's live claims. A migration adds the stored column
+  `claims.retired` and the indexes `claims_issue`, `claims_live`, `claims_session` and
+  `claims_project`; on its first boot it rewrites `claims` under a lock, which takes seconds at
+  production's size. Only the boot, the operator's list asked with no parameter and the whole state
+  read every claim of the project, in one statement each. The reads of the project's live claims
+  plan with `random_page_cost` 1.1, taken in a savepoint around their one statement and rolled
+  back after it, so they read through `claims_live` and no other statement plans with that value.
+  `GET /legion/v1/operator/claims` takes `token=`, `issue=`, or a keyset page (`limit`, `after`,
+  and `next` in the answer), and `legion claims list`, `retry --failed` and `legion state` page to
+  the end. The volume reap guard of an issue pod now reads the claims of the exact issue key its
+  pod template holds, so a key longer than 63 characters no longer lets the Sandbox delete a volume
+  with a session it must keep. The idle tick decides each pod on a read-only snapshot and takes the
+  global fact lock only where its decision writes rows.
+time: 2026-12-05T11:33:09Z
+custom:
+    Issue: INFRA-7786

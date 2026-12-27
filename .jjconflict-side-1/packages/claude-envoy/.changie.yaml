@@ -1,0 +1,20 @@
+changesDir: .changes
+unreleasedDir: unreleased
+changelogPath: CHANGELOG.md
+versionExt: md
+versionFormat: ''
+kindFormat: '### {{.Kind}}'
+changeFormat: '- {{ regexReplaceAll "\n(.)" .Body "\n  ${1}" }}'
+newlines:
+  beforeKind: 1
+  afterKind: 1
+kinds:
+  - label: Added
+  - label: Changed
+  - label: Removed
+  - label: Fixed
+custom:
+  - key: Issue
+    type: string
+    minLength: 1
+fragmentFileFormat: '{{.Custom.Issue}}-{{.Kind}}-{{.Time.Format "20060102-150405"}}'

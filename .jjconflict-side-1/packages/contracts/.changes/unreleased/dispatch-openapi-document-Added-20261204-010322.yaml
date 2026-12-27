@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The committed `/api/v2` OpenAPI document (`schemas/dispatch-openapi-v2/`) lists
+  `GET /api/v2/openapi`, the route that serves the document itself, and an operation of the
+  document can carry `x-cli` and `x-data-checks`, the command bindings its route row states;
+  `scripts/gen-api.ts` renders a document that carries them into the same TypeScript as one that
+  does not (`renderModuleSource`).
+time: 2026-12-04T01:03:22Z
+custom:
+    Issue: dispatch-openapi-document

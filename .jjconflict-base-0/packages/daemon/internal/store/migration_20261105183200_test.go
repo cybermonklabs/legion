@@ -1,0 +1,133 @@
+package store
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+)
+
+const oneOpenResumeVersion = 20261105183200
+
+func TestTheOpenResumesTheIndexRefusesAreClosedBy20261105183200(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, oneOpenResumeVersion-1)
+
+	at := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	stamped := at.Add(-time.Hour)
+	releasedAt := at.Add(30 * time.Minute)
+	var staleRelease, currentRelease int64
+	if err := store.Pool().QueryRow(ctx, `insert into pod_releases (project, issue, generation, at)
+		values ('legion', 'LEGION-209', 1, $1) returning id`, releasedAt).Scan(&staleRelease); err != nil {
+		t.Fatalf("seed LEGION-209's release: %v", err)
+	}
+	if err := store.Pool().QueryRow(ctx, `insert into pod_releases (project, issue, generation, at)
+		values ('legion', 'LEGION-208', 1, $1) returning id`, at.Add(-2*time.Hour)).Scan(&currentRelease); err != nil {
+		t.Fatalf("seed LEGION-208's release: %v", err)
+	}
+
+	for _, row := range []struct {
+		issue, role string
+		release     int64
+		at          time.Time
+		firstTurn   *time.Time
+	}{
+		{issue: "LEGION-208", role: "implementer", release: currentRelease, at: at.Add(-2 * time.Minute)},
+		{issue: "LEGION-208", role: "implementer", release: currentRelease, at: at},
+		{issue: "LEGION-208", role: "implementer", release: currentRelease, at: at.Add(-time.Hour), firstTurn: &stamped},
+		{issue: "LEGION-208", role: "architect", release: currentRelease, at: at},
+		{issue: "LEGION-209", role: "implementer", release: staleRelease - 1, at: at},
+	} {
+		if _, err := store.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, first_turn_at)
+			values ($1, 'legion', $2, $3, 'delivery', $4, $5)`, row.release, row.issue, row.role, row.at, row.firstTurn); err != nil {
+			t.Fatalf("seed the resume of %s's %s: %v", row.issue, row.role, err)
+		}
+	}
+	if _, err := store.Pool().Exec(ctx, `insert into pod_wake_marks (project, issue, kind, key, at)
+		values ('legion', 'LEGION-208', 'checks', 'head1', $1)`, at); err != nil {
+		t.Fatalf("seed a wake mark: %v", err)
+	}
+
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through %d: %v", oneOpenResumeVersion, err)
+	}
+
+	for _, want := range []struct {
+		issue, role string
+		open        int
+	}{
+		{issue: "LEGION-208", role: "implementer", open: 1},
+		{issue: "LEGION-208", role: "architect", open: 1},
+		{issue: "LEGION-209", role: "implementer", open: 0},
+	} {
+		var open int
+		if err := store.Pool().QueryRow(ctx, `select count(*) from pod_resumes
+			where issue = $1 and role = $2 and first_turn_at is null and closed_at is null`,
+			want.issue, want.role).Scan(&open); err != nil {
+			t.Fatalf("count the open resumes of %s's %s: %v", want.issue, want.role, err)
+		}
+		if open != want.open {
+			t.Errorf("%s's %s has %d open resumes, want %d", want.issue, want.role, open, want.open)
+		}
+	}
+
+	var invented int
+	if err := store.Pool().QueryRow(ctx, `select count(*) from pod_resumes
+		where closed_at is not null and first_turn_at is not null`).Scan(&invented); err != nil {
+		t.Fatalf("count the closed resumes carrying a first turn: %v", err)
+	}
+	if invented != 0 {
+		t.Errorf("%d closed resumes carry a first turn, want none: closing is closed_at's", invented)
+	}
+	var stamps int
+	if err := store.Pool().QueryRow(ctx, `select count(*) from pod_resumes where first_turn_at = $1`, stamped).Scan(&stamps); err != nil {
+		t.Fatalf("read the stamped resume: %v", err)
+	}
+	if stamps != 1 {
+		t.Errorf("%d resumes carry the seeded first turn, want the one that was stamped", stamps)
+	}
+
+	var duplicateClosed, staleClosed time.Time
+	if err := store.Pool().QueryRow(ctx, `select closed_at from pod_resumes
+		where issue = 'LEGION-208' and role = 'implementer' and at = $1`, at.Add(-2*time.Minute)).Scan(&duplicateClosed); err != nil {
+		t.Fatalf("read the duplicate resume: %v", err)
+	}
+	if !duplicateClosed.Equal(at) {
+		t.Errorf("the older resume was closed at %s, want the newer's own time, %s", duplicateClosed, at)
+	}
+	if err := store.Pool().QueryRow(ctx, `select closed_at from pod_resumes
+		where issue = 'LEGION-209' and role = 'implementer'`).Scan(&staleClosed); err != nil {
+		t.Fatalf("read the stale resume: %v", err)
+	}
+	if !staleClosed.Equal(releasedAt) {
+		t.Errorf("the stale resume was closed at %s, want the release that stopped its pod, %s", staleClosed, releasedAt)
+	}
+
+	taken, err := store.TakePodWake(ctx, "legion", "LEGION-209", "legion-legion-legion-209-implementer", claim.RoleImplementer,
+		pods.WakeBackstop, at.Add(time.Hour), 0)
+	if err != nil {
+		t.Fatalf("take LEGION-209's backstop wake: %v", err)
+	}
+	if !taken {
+		t.Error("LEGION-209's implementer could not be woken after the migration: its stale resume still refuses every wake")
+	}
+	if taken, err := store.TakePodWake(ctx, "legion", "LEGION-208", releasedToken, claim.RoleImplementer,
+		pods.WakeBackstop, at.Add(time.Hour), 0); err != nil {
+		t.Fatalf("take LEGION-208's backstop wake: %v", err)
+	} else if taken {
+		t.Error("LEGION-208's implementer took a second wake while its own resume is open, want the index to refuse it")
+	}
+
+	var marks bool
+	if err := store.Pool().QueryRow(ctx, `select exists (select 1 from information_schema.tables
+		where table_name = 'pod_wake_marks')`).Scan(&marks); err != nil {
+		t.Fatalf("read whether the marks table is there: %v", err)
+	}
+	if marks {
+		t.Error("pod_wake_marks is still there, want it dropped with the layer that read it")
+	}
+}

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch refuses a signed-in page's live socket before upgrade with `400 WEB_BUILD_REQUIRED`
+  when it names no build. Token-authenticated clients still connect without a build.
+  Pages that name a nonempty fallback build still connect unless their build is retired.
+time: 2026-12-09T05:03:14Z
+custom:
+  Issue: pr8354

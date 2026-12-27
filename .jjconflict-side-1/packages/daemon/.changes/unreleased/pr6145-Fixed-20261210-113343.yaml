@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The stranded-claim report (the boot's line, `legion state`'s `strandedClaims` and the tick's
+  slots reading) now names a released claim stranded only when a wake of that claim ran out of its
+  ten minutes, read by the claim token its pod resume names. Before, it matched the wake by the
+  claim's issue and role, so when one of two released claims of a role (a numbered agent's beside
+  the role's own) had a wake that never came back, the other claim, which nothing had woken, was
+  reported stranded too.
+time: 2026-12-10T11:33:43Z
+custom:
+  Issue: pr6145

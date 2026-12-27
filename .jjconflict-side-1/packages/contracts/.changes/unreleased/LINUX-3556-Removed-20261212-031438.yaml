@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  `dispatch_issue_update` has no `blocked_by` field, which replaced an issue's whole list of
+  blocked-by links: a call that names it is refused, and the spec's description names
+  `dispatch issue blocker add` and `dispatch issue blocker remove`. `dispatch_issue`'s `blocked_by`
+  still sets the first list of a new issue.
+time: 2026-12-12T03:14:38Z
+custom:
+    Issue: LINUX-3556

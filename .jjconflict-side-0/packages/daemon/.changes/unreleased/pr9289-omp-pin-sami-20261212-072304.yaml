@@ -1,0 +1,31 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261212-072304` (`1f5c1f3a`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261212-024039`. The one release since the
+  previous pin carries one member change (`22a0cd78`), to GPT-6.2's append-only Responses sessions:
+
+  - A request whose tools carry MCP credentials (an `mcp` tool with an `authorization` or non-empty
+    `headers`) keeps no prefix and writes no `openai-responses-prefix` entry, so the session never
+    stores those credentials. The effort change that request planned goes in its `reasoning`, and
+    the next request that keeps the prefix places it.
+  - A request that forces a named tool on a host that cannot name one keeps no prefix and writes no
+    such entry either: it is built from the live context and replays the kept effort items.
+  - The system prompt a session keeps for GPT-6.2 is recorded once the provider accepts a full
+    main request (its first stream event is no error), from the developer items that request sent,
+    where it was recorded as built when the request was dispatched. A rejected request records none.
+  - Tool results are no longer pruned on any model while the session holds a GPT-6.2 prefix or
+    system-prompt record made since its last compaction or reset, where a turn on another model
+    used to prune them, so a switch back to GPT-6.2 finds the input its prefix sent unchanged.
+  - When an extension's `before_provider_request` hook changes those developer items, the record
+    keeps the items sent and, in `built`, the items as built before the hook. A prompt change is
+    read against `built`, so the hook's edit is not reported as one. A hook that removed a built
+    item or put them out of their order leaves that request with nothing recorded.
+  - Every full request to GPT-6.2 (one with no `previous_response_id`) sends the kept system items
+    as its leading developer items, whatever a hook left there, also when it keeps no prefix.
+
+  Requests to other models are unchanged, except for that prune after a switch. The SQL
+  session store's files are unchanged from the previous pin, so a deployment already on
+  `18.18.6-sami.20261212-024039` needs no owner run before this one.
+time: 2026-12-12T18:06:36Z
+custom:
+  Issue: pr9289

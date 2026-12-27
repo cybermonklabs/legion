@@ -1,0 +1,71 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+
+exports_files(
+    [
+        "bazel_patterns.py",
+        "ci-tools-excerpt.sh",
+        "fetch-main-history.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["size_ratchet.py"],
+    visibility = ["//bazel/casecap:__pkg__"],
+)
+
+exports_files([
+    "archives.MODULE.bazel",
+    "chromium-runtime.lock.json",
+    "firefox-runtime.lock.json",
+    "webkit-runtime.lock.json",
+])
+
+exports_files(
+    ["change-base.sh"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+harness_test(
+    name = "size_ratchet_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "size_ratchet_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "change-base.sh",
+        "size_ratchet.py",
+        "size_ratchet_test.py",
+    ],
+)
+
+harness_test(
+    name = "deadline_timeouts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "deadline_timeouts_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "deadline_timeouts.py",
+        "deadline_timeouts_test.py",
+        "size_ratchet.py",
+        "//:.bazelrc",
+        "//:.github/workflows/ci.yaml",
+    ],
+)
+
+harness_test(
+    name = "full_suite_test",
+    size = "small",
+    src = "full-suite.test.sh",
+    data = ["full-suite.sh"],
+)
+
+all_files()

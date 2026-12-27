@@ -1,0 +1,38 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261209-063202` (`c9736efb`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261206-172929`. The releases since the
+  previous pin carry these member changes:
+
+  - `20261206-183432`: adds the recovery-row member (`7ec44d2f`). A recovery that drops a stored
+    turn (an empty length stop the next prompt retries, a turn a context promotion or a recovery
+    compaction replaces) puts back on the branch a copy of each row saved after that turn, such as
+    a message an extension saves at `session_start`, so a session the daemon resumes after it sends
+    the request prefix the live session sent and keeps its prompt cache. It adds the usage members
+    (`c58ba1e8`, `01b96b62`, `2aa0c532`): a model call that a recovery, a rollback, a checkpoint
+    rewind or a fork copies counts once in the session's usage totals and in `omp stats`; no
+    request changes. It replaces the usage-admission member of `20261206-053824` (`23243a34`) with
+    its corrected form (`41838f14`): a session disposed while a prompt's setup runs still starts
+    that prompt's run, with its preparation run again, where it used to hand the prompt back, and
+    the `nextTurn` messages a prompt took go back in their queue order when its run never starts.
+  - `20261207-112147`: adds a member (`2d2c3e33`) that changes a test alone.
+  - `20261207-165504`: adds two members (`09a11d4e`, `ecf41040`) that change tests alone.
+  - `20261209-063202`: adds the turn-return member (`2ba60899`). A session
+    that fell back serves its own model again at the first turn after that model's cooldown ends,
+    in the same task, with no new prompt. Its router still chooses a run's route once, so the run
+    on the fallback ends before the request that opens its next turn once the router would choose
+    the session's own model (not cooling, its key present, its usage admitted, no hold of the
+    turn's walk), and the session goes on with the task in a new run on that model, with that
+    model's own prompt, tools and prompt cache key. At the previous pin the session stayed on the
+    fallback until the run ended, which for a Legion task is the rest of the task. The host ends
+    the fallback run as one it goes on from, so pi-legion records no refusal and reports no settled
+    turn for it, and the prompt's result comes once the session's own model has answered. The
+    return records no failure, cooldown, retry or `model_change`. A `task` subagent returns the
+    same way; an advisor returns at its next batch. A cost cap set while a run is in flight now
+    stops that run at its next request.
+
+  The SQL session store's files are unchanged from the previous pin, so a deployment already on
+  `18.18.6-sami.20261206-172929` needs no owner run before this one.
+time: 2026-12-09T06:57:16Z
+custom:
+  Issue: pr8372

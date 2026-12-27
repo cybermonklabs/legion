@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "jobs": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryRunJobDetail"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "url",
+    "jobs"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,93 @@
+import { decode, encode } from "@toon-format/toon";
+
+export interface InboundCard {
+  readonly from: string | undefined;
+  readonly dispatch: boolean;
+  readonly words: { readonly text: string; readonly line: number } | undefined;
+  readonly note: string | undefined;
+  readonly bodyNote: string | undefined;
+  readonly dispatchActor?:
+    | {
+        readonly id: string;
+        readonly kind: string;
+        readonly origin?: { readonly session_title: string };
+      }
+    | undefined;
+  readonly dispatchOwner?: string | undefined;
+  readonly structured?: Readonly<Record<string, unknown>> | undefined;
+  readonly summary?: string | undefined;
+}
+
+const CARD_HEAD = "envoy:";
+
+const TOON_INDENT = "  ";
+
+function fieldOf(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? Reflect.get(value, key)
+    : undefined;
+}
+
+export function readInboundCard(text: string): InboundCard | undefined {
+  const lines = text.split("\n");
+  if (lines[0] !== CARD_HEAD) return undefined;
+  let end = 1;
+  while (end < lines.length && lines[end]?.startsWith(TOON_INDENT) === true) end += 1;
+  let decoded: unknown;
+  try {
+    decoded = decode(lines.slice(0, end).join("\n"));
+  } catch {
+    return undefined;
+  }
+  const envoy = fieldOf(decoded, "envoy");
+  const from = fieldOf(envoy, "from");
+  const dispatch = fieldOf(envoy, "dispatch");
+  const wordsAt = (depth: number, key: string, value: unknown): InboundCard["words"] => {
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+      return undefined;
+    }
+    if (value === "") return undefined;
+    const line = lines.indexOf(`${TOON_INDENT.repeat(depth)}${encode({ [key]: value })}`, 1);
+    return line < 1 || line >= end ? undefined : { text: String(value), line };
+  };
+  const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
+  const summary = fieldOf(envoy, "summary");
+  let words: InboundCard["words"];
+  if (dispatch !== undefined) {
+    const type = fieldOf(dispatch, "type");
+    words =
+      typeof type === "string" && type.startsWith("message.")
+        ? wordsAt(3, "body", fieldOf(fieldOf(dispatch, "payload"), "body"))
+        : undefined;
+  } else {
+    words = message === undefined ? wordsAt(1, "summary", summary) : wordsAt(1, "message", message);
+  }
+  const note = fieldOf(envoy, "note");
+  const bodyNote = fieldOf(envoy, "body_note");
+  const actor = fieldOf(dispatch, "actor");
+  const actorId = fieldOf(actor, "id");
+  const actorKind = fieldOf(actor, "kind");
+  const sessionTitle = fieldOf(fieldOf(actor, "origin"), "session_title");
+  const owner = fieldOf(dispatch, "owner");
+  return {
+    bodyNote: typeof bodyNote === "string" ? bodyNote : undefined,
+    dispatch: dispatch !== undefined,
+    from: typeof from === "string" ? from : undefined,
+    note: typeof note === "string" ? note : undefined,
+    words,
+    structured:
+      typeof message === "object" && message !== null && !Array.isArray(message)
+        ? (message as Readonly<Record<string, unknown>>)
+        : undefined,
+    summary: typeof summary === "string" ? summary : undefined,
+    ...(typeof actorId === "string" &&
+      typeof actorKind === "string" && {
+        dispatchActor: {
+          id: actorId,
+          kind: actorKind,
+          ...(typeof sessionTitle === "string" && { origin: { session_title: sessionTitle } }),
+        },
+      }),
+    ...(typeof owner === "string" && { dispatchOwner: owner }),
+  };
+}

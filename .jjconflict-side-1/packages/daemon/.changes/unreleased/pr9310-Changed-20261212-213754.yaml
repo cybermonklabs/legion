@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The worker image's pinned shared public leak check, `leak-check-v47`, includes the held fuzz
+    target rule. When that check refuses a held name, `legion gh` exits 2 before forwarding the
+    write; `legion leak-check text` and `legion leak-check pre-push` return the check's exit 3.
+    The held-list read is guarded by the shared check alone and logged as
+    `visibility="checked-only"`, without a visibility read or a private-name pass.
+    Legion's call forms of the check do not change.
+time: 2026-12-12T21:37:54Z
+custom:
+    Issue: pr9310

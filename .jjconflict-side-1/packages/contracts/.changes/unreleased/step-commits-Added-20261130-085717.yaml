@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch's schemas add the route that writes the commits of one run of a step,
+  `PUT /api/v1/issues/{key}/steps/{id}/commit-set` and `PUT /api/v2/issues/{key}/steps/{id}/commit-set`,
+  a step record's `start_commit`, `end_commit` and `fix_check`, each null where the record holds
+  none, and a finished issue's `fixes`, the count of its step records that name a `fix_check`.
+time: 2026-11-30T08:57:17Z
+custom:
+  Issue: step-commits

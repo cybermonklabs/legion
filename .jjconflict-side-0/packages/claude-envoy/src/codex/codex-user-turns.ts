@@ -1,0 +1,114 @@
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { messageFor } from "@legion/envoy-client/errors"
+import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import {
+  acceptLanded,
+  answerBtw,
+  postThenRecordTake,
+  replyWarning,
+  routerWrites,
+  type UserTurnRouter,
+  type UserTurnRouterOptions,
+} from "../user-turn-router"
+import type { UserTurnState } from "../user-turn-state"
+import type { CodexInboxItem } from "./codex-inbox"
+
+export interface CodexUserTurnOptions {
+  readonly sessionId: () => string
+  readonly state: UserTurnState
+  readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
+  readonly reply: UserTurnRouterOptions["reply"]
+  readonly deliver: (item: CodexInboxItem) => Promise<void>
+  readonly ask: (question: string) => Promise<string>
+  readonly taken: UserTurnRouterOptions["taken"]
+  readonly warn: (text: string) => void
+}
+
+const ACCEPT_TIMEOUT_MS = 10_000
+
+export const CODEX_COMMAND_REFUSAL =
+  "a Codex session runs only the commands typed at its own terminal; nothing was sent"
+
+export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
+  const { state, warn } = options
+  const writes = routerWrites(options.taken, state, warn)
+
+  return {
+    async prepare(rendered, checkRecipient, startHandoff, frame) {
+      const acceptingSessionId = options.sessionId()
+      const btw = rendered.delivery
+      if (btw?.mode === "btw") {
+        return {
+          handoff: () => {
+            startHandoff()
+            answerBtw(
+              btw,
+              options.ask,
+              (target, result) => options.reply(target, result, acceptingSessionId),
+              warn,
+              () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
+            )
+          },
+        }
+      }
+      const accepted = await acceptUserTurn({
+        actorId: acceptingSessionId,
+        checkRecipient,
+        dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+        frame,
+        handle: state.handle,
+        handled: state.handled,
+        rendered,
+        warn: (refusal) => {
+          if (refusal.reason === "landed") {
+            warn(acceptLanded(refusal.delivery.id, refusal.error))
+            return
+          }
+          warn(
+            `Dispatch message ${refusal.delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
+          )
+        },
+      })
+      if (accepted === undefined) return undefined
+      const { delivery, turn } = accepted
+      if (turn.body.startsWith("/")) {
+        return {
+          acceptedKind: "command",
+          handoff: () => {
+            const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
+            if (said !== undefined) {
+              void postThenRecordTake(
+                () =>
+                  options.reply(
+                    delivery,
+                    { body: said, command_outcome: "refused" },
+                    acceptingSessionId,
+                  ),
+                () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
+              ).catch((error: unknown) => {
+                warn(replyWarning(delivery.id, error))
+              })
+            }
+          },
+        }
+      }
+      return {
+        acceptedKind: "plain",
+        handoff: () => {
+          startHandoff()
+          return options.deliver({
+            content: turn.body,
+            dispatchMessageId: turn.messageId,
+            take: { sessionId: acceptingSessionId, messageId: turn.messageId },
+            ...(rendered.envelope?.event_id === undefined
+              ? {}
+              : { eventId: rendered.envelope.event_id }),
+          })
+        },
+      }
+    },
+    idle: writes.idle,
+    observe() {},
+  }
+}

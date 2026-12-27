@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  handoff_complete takes failed_tasks, the distinct implementation inputs a test or review
+  failed, and sends them as failedTasks under daemon API entry 20261206215122. The field is
+  optional; ordinary completions keep their existing request shape. The host-injected tool
+  schema and the daemon stand-in accept the same field.
+time: 2026-12-06T21:51:22Z
+custom:
+  Issue: pr6145

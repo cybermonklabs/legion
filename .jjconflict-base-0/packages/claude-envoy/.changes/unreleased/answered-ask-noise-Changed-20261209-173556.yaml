@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The `dispatch-first` skill the plugin injects tells every agent that, once a person answers an
+  ask, whoever opened it, the agent writes in the ask's thread only an answer to what a person
+  asked there (in the answer or a later reply, a status update they asked for included), its own
+  question, a disagreement, a correction, a fact the person needs to decide or act, or a record
+  line whose form a skill fixes for a program to read, with any mention that form names. It posts
+  no acknowledgement and no status update nobody asked for there, and it writes to another agent by
+  Envoy, never in that thread: a request there whose author is a session is an agent's, even when it
+  asks for a reply in the thread.
+time: 2026-12-09T17:35:56Z
+custom:
+    Issue: answered-ask-noise

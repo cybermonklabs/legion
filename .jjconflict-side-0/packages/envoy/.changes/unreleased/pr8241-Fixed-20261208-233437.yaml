@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `bus.connectTrying` keeps both the SOCKS5 proxy dial error and `nats.ErrNoServers` in its error chain, joined, when a proxied dial finds no server.
+time: 2026-12-08T23:34:37Z
+custom:
+    Issue: pr8241

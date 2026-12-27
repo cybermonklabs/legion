@@ -1,0 +1,74 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+package delivery
+
+import (
+	"context"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+type HeldDurable struct {
+	heldDurable
+}
+
+type HeldMessage struct {
+	Msg      *natsgo.Msg
+	Envelope *contracts.Envelope
+	Key      string
+	delivery *intakeDelivery
+}
+
+func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
+	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
+	options ...IntakeOption,
+) *HeldDurable {
+	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
+	held := &HeldDurable{heldDurable: newHeldDurable(tunedBy(options), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
+		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
+	})}
+	held.subscribing, held.bound = subscribing, bound
+	return held
+}
+
+func (h *HeldDurable) SetStopBudget(budget time.Duration) {
+	h.tuning.stopBudget = budget
+}
+
+func (h *HeldDurable) Run(ctx context.Context) {
+	h.run(ctx)
+}
+
+func (h *HeldDurable) Stop() {
+	h.nats.Close()
+	h.waitFinalizers()
+}
+
+func (h *HeldDurable) Queue(key string, work func(context.Context)) bool {
+	h.mu.Lock()
+	delivery := h.delivering
+	h.mu.Unlock()
+	if delivery == nil || delivery.stopping.Load() || !delivery.holdCovers() {
+		return false
+	}
+	return delivery.keys.run(key, intakeMessage{work: work})
+}
+
+func (m HeldMessage) Context() context.Context {
+	return m.delivery.handling
+}
+
+func (m HeldMessage) Ack() {
+	m.delivery.acknowledge(m.Msg)
+}
+
+func (m HeldMessage) HandBack() {
+	m.delivery.handBack(m.Msg)
+}
+
+func (m HeldMessage) HandBackAfter(after time.Duration) bool {
+	return m.delivery.handBackOwn(m.Msg, after)
+}

@@ -1,0 +1,538 @@
+package supervise
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
+)
+
+var (
+	joinFields = []string{"queue", "turnsAhead", "due", "passes", "messageQueue", "otherQueue"}
+	dropFields = []string{"due", "waited", "cause"}
+)
+
+func (h *harness) linesOf(token claim.Token, fields ...string) []loggedRecord {
+	h.records.mu.Lock()
+	defer h.records.mu.Unlock()
+	var matched []loggedRecord
+	for _, r := range h.records.kept {
+		if c, ok := r.attr("claim"); !ok || c.String() != string(token) {
+			continue
+		}
+		carries := true
+		for _, field := range fields {
+			if _, ok := r.attr(field); !ok {
+				carries = false
+				break
+			}
+		}
+		if carries {
+			matched = append(matched, r)
+		}
+	}
+	return matched
+}
+
+func (h *harness) oneLineOf(token claim.Token, what string, fields ...string) loggedRecord {
+	h.t.Helper()
+	lines := h.linesOf(token, fields...)
+	if len(lines) != 1 {
+		h.t.Fatalf("%s of %s: %d lines carry %v (%+v), want 1", what, token, len(lines), fields, lines)
+	}
+	return lines[0]
+}
+
+func (h *harness) ranLinesOf(token claim.Token) []loggedRecord {
+	var lines []loggedRecord
+	for _, r := range h.records.of(WakeRanMessage) {
+		if c, ok := r.attr("claim"); ok && c.String() == string(token) {
+			lines = append(lines, r)
+		}
+	}
+	return lines
+}
+
+func (h *harness) ranLineOf(token claim.Token) loggedRecord {
+	h.t.Helper()
+	lines := h.ranLinesOf(token)
+	if len(lines) != 1 {
+		h.t.Fatalf("the wake ran lines of %s are %+v, want 1", token, lines)
+	}
+	return lines[0]
+}
+
+func field(t *testing.T, r loggedRecord, key string) slog.Value {
+	t.Helper()
+	v, ok := r.attr(key)
+	if !ok {
+		t.Fatalf("the line %q carries no %s: %+v", r.message, key, r.attrs)
+	}
+	return v
+}
+
+func wantInt(t *testing.T, r loggedRecord, key string, want int64) {
+	t.Helper()
+	if got := field(t, r, key).Int64(); got != want {
+		t.Fatalf("the line %q names %s=%d, want %d: %+v", r.message, key, got, want, r.attrs)
+	}
+}
+
+func wantTime(t *testing.T, r loggedRecord, key string, want time.Time) {
+	t.Helper()
+	if got := field(t, r, key).Time(); !got.Equal(want) {
+		t.Fatalf("the line %q names %s=%s, want %s: %+v", r.message, key, got, want, r.attrs)
+	}
+}
+
+func wantCause(t *testing.T, r loggedRecord, want string) {
+	t.Helper()
+	if got := field(t, r, "cause").String(); got != want {
+		t.Fatalf("the drop line names cause %q, want %q: %+v", got, want, r.attrs)
+	}
+}
+
+func waitingAt(t *testing.T, m *Machine) time.Time {
+	t.Helper()
+	held := m.View().WakeWaiting
+	if held == nil {
+		t.Fatalf("%s names no waiting wake, want one", m.View().Claim.Token)
+	}
+	return held.At
+}
+
+func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, messageQueue, otherQueue int64) loggedRecord {
+	h.t.Helper()
+	token := m.View().Claim.Token
+	join := h.oneLineOf(token, "the join line", joinFields...)
+	if got := field(h.t, join, "queue").String(); got != queue {
+		h.t.Fatalf("the join line of %s names queue %s, want %s: %+v", token, got, queue, join.attrs)
+	}
+	wantInt(h.t, join, "turnsAhead", turnsAhead)
+	wantTime(h.t, join, "due", waitingAt(h.t, m))
+	wantInt(h.t, join, "passes", passes)
+	wantInt(h.t, join, "messageQueue", messageQueue)
+	wantInt(h.t, join, "otherQueue", otherQueue)
+	return join
+}
+
+func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
+	t.Parallel()
+	const (
+		pausedToken  claim.Token = "legion-LEGION-209-paused"
+		refusedToken claim.Token = "legion-LEGION-209-refused"
+		otherToken   claim.Token = "legion-LEGION-209-other"
+		firstMessage claim.Token = "legion-LEGION-209-first-message"
+		nextMessage  claim.Token = "legion-LEGION-209-next-message"
+		behindToken  claim.Token = "legion-LEGION-209-behind"
+		pause                    = 7
+		turnHeld                 = 2 * wakeInterval
+	)
+	var hold atomic.Int64
+	flag := &pauseFlag{}
+	h := pacedHarness(t, wakeRate, func(d *Deps) {
+		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
+		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
+			clock.At(at.Add(time.Duration(hold.Load())), f)
+		})
+		d.Paused = flag.Paused
+	})
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+
+	paused := h.machineFor(wakeClaim(pausedToken, StateQueued))
+	h.mustPostTo(paused, RequestSpawn{Claim: pausedToken})
+	pausedJoin := h.wantJoinLine(paused, "other", 0, 0, 0, 1)
+	flag.set(pause)
+	h.mustPostTo(paused, pauseStop(pausedToken, pause))
+	flag.set(0)
+	dropped := h.oneLineOf(pausedToken, "the drop line of the pause's stop", dropFields...)
+	wantTime(t, dropped, "due", field(t, pausedJoin, "due").Time())
+	wantCause(t, dropped, string(onSuspend))
+
+	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
+	h.mustPostTo(refused, RequestSpawn{Claim: refusedToken})
+	refusedJoin := h.wantJoinLine(refused, "other", 0, 0, 0, 1)
+	refused.deps.Store = &refusableCheckLaunchStore{memStore: h.store, refuse: true}
+	h.clock.Advance(waitingAt(t, refused).Sub(h.clock.Now()))
+	testwait.Returns(t, "the refused machine's decisions in flight to end", refused.Wait)
+	h.wantStarts(refusedToken, 0)
+	dropped = h.oneLineOf(refusedToken, "the drop line of the lifecycle refusal", dropFields...)
+	wantTime(t, dropped, "due", field(t, refusedJoin, "due").Time())
+	if cause := field(t, dropped, "cause").String(); !strings.Contains(cause, treelifecycle.ErrCleanupReserved.Error()) {
+		t.Fatalf("the drop line of the lifecycle refusal names cause %q, want the refusal %v: %+v",
+			cause, treelifecycle.ErrCleanupReserved, dropped.attrs)
+	}
+
+	other := h.machineFor(wakeClaim(otherToken, StateQueued))
+	h.mustPostTo(other, RequestSpawn{Claim: otherToken})
+	otherJoin := h.wantJoinLine(other, "other", 0, 0, 0, 1)
+	messageWake := func(token claim.Token) *Machine {
+		m := h.machineFor(wakeClaim(token, StateSuspended))
+		h.markMessage(m, h.clock.Now())
+		h.mustPostTo(m, RequestRuleResume{Claim: token, Reason: "an Envoy message waits for its role"})
+		return m
+	}
+	first := messageWake(firstMessage)
+	h.wantJoinLine(first, "message", 0, 1, 1, 1)
+	second := messageWake(nextMessage)
+	h.wantJoinLine(second, "message", 1, 1, 2, 1)
+	behind := h.machineFor(wakeClaim(behindToken, StateQueued))
+	h.mustPostTo(behind, RequestSpawn{Claim: behindToken})
+	h.wantJoinLine(behind, "other", 3, 0, 2, 2)
+
+	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the operator drains it", By: SuspendedByOperator})
+
+	h.clock.Advance(waitingAt(t, second).Sub(h.clock.Now()))
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
+	h.wantStarts(nextMessage, 1)
+	h.wantStarts(otherToken, 0)
+	hold.Store(int64(turnHeld))
+	h.clock.Advance(waitingAt(t, other).Sub(h.clock.Now()))
+	testwait.Returns(t, "the other machine's decisions in flight to end", other.Wait)
+	hold.Store(0)
+	h.wantStarts(otherToken, 1)
+
+	ran := h.ranLineOf(otherToken)
+	wantTime(t, ran, "dueAtJoin", field(t, otherJoin, "due").Time())
+	wantInt(t, ran, "passedBy", 2)
+	wantInt(t, ran, "leftAhead", 1)
+	if got, want := field(t, ran, "laterThanDue").Duration(), wakeInterval+wakePart; got != want {
+		t.Fatalf("the wake ran line names laterThanDue=%s, want %s: two passes less one leave is one turn later", got, want)
+	}
+	if late, held := ran.attr("turnLate"); held {
+		t.Fatalf("the wake ran line of a turn that came on time names turnLate=%s", late)
+	}
+	if lines := h.linesOf(otherToken, dropFields...); len(lines) != 0 {
+		t.Fatalf("the launch that ran wrote drop lines %+v, want none", lines)
+	}
+
+	reserved := waitingAt(t, behind)
+	h.clock.Advance(reserved.Sub(h.clock.Now()))
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
+	h.wantStarts(behindToken, 0)
+	h.clock.Advance(turnHeld)
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
+	h.wantStarts(behindToken, 1)
+	ran = h.ranLineOf(behindToken)
+	if got := field(t, ran, "turnLate").Duration(); got != turnHeld {
+		t.Fatalf("the wake ran line of a turn held back %s names turnLate=%s", turnHeld, got)
+	}
+	wantInt(t, ran, "passedBy", 0)
+	wantInt(t, ran, "leftAhead", 1)
+
+	t.Run("a launch let out before its bind", func(t *testing.T) { aLaunchLetOutBeforeItsBindLogsItsJoin(t, false) })
+	t.Run("a pause's let-out let out before its bind", func(t *testing.T) { aLaunchLetOutBeforeItsBindLogsItsJoin(t, true) })
+}
+
+func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
+	const (
+		token claim.Token = "legion-LEGION-209-let-out-before-bind"
+		pause             = 7
+	)
+	var inline atomic.Bool
+	flag := &pauseFlag{}
+	h := pacedHarness(t, wakeRate, func(d *Deps) {
+		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock.(*fakeClock)
+		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
+			if !inline.Load() {
+				clock.At(at, f)
+				return
+			}
+			clock.mu.Lock()
+			if at.After(clock.now) {
+				clock.now = at
+			}
+			clock.mu.Unlock()
+			f()
+		})
+		d.Paused = flag.Paused
+	})
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+	turn := h.clock.Now().Add(wakeInterval + wakePart)
+
+	m := h.machineFor(wakeClaim(token, StateQueued))
+	if held {
+		flag.set(pause)
+		h.mustPostTo(m, RequestSpawn{Claim: token})
+		flag.set(0)
+		inline.Store(true)
+		h.mustPostTo(m, ResumePause{Claim: token, Pause: pause})
+	} else {
+		inline.Store(true)
+		h.mustPostTo(m, RequestSpawn{Claim: token})
+	}
+	inline.Store(false)
+	h.wantStarts(token, 1)
+
+	join := h.oneLineOf(token, "the join line of the launch let out before its bind", joinFields...)
+	wantTime(t, join, "due", turn)
+	wantInt(t, join, "turnsAhead", 0)
+	ran := h.ranLineOf(token)
+	wantTime(t, ran, "dueAtJoin", turn)
+	wantInt(t, ran, "passedBy", 0)
+	wantInt(t, ran, "leftAhead", 0)
+	if got := field(t, ran, "laterThanDue").Duration(); got != 0 {
+		t.Fatalf("the launch let out at its turn names laterThanDue=%s, want 0: %+v", got, ran.attrs)
+	}
+	if lines := h.linesOf(token, dropFields...); len(lines) != 0 {
+		t.Fatalf("the launch that ran wrote drop lines %+v, want none", lines)
+	}
+}
+
+func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
+	t.Parallel()
+	const (
+		pulledToken  claim.Token = "legion-LEGION-209-pulled"
+		lateToken    claim.Token = "legion-LEGION-209-late"
+		decisionLate             = 2 * wakeInterval
+	)
+	type slowDecision struct{}
+	var late atomic.Bool
+	h := pacedHarness(t, wakeRate, func(d *Deps) {
+		clock := d.Clock.(*fakeClock)
+		d.Worker = func(ctx context.Context) context.Context {
+			if ctx.Value(slowDecision{}) != nil && late.CompareAndSwap(true, false) {
+				clock.mu.Lock()
+				clock.now = clock.now.Add(decisionLate)
+				clock.mu.Unlock()
+			}
+			return ctx
+		}
+	})
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+
+	pulled := h.machineFor(wakeClaim(pulledToken, StateQueued))
+	h.mustPostTo(pulled, RequestSpawn{Claim: pulledToken})
+	pulledDue := field(t, h.wantJoinLine(pulled, "other", 0, 0, 0, 1), "due").Time()
+	h.clock.Advance(wakeInterval / 4)
+	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: SuspendedByOperator})
+	h.wantStarts(pulledToken, 1)
+	ran := h.ranLineOf(pulledToken)
+	wantTime(t, ran, "dueAtJoin", pulledDue)
+	if got, want := field(t, ran, "laterThanDue").Duration(), h.clock.Now().Sub(pulledDue); got != want || got >= 0 {
+		t.Fatalf("the wake ran line of a launch an operator ran before its turn names laterThanDue=%s, want %s, the time before its due time it ran", got, want)
+	}
+	if lines := h.linesOf(pulledToken, dropFields...); len(lines) != 0 {
+		t.Fatalf("the launch an operator ran wrote drop lines %+v, want none", lines)
+	}
+
+	slow := h.machineUnder(context.WithValue(h.ctx, slowDecision{}, true), wakeClaim(lateToken, StateQueued))
+	h.mustPostTo(slow, RequestSpawn{Claim: lateToken})
+	slowDue := field(t, h.wantJoinLine(slow, "other", 0, 0, 0, 1), "due").Time()
+	late.Store(true)
+	h.clock.Advance(slowDue.Sub(h.clock.Now()))
+	testwait.Returns(t, "the slow machine's decisions in flight to end", slow.Wait)
+	h.wantStarts(lateToken, 1)
+	ran = h.ranLineOf(lateToken)
+	if got := field(t, ran, "laterThanDue").Duration(); got != decisionLate {
+		t.Fatalf("the wake ran line of a launch whose decision came %s after its on-time turn names laterThanDue=%s, want %s", decisionLate, got, decisionLate)
+	}
+	if got := field(t, ran, "turnLate").Duration(); got != decisionLate {
+		t.Fatalf("the wake ran line of a launch whose decision came %s after its on-time turn names turnLate=%s, want %s", decisionLate, got, decisionLate)
+	}
+}
+
+func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
+	t.Parallel()
+	const (
+		heldToken     claim.Token = "legion-LEGION-209-held-at-its-turn"
+		refusedToken  claim.Token = "legion-LEGION-209-park-refused"
+		replacedToken claim.Token = "legion-LEGION-209-join-replaced"
+		outsideToken  claim.Token = "legion-LEGION-209-dropped-outside-handle"
+		pause                     = 7
+	)
+	flag := &pauseFlag{}
+	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+
+	held := h.machineFor(wakeClaim(heldToken, StateQueued))
+	h.mustPostTo(held, RequestSpawn{Claim: heldToken})
+	heldJoin := h.wantJoinLine(held, "other", 0, 0, 0, 1)
+	flag.set(pause)
+	h.clock.Advance(waitingAt(t, held).Sub(h.clock.Now()))
+	testwait.Returns(t, "the held machine's decisions in flight to end", held.Wait)
+	flag.set(0)
+	h.wantStarts(heldToken, 0)
+	if got := held.Claim(); got.State != StateSuspended || held.View().WakeWaiting != nil {
+		t.Fatalf("the launch the pause met at its turn left its claim %s with wake %+v, want it suspended by the gate's stop with no wake",
+			got.State, held.View().WakeWaiting)
+	}
+	dropped := h.oneLineOf(heldToken, "the drop line of the launch the pause's stop abandoned", dropFields...)
+	wantTime(t, dropped, "due", field(t, heldJoin, "due").Time())
+	wantCause(t, dropped, string(onPauseTimer))
+
+	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
+	refusing := &refusingStore{memStore: h.store, err: checkRefusal()}
+	refusing.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
+	refused.deps.Store = refusing
+	if err := h.postTo(refused, RequestSpawn{Claim: refusedToken}); err == nil {
+		t.Fatal("the spawn whose park the store refused answered nil, want the refusal")
+	}
+	if calls := refusing.since(0); !slices.Contains(calls, "PutClaim"+refusedCall) {
+		t.Fatalf("the store was asked %v, want the park's claim write among them, refused", calls)
+	}
+	h.wantStarts(refusedToken, 0)
+	if w := refused.View().WakeWaiting; w != nil {
+		t.Fatalf("the claim whose park was refused holds wake %+v, want none: the rebuilt claim holds no wake", w)
+	}
+	refusedJoin := h.oneLineOf(refusedToken, "the join line of the refused park", joinFields...)
+	dropped = h.oneLineOf(refusedToken, "the drop line of the refused park", dropFields...)
+	wantTime(t, dropped, "due", field(t, refusedJoin, "due").Time())
+	wantCause(t, dropped, string(onSpawn))
+
+	replaced := h.machineFor(wakeClaim(replacedToken, StateQueued))
+	var firstDue time.Time
+	if err := h.insideDecision(replaced, func() error {
+		park := func() (*wake, error) {
+			place := replaced.deps.WakePace.Pacer.Join(wakepace.Second)
+			if _, out := replaced.bindWake(place); out {
+				return nil, errors.New("the place behind the waiting ones was let out at its join")
+			}
+			w := &wake{place: place, joined: h.clock.Now(), kind: WakeLaunch, state: StateQueued, paid: true,
+				run: func(context.Context) error { return nil }}
+			replaced.wakeQueued(w, "the test parks it")
+			return w, replaced.waitOnMachine(h.ctx, w)
+		}
+		first, err := park()
+		if err != nil {
+			return err
+		}
+		firstDue = first.dueAtJoin
+		_, err = park()
+		return err
+	}); err != nil {
+		t.Fatalf("park two launches of %s in one decision: %v", replacedToken, err)
+	}
+	if joins := h.linesOf(replacedToken, joinFields...); len(joins) != 2 {
+		t.Fatalf("the two parks of %s wrote join lines %+v, want two", replacedToken, joins)
+	}
+	dropped = h.oneLineOf(replacedToken, "the drop line of the replaced join", dropFields...)
+	wantTime(t, dropped, "due", firstDue)
+	wantCause(t, dropped, "insideDecision")
+
+	outside := h.machineFor(wakeClaim(outsideToken, StateQueued))
+	h.mustPostTo(outside, RequestSpawn{Claim: outsideToken})
+	outsideJoin := h.oneLineOf(outsideToken, "the join line of the launch a section outside Handle drops", joinFields...)
+	refusingOutside := &refusingStore{memStore: h.store, err: checkRefusal()}
+	refusingOutside.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" })
+	outside.deps.Store = refusingOutside
+	if err := outside.EntryGiven(h.ctx, "", 1); err == nil {
+		t.Fatal("the entry whose claim write the store refused answered nil, want the refusal")
+	}
+	if calls := refusingOutside.since(0); !slices.Contains(calls, "PutClaim"+refusedCall) {
+		t.Fatalf("the store was asked %v, want the entry's claim write among them, refused", calls)
+	}
+	if w := outside.View().WakeWaiting; w != nil {
+		t.Fatalf("the claim whose entry's write was refused holds wake %+v, want none: the rebuilt claim holds no wake", w)
+	}
+	dropped = h.oneLineOf(outsideToken, "the drop line of the launch a section outside Handle dropped", dropFields...)
+	wantTime(t, dropped, "due", field(t, outsideJoin, "due").Time())
+	wantCause(t, dropped, "EntryGiven")
+}
+
+func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
+	t.Parallel()
+	const (
+		forgotToken claim.Token = "legion-LEGION-209-forgot"
+		heldToken   claim.Token = "legion-LEGION-209-held-then-let-out"
+		gatedToken  claim.Token = "legion-LEGION-209-gated-then-paced"
+	)
+	flag := &pauseFlag{}
+	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+	ranOnce := func(token claim.Token, join loggedRecord) {
+		t.Helper()
+		h.wantStarts(token, 1)
+		if lines := h.linesOf(token, dropFields...); len(lines) != 0 {
+			t.Fatalf("the launch of %s that ran wrote drop lines %+v, want none", token, lines)
+		}
+		wantTime(t, h.ranLineOf(token), "dueAtJoin", field(t, join, "due").Time())
+	}
+
+	forgot := h.machineFor(wakeClaim(forgotToken, StateSuspended))
+	h.mustPostTo(forgot, RequestRuleResume{Claim: forgotToken, Reason: "it owns its issue's phase"})
+	forgotJoin := h.wantJoinLine(forgot, "other", 0, 0, 0, 1)
+	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: SuspendedByOperator})
+	h.clock.Advance(waitingAt(t, forgot).Sub(h.clock.Now()))
+	testwait.Returns(t, "the forgot machine's decisions in flight to end", forgot.Wait)
+	ranOnce(forgotToken, forgotJoin)
+
+	held := h.machineFor(wakeClaim(heldToken, StateQueued))
+	h.mustPostTo(held, RequestSpawn{Claim: heldToken})
+	heldJoin := h.wantJoinLine(held, "other", 0, 0, 0, 1)
+	flag.set(7)
+	flag.clearAfterNextRead()
+	h.clock.Advance(waitingAt(t, held).Sub(h.clock.Now()))
+	testwait.Returns(t, "the held machine's decisions in flight to end", held.Wait)
+	ranOnce(heldToken, heldJoin)
+
+	gated := h.machineFor(wakeClaim(gatedToken, StateQueued))
+	flag.set(7)
+	h.mustPostTo(gated, RequestSpawn{Claim: gatedToken})
+	flag.set(0)
+	h.mustPostTo(gated, ResumePause{Claim: gatedToken, Pause: 7})
+	gatedJoin := h.wantJoinLine(gated, "other", 0, 0, 0, 1)
+	flag.set(8)
+	flag.clearAfterNextRead()
+	h.clock.Advance(waitingAt(t, gated).Sub(h.clock.Now()))
+	testwait.Returns(t, "the gated machine's decisions in flight to end", gated.Wait)
+	ranOnce(gatedToken, gatedJoin)
+}
+
+func TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateReady)
+	queueAhead(h, 1)
+	dead := h.locator()
+	h.observe(runtime.Gone)
+	h.restart()
+	pacer := h.deps.WakePace.Pacer
+	queueAhead(h, 1)
+	leaving := pacer.Join(wakepace.First)
+	boot := pacer.Join(wakepace.First)
+	firstAhead(pacer, 3)
+	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
+	joins := h.linesOf(h.token, joinFields...)
+	if len(joins) == 0 {
+		t.Fatal("the report's relaunch wrote no join line, want one: it waits behind the boot's places")
+	}
+	reportDue, bootDue := field(t, joins[len(joins)-1], "due").Time(), boot.Joined().Due
+	if !bootDue.Before(reportDue) {
+		t.Fatalf("the boot's place was given %s at its join and the report's relaunch %s, want the boot's earlier", bootDue, reportDue)
+	}
+
+	h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation, Place: boot})
+	leaving.Leave()
+	ranBefore := len(h.ranLinesOf(h.token))
+	h.advanceToTurn(h.m)
+	h.wantStarts(h.token, 2)
+
+	ranLines := h.ranLinesOf(h.token)
+	if len(ranLines) != ranBefore+1 {
+		t.Fatalf("the relaunch at the boot's place wrote %d wake ran lines, want 1: %+v", len(ranLines)-ranBefore, ranLines[ranBefore:])
+	}
+	ran := ranLines[len(ranLines)-1]
+	passed, left := boot.Waited()
+	if passed != 0 || left != 1 {
+		t.Fatalf("the boot's place was passed by %d and left ahead by %d, want 0 and the 1 place that left", passed, left)
+	}
+	wantTime(t, ran, "dueAtJoin", bootDue)
+	wantInt(t, ran, "passedBy", int64(passed))
+	wantInt(t, ran, "leftAhead", int64(left))
+}

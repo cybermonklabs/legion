@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The `dispatch_search` description says what an agent does when a search fails with `SEARCH_BUSY` or `SEARCH_TIMEOUT`: run no search again, write no new wording of it, and go on without it. The `dispatch_api` description no longer names `503 SEARCH_BUSY` among the answers it waits out, and says a search route refused so prints the same advice.'
+time: 2026-12-09T20:02:02.709651084Z
+custom:
+    Issue: pr8491

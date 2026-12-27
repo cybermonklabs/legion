@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Revoking a person's sign-in looks up its active access tokens and the credentials bound to its key by index instead of scanning those tables.
+time: 2026-12-12T19:33:00Z
+custom:
+    Issue: pr9293

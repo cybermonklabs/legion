@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A re-admitted orphan keeps each task's pull request and its CI settlement fence.
+time: 2026-12-04T15:57:17Z
+custom:
+    Issue: pr6145

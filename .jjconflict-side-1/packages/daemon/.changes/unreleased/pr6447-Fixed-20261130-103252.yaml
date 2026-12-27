@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The architect prompt and the rule for ending a folded child say how `dispatch read` names each
+  issue the child blocks under `Referenced by:`: as `blocks`, which a `dispatch` that carries this
+  change prints from the read issue's side, or as `blocked_by` in an older `dispatch`. The
+  `dispatch` command and the prompts ship in separate releases, so an architect finds those
+  issues, and moves them to the carrier before the fold's `done` starts them, whichever `dispatch`
+  its pod runs.
+time: 2026-11-30T10:32:52Z
+custom:
+    Issue: pr6447

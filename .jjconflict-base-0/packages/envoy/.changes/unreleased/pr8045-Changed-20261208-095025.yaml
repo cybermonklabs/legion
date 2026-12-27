@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.17` in place of `v1.55.1-legion.8`.
+  The new release retains every member of `v1.55.1-legion.8`. If a queued-frame write to a
+  document socket fails while ygo still accepts input, ygo stops writing to the socket and drops
+  its queued frames. It keeps reading and applying what the page sent until the page's close
+  frame, the end of the stream, or at most 5 s after the failure. The room can thus apply the
+  page's already-sent last edit even when a write to the page fails first. A socket that stays
+  connected after such a write passes its 280 s deadline leaves its room up to 5 s later.
+  A failed close-frame write still closes the connection immediately.
+  ygo no longer counts an attribute of a `YText` or `YXmlText`,
+  such as one a Yjs peer sets with `setAttribute`, as a text position. `Len`, inserts, deletes,
+  formatting, `ApplyDelta`, observer deltas, relative positions, the rollback of a refused update,
+  undo and redo, and format cleanup skip it as Yjs does, so a Yjs peer no longer reads a character
+  ygo inserts next to an attribute as that attribute's new value. An observer delta now ends a
+  retain at an unchanged format marker that closes a change, so the change keeps its attributes as
+  in Yjs. The release also adds opt-in APIs that Dispatch does not use. The fork's
+  RELEASE_NOTES.md lists them. No other module version changes because `v1.55.1-legion.17`
+  requires the same modules as `v1.55.1-legion.8`.
+time: 2026-12-08T09:50:25Z
+custom:
+    Issue: pr8045

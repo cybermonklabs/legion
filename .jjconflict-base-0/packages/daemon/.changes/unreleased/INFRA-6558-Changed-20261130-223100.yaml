@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The boot's migrate reads the database's recorded migrations once, and opens a transaction only
+    for a migration the database lacks. A boot of an up-to-date database no longer spends a
+    connection, a transaction and the migrate lock on each of its migrations, which under load could
+    spend the whole 30 s boot budget and end the boot with "apply migration ...: timeout: context
+    deadline exceeded". A schema_version row an operator deleted by hand before the boot, as a
+    migration's way back does, still reads as missing, and its migration is applied, as before.
+time: 2026-11-30T22:31:00Z
+custom:
+    Issue: INFRA-6558

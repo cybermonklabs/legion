@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Use one rebuilt catalog of built-in role prompts, skills, task agents and controller input
+  across tmux, Kubernetes, Claude Code and operator-started controllers. The loader refuses
+  projects.<KEY>.role_profile as an unknown key; remove it before upgrading.
+time: 2026-12-05T19:46:54Z
+custom:
+  Issue: pr7332

@@ -1,0 +1,7 @@
+name: Remote cache drain
+description: >-
+  Waits for queued cache uploads before the runner ends the cache process.
+runs:
+  using: node24
+  main: main.mjs
+  post: post.mjs

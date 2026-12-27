@@ -1,0 +1,27 @@
+{
+	"ImportPath": "example.com/fix/nothere",
+	"Incomplete": true,
+	"Error": {
+		"ImportStack": [
+			"example.com/fix/missing"
+		],
+		"Pos": "missing/m.go:3:8",
+		"Err": "no required module provides package example.com/fix/nothere; to add it:\n\tgo get example.com/fix/nothere"
+	}
+}
+{
+	"ImportPath": "example.com/fix/missing",
+	"Incomplete": true,
+	"GoFiles": [
+		"m.go"
+	],
+	"DepsErrors": [
+		{
+			"ImportStack": [
+				"example.com/fix/missing"
+			],
+			"Pos": "missing/m.go:3:8",
+			"Err": "no required module provides package example.com/fix/nothere; to add it:\n\tgo get example.com/fix/nothere"
+		}
+	]
+}

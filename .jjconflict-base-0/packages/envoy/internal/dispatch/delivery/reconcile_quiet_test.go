@@ -1,0 +1,108 @@
+package delivery
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+var timelineWrite = regexp.MustCompile(`(?is)^\s*(insert\s+into|update|delete\s+from)\s+delivery_(pull_requests|runs|run_jobs)\b`)
+
+func timelineRows(t *testing.T, ctx context.Context, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select 'pr ' || (to_jsonb(pr) - 'attribution_checked_at')::text from delivery_pull_requests pr
+		union all select 'run ' || to_jsonb(r)::text from delivery_runs r
+		union all select 'job ' || to_jsonb(j)::text from delivery_run_jobs j
+		order by 1`)
+	if err != nil {
+		t.Fatalf("read the timeline rows: %v", err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the timeline rows: %v", err)
+	}
+	return got
+}
+
+func quietReconcilePass(t *testing.T, prs int) []string {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	finished := time.Now().UTC()
+	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), finished, finished); err != nil {
+		t.Fatalf("finish the checks backfill: %v", err)
+	}
+	merged := finished.Add(-30 * 24 * time.Hour).Truncate(time.Second)
+	for number := 1; number <= prs; number++ {
+		pr := changeTestPR(number, merged.Add(time.Duration(number)*time.Minute), "feat: settled")
+		pr.Attribution = &AttributionInputs{}
+		if err := UpsertPullRequest(ctx, pool, pr); err != nil {
+			t.Fatalf("seed #%d: %v", number, err)
+		}
+	}
+	run := changeTestRun(700, DeliveryRunKindDeploy, merged, merged.Add(time.Minute))
+	completed := merged.Add(time.Hour)
+	success := DeliveryRunConclusionSuccess
+	run.CompletedAt, run.Conclusion = &completed, &success
+	if err := UpsertRun(ctx, pool, run); err != nil {
+		t.Fatalf("seed the run: %v", err)
+	}
+	jobSuccess := DeliveryJobConclusionSuccess
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, nil, []DeliveryRunJob{{
+		Repo: "acme/widgets", RunID: 700, Name: "widgets-release / widgets-release", StartedAt: &merged, CompletedAt: &completed, Conclusion: &jobSuccess,
+	}}, ListedAfterEnd(nil)); err != nil {
+		t.Fatalf("seed the job: %v", err)
+	}
+
+	fake := newFakeGitHub(t)
+	noRuns(t, fake)
+	github := fake.newTestClient()
+	NewReconcile(pool, github, events.NewBroker(), NewAttributor()).runOnce(ctx)
+
+	before := timelineRows(t, ctx, pool)
+	changesBefore := latestChange(t, ctx, pool)
+	recorder := &storetest.StatementRecorder{}
+	NewReconcile(storetest.Traced(t, pool, recorder, nil), github, events.NewBroker(), NewAttributor()).runOnce(ctx)
+
+	settings, err := GetSettings(ctx, pool)
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	if settings.LastError != nil || settings.LastReconcileAt == nil {
+		t.Fatalf("the pass recorded last_error %v and last_reconcile_at %v; want a successful pass", settings.LastError, settings.LastReconcileAt)
+	}
+	if after := timelineRows(t, ctx, pool); strings.Join(after, "\n") != strings.Join(before, "\n") {
+		t.Fatalf("a pass with nothing new changed the stored timeline:\nbefore %v\nafter  %v", before, after)
+	}
+	if changes := changesAfter(t, ctx, pool, changesBefore); len(changes) != 0 {
+		t.Fatalf("a pass with nothing new logged %+v, want nothing", changes)
+	}
+	statements := recorder.Statements()
+	for _, sql := range statements {
+		if timelineWrite.MatchString(sql) {
+			t.Errorf("a pass with nothing new wrote the timeline directly: %s", strings.TrimSpace(sql))
+		}
+	}
+	return statements
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAReconcilePassWithNothingNewCostsTheSameStatementsWhateverIsStored(t *testing.T) {
+	t.Parallel()
+	one := quietReconcilePass(t, 1)
+	fifty := quietReconcilePass(t, 50)
+	if len(fifty) != len(one) {
+		t.Fatalf("a pass with nothing new ran %d statements over 1 stored pull request and %d over 50; want the same\nwith 1:\n%s\nwith 50:\n%s",
+			len(one), len(fifty), strings.Join(one, "\n---\n"), strings.Join(fifty, "\n---\n"))
+	}
+	t.Logf("a pass with nothing new ran %d statements over 1 stored pull request and over 50", len(one))
+}

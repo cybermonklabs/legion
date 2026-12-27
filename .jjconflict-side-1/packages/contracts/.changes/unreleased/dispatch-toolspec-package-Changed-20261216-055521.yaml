@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `bun run gen:go` writes the Go copies of the Dispatch tool specs
+  (`dispatch_tool_*_generated.go` and `dispatch_tools_head_generated.go`) into
+  `packages/envoy/internal/dispatch/toolspec`, package `toolspec`, instead of
+  `packages/envoy/internal/contracts`. Only Dispatch's action catalogue reads them, so a change to
+  a tool spec no longer rebuilds and retests every package that imports `internal/contracts`.
+time: 2026-12-16T05:55:21Z
+custom:
+  Issue: dispatch-toolspec-package

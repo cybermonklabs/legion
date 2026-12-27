@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A project-scoped meaning search, and a related-item check of one project, read the embeddings
+  project_key fill's progress inside a savepoint of the meaning statement's transaction, under
+  the statement's bound. When the bound (or an operator's `pg_cancel_backend`) ended that read's
+  `SAVEPOINT`, its `ROLLBACK TO` or its `RELEASE`, Postgres left the transaction aborted, and every
+  later statement of it failed with SQLSTATE 25P02: the search answered that error in place of 503
+  `SEARCH_TIMEOUT` or its marked keyword hits, and the check said "meaning search failed" in place
+  of "meaning search did not answer within" its allowance. The read now hands those failures back,
+  so the search and the check answer the bound's own error, as they do when the bound ends the
+  meaning statement. A failure inside the savepoint still answers the joined statement's page.
+time: 2026-12-19T10:06:01Z
+custom:
+  Issue: INFRA-8087

@@ -1,0 +1,497 @@
+package tmux
+
+import (
+	"cmp"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/cipherclient"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+type paneBrokerLog struct {
+	t *testing.T
+
+	mu          sync.Mutex
+	events      []string
+	calls       []paneBrokerCall
+	refusal     int
+	refusalCode string
+}
+
+type paneBrokerCall struct {
+	route, authorization, tokenType string
+	body                            map[string]any
+}
+
+const paneMachineToken = "box-machine-token"
+
+func newPaneBrokerLog(t *testing.T) (*paneBrokerLog, string) {
+	t.Helper()
+	b := &paneBrokerLog{t: t}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/oauth/exchange/pane-sessions", b.handle("register"))
+	mux.HandleFunc("POST /v1/oauth/exchange/pane-sessions/release", b.handle("release"))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return b, server.URL
+}
+
+func (b *paneBrokerLog) handle(route string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		call := paneBrokerCall{route: route, authorization: r.Header.Get("Authorization"), tokenType: r.Header.Get("X-Subject-Token-Type")}
+		if err := json.Unmarshal(raw, &call.body); err != nil {
+			b.t.Errorf("the %s body %q is not JSON: %v", route, raw, err)
+		}
+		b.mu.Lock()
+		b.calls = append(b.calls, call)
+		b.events = append(b.events, route)
+		refusal, code := b.refusal, cmp.Or(b.refusalCode, "PANE_REGISTRAR_NOT_LISTED")
+		b.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case route == "register" && refusal != 0:
+			w.WriteHeader(refusal)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": "the broker refused the registration"})
+		case route == "register":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"machine": "system:serviceaccount:legion:box", "session": call.body["session"], "thumbprint": call.body["thumbprint"],
+				"generation": call.body["generation"], "expires_at": time.Now().Add(24 * time.Hour).UTC(),
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"session": call.body["session"], "released": 1})
+		}
+	}
+}
+
+func (b *paneBrokerLog) note(event string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.events = append(b.events, event)
+}
+
+func (b *paneBrokerLog) received(route string) []paneBrokerCall {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []paneBrokerCall
+	for _, call := range b.calls {
+		if call.route == route {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
+func (b *paneBrokerLog) order() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.events)
+}
+
+func brokerEnviron(t *testing.T, url string) (environ []string, tokenFile string) {
+	t.Helper()
+	bin, err := stubTmuxBin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenFile = filepath.Join(t.TempDir(), "machine-token")
+	if err := os.WriteFile(tokenFile, []byte(paneMachineToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"PATH=" + bin, "AGENT_SECRETS_URL=" + url, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + tokenFile, "AGENT_SECRETS_MACHINE_AUDIENCE=https://broker.example"}, tokenFile
+}
+
+func brokerPaneRuntime(t *testing.T, b *paneBrokerLog, url string, change func(*Options)) (*fakeServerRuntime, string) {
+	t.Helper()
+	environ, tokenFile := brokerEnviron(t, url)
+	f := newFakeServerRuntimeWith(t, nil, quietLog(), func(o *Options) {
+		o.DispatchURL, o.DispatchTokenFile, o.DispatchTokenBroker = "https://dispatch.example", "/state/secrets/dispatch-token", true
+		o.Environ = environ
+		if change != nil {
+			change(o)
+		}
+	})
+	run := f.run
+	f.run = func(ctx context.Context, argv []string) (result, error) {
+		b.note("tmux " + verb(argv))
+		return run(ctx, argv)
+	}
+	return f, tokenFile
+}
+
+func paneKeyThumbprint(pub *ecdsa.PublicKey) string {
+	b64 := base64.RawURLEncoding.EncodeToString
+	x, y := pub.X.FillBytes(make([]byte, 32)), pub.Y.FillBytes(make([]byte, 32))
+	sum := sha256.Sum256([]byte(`{"crv":"P-256","kty":"EC","x":"` + b64(x) + `","y":"` + b64(y) + `"}`))
+	return b64(sum[:])
+}
+
+func readPaneKey(t *testing.T, dir string) *ecdsa.PrivateKey {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "key.pem"))
+	if err != nil {
+		t.Fatalf("the pane's key: %v", err)
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil || block.Type != "PRIVATE KEY" {
+		t.Fatalf("the pane's key.pem holds no PRIVATE KEY block")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatalf("the pane's key is no PKCS#8 key: %v", err)
+	}
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok || key.Curve != elliptic.P256() {
+		t.Fatalf("the pane's key is %T, want a P-256 ECDSA key", parsed)
+	}
+	return key
+}
+
+func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	f, tokenFile := brokerPaneRuntime(t, b, url, nil)
+	spec := f.spec(t, claim.RoleTester)
+	spec.Generation = 7
+
+	if _, err := f.Spawn(context.Background(), spec); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+
+	registrations := b.received("register")
+	if len(registrations) != 1 {
+		t.Fatalf("the broker received %d registrations, want the pane's one", len(registrations))
+	}
+	order := b.order()
+	registered, opened := slices.Index(order, "register"), slices.Index(order, "tmux new-window")
+	if registered < 0 || opened < 0 || registered > opened {
+		t.Errorf("the broker and the tmux server were asked %q, want the registration before the pane's new-window", order)
+	}
+	pairs := f.pairs(t)
+	for name, want := range map[string]string{
+		"DISPATCH_URL": "https://dispatch.example", "DISPATCH_TOKEN_BROKER": "1", "AGENT_SECRETS_URL": url,
+		"AGENT_SECRETS_MACHINE_IDENTITY": "pane", "AGENT_SECRETS_PANE_REGISTRAR": "system:serviceaccount:legion:box",
+	} {
+		if got, ok := pairValue(pairs, name); !ok || got != want {
+			t.Errorf("the pane is told %s=%q (told: %v), want %q", name, got, ok, want)
+		}
+	}
+	for _, name := range []string{"DISPATCH_TOKEN_FILE", "AGENT_SECRETS_MACHINE_TOKEN_FILE", "AGENT_SECRETS_MACHINE_AUDIENCE", "AGENT_SECRETS_POOL_ACCOUNT", "AGENT_SECRETS_POOL_AUDIENCE"} {
+		if got, ok := pairValue(pairs, name); ok {
+			t.Errorf("the pane is told %s=%s, want no machine identity and no shared bearer under the broker", name, got)
+		}
+	}
+	for _, pair := range pairs {
+		if strings.Contains(pair, tokenFile) || strings.Contains(pair, paneMachineToken) {
+			t.Errorf("the pane is told %s, which names the box's machine token", pair)
+		}
+	}
+	_ = filepath.WalkDir(f.stateDir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if raw, err := os.ReadFile(path); err == nil && strings.Contains(string(raw), paneMachineToken) {
+			t.Errorf("the launch wrote %s, which holds the box's machine token", path)
+		}
+		return nil
+	})
+	keyDir, ok := pairValue(pairs, "AGENT_SECRETS_KEY_DIR")
+	if want := filepath.Join(f.stateDir, "secrets", string(spec.Claim)+"-agent_secrets"); !ok || keyDir != want {
+		t.Fatalf("the pane is told AGENT_SECRETS_KEY_DIR=%q (told: %v), want %s, the claim's directory the daemon prunes with its other secret files", keyDir, ok, want)
+	}
+	for _, path := range []string{keyDir, filepath.Join(keyDir, "key.pem")} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("the pane's %s = %v, %v; want it the daemon's user's alone with no pane user", path, info, err)
+		}
+	}
+	registration := registrations[0]
+	if want := paneKeyThumbprint(&readPaneKey(t, keyDir).PublicKey); registration.body["thumbprint"] != want {
+		t.Errorf("the registration names the thumbprint %v, want %s, the pane's own key's", registration.body["thumbprint"], want)
+	}
+	if registration.body["generation"] != float64(7) {
+		t.Errorf("the registration names the generation %v, want the launch's 7", registration.body["generation"])
+	}
+	identity, err := cipherclient.MachineIdentity(func(name string) string {
+		value, _ := pairValue([]string{"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE=" + tokenFile}, name)
+		return value
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tokenType, err := identity.Token(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registration.authorization != "Bearer "+paneMachineToken || registration.tokenType != tokenType {
+		t.Errorf("the registration presented Authorization %q and X-Subject-Token-Type %q, want the box's machine token and its type %q",
+			registration.authorization, registration.tokenType, tokenType)
+	}
+	session, _ := registration.body["session"].(string)
+	command := f.paneCommand(t)
+	if session == "" || !strings.Contains(command, " --session-id "+session+" ") || strings.Contains(command, "--resume") {
+		t.Errorf("the pane's command = %q, want it to start Oh My Pi under --session-id %q, the session registered, and resume nothing", command, session)
+	}
+}
+
+func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	b.refusal = http.StatusForbidden
+	f, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := f.spec(t, claim.RoleTester)
+
+	_, err := f.Spawn(context.Background(), spec)
+
+	if err == nil || !strings.Contains(err.Error(), "PANE_REGISTRAR_NOT_LISTED") || !strings.Contains(err.Error(), string(spec.Claim)) {
+		t.Fatalf("Spawn over a refused registration = %v, want a failed launch naming the claim and the broker's refusal", err)
+	}
+	if slices.Contains(b.order(), "tmux new-window") || slices.Contains(b.order(), "tmux split-window") {
+		t.Errorf("the tmux server was asked %q, want no pane opened for a launch whose registration was refused", b.order())
+	}
+}
+
+func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"Release", "Suspend"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			b, url := newPaneBrokerLog(t)
+			f, _ := brokerPaneRuntime(t, b, url, nil)
+			spec := f.spec(t, claim.RoleTester)
+			spec.Generation = 4
+			loc, err := f.Spawn(context.Background(), spec)
+			if err != nil {
+				t.Fatalf("Spawn: %v", err)
+			}
+			registered := b.received("register")
+			if len(registered) != 1 {
+				t.Fatalf("the broker received %d registrations, want one", len(registered))
+			}
+			if len(b.received("release")) != 0 {
+				t.Fatal("the broker received a release while the pane runs")
+			}
+
+			if end == "Release" {
+				err = f.Release(context.Background(), runtime.Known{Claim: spec.Claim, Locator: &loc})
+			} else {
+				err = f.Suspend(context.Background(), loc)
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", end, err)
+			}
+
+			releases := b.received("release")
+			if len(releases) != 1 {
+				t.Fatalf("the broker received %d releases after the pane's %s, want one", len(releases), end)
+			}
+			if got := releases[0]; got.body["session"] != registered[0].body["session"] || got.body["generation"] != float64(4) || got.authorization != "Bearer "+paneMachineToken {
+				t.Errorf("the release = %+v, want the registered session %v at generation 4 under the box's machine token", got, registered[0].body["session"])
+			}
+		})
+	}
+}
+
+func TestABrokerPaneResumeRegistersTheSessionItResumes(t *testing.T) {
+	t.Parallel()
+	const recorded = "01a1f5de-4835-7667-b005-e99e3e17ee00"
+	b, url := newPaneBrokerLog(t)
+	f, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := f.spec(t, claim.RoleTester)
+	spec.ResumeSessionFile = filepath.Join(t.TempDir(), "sessions", resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
+	spec.ResumeSessionID = recorded
+	writeSession(t, spec.ResumeSessionFile, time.Now())
+
+	if _, err := f.Resume(context.Background(), nil, spec); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+
+	registrations := b.received("register")
+	if len(registrations) != 1 || registrations[0].body["session"] != recorded {
+		t.Fatalf("the broker received %+v, want one registration of the session %s", registrations, recorded)
+	}
+	if command := openedCommand(f); !strings.Contains(command, "--resume="+spec.ResumeSessionFile) || strings.Contains(command, "--session-id") {
+		t.Errorf("the pane's command = %q, want it to resume %s and start under no chosen id", command, spec.ResumeSessionFile)
+	}
+}
+
+func TestABrokerPanesRegistrationIsRenewedWhileItRuns(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	clk := clocktest.New(time.Now())
+	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Clock = clk })
+	spec := f.spec(t, claim.RoleTester)
+	loc, err := f.Spawn(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	clk.AwaitArmed(t, "the registration's renewal", 1)
+
+	clk.Advance(cipher.RegistrationRenewal)
+
+	testwait.Eventually(t, "the registration written again", func() bool { return len(b.received("register")) == 2 })
+	registrations := b.received("register")
+	for _, field := range []string{"session", "thumbprint", "generation"} {
+		if registrations[1].body[field] != registrations[0].body[field] {
+			t.Errorf("the renewal names %s %v, want the registration's %v", field, registrations[1].body[field], registrations[0].body[field])
+		}
+	}
+	if err := f.Release(context.Background(), runtime.Known{Claim: spec.Claim, Locator: &loc}); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	clk.Advance(2 * cipher.RegistrationRenewal)
+	if n := len(b.received("register")); n != 2 {
+		t.Errorf("the broker received %d registrations after the pane ended, want the two written while it ran", n)
+	}
+}
+
+func TestABrokerPanesRenewalRefusedForAnExpiredMachineTokenIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	clk := clocktest.New(time.Now())
+	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Clock = clk })
+	if _, err := f.Spawn(context.Background(), f.spec(t, claim.RoleTester)); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	clk.AwaitArmed(t, "the registration's renewal", 1)
+	b.mu.Lock()
+	b.refusal, b.refusalCode = http.StatusUnauthorized, "MACHINE_TOKEN_EXPIRED"
+	b.mu.Unlock()
+
+	clk.Advance(cipher.RegistrationRenewal)
+
+	testwait.Eventually(t, "the renewal refused for the expired token", func() bool { return len(b.received("register")) == 2 })
+	clk.AwaitArmed(t, "the renewal's retry after the expired machine token", 1)
+	b.mu.Lock()
+	b.refusal = 0
+	b.mu.Unlock()
+	clk.Advance(paneRetryMax)
+	testwait.Eventually(t, "the registration written again after the refusal", func() bool { return len(b.received("register")) == 3 })
+}
+
+func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	first, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := first.spec(t, claim.RoleTester)
+	spec.Generation = 9
+	loc, err := first.Spawn(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	registered := b.received("register")
+	if len(registered) != 1 {
+		t.Fatalf("the broker received %d registrations at the launch, want one", len(registered))
+	}
+	launched := registered[0]
+	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.StateDir = first.stateDir })
+	known := runtime.Known{Claim: spec.Claim, Locator: &loc}
+
+	if err := restarted.ReconcileOrphans(context.Background(), []runtime.Known{known}, 0); err != nil {
+		t.Fatalf("ReconcileOrphans: %v", err)
+	}
+
+	testwait.Eventually(t, "the adopted pane's registration written", func() bool { return len(b.received("register")) == 2 })
+	adopted := b.received("register")[1]
+	for _, field := range []string{"session", "thumbprint", "generation"} {
+		if adopted.body[field] != launched.body[field] {
+			t.Errorf("the adoption's write names %s %v, want the launch's %v", field, adopted.body[field], launched.body[field])
+		}
+	}
+	if err := restarted.Release(context.Background(), known); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	releases := b.received("release")
+	if len(releases) != 1 || releases[0].body["session"] != launched.body["session"] || releases[0].body["generation"] != float64(9) {
+		t.Errorf("the broker received the releases %+v, want one of the launch's session at generation 9", releases)
+	}
+}
+
+func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	first, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := first.spec(t, claim.RoleTester)
+	loc, err := first.Spawn(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.StateDir = first.stateDir })
+	if err := restarted.ReconcileOrphans(context.Background(), []runtime.Known{{Claim: spec.Claim, Locator: &loc}}, 0); err != nil {
+		t.Fatalf("ReconcileOrphans: %v", err)
+	}
+	testwait.Eventually(t, "the adopted pane's registration written", func() bool { return len(b.received("register")) == 2 })
+
+	restarted.adoptExactly(nil)
+
+	releases := b.received("release")
+	if len(releases) != 1 || releases[0].body["session"] != b.received("register")[0].body["session"] {
+		t.Errorf("the broker received the releases %+v after the adopted pane was let go, want one of its session", releases)
+	}
+}
+
+func TestARenewalKeptForAPaneNoLongerWatchedIsReleasedAtOnce(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	f, _ := brokerPaneRuntime(t, b, url, nil)
+	token := claim.Token("legion-omp-legion-43-tester")
+	reg := paneRegistration{Session: "01a29f00-0000-7000-8000-000000000001", Thumbprint: strings.Repeat("A", 43), Generation: 4}
+
+	f.keepPaneSession(token, "4242/99", reg, false)
+
+	testwait.Eventually(t, "the unwatched pane's registration released", func() bool { return len(b.received("release")) == 1 })
+	if got := b.received("release")[0].body["session"]; got != reg.Session {
+		t.Errorf("the broker released %v, want the unwatched pane's session %s", got, reg.Session)
+	}
+}
+
+func TestNewRefusesAPaneVariableTheBrokerSets(t *testing.T) {
+	t.Parallel()
+	_, url := newPaneBrokerLog(t)
+	environ, _ := brokerEnviron(t, url)
+	const want = "tmux runtime: pane variable AGENT_SECRETS_KEY_DIR is one the runtime sets on every pane itself"
+	for _, broker := range []bool{true, false} {
+		bin, err := stubTmuxBin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := Options{
+			Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
+			EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
+			Conns: fake.NewConns(), Environ: environ, TmuxPath: filepath.Join(bin, "tmux"),
+			Executable: func() (string, error) { return "/opt/legion", nil }, Log: quietLog(),
+			DispatchURL: "https://dispatch.example", DispatchTokenFile: "/state/secrets/dispatch-token", DispatchTokenBroker: broker,
+			PaneEnv: map[string]string{"AGENT_SECRETS_KEY_DIR": "/srv/keys"},
+		}
+		_, err = New(opts)
+		switch {
+		case broker && (err == nil || err.Error() != want):
+			t.Errorf("New under dispatch_token_broker = %v, want the refusal %q", err, want)
+		case !broker && err != nil:
+			t.Errorf("New without dispatch_token_broker = %v, want it built", err)
+		}
+	}
+}

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The daemon API contract gains the entry `deployment-roles`. The state and an issue's record
+  name an issue whose running step is of a role the deployment defines with the phase `step` and
+  that role as `stepRole`, and the state's stranded claims, waiting wakes and pause stops may name
+  such a role. A caller whose contract lacks the entry reads an issue at `step` as `implementing`,
+  reads no `stepRole`, and is served no stranded claim, waiting wake, pause stop or worker of such
+  a role; the daemon logs one line for each claim it leaves out. A plugin whose contract lacks the
+  entry is refused, with a `409`, the registration of a claim of such a role.
+time: 2026-12-02T11:16:50Z
+custom:
+    Issue: INFRA-4333

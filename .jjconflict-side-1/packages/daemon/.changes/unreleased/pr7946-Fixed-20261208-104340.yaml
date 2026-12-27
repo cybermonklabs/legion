@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Reject malformed NATS server versions through the shared version check.
+  Test fixtures refuse servers older than 2.15.3 and create each stream once.
+  Read the fixture server's version under the test's deadline.
+time: 2026-12-08T10:43:40Z
+custom:
+  Issue: pr7946

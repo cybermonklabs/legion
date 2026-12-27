@@ -1,0 +1,5 @@
+kind: Changed
+body: The meaning vector fill's stop line, and its errors, say the fill cannot read its progress row, or a table or function it uses is missing; they named only the progress row. Any missing table or function its batch uses stops it for good. The stop line of every leased and unleased fill names the fill's progress table as progress_table, which was table, so it is not read as the missing object.
+time: 2026-12-15T12:48:20.14466498Z
+custom:
+    Issue: pr9666

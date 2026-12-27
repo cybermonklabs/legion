@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  An issue whose plan has one task runs as before in every phase it could stand in before. At
+  phase `step`, which a plan reaches once it may name a role the deployment defines, each path
+  that reads the worker of an issue's step finds the worker of the step that runs there: the
+  boot's resume, the catch-up, the silence repair, a CI settlement, the backstops of a release
+  and of a pause, the idle release, promotion, a step's stop, a failed claim, the restart, the
+  retry and a refused backward move.
+time: 2026-12-01T09:06:27Z
+custom:
+    Issue: running-steps

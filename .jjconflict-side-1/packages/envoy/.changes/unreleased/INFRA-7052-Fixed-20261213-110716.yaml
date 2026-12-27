@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `envoy-infra topology apply` now waits for the answer to each stream or consumer create and
+  update for as long as the command runs, rather than 5 seconds. nats-server answers the write of
+  a three-copy store only once that store's group has a leader, and an election whose first vote
+  is lost takes 4 to 9 seconds more, so on a healthy cluster the command could fail on a stream it
+  had made, with `context deadline exceeded`. Each read of the JetStream API keeps its 5-second
+  bound.
+time: 2026-12-13T11:07:16Z
+custom:
+    Issue: INFRA-7052

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  An issue's Decisions read accepts view=spec-marks to read only decisions that shaped blocks in its primary document. Its asks read accepts a document ID to limit the answer to its asks and the sources of copied asks, with include_issue_open=1 to also read the open questions shown in the margin.
+time: 2026-12-23T22:45:37Z
+custom:
+    Issue: INFRA-5939

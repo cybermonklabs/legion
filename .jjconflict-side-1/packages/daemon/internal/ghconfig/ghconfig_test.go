@@ -1,0 +1,369 @@
+package ghconfig
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
+	rendered := Render("ghs_fifo_token", "implement", time.Now().Add(time.Hour))
+	for _, tc := range []struct {
+		name  string
+		file  string
+		plant func(path string) error
+	}{
+		{"a named pipe at config.yml", ConfigFile, func(path string) error { return syscall.Mkfifo(path, 0o600) }},
+		{"a named pipe at hosts.yml", HostsFile, func(path string) error { return syscall.Mkfifo(path, 0o600) }},
+		{"a directory at config.yml", ConfigFile, func(path string) error { return os.MkdirAll(filepath.Join(path, "inside"), 0o700) }},
+		{"a symbolic link at config.yml", ConfigFile, func(path string) error { return os.Symlink(os.DevNull, path) }},
+		{"a symbolic link to a regular file at hosts.yml", HostsFile, func(path string) error {
+			target := path + ".target"
+			if err := os.WriteFile(target, []byte("github.com:\n    oauth_token: ghs_planted\n"), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(target, path)
+		}},
+		{"a file larger than any the daemon writes at config.yml", ConfigFile, func(path string) error {
+			return os.WriteFile(path, bytes.Repeat([]byte("#"), MaxFileBytes+1), 0o600)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := tc.plant(filepath.Join(dir, tc.file)); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := Write(dir, rendered, paneuser.Modes{})
+				done <- err
+			}()
+			if err := testwait.Receive(t, "Write with "+tc.name, done); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			for name, want := range map[string]string{ConfigFile: rendered.Config, HostsFile: rendered.Hosts} {
+				info, err := os.Lstat(filepath.Join(dir, name))
+				if err != nil || !info.Mode().IsRegular() {
+					t.Fatalf("%s is %v (%v), want a regular file", name, info, err)
+				}
+				if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+					t.Errorf("%s holds %q (%v), want %q", name, got, err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
+	rendered := Render("ghs_race_token", "implement", time.Now().Add(time.Hour))
+	for _, file := range []string{ConfigFile, HostsFile} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			dir, side := t.TempDir(), t.TempDir()
+			if _, err := Write(dir, rendered, paneuser.Modes{}); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, file)
+			regular, pipe := filepath.Join(side, "regular"), filepath.Join(side, "pipe")
+			if err := os.WriteFile(regular, []byte("x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stop atomic.Bool
+			var swapping sync.WaitGroup
+			swapping.Add(1)
+			go func() {
+				defer swapping.Done()
+				for i := 0; !stop.Load(); i++ {
+					for _, swapped := range []string{regular, pipe} {
+						link := filepath.Join(dir, ".swap"+strconv.Itoa(i)+filepath.Base(swapped))
+						if os.Link(swapped, link) == nil {
+							_ = os.Rename(link, target)
+						}
+					}
+				}
+			}()
+			defer func() {
+				stop.Store(true)
+				swapping.Wait()
+				if f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+					_ = f.Close()
+				}
+			}()
+			for round := range 2000 {
+				done := make(chan error, 1)
+				go func() {
+					_, err := Write(dir, rendered, paneuser.Modes{})
+					done <- err
+				}()
+				if err := testwait.Receive(t, "Write "+strconv.Itoa(round)+" while a pipe was swapped onto "+file, done); err != nil {
+					t.Fatalf("Write %d: %v", round, err)
+				}
+			}
+		})
+	}
+}
+
+func TestHostsRoundTripsThroughTokenFromHosts(t *testing.T) {
+	const token = "ghs_roundtrip_token"
+	want := "github.com:\n" +
+		"    oauth_token: ghs_roundtrip_token\n" +
+		"    user: x-access-token\n" +
+		"    git_protocol: https\n" +
+		"    users:\n" +
+		"        x-access-token:\n" +
+		"            oauth_token: ghs_roundtrip_token\n"
+	hosts := Hosts(token)
+	if hosts != want {
+		t.Fatalf("Hosts(%q) =\n%s\nwant\n%s", token, hosts, want)
+	}
+	got, err := TokenFromHosts([]byte(hosts))
+	if err != nil {
+		t.Fatalf("TokenFromHosts(Hosts(token)): %v", err)
+	}
+	if got != token {
+		t.Fatalf("TokenFromHosts(Hosts(token)) = %q, want %q", got, token)
+	}
+}
+
+func TestTokenFromHostsReadsGhsPre240Shape(t *testing.T) {
+	legacy := "github.com:\n" +
+		"    oauth_token: ghs_legacy_token\n" +
+		"    user: x-access-token\n" +
+		"    git_protocol: https\n"
+	got, err := TokenFromHosts([]byte(legacy))
+	if err != nil {
+		t.Fatalf("TokenFromHosts(pre-2.40 hosts.yml): %v", err)
+	}
+	if got != "ghs_legacy_token" {
+		t.Fatalf("TokenFromHosts(pre-2.40 hosts.yml) = %q, want ghs_legacy_token", got)
+	}
+}
+
+func TestTokenFromHostsNamesTheMissingKey(t *testing.T) {
+	for name, data := range map[string]string{
+		"no oauth_token":    "github.com:\n    user: x-access-token\n    git_protocol: https\n",
+		"blank oauth_token": "github.com:\n    oauth_token: \"\"\n",
+		"empty file":        "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := TokenFromHosts([]byte(data))
+			if err == nil || !strings.Contains(err.Error(), "oauth_token") {
+				t.Fatalf("TokenFromHosts(%q) = %q, %v; want an error naming oauth_token", data, got, err)
+			}
+		})
+	}
+	if _, err := TokenFromHosts([]byte("github.com: [not a mapping\n")); err == nil {
+		t.Fatal("TokenFromHosts(malformed YAML) = nil error, want a parse error")
+	}
+}
+
+func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
+	const token = "ghs_madeUpHostsToken0123456789"
+	for name, tc := range map[string]struct{ data, want string }{
+		"the token where the mapping goes": {"github.com: " + token + "\n",
+			"parse hosts.yml: the YAML holds a value of another kind than the file takes at line 1"},
+		"the token after a star": {"github.com:\n    oauth_token: *" + token + "\n",
+			"parse hosts.yml: the YAML does not parse"},
+		"a file that does not parse": {"github.com:\n    oauth_token: [" + token + "\n",
+			"parse hosts.yml: the YAML does not parse at line 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := TokenFromHosts([]byte(tc.data))
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("TokenFromHosts = %v, want %q", err, tc.want)
+			}
+			for i := 0; i+7 <= len(token); i++ {
+				if strings.Contains(err.Error(), token[i:i+7]) {
+					t.Fatalf("the refusal %q holds %q of the token", err, token[i:i+7])
+				}
+			}
+		})
+	}
+}
+
+func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
+	assertMode := func(t *testing.T, dir string) {
+		t.Helper()
+		info, err := os.Stat(dir)
+		if err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("Stat(%q) = %v, %v; want mode 0700", dir, info, err)
+		}
+	}
+	assertNoStrayTemp := func(t *testing.T, dir string) {
+		t.Helper()
+		if got, want := entryNames(t, dir), []string{ConfigFile, HostsFile}; !slices.Equal(got, want) {
+			t.Errorf("the directory holds %q, want %q with no temporary files", got, want)
+		}
+	}
+
+	dir := t.TempDir()
+	rendered := Render("ghs_first_token", "implement", time.Time{})
+	changed, err := Write(dir, rendered, paneuser.Modes{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Error("Write on a fresh directory: changed = false, want true")
+	}
+	assertMode(t, dir)
+	assertNoStrayTemp(t, dir)
+	hostsPath, configPath := filepath.Join(dir, HostsFile), filepath.Join(dir, ConfigFile)
+	hosts, err := os.ReadFile(hostsPath)
+	if err != nil || string(hosts) != rendered.Hosts {
+		t.Fatalf("ReadFile(hosts.yml) = %q, %v; want %q, nil", hosts, err, rendered.Hosts)
+	}
+	config, err := os.ReadFile(configPath)
+	if err != nil || string(config) != rendered.Config {
+		t.Fatalf("ReadFile(config.yml) = %q, %v; want %q, nil", config, err, rendered.Config)
+	}
+
+	changed, err = Write(dir, rendered, paneuser.Modes{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed {
+		t.Error("Write with an unchanged render: changed = true, want false")
+	}
+	assertNoStrayTemp(t, dir)
+	if hosts, err := os.ReadFile(hostsPath); err != nil || string(hosts) != rendered.Hosts {
+		t.Fatalf("ReadFile(hosts.yml) after an unchanged Write = %q, %v; want %q, nil", hosts, err, rendered.Hosts)
+	}
+
+	other := Render("ghs_second_token", "implement", time.Time{})
+	changed, err = Write(dir, other, paneuser.Modes{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Error("Write with a different token: changed = false, want true")
+	}
+	if hosts, err := os.ReadFile(hostsPath); err != nil || string(hosts) != other.Hosts {
+		t.Fatalf("ReadFile(hosts.yml) after a changed Write = %q, %v; want %q, nil", hosts, err, other.Hosts)
+	}
+	if config, err := os.ReadFile(configPath); err != nil || string(config) != rendered.Config {
+		t.Fatalf("ReadFile(config.yml) after a hosts.yml-only change = %q, %v; want unchanged %q, nil", config, err, rendered.Config)
+	}
+
+	looseDir := filepath.Join(t.TempDir(), "loose")
+	if err := os.Mkdir(looseDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Write(looseDir, rendered, paneuser.Modes{}); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, looseDir)
+}
+
+func ghBinary(t *testing.T) string {
+	t.Helper()
+	if path := os.Getenv("LEGION_TEST_GH"); path != "" {
+		return path
+	}
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		t.Fatal("LEGION_TEST_GH is unset: ghconfig_test must declare the gh tool")
+	}
+	if path := os.Getenv("LEGION_GH_PATH"); path != "" {
+		return path
+	}
+	if path, err := exec.LookPath("gh"); err == nil {
+		return path
+	}
+	t.Skip("no real gh on this machine: the gh-backed test needs one to prove the rendered files against")
+	return ""
+}
+
+func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
+	gh := ghBinary(t)
+	const token = "ghs_test_token"
+	root := t.TempDir()
+	dir := filepath.Join(root, "gh")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
+	rendered := RenderInstallation(token, "implement", time.Now().Add(time.Hour), "101")
+	files := map[string]string{HostsFile: rendered.Hosts, ConfigFile: rendered.Config}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o440); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(dir, 0o550); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
+		"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share"),
+		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
+		"GH_CONFIG_DIR=" + dir,
+		"GH_TOKEN=",
+		"GITHUB_TOKEN=",
+		"GH_HOST=",
+		"GH_NO_UPDATE_NOTIFIER=1",
+	}
+	ctx := testwait.Context(t)
+	run := func(stdin string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, gh, args...)
+		cmd.Env = env
+		cmd.Stdin = strings.NewReader(stdin)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("gh %s: %v\nstderr:\n%s", strings.Join(args, " "), err, stderr.String())
+		}
+		return string(out)
+	}
+
+	if got := run("", "auth", "token"); got != token+"\n" {
+		t.Fatalf("gh auth token = %q, want %q", got, token+"\n")
+	}
+
+	answer := run("protocol=https\nhost=github.com\n\n", "auth", "git-credential", "get")
+	for _, want := range []string{"username=" + GitUser, "password=" + token} {
+		if !strings.Contains(answer, want) {
+			t.Errorf("gh auth git-credential get answered\n%s\nwant a %q line", answer, want)
+		}
+	}
+
+	run("protocol=https\nhost=github.com\nusername="+GitUser+"\npassword="+token+"\n\n", "auth", "git-credential", "store")
+	for name, want := range files {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("%s after gh ran =\n%s\nwant it unchanged:\n%s", name, got, want)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(files) {
+		t.Errorf("GH_CONFIG_DIR holds %d entries after gh ran, want the %d written", len(entries), len(files))
+	}
+}

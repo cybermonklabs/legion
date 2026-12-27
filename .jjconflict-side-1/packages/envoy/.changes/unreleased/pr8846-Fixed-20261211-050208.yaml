@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Role-holder reads, change events and publication comparisons use the complete set of sessions.
+  Legacy responses and change events keep one session per role. Republication of an unchanged
+  by-session set still writes both tables when it must repair a drifted legacy copy, which current
+  authorization and provenance checks still read. Dual writes and the legacy mirror remain for
+  rolling releases; this release changes no schema.
+time: 2026-12-11T05:02:08Z
+custom:
+    Issue: pr8846

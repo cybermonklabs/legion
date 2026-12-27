@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The worker image's and CI's jj is now `v0.46.0-sami.20261209-063922` (built from `sjawhar/jj`
+  commit `c3e850bd1a43`), in place of `v0.46.0-sami.20261128-120945`. It keeps `sjawhar/jj#3`
+  through `#9` and adds `sjawhar/jj#17` for reads of partial Git clones (`--filter=blob:none` or
+  `tree:0`). A tree, blob or symlink the clone lacks is fetched through the configured git and the
+  repository's promisor remotes, and a checkout or merge fetches its known missing inputs in batches.
+  The earlier build failed the command with the object missing. Missing commits are still not
+  fetched on demand. It also carries `#11` (attested release archives), `#13` (serde_json 1.0.157
+  for RUSTSEC-2026-0649 and RUSTSEC-2026-0650), `#14` and `#15`.
+time: 2026-12-09T07:33:04Z
+custom:
+    Issue: INFRA-8606

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Added shared TypeScript and Go constants for Dispatch access log markers: `DISPATCH_MESSAGE_SOURCE_HEADER`, `DISPATCH_LIVE_VIEW_MESSAGE_SOURCE`, `DISPATCH_UPLOAD_SOURCE_FIELD`, and `DISPATCH_FILE_PICKER_UPLOAD_SOURCE`.
+  The wire values are unchanged. The upload marker applies only to v1 session artifact uploads.
+time: 2026-12-03T08:03:36Z
+custom:
+    Issue: pr6901

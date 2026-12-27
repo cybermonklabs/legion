@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The merger's prompt no longer counts another pull request that the change needs as a cause to
+  hold the merge; it still tells the architect of that need.
+time: 2026-12-12T04:38:26Z
+custom:
+    Issue: pr8858

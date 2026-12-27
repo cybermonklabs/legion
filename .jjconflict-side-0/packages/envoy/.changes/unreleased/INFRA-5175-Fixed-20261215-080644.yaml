@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  With `ENVOY_CI_VERIFY=on`, the listener no longer logs `checks verify still unanswered` at ERROR
+  for a head whose check suite GitHub still runs. Dispatch's verify loop holds its answer while
+  such a suite runs, and now writes each hold on the head's record (`verify_held_rev`,
+  `verify_held_stream`, `verify_held_at`). A listener look that finds a new hold of its request,
+  of the stream its request is of, logs
+  `checks verify request held; Dispatch read that GitHub still runs a check suite of the head`
+  at INFO in place of the WARN, and starts its 10-minute count again. The ERROR now means 10
+  minutes in which Dispatch neither answered nor held the request.
+time: 2026-12-15T08:06:44Z
+custom:
+  Issue: INFRA-5175

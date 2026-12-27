@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The project merge holds are gone: the architect no longer reads `merge-holds-md` before a
+  sign-off or an enqueue, the merger no longer reads it before a merge, and the controller no
+  longer writes it or reads it on a tick. The controller's `references/merge-holds.md` is deleted,
+  and the architect's `references/acceptance-steps.md` loses its merge hold section.

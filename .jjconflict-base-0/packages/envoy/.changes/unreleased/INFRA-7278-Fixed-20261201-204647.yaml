@@ -1,0 +1,48 @@
+kind: Fixed
+body: |-
+  Dispatch's CI reconcile of #6376 runs safely beside a listener of the release before #6376, so
+  Dispatch may deploy before the listener. Such a listener writes no `webhook` mark and drops it,
+  and it asks Dispatch for no read of a head it holds, so beside it no record carried its head and
+  the pass read every open head only on its wait that doubles from ten minutes to six hours, where
+  `legion-envoy-v35.68.1` read every open head at each pass. The pass now tells the two listeners
+  apart by what the listener writes, with no setting: the record's new `webhook_at`, the time a
+  listener's webhook last wrote the mark, which Dispatch's reads keep and never move. As each pass
+  begins it reads the records the CI bucket changed since its process's last read of them that
+  succeeded, and a process's first pass, or one whose last such read began more than an hour
+  before, the records written in the last hour (`cistore.Writer.ReadMarks`). While the bucket holds
+  no mark less than an hour old (`MarkWindow`), the pass runs beside the older listener: it reads
+  every open head again at each pass in turn, stamped or not, the heads it has not read first, the
+  newest event first, and then those it read longest ago, and only an overflowed record carries
+  its head; a head it gives up is read again once in each round. That round is bound by each
+  pass's bound and the request pace, some 200 heads a pass, about what the release before spent.
+  No pass clears the stamps of other heads, so after a rollback of the listener below #6376, a
+  restart, or a move of the lease to another process, the round reads again the heads stamped
+  beside the marking listener. A stamped head whose read leaves a record that carries nothing ends
+  unread, so a pass reads it on #6376's wait once the listener moves forward again. A mark the
+  rolled-back listener left in the bucket keeps the pass on #6376's waits for an hour after that
+  listener's last webhook write and no longer, however often Dispatch writes the record. A restart
+  of Dispatch beside a listener that wrote a mark in the last hour begins beside it and reads no
+  head an event left read. A mark a listener of #6376's release without `webhook_at` wrote reads
+  as the record's last event, and Dispatch's next read written into the record keeps that time. An
+  hour in which no webhook writes a mark makes the next pass make the older listener's round. A
+  pass whose read of the marks fails goes on with what the reads before it found; an hour of
+  failed reads by a process that served every period of it, also periods that ended before their
+  read, leaves the marking listener's mode an hour after the newest mark it read. A process none
+  of whose reads has succeeded, and one whose last read that succeeded is more than an hour old
+  and that has not served every period of the last hour, as after a gap, reads every unread head
+  in turn and no stamped head until a read succeeds or it has served a whole hour.
+  A GitHub Actions suite that completed `action_required` with no pull request listed, a fork's
+  workflow run waiting for a person to approve it, is now written with the status `waiting`, its
+  conclusion and `no_pull_request` kept. A listener of the release before keeps a suite's status
+  and holds a GitHub Actions suite that has not completed, so it no longer settles such a head
+  green on the workflows that ran before the approval; with `no_pull_request` alone, which it
+  drops, it did. The write replaces the same suite written `completed` at the same `updated_at` by
+  a writer of the release before, and GitHub's approved suite replaces it. The listener's held line
+  names such a suite `status=waiting conclusion=action_required`.
+  The pass line adds `listener_marks`, whether the pass ran beside a listener that marks records,
+  and `marks_read`, whether its read of the bucket's marks succeeded; a failed read logs `ci
+  reconcile did not read the webhook marks of the CI bucket`. `cistore.Writer.CarriesHead` answers
+  a `cistore.Carriage`: whether the record carries its head, and whether it overflowed.
+time: 2026-12-01T20:46:47Z
+custom:
+    Issue: INFRA-7278

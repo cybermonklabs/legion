@@ -1,0 +1,35 @@
+kind: Changed
+body: |-
+  `envoy-infra:aws:NatsService` and `envoy-infra:aws:WebhookListener` make what they run on unless
+  the operator names an existing piece: given only the images, the tailnet credentials (NATS) and the
+  machine id, NATS URLs and webhooks (the listener), each makes its own VPC with private and public
+  subnets, an internet gateway and one NAT gateway, its task's security group (its own port from the
+  VPC's CIDR, egress anywhere), an ECS cluster, its execution and task roles (the execution role reads
+  exactly the secrets the task injects; NATS's task role writes its own two file systems; both open
+  ECS Exec's channels) and the private DNS namespace `<name>.internal`, and the listener its API token
+  (a 64-character random token in a secret it makes, which needs a `random` provider) and an alarm
+  topic with no subscription. New inputs `permissionsBoundaryArn`, `iamPath` and `namePrefix` apply
+  to every role a component makes. Every other input left out is derived from the component's name or
+  takes a fixed default (`cpu`/`memory` NATS 512/1024 and listener 256/512, `logRetentionDays` 30,
+  `metricNamespace` `Envoy/<name>`, `region` the aws provider's, NATS `serverArgs` JetStream on
+  `/data`, listener `listenHost` 0.0.0.0 and `natsReplicas` 1). The listener's `targetGroupArn` is
+  required only while `webhooks` lists one, it takes `subnetIds` without `vpcId` (reading the first
+  subnet's VPC through its provider, which needs `ec2:DescribeSubnets`), and gains an optional
+  `platformVersion`. New outputs `vpcId`,
+  `subnetIds`, `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
+  `executionRoleArn` and `taskRoleArn` on both, and `apiTokenSecretArn` and `alarmTopicArn` on the
+  listener, let a second component take the first one's network and subscribe to its alarms; on a
+  network a component made, `vpcId` and `subnetIds` carry its egress, so a second component waits for
+  it. A program that names every piece registers the same resources with the same inputs as before,
+  and its NATS service also waits for the NFS rules of its file systems. A component name too long for
+  a role or a Cloud Map name is refused before anything is registered. In Go, the fields
+  `LogRetentionDays` and `NatsReplicas` are now `*int` rather than `int`, so a direct Go consumer
+  of the package writes `pulumi.IntRef(7)` where it wrote `7`. A Go SDK generated from the provider's
+  schema changes more: each plain input that was required and is now optional (`region`, `family`,
+  `cpu`, `memory`, `platformVersion`, `logGroupName`, `cloudMapServiceName`,
+  `cloudMapServiceLogicalName`, `metricNamespace`, `metricFilterLogicalNamePrefix`,
+  `logRetentionDays`, and the listener's `listenHost` and `natsReplicas`) becomes a pointer, written
+  `pulumi.StringRef("256")` or `pulumi.IntRef(7)`.
+time: 2026-12-07T09:00:00Z
+custom:
+  Issue: LEGION-836

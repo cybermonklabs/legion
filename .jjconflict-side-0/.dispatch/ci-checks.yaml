@@ -1,0 +1,7 @@
+# Dispatch reads this file to decide each check that CI proves in this repository.
+# app_id is the App whose runs prove a check; apps names another App for one check-run name.
+# A pull request that renames or splits a CI job maps the old name to the new names under checks.
+# An entry names only check runs that each prove the old name: never the roll-up ci-ok, and never
+# a packed leg such as test-x86_64 (3), test-arm64 (3) or test-browser (3), whose tests move
+# between legs from run to run.
+app_id: 15368

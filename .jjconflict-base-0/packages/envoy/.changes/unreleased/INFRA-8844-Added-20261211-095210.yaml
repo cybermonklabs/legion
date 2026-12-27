@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Add optional Bazel services for PostgreSQL 18 and SeaweedFS, with checksum-pinned
+  PostgreSQL 16 and PgBouncer archives, for test targets that start their own servers
+  (`services` on `go_test`, `go_test_part` and `harness_test`).
+  Cipher's `storetest` and `tests3` accept pinned binaries from runfiles; their default host and
+  container routes stay.
+  Embedded NATS starts support caller-owned shutdown and stores under `TEST_TMPDIR`.
+  `testservicetiming` records server and template startup timing in Bazel's undeclared outputs
+  when configured.
+  CI runs every sandboxed Bazel action under linux-sandbox and refuses a job that cannot, blocks
+  the host's Docker, D-Bus, resolver and Postgres sockets inside the sandbox, and keys each test by
+  that sandbox. The job's database and NATS URLs reach only external tests and a service owner's
+  job services, no longer every test.
+time: 2026-12-11T09:52:10Z
+custom:
+  Issue: INFRA-8844

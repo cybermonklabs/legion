@@ -1,0 +1,38 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261211-073317` (`58252820`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261209-063202`. The releases since the
+  previous pin carry these member changes:
+
+  - `20261209-223806`: adds the cold-history member (`c7c464f2`). Eval-state checks and stored
+    system-prompt lookups use marks saved when entries go cold instead of rereading compacted
+    message bodies and every stored prompt on a context rebuild or resume. System-prompt records
+    before the compaction cut can leave memory. Context hooks copy message containers and share
+    strings while keeping handlers isolated from session history. The member also includes the
+    Cowork transport fix (`ae151ffb`): it registers an abort listener only after the HTTPS request
+    exists, so a request rejected before it reaches the wire leaves no listener retaining its
+    headers, body and tool definitions.
+  - `20261210-091943`: adds the browser-relay member (`d2196fcd`). The extension opens one relay
+    connection at startup. Reconnects preserve current tab lists, metadata, debugger state,
+    pending attaches and buffered page and frame events; stale hellos and late answers cannot
+    restore closed tabs or overwrite newer state. Clients joining during a reconnect receive
+    tabs and sessions once. Attaches, closes and releases remain bound to their browser run,
+    connection and tab, so an obsolete operation cannot affect a replacement tab or release
+    another client's attachment. Attaches cut off by an extension reconnect are retried; a socket
+    loss, failed send or timeout is not reported as Chrome refusing a tab. A tab opened for a client
+    that leaves during its attach is closed. An open without automatic attach returns no tab that
+    has closed, become hidden, been discarded or been refused. Tab closes lost during reconnect
+    retry on the replacing socket. The relay ignores obsolete extension-update completions,
+    respects a user's tab-group opt-out, and ignores every later frame from a connection closed
+    for excessive events before its hello.
+  - `20261211-073317`: adds the browser lifetime fix (`58252820`). Each shared headless Chromium
+    consumer holds a connection-owned lease. Disposal, failed attaches and cancelled opens
+    release that acquisition's lease. The broker stops Chromium after the last lease is released
+    and any reconnect grace expires, rather than waiting for every Oh My Pi client in the project
+    to exit. Releasing one consumer leaves a browser held by another consumer running.
+
+  The SQL session store's files are unchanged from the previous pin, so a deployment already on
+  `18.18.6-sami.20261209-063202` needs no owner run before this one.
+time: 2026-12-11T11:29:34Z
+custom:
+  Issue: pr8957

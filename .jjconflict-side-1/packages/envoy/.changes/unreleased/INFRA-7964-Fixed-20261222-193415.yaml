@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The merge bot tells each member of a split's half that the half's staging leaves out. When
+  the half is consumed (its staging starts, it is emptied, or it is retired as obsolete), each
+  member left out leaves the split with a not_ready departure, in the same transaction, and its
+  issue is told the cause: the group's reason at that head, the merge window's verdict there,
+  a draft or a trunk other than the default branch where the window gives no verdict, a new
+  head, a unit hold, or a failed read. A member that closed or merged is not told.
+  Each group now keeps that evidence for every member of an in-flight staging or a pending half
+  that it holds no row for, and a change of that evidence or of a left-out head records a new
+  group; a line that changes for any other open pull request does not.
+time: 2026-12-22T19:34:15Z
+custom:
+  Issue: INFRA-7964

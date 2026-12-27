@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The going catalogue (`GET /api/v1/going/catalogue` and `GET /api/v2/going-actions`) offers
+  `expected_sequence` on `dispatch_issue_update`: the issue's `last_seq` from the caller's own
+  read, which `PATCH /api/v1/issues/{key}` and the status change route
+  (`POST /api/v1/issues/{key}/status-change`) already take.
+time: 2026-12-07T06:08:11Z
+custom:
+    Issue: pr7712

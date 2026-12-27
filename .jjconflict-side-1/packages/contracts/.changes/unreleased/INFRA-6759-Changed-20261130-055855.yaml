@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The descriptions of `GET /api/v1/going/catalogue` in `schemas/dispatch-openapi.json` and of
+  `GET /api/v2/going-actions` in `schemas/dispatch-openapi-v2.json` name no count of the tool
+  specs: each says the catalogue is every tool spec that writes but `dispatch_review` and
+  `dispatch_project_update`. The counts changed with every tool spec any change added, and the
+  answer's own rows (and `total` on `/api/v2`) are the count.
+time: 2026-11-30T05:58:55Z
+custom:
+  Issue: INFRA-6759

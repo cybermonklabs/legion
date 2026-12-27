@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `CheckStateChangedEventPayloadSchema` holds `head` to a full commit id: 40 lowercase hex digits
+  in a SHA-1 repository, or 64 in a SHA-256 one, the two forms Dispatch's check states tables
+  admit. It was any string, documented only as the head, which left a reader to assume the 40
+  digits alone.
+time: 2026-12-20T07:39:58Z
+custom:
+    Issue: check-state-sha256-head

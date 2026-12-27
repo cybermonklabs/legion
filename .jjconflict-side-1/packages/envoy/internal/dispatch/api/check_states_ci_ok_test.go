@@ -1,0 +1,146 @@
+package api
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// The check states settler decides ci-ok as the results route does, by the one selection
+// (cichecks.Select), from Dispatch's CI record: a run's start is GitHub's started_at, which the
+// record keeps as its check_run delivery gave it. So from the end of ci-ok's evidence
+// (contracts.CIOKEvidenceEnd) on, a ci-ok run that began at the end or after it is absent, whatever
+// its conclusion, and so is one whose delivery gave no start. A ci-ok run from before the end is
+// read as before, one that began before the end and completed after it included, as is another
+// job's run after the end.
+// Where the head holds a run from before the end and a later one, the record keeps both and the
+// earlier decides, in whichever order the two arrive, while the later one runs, and where each is a
+// run of another of the two pull requests at the commit. Each run is GitHub Actions', alone in a
+// suite of its own whose facts the record holds: a pull_request run whose attempt started before
+// the run, so the selection counts it at the open pull request's current head.
+// It fails where the selection reads a ci-ok run's completion as its start: the row "a pass from
+// before the end, then a run that began before it and failed after it" then reads yes, since its
+// failing run completed after the end, and every other completed run here completes when it starts.
+// It fails where the selection reads the time a run's delivery was stored as its start: the rig
+// stores each delivery after the end (cieventstest's clock starts an hour before the test), so each
+// row that reads yes or fail by a ci-ok run reads no for no_result. And it fails where a run with no
+// start proves: the row "a ci-ok success with no time" reads yes.
+func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	r := newCIRecordRig(t)
+	r.attach(database.Pool)
+	reader := cievents.StoreReader{Queryer: database.Pool}
+	const repo = "acme/widgets"
+	absent := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult, ciCase: ciCaseAbsent, proved: true}
+	yes := ciStateWant{state: model.PassStandsYes, ciCase: "success", roles: []string{ciResultRole}, proved: true}
+	fail := ciStateWant{state: model.PassStandsNo, reason: model.PassSubjectReasonFail, ciCase: "failure", proved: true}
+	at := func(d time.Duration) string { return contracts.CIOKEvidenceEnd.Add(d).Format(time.RFC3339) }
+	type run struct {
+		number                   int
+		job, conclusion, observe string
+		id                       int64
+		started                  string
+	}
+	for index, row := range []struct {
+		name string
+		runs []run
+		prs  []int
+		want ciStateWant
+	}{
+		{name: "a ci-ok success observed after the end", runs: []run{{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 1}}, want: absent},
+		{name: "a ci-ok success observed at the end", runs: []run{{job: "ci-ok", conclusion: "success", observe: at(0), id: 1}}, want: absent},
+		{name: "a ci-ok failure observed after the end", runs: []run{{job: "ci-ok", conclusion: "failure", observe: at(time.Minute), id: 1}}, want: absent},
+		{name: "a ci-ok success with no time", runs: []run{{job: "ci-ok", conclusion: "success", id: 1}}, want: absent},
+		{name: "a ci-ok success observed before the end", runs: []run{{job: "ci-ok", conclusion: "success", observe: at(-time.Second), id: 1}}, want: yes},
+		{name: "a ci-ok failure observed before the end", runs: []run{{job: "ci-ok", conclusion: "failure", observe: at(-time.Hour), id: 1}}, want: fail},
+		{name: "another job's success observed after the end", runs: []run{{job: "go-checks", conclusion: "success", observe: at(time.Hour), id: 1}}, want: yes},
+		{name: "a pass from before the end, then a later plain run", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 2},
+		}, want: yes},
+		{name: "a later plain run, then the pass from before the end arriving late", runs: []run{
+			{job: "ci-ok", conclusion: "failure", observe: at(time.Hour), id: 2},
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), id: 1},
+		}, want: yes},
+		{name: "a fail from before the end, then a later pass", runs: []run{
+			{job: "ci-ok", conclusion: "failure", observe: at(-time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 2},
+		}, want: fail},
+		{name: "two later runs after a pass from before the end", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 2},
+			{job: "ci-ok", conclusion: "failure", observe: at(2 * time.Hour), id: 3},
+		}, want: yes},
+		{name: "two runs after the end", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "success", observe: at(2 * time.Hour), id: 2},
+		}, want: absent},
+		{name: "the pass from before the end on one pull request, a later run on another at the commit", prs: []int{0, 1}, runs: []run{
+			{number: 0, job: "ci-ok", conclusion: "success", observe: at(-time.Hour), id: 1},
+			{number: 1, job: "ci-ok", conclusion: "success", observe: at(time.Hour), id: 2},
+		}, want: yes},
+		{name: "a pass from before the end, then a run that began before it and failed after it", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), started: at(-time.Hour), id: 1},
+			{job: "ci-ok", conclusion: "failure", observe: at(time.Minute), started: at(-time.Minute), id: 2},
+		}, want: fail},
+		{name: "a pass from before the end, then a later run in progress", runs: []run{
+			{job: "ci-ok", conclusion: "success", observe: at(-time.Hour), started: at(-time.Hour), id: 1},
+			{job: "ci-ok", observe: at(time.Hour), started: at(time.Hour), id: 2},
+		}, want: yes},
+	} {
+		base := 600 + 10*index
+		sha := ciRecordSHA(base)
+		prs := []checkStatePullRequest{{number: base}}
+		if row.prs != nil {
+			prs = nil
+			for _, offset := range row.prs {
+				prs = append(prs, checkStatePullRequest{number: base + offset})
+			}
+		}
+		for _, w := range row.runs {
+			id := int64(base)*100 + w.id
+			started, completed := any(nil), any(nil)
+			switch {
+			case w.started != "":
+				started = w.started
+			case w.observe != "":
+				started = w.observe
+			}
+			status := "completed"
+			if w.conclusion == "" && w.observe != "" {
+				status = "in_progress"
+			} else if w.observe != "" {
+				completed = w.observe
+			}
+			conclusion := any(nil)
+			if w.conclusion != "" {
+				conclusion = w.conclusion
+			}
+			deliverCIRuns(t, r, repo, sha, []map[string]any{{
+				"id": id, "name": w.job, "status": status, "conclusion": conclusion, "started_at": started, "completed_at": completed,
+				"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", repo, id),
+				"app":      map[string]any{"id": cichecks.GitHubActionsAppID, "slug": "github-actions"},
+			}})
+		}
+		checks := []displaymodel.CheckBlock{stateCheckBlock("k-ci", row.runs[0].job)}
+		head := checkStateHead{repo: repo, sha: sha, checks: checks, pullRequests: prs}
+		answers, err := checkStatesCIAt(t.Context(), reader, cievents.DispatchChecks{}, head)
+		if err != nil {
+			t.Fatalf("%s: the read answered %v", row.name, err)
+		}
+		answer, proved := answers["k-ci"]
+		if got := stateOfCheck(checks[0], head, answer, proved); got.state != row.want.state || got.reason != row.want.reason ||
+			got.ciCase != row.want.ciCase || got.proved != row.want.proved || !slices.Equal(got.roles, row.want.roles) {
+			t.Fatalf("%s: k-ci is %+v, want %+v (the read: %+v)", row.name, got, row.want, answer.ci)
+		}
+	}
+}

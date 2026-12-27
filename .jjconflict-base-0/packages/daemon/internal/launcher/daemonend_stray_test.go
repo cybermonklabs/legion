@@ -1,0 +1,84 @@
+//go:build linux
+
+package launcher
+
+import (
+	"bufio"
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+//nolint:paralleltest // it writes the package variable roleHome (newFleetDialed), which parallel tests read.
+func TestARolesRedialIsTakenPastTheConnectionsAheadOfIt(t *testing.T) {
+	pod := newFleetDialed(t, 2*time.Second, podRoles...)
+	for _, role := range podRoles {
+		pod.role(role).acknowledge()
+	}
+	first := pod.role(podRoles[0]).hello
+	address := pod.listener.Addr().String()
+	stray := func(open func(net.Conn) error) net.Conn {
+		t.Helper()
+		conn, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := open(conn); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	silent := func(net.Conn) error { return nil }
+	stray(silent)
+	stray(func(conn net.Conn) error { return conn.Close() })
+	stray(func(conn net.Conn) error {
+		_, err := io.WriteString(conn, "GET /computeMetadata/v1/instance/service-accounts/default/identity HTTP/1.1\r\nHost: metadata\r\n\r\n")
+		return err
+	})
+	otherRig := stray(func(conn net.Conn) error {
+		return shimwire.NewWriter(conn).WriteFrame(shimwire.LauncherHello{Token: "launcher-token-" + podRoles[0], Sandbox: first.Sandbox,
+			Role: podRoles[0], PodUID: first.PodUID, LauncherID: "another-rigs-launcher"})
+	})
+	another := stray(func(conn net.Conn) error {
+		return shimwire.NewWriter(conn).WriteFrame(shimwire.LauncherHello{Token: "another-launchers-token", Sandbox: first.Sandbox,
+			Role: podRoles[0], PodUID: first.PodUID, LauncherID: "another-launcher"})
+	})
+	_ = pod.role(podRoles[0]).conn.Close()
+	stray(silent)
+
+	again := acceptRole(t, pod.listener)
+	if again.hello.Role != podRoles[0] || again.hello.Token != first.Token || again.hello.LauncherID != first.LauncherID {
+		t.Fatalf("the daemon end took %#v, want the redial of %s as launcher %s", again.hello, podRoles[0], first.LauncherID)
+	}
+	again.acknowledge()
+	pod.conns[podRoles[0]] = again
+
+	for name, conn := range map[string]net.Conn{"another rig's launcher": otherRig, "another launcher's token": another} {
+		type read struct {
+			line []byte
+			err  error
+		}
+		reads := make(chan read, 1)
+		go func() {
+			line, err := bufio.NewReader(conn).ReadBytes('\n')
+			reads <- read{line, err}
+		}()
+		var got read
+		testwait.Eventually(t, "the close of the connection that opened with the hello of "+name, func() bool {
+			select {
+			case got = <-reads:
+				return true
+			default:
+				return false
+			}
+		})
+		if got.err != io.EOF || len(got.line) != 0 {
+			t.Fatalf("the hello of %s was answered %q (%v), want its connection closed with no acknowledgement", name, got.line, got.err)
+		}
+	}
+}

@@ -1,0 +1,43 @@
+package contracts
+
+const GithubBodyHeadroom = 8 << 10
+
+func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
+	owner, repo := githubRepo(input.Body)
+	marker := githubBodyObject(input.Event, input.Body)
+	marker.BodyOmitted = reason
+	marker.BodyBytes = int64(bodyBytes)
+	marker.Event = input.Event
+	marker.Action = stringValue(input.Body["action"])
+	marker.Delivery = input.Delivery
+	marker.Repository = owner + "/" + repo
+	item.GithubEvent = input.Event
+	item.GithubBody = ""
+	item.GithubBodyOmitted = &marker
+	return item
+}
+
+const githubZeroSHA = "0000000000000000000000000000000000000000"
+
+func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitted {
+	switch event {
+	case "pull_request":
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "pull_request", "id"), Number: githubNumber(event, body), HeadSha: nestedString(body, "pull_request", "head", "sha")}
+	case "pull_request_review":
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "review", "id"), Number: githubNumber(event, body), HeadSha: nestedString(body, "review", "commit_id")}
+	case "push":
+		after := stringValue(body["after"])
+		if after == githubZeroSHA {
+			after = ""
+		}
+		return EnvelopeGithubBodyOmitted{
+			ObjectName:  stringValue(body["ref"]),
+			HeadSha:     after,
+			Before:      stringValue(body["before"]),
+			Pusher:      nestedString(body, "pusher", "name"),
+			Sender:      nestedString(body, "sender", "login"),
+			HeadSubject: truncateWithEllipsis(FirstNonEmptyLine(nestedString(body, "head_commit", "message")), maxEnvelopeTextRunes),
+		}
+	}
+	return EnvelopeGithubBodyOmitted{}
+}

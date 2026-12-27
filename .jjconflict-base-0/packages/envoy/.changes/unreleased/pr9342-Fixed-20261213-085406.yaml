@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Dispatch settings-reader test now fails when a second legacy reviewer App ID warning has a wrong or missing value, instead of skipping it.
+time: 2026-12-13T08:54:06Z
+custom:
+  Issue: pr9342

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A version of an issue's Verification document that no person approved no longer resolves a check reason its open next change carries by removing the check, where the newest version a person approved holds that check or no person approved any version, so it no longer ends that change or stops its tasks. The reason resolves at the read after a person approves a version without the check. Where a person approved a version that holds the check, a rewording waits for that approval too, the term the close already waits on. Where no person approved any version, a reworded check holds its reason only until it passes, because the daemon keeps no approved wording to compare it with. A carried check added after the newest version a person approved is not compared with that version: a version that removes it resolves its reason, and one that rewords it holds its reason only until it passes. The no-pull-request route's refusal and its documentation say that a removed check needs no result and that a person approves its removal.
+time: 2026-12-15T09:28:09Z
+custom:
+  Issue: INFRA-6369

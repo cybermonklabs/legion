@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Architect side pull requests honor deployment merge routes after eligibility checks. Without a
+    merge queue, the architect uses the first merge method permitted by the repository's settings
+    and base rules. Head, review and merge-window protections remain in place.
+time: 2026-12-12T03:00:50Z
+custom:
+    Issue: LINUX-3247

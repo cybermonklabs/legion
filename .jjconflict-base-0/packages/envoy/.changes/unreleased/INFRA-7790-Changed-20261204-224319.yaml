@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  A document version now writes a mention row of `refs` only where that row is owed or its
+  excerpt changes: a version that changes no excerpt writes no row of `refs`, and one that
+  changes one excerpt writes that one row. Before, each rendered version stamped its version
+  number on every mention row of the document, which PostgreSQL cannot update heap-only, because
+  `excerpt_version` is the predicate of `refs_excerpt_drift`. Migration
+  `20261204150510_reference_excerpt_freshness` adds the table `reference_excerpt_freshness`, one
+  row per document: the version at which this release last checked every mention of the
+  document. Its census answers `0`. Each mention row keeps the meaning of `excerpt_version` that
+  the release before reads, so both releases answer the references routes alike during a roll
+  and after a rollback. `refs.MarkStaleExcerpts` now reads documents and keys, in batches of 100
+  documents under their owner locks, and no longer scans `refs`. The excerpt reconciliation now
+  records each document under its owner's lock, and writes nothing for a read that a newer
+  version passed. A version too large to cut in its request, or an upload that changes nothing,
+  still marks its mention rows owed, as before.
+time: 2026-12-04T22:43:19Z
+custom:
+    Issue: INFRA-7790

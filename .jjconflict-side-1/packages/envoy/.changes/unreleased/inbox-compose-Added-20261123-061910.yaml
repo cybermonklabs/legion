@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The Inbox's New message control and its `n` key open one dialog that writes to one agent or
+  sends a broadcast to several. Pick an issue to post one comment that mentions up to 10
+  recipients instead. The dialog shows where each message went.
+  After a reload, Pending changes lets you copy the draft or retry a failed issue comment or broadcast.
+  Retry or discard a failed direct message in the recipient's session thread, not in a new dialog.
+  After Stop trying, resend unchanged text to the original destination to retry under the same key
+  while it is valid. After it expires, a resend uses a new key and keeps the original unconfirmed send.
+time: 2026-11-23T06:19:10Z
+custom:
+  Issue: inbox-compose

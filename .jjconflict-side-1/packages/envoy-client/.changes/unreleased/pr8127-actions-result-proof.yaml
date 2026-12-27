@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `test/actions-result-proof.ts` runs seven manual result probes against a separately pinned
+  candidate Dispatch server with a fresh database. Genuine jobs use GitHub's own Actions token
+  and read-only repository metadata. The helper checks complete result-row counts, preserves an
+  intentionally failing ancestor fixture, reads it through the existing client, and writes
+  credential-free JSON receipts. The shared GitHub adapter adds API-only metadata, default-branch
+  and comparison reads without changing the existing broker-token path.
+time: 2026-12-08T15:28:57Z
+custom:
+  Issue: pr8127

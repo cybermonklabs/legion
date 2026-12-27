@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A `/model` pick sent from Dispatch's live view to a Claude Code session is answered as set only
+  when Claude Code set it. In a Legion pane, Claude Code's own `/model` refused a name the model
+  API does not serve and left the model as it was, but the reply said the session's model was now
+  that name. A pick Claude Code did not set is now answered as not run in a pane too, as it already
+  was in a terminal session, and in either the answer names what Claude Code said and the models
+  the session offers.
+time: 2026-12-05T14:36:48Z
+custom:
+    Issue: LINUX-2789

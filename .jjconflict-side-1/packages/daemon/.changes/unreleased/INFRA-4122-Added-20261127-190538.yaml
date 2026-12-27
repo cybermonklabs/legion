@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+    `legion.yaml` takes `projects.<KEY>.watched_workflows`: the workflows whose failed runs on
+    their repository's default branch reach the daemon's alert route. Each entry is
+    `<owner>/<repo>/<file>`, the file one of the repository's `.github/workflows/`, and can end with
+    `@` and the trigger events whose runs count, comma-separated; an entry with no `@` watches
+    `schedule` runs alone. Write the owner and the repository as GitHub spells them: a topic is
+    case-sensitive, so an entry spelled otherwise hears nothing. The key needs no `controller`
+    setting, runtime or secrets broker. The loader refuses an entry of another shape, an `@` with
+    no event, a name that is not one of GitHub's trigger events, an event named twice in one entry
+    and one workflow in two entries, naming the key and the entry's place in the list, and the
+    entry only where it has an entry's shape: each part in its grammar, and no run of 8 hex digits,
+    no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, each
+    read in any case, so a token pasted as an entry is named by its place alone.
+    `legion config check` prints each entry of a project that names the key, with its events, and
+    prints nothing new for a project that names none. A daemon before this release refuses a file
+    that sets the key.
+
+    The daemon's GitHub intake hears each entry's completed runs and sends each failed one to the
+    daemon's alert route; no list reaches the controller. The daemon API contract entry
+    20261127193422 (`watched-workflows`) declares `watchedWorkflows` on the controller's answer of
+    `POST /legion/v1/claims/register`, which this daemon leaves out, and on
+    `POST /legion/v1/controller/secret`, which answers `[]`. The controller's prompt has no
+    `Watched workflows:` line, `GET /legion/v1/state` never carries the list, no environment
+    variable carries it, and no change of the list relaunches the controller.
+time: 2026-11-27T19:05:38Z
+custom:
+    Issue: INFRA-4122

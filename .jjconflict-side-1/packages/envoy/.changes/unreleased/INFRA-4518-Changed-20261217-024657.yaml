@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The broker's NATS auth service answers a session's connection with a user that expires ten
+  minutes after the decision, or with the session's token where the token lapses first; before,
+  the user always expired with the token. The hub closes the connection at that expiry, and the
+  session's client connects again with the token it holds, which the auth service decides again.
+  So a token the broker no longer holds live, or whose person it no longer serves, keeps an open
+  NATS connection for ten minutes at most. Services and the operator are answered as before.
+time: 2026-12-17T02:46:57Z
+custom:
+  Issue: INFRA-4518

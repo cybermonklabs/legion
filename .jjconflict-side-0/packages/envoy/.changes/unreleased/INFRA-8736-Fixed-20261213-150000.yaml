@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Cipher's broker now compares a pending request's names in Go's order, not in the database's
+  collation. On a database whose collation orders two names otherwise than Go does, such as
+  DB_PASS and DBT_TOKEN under ICU, an identical second request was refused REQUEST_PENDING
+  instead of joining the pending one.
+time: 2026-12-13T15:00:00Z
+custom:
+    Issue: INFRA-8736

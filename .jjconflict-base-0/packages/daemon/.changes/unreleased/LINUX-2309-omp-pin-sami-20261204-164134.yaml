@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261204-164134` (`344abdff`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261203-095017`. The releases since the
+  previous pin carry these member changes:
+
+  - `20261203-173629`: adds the encrypted OpenAI compaction persistence fix (`7c068630`).
+  - `20261203-210257`: advances `fix/pr-diff-shared-fetch` to `7f4d711d`.
+  - `20261204-001009`: adds `sami-member/feat-session-max-model-calls` (`92b7067f`) temporarily.
+  - `20261204-060243`: adds tagged queue withdrawal (`a1afd133`, LINUX-2425) and removes the
+    per-prompt model-call limit (`sami-member/revert-session-max-model-calls`, `53d130db`).
+  - `20261204-094212`: adds `INFRA-7664/rpc-dropped-prompt-aborted` (`2e490b11`), which reports an
+    RPC prompt that an abort drops before dispatch as its own drop.
+  - `20261204-164134`: adds the LINUX-2309 member (`e015127a`). A failed turn goes on in the same
+    session on the next model of its fallback chain that is not cooling, the failed model takes a
+    fixed cooldown, and the session returns to its requested model at the first run after that
+    cooldown ends. OpenAI's `cyber_policy` refusal is one case of it: it cools OpenAI's routes for
+    `retry.cyberPolicyCooldownMs`, and no input ends that cooldown.
+
+  The SQL session store's files are unchanged from the previous pin, so a deployment already on
+  `18.18.6-sami.20261203-095017` needs no owner run before this one.
+time: 2026-12-04T16:58:00Z
+custom:
+  Issue: LINUX-2309

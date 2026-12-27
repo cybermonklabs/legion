@@ -1,0 +1,5 @@
+kind: Changed
+body: The `outside-message` skill no longer requires a stream-specific reviewer model for the review batch.
+time: 2026-11-29T06:41:17Z
+custom:
+    Issue: pr6230

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A woken role's task names a check run GitHub concluded `neutral` neutral, after the skipped
+  checks, and never says that it ran nothing or that the head passed every check: the listener now
+  groups a neutral run skipped, by the one table of conclusion classes, and the decoder gives it
+  the conclusion skipped beside its word. The CI message names it by its word, as before. It
+  decides as any skipped run does.
+time: 2026-12-09T21:13:24Z
+custom:
+    Issue: neutral-run-named-neutral

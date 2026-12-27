@@ -1,0 +1,366 @@
+package store
+
+import (
+	"context"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
+	t.Helper()
+	ctx := context.Background()
+	holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+	if err != nil || len(holds) != 1 {
+		t.Fatalf("holds = %+v, %v, want the one hold of %s", holds, err, rootIssue)
+	}
+	view := idleViewOf(t, st, rootIssue)
+	if of, stands, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue); err != nil || !stands || of.ID != holds[0].ID ||
+		!of.UnusedSince.Equal(holds[0].UnusedSince) || !of.RolesOnlySince.Equal(holds[0].RolesOnlySince) ||
+		!slices.Equal(of.RolesOnly, holds[0].RolesOnly) || !slices.Equal(view.PauseRolesOnly, holds[0].RolesOnly) {
+		t.Fatalf("PausePodHoldOf = %+v, %t, %v (view.PauseRolesOnly=%v); want hold %d standing, unused since %s, rolesOnly %v since %s as PausePodHoldsSince reads it",
+			of, stands, err, view.PauseRolesOnly, holds[0].ID, holds[0].UnusedSince, holds[0].RolesOnly, holds[0].RolesOnlySince)
+	}
+	return holds[0], view
+}
+
+func heldAndResumedPod(t *testing.T, st *Store) time.Time {
+	t.Helper()
+	openRunningTree(t, st)
+	pause, _ := pauseLegion(t, st, pausedAt)
+	if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
+		t.Fatal(err)
+	}
+	ended := pausedAt.Add(time.Minute)
+	endPause(t, st, pause.ID, ended)
+	return ended
+}
+
+func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	ended := heldAndResumedPod(t, st)
+	servingReleasedClaim(t, st, claim.RoleArchitect)
+	if hold, view := unusedHoldOf(t, st); !view.PauseUnused || !hold.UnusedSince.Equal(ended) {
+		t.Fatalf("control: with no held row, unused = %t since %s, want unused since the pause's end %s",
+			view.PauseUnused, hold.UnusedSince, ended)
+	}
+	var pause int64
+	if err := st.Pool().QueryRow(ctx, `select id from project_pauses where project = 'LEGION'`).Scan(&pause); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, payload string }{
+		{"supervise", `{"op":"start","news":true,"role":"implementer"}`},
+		{"supervise", `{"op":"start","needsSlot":true,"role":"implementer"}`},
+		{"phase_ended", `{"role":"tester"}`},
+		{"role_message", `{"role":"legion-legion-legion-208-architect","body":"held work"}`},
+	} {
+		var id int64
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
+			values ($1, $2, $3::jsonb, 0, now(), '', '', $4) returning id`, tc.kind, rootIssue, tc.payload, pause).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		hold, view := unusedHoldOf(t, st)
+		if view.Waiting {
+			t.Errorf("held %s %s waits for a role; the waiting rows must leave held rows to unusedPausePod", tc.kind, tc.payload)
+		}
+		if view.PauseUnused || !hold.UnusedSince.IsZero() {
+			t.Errorf("held %s %s: unused = %t since %s, want the held row to keep its pod used", tc.kind, tc.payload,
+				view.PauseUnused, hold.UnusedSince)
+		}
+		if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	ended := heldAndResumedPod(t, st)
+	token := claim.Token("legion-legion-legion-208-implementer")
+	locator := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "31001:900001",
+		Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%41"}}
+	seen := map[bool]int{}
+	for _, state := range supervise.States() {
+		for _, at := range []*runtime.Locator{nil, locator} {
+			c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+				Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state, Locator: at}
+			if state == supervise.StateSuspended {
+				c.SuspendedBy = supervise.SuspendedByReleased
+			}
+			if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatalf("put the %s claim with locator %t: %v", state, at != nil, err)
+			}
+			may, err := st.StoredClaimMayRun(ctx, token, math.MaxInt64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen[may]++
+			hold, view := unusedHoldOf(t, st)
+			if view.PauseUnused == may || hold.UnusedSince.IsZero() != may || (!may && !hold.UnusedSince.Equal(ended)) {
+				t.Errorf("a %s claim with locator %t: claimMayRun = %t, but unused = %t since %s", state, at != nil, may,
+					view.PauseUnused, hold.UnusedSince)
+			}
+		}
+	}
+	if seen[true] == 0 || seen[false] == 0 {
+		t.Fatalf("claims read as may run / may not run = %d / %d, want both kinds read", seen[true], seen[false])
+	}
+}
+
+func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	ended := heldAndResumedPod(t, st)
+	var pause int64
+	if err := st.Pool().QueryRow(ctx, `select id from project_pauses where project = 'LEGION'`).Scan(&pause); err != nil {
+		t.Fatal(err)
+	}
+	token := claim.Token("legion-legion-legion-208-implementer")
+	put := func(state supervise.ClaimState) {
+		t.Helper()
+		c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state}
+		if state == supervise.StateSuspended {
+			c.SuspendedBy = supervise.SuspendedByReleased
+		}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("put the %s implementer: %v", state, err)
+		}
+	}
+	owe := func(role claim.Role) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+			values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rootIssue, string(role), pods.WakePause, ended, pause, "legion-legion-"+strings.ToLower(rootIssue)+"-"+string(role)); err != nil {
+			t.Fatalf("owe the %s a launch: %v", role, err)
+		}
+	}
+	want := func(when string, unused bool, only []claim.Token) {
+		t.Helper()
+		h, _ := unusedHoldOf(t, st)
+		wantSince := time.Time{}
+		if only != nil {
+			wantSince = ended
+		}
+		if h.UnusedSince.IsZero() == unused || !h.ClaimsOnlySince.Equal(wantSince) || !slices.Equal(h.ClaimsOnly, only) {
+			t.Errorf("%s: unused since %s, claims only %v since %s; want unused %t and claims only %v since %s",
+				when, h.UnusedSince, h.ClaimsOnly, h.ClaimsOnlySince, unused, only, wantSince)
+		}
+	}
+
+	put(supervise.StateSuspended)
+	want("with a released implementer", true, nil)
+	put(supervise.StateLaunching)
+	want("with a launching implementer", false, []claim.Token{token})
+	var row int64
+	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
+		values ('role_message', $1, '{"role":"legion-legion-legion-208-implementer","body":"held"}'::jsonb, 0, now(), '', '', $2) returning id`,
+		rootIssue, pause).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	want("with a row the pause held", false, nil)
+	if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, row); err != nil {
+		t.Fatal(err)
+	}
+	put(supervise.StateSuspended)
+	owe(claim.RoleImplementer)
+	want("with a launch owed to the released implementer", false, []claim.Token{token})
+	put(supervise.StateLaunching)
+	want("with a launch owed to the launching implementer", false, []claim.Token{token})
+	second := supervise.Claim{Token: "legion-legion-legion-208-implementer-2", Project: "legion", Tree: rootIssue,
+		Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateRetired}
+	if err := st.PutClaim(ctx, second); err != nil {
+		t.Fatalf("put the retired second implementer: %v", err)
+	}
+	if may, err := st.StoredClaimMayRun(ctx, second.Token, math.MaxInt64); err != nil || may {
+		t.Fatalf("the retired second implementer with no locator: claimMayRun = %t, %v; want false", may, err)
+	}
+	want("with a launch owed to the launching implementer beside a retired second implementer", false, []claim.Token{token})
+	const third = claim.Token("legion-legion-legion-208-implementer-3")
+	if _, found, err := st.ReadClaim(ctx, third); err != nil || found {
+		t.Fatalf("read the claim %s: found %t, %v; want no claim row", third, found, err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+		values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rootIssue, string(claim.RoleImplementer), pods.WakePause, ended, pause, string(third)); err != nil {
+		t.Fatalf("owe %s a launch: %v", third, err)
+	}
+	want("with a launch owed to a numbered implementer with no claim beside the launching implementer", false, nil)
+	owe(claim.RoleTester)
+	want("with a launch owed to a tester with no claim", false, nil)
+}
+
+func TestTheControllersKeepNoticeIsToldApartFromTheArchitects(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	at := pausedAt
+	for _, step := range []struct {
+		name    string
+		role    claim.Role
+		reason  string
+		commits int
+		tells   bool
+		silent  bool
+	}{
+		{name: "a silent keep", role: claim.RoleArchitect, reason: pods.DeclineUnpushedWork, commits: 1, silent: true},
+		{name: "the controller's first notice of the pod", role: claim.RoleController, reason: pods.DeclineUnpushedWork, commits: 1, tells: true},
+		{name: "the controller, the same result again", role: claim.RoleController, reason: pods.DeclineUnpushedWork, commits: 1},
+		{name: "the architect's notice of the same pod", role: claim.RoleArchitect, reason: pods.DeclineUnpushedWork, commits: 1, tells: true},
+		{name: "the architect's notice again", role: claim.RoleArchitect, reason: pods.DeclineUnpushedWork, commits: 1},
+		{name: "the controller after the architect's notice", role: claim.RoleController, reason: pods.DeclineUnpushedWork, commits: 1, tells: true},
+		{name: "the controller, a failed read", role: claim.RoleController, reason: pods.DeclineWorkspaceUnread, tells: true},
+		{name: "the controller, a failed read again", role: claim.RoleController, reason: pods.DeclineWorkspaceUnread},
+		{name: "the controller, work found after it", role: claim.RoleController, reason: pods.DeclineUnpushedWork, commits: 2, tells: true},
+	} {
+		at = at.Add(time.Minute)
+		decline := IdleReleaseDecline{At: at, Role: step.role, Reason: step.reason, Head: "head", Commits: step.commits,
+			PodUID: "pod-a", Kept: true}
+		if !step.silent {
+			decline.Message = &IdleReleaseRow{Kind: "role_message",
+				Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"` + step.name + `"}`)}
+		}
+		queued, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, decline)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if queued != step.tells {
+			t.Errorf("%s: queued its message = %t, want %t", step.name, queued, step.tells)
+		}
+	}
+}
+
+func TestASilentKeepOverARoleWorkersDeclineOfTheSameWorkKeepsTheRowAndTellsTheRoleNothingMore(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		failedRead bool
+	}{
+		{name: "the silent keep straight after the implementer's decline"},
+		{name: "a silent keep of a failed read between the implementer's decline and the keep of the work", failedRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := context.Background()
+			message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`)}
+			work := IdleReleaseDecline{At: pausedAt, Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork, Head: "head", Commits: 1,
+				PodUID: "pod-a", Message: &message}
+			read := func(when string) (role, pod string, messages int) {
+				t.Helper()
+				if err := st.Pool().QueryRow(ctx, `select role, pod_uid, (select count(*) from outbox where issue = $1 and kind = 'role_message')
+					from idle_release_declines where issue = $1`, rootIssue).Scan(&role, &pod, &messages); err != nil {
+					t.Fatalf("read the decline of %s %s: %v", rootIssue, when, err)
+				}
+				return role, pod, messages
+			}
+
+			told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, work)
+			if err != nil {
+				t.Fatalf("the implementer's decline of the work in pod-a: %v", err)
+			}
+			if role, pod, messages := read("after the implementer's decline"); !told || role != "implementer" || pod != "pod-a" || messages != 1 {
+				t.Fatalf("after the implementer's decline: told %t, the row the %s's of %q, %d messages; want the implementer told, its row of pod-a, one message",
+					told, role, pod, messages)
+			}
+
+			at := pausedAt
+			if tc.failedRead {
+				at = at.Add(time.Minute)
+				failed := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineWorkspaceUnread, PodUID: "pod-a", Kept: true}
+				if told, err = st.DeclinePodReplacement(ctx, "legion", rootIssue, failed); err != nil {
+					t.Fatalf("the silent keep of a failed read of pod-a: %v", err)
+				}
+				if role, pod, messages := read("after the silent keep of a failed read"); told || role != "implementer" || pod != "pod-a" || messages != 1 {
+					t.Fatalf("after the silent keep of a failed read: told %t, the row the %s's of %q, %d messages; want nobody told and still the implementer's row of pod-a, one message",
+						told, role, pod, messages)
+				}
+			}
+
+			keep := work
+			at = at.Add(time.Minute)
+			keep.At, keep.Role, keep.Message, keep.Kept = at, claim.RoleArchitect, nil, true
+			if told, err = st.DeclinePodReplacement(ctx, "legion", rootIssue, keep); err != nil {
+				t.Fatalf("the silent keep of the same work in pod-a: %v", err)
+			}
+			if role, pod, messages := read("after the silent keep"); told || role != "implementer" || pod != "pod-a" || messages != 1 {
+				t.Errorf("after the silent keep: told %t, the row the %s's of %q, %d messages; want nobody told and still the implementer's row of pod-a, one message",
+					told, role, pod, messages)
+			}
+
+			again := work
+			again.At = at.Add(time.Minute)
+			if told, err = st.DeclineLeftPodClose(ctx, "legion", rootIssue, again); err != nil {
+				t.Fatalf("the implementer's next decline of the same work in pod-a: %v", err)
+			}
+			if _, _, messages := read("after the implementer's next decline"); told || messages != 1 {
+				t.Fatalf("the implementer's next decline of the same work: told %t, %d messages; want nobody told and no second message", told, messages)
+			}
+		})
+	}
+}
+
+func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	openRunningTree(t, st)
+	servingReleasedClaim(t, st, claim.RoleArchitect)
+	first, _ := pauseLegion(t, st, pausedAt)
+	if _, err := holdPod(st, first, rootIssue, pausedAt); err != nil {
+		t.Fatal(err)
+	}
+	endPause(t, st, first.ID, pausedAt.Add(time.Minute))
+	later, _ := pauseLegion(t, st, pausedAt.Add(2*time.Minute))
+	if _, err := holdPod(st, later, rootIssue, pausedAt.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	endPause(t, st, later.ID, pausedAt.Add(3*time.Minute))
+	ctx := context.Background()
+	var resume int64
+	if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+		values (0, 'legion', $1, 'architect', $5, $2, $3, $3, $4) returning id`, rootIssue, pods.WakePause, pausedAt.Add(3*time.Minute), later.ID, "legion-legion-"+strings.ToLower(rootIssue)+"-architect").Scan(&resume); err != nil {
+		t.Fatal(err)
+	}
+	laterEnded := pausedAt.Add(3 * time.Minute)
+	check := func(wantUnused bool) {
+		t.Helper()
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+		if err != nil || len(holds) != 1 {
+			t.Fatalf("holds = %+v, %v, want the original hold", holds, err)
+		}
+		h := holds[0]
+		if h.Pause != first.ID || h.End != "" || !h.EndedAt.IsZero() || (!h.UnusedSince.IsZero()) != wantUnused {
+			t.Fatalf("original hold = %+v, want unused=%t without a fabricated durable end", h, wantUnused)
+		}
+		if wantUnused && !h.UnusedSince.Equal(laterEnded) {
+			t.Errorf("the hold reads unused since %s, want the later pause's end %s", h.UnusedSince, laterEnded)
+		}
+		wantOwed, wantOnly := []claim.Role{claim.RoleArchitect}, []claim.Token{"legion-legion-legion-208-architect"}
+		if wantUnused {
+			wantOwed, wantOnly = nil, nil
+		}
+		if !slices.Equal(h.Owed, wantOwed) || !slices.Equal(h.ClaimsOnly, wantOnly) ||
+			(wantOnly != nil && !h.ClaimsOnlySince.Equal(laterEnded)) {
+			t.Errorf("the hold owes %v and only claims %v since %s, want owed %v and claims only %v since %s",
+				h.Owed, h.ClaimsOnly, h.ClaimsOnlySince, wantOwed, wantOnly, laterEnded)
+		}
+		if view := idleViewOf(t, st, rootIssue); view.PauseUnused != wantUnused || !view.PauseHeld {
+			t.Fatalf("idle view unused=%t held=%t, want unused=%t held=true", view.PauseUnused, view.PauseHeld, wantUnused)
+		}
+	}
+	check(false)
+	if err := st.MarkPodResumeReady(ctx, resume, pausedAt.Add(4*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+}

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Add dispatch merge-bot-staging --repo <owner/name> --day <YYYY-MM-DD>
+  to read staging history, commits, members, push intents, retries, cancellations
+  and departures. The command distinguishes pending work from sent pushes and
+  prints the complete response with --json.
+time: 2026-12-12T03:27:29.794Z
+custom:
+  Issue: merge-bot-staging

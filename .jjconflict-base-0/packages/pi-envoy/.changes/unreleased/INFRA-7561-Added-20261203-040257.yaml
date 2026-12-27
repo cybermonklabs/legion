@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  AskGate reviews `dispatch answer`, which records a person's answer to an ask in their name:
+  its options and its text are under review, and the CLI posts it only with the gate's marker.
+time: 2026-12-03T04:02:57Z
+custom:
+  Issue: INFRA-7561

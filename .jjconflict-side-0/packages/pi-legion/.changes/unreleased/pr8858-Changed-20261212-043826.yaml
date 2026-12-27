@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `legion-pr-state` skill no longer has the merger wait on a merge group whose required check
+  fails on the base too; that case now goes to the architect.
+time: 2026-12-12T04:38:26Z
+custom:
+    Issue: pr8858

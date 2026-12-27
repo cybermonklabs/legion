@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  `GET /api/v2/repositories/{owner}/{repo}/snippet`, and its `/api/v1` path, answers the lines a
+  GitHub line link names (`blob`, what the link names after `blob/`, with `from` and `to`):
+  `{snippet: {commit, path, lines}}`. The route tells the ref from the path itself, so a branch
+  whose name holds a `/` is read too: a first name of 40 hexadecimal digits is the commit, and
+  otherwise the shortest run of the first names that names a commit holding the rest as a file,
+  every split tried; a path may hold a space. One GitHub GraphQL request reads every such split at
+  once, each ref resolved to its commit and the file read in that commit, within a bound that
+  holds every split's file at 1 MiB however GitHub escapes its text. It answers `{snippet: null}`,
+  and asks GitHub nothing, to a caller who sees no project whose repositories include the
+  repository (its default repository, or the repository one of its issues names, under its name or
+  an old name of a rename pair), and `{snippet: null}` too for a ref that names no commit, a file
+  the GitHub App cannot read, a range past the file's end, and a file over 1 MiB or with no whole
+  UTF-8 text. Each process keeps the files it read by repository, commit and path, at most 32 MiB
+  of them, and the paths a commit holds no file at; keeps what a link at a branch or a tag was
+  read at for 15 seconds; and shares one GitHub read between every request for a ref and file
+  while that read is out. So a page of links asks GitHub at most once for each distinct ref and
+  file its links write, and a read at a commit asks nothing once that commit's file is kept,
+  after a read at the commit or a branch's read that resolved to it. The web app draws the lines
+  under a GitHub line link that stands alone in its paragraph, in a rendered body and in the
+  document editor.
+time: 2026-12-07T04:03:03Z
+custom:
+    Issue: github-line-snippets

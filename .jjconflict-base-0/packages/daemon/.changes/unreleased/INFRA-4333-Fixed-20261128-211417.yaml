@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+    A refusal of `legion.yaml` no longer prints a value the operator wrote outside its key's
+    grammar, so a token pasted into the wrong key never reaches the daemon's log or the output of
+    `legion config check`. The refusal names the line, the key or the place of such a value. It
+    prints a value only where the value fits its key's grammar and holds no run of 8 hex digits, no
+    run of 10 letters and digits that holds a digit and no run of 16 letters and digits, read in
+    any case. This covers a hook's `name`, `on`, `roles` and `moves`, a backend of
+    `worker_backends`, an experiment's `mode`, `unit`, `on_variant` and `roles`, a variant's name,
+    `plan` and `weight`, `project`, a project's `slack_channels`, `commit_issue_trailer_repos`,
+    `watched_workflows`, `production_check` and `default_steps`, `repository_renames`,
+    `leak_check`, the scheme of `dispatch_url`, `controller`, `runtime.tmux`'s `take_over` and
+    `pi_config_files`, the overlays of `role_config_files` and of `memory`, `state_dir`, the
+    variables of `provider_keys`, the spend attributes of `runtime.tmux.pane_env` and
+    `runtime.kubernetes.pod.env`, the host and the scheme of `daemon_url` and `envoy_url`, and the
+    bucket, canary issues, metadata, ServiceAccounts, claims, volumes, mounts, labels, audiences,
+    resource quantities and `session_database.user` of `runtime.kubernetes`. The durations
+    `worker_silence_minutes`, `worker_background_hours` and `worker_stall_backstop_hours` set, and
+    the `LEGION_STALL_*_MS` numbers the backstop's refusal adds up, are named by their key or
+    their variable where their text holds such a run. The boot's read of `instructions`, of a
+    hook's `prompt_file` and of the `instructions` of the memory block and of each variant names
+    the key alone where the file writes the path in other characters than lower-case letters,
+    digits, `.`, `_`, `-` and `/`, or with such a run. A failed write of the instructions' copies
+    under the state directory names the path only where it has that shape, and never the temporary
+    file it renames. `private_key_command`'s stderr, on the daemon's stderr and in its refusal,
+    shows every such run as `[a token's run]`, wherever it stands in the text and in any case.
+time: 2026-11-28T21:14:17Z
+custom:
+    Issue: INFRA-4333

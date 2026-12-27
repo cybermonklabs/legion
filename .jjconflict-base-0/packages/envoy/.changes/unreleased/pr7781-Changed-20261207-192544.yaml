@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  dispatch-modules prove requests only the Go package data its load check reads,
+  plus embed-file resolution, instead of computing unused staleness and build
+  metadata, and names each package by its import path. It plants and checks its
+  two scratch runs at the same time. The module import policy reuses wire-claim
+  and file-ownership results across the imports it checks, and the lint-file
+  writer parses each YAML scalar and compiles each files glob once per process.
+time: 2026-12-07T19:25:44Z
+custom:
+  Issue: pr7781

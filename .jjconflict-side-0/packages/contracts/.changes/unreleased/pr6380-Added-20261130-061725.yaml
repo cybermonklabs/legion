@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The tool `dispatch_spec_source`, and in the API document the routes that name, list and remove
+  the spec sources of a project: the repositories whose approved spec it holds, each with the
+  branch it is read from. The event type `settings.spec_source.updated`, with its payload
+  `SpecSourceUpdatedEventPayload`, records each write of one.
+time: 2026-11-30T06:17:25Z
+custom:
+    Issue: pr6380

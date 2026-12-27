@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  Each `azure-login` secret other than the one `BROKER_AZURE_LOGIN_SECRET` names now signs in as
+  its own Kubernetes ServiceAccount, so an Entra identity can trust one secret alone. At each
+  release the broker asks the cluster's TokenRequest API for a one-hour token, with audience
+  `api://AzureADTokenExchange`, of the ServiceAccount named after the stored secret in the
+  namespace `cipher-azure`, and makes that ServiceAccount at the secret's first release; a `409`
+  to that create, another replica's, counts as made. A profile signs in as its source secret's
+  ServiceAccount. The released document keeps its four fields, `tenant_id`, `client_id`,
+  `federated_token` and `expires_at`, the last now the TokenRequest token's own expiry. The
+  secret's tier is its owner's choice: an agent-tier one releases on its owner's automatic grant,
+  and only the secret `BROKER_AZURE_LOGIN_SECRET` names, and each profile of it, still needs a
+  person's approval for each release. A secret whose stored name is no ServiceAccount name, such
+  as an uppercase one, is refused before any call. The broker reaches the cluster's API as
+  its pod does, from `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT` and the pod's mounted
+  ServiceAccount token and CA, read again at each release, and its only calls there get and
+  create a ServiceAccount in `cipher-azure` and create a token of one: its Role needs `get` and
+  `create` on `serviceaccounts` and `create` on `serviceaccounts/token` in that namespace. Those
+  calls retry under the minters' one retry budget and are counted in
+  `broker_mint_attempts_total` under the type `azure-login`, where the first release's `404` to
+  the get, and a `409` to a create another release made first, each count as a `refused` attempt.
+  A Kubernetes `403` stays `refused` even when its diagnostic message repeats a secret name such
+  as `azure.example.ratelimit`; only HTTP `429` counts as `rate_limited` and fails `upstream`.
+  The new setting `BROKER_AZURE_ISSUER` names the issuer of the cluster's tokens: the broker
+  refuses to start on a set value that is not an absolute `https` URL or that holds a user name,
+  a password, a query or a fragment; while it is empty, every such release is refused with no
+  call; and a token whose `iss` is not exactly that value is refused, and nothing is released.
+  The secret `BROKER_AZURE_LOGIN_SECRET` names, and each profile of it, keeps the broker's
+  projected token at human tier, with no Kubernetes call.
+time: 2026-12-06T16:09:00Z
+custom:
+    Issue: pr7556

@@ -1,0 +1,28 @@
+kind: Fixed
+body: >-
+  A fact of a pull request the daemon does not record yet is no longer lost. A synchronize, a close,
+  a merge, a dequeue, a review or a checks settlement of such a pull request is kept, with no read of
+  GitHub, and when the opened, a handoff's read, a branch read, a link read or the boot's link reads
+  record the pull request, the kept facts apply in stream order in that same transaction: a head,
+  base, state or merge older than the recording does nothing, and a settlement, a dequeue and a
+  review apply whether older or newer, a review with its body restored and its author's permission
+  read just before the recording. Where GitHub answers that read 404 or 410, the review is gone:
+  the recording gives it up into the intake's give-up records under the new reason `gone`, whole
+  and replayable, and records the pull request. Where the read fails any other way, the recording
+  commits nothing and runs again, and the review stays kept: a consumer never gives such a
+  recorder up at its usual bound, only when the stream would delete its message. The hold remains
+  recorded across a stop or a crash during a retry, until the read succeeds or the review expires.
+  The boot instead
+  leaves that one pull request out and queues its link read, so a review that cannot be read never
+  holds back a boot, and the handoff's refusal names the kept review and its read's error. Each
+  pull request is recorded at its own read's point, two of one number in two repositories
+  included. A fact and its recorder serialize on the pull request's number. A recording reads only
+  the kept reviews of its own project, and a replay of a give-up keeps the creation time of the
+  stream that stored its message.
+  Kept facts no path records are deleted after the stream's MaxAge, or after 72 hours on a stream
+  that keeps messages for ever, and each deletion pass that deletes any logs the count. A checks
+  settlement of an unrecorded pull request is kept rather than dropped, so the consumer no longer
+  writes the "a checks settlement was dropped" line for it.
+time: 2026-12-13T15:03:15Z
+custom:
+    Issue: INFRA-9065

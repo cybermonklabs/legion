@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  Dispatch narrows each GitHub installation token to the reads that installation
+  grants, within actions, checks, contents, issues, metadata, pull requests and
+  commit statuses. It refuses a token broader than the mint's request before
+  returning, caching or counting it. Missing reads need no new grant and do not
+  stop the installation's other reads; an installation that grants none of them
+  gets no token. The App and its grants do not change.
+time: 2026-11-29T18:30:11Z
+custom:
+  Issue: pr6333

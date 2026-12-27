@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  Dispatch bounds shutdown waits that a stalled NATS write can hold. It stops waiting
+  for live agent subscriptions at the exit deadline and reports how many are still
+  running. It waits at most two seconds each for the agent-stream connection and
+  publisher to close, and logs a warning if either wait times out. Healthy connections
+  still flush on close.
+  Dispatch skips ending the CI verify watch if the exit deadline has already passed.
+  If the events outbox is still stopping, the warning reports the deadline at which
+  Dispatch stopped waiting for it.
+  Dispatch leaves delivery attempts pending when the exit deadline prevents it from
+  starting or confirming a publish for an unknown session. The delivery sweep can
+  resume the same attempt with its original deduplication key. If a publish started
+  but did not answer, Dispatch logs that the message may already have been stored.
+  Refusals of oversized publishes do not wait for the connection lock and include
+  the last observed payload limit when known.
+  The database pool stops waiting at the exit deadline for cancelled background
+  passes still holding a lease. The lease stays held until the pass or process exits.
+time: 2026-12-04T07:22:30Z
+custom:
+    Issue: dispatch-nats-exit-close

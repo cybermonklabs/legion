@@ -1,0 +1,5 @@
+kind: Fixed
+body: A message to a Codex session now reaches its running turn as a card, rather than being queued for a later turn, when the turn started just before the message came. The plugin reads the transcript again for each message, and a message that comes while the session changes is refused and sent again.
+time: 2026-12-13T05:30:00.000000000Z
+custom:
+    Issue: INFRA-7301

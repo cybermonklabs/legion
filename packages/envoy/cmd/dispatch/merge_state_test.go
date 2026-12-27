@@ -948,3 +948,123 @@ func TestMergeStateWakeMintsOnceWhenTheReadKeepsFailing(t *testing.T) {
 		})
 	}
 }
+
+// TestMergeStateWakeKeepsItsFreshReadUntilTheMint: after an `added` event, reads whose installation
+// lookup GitHub answers 502 fail before they reach the mint, while another pull request of the
+// installation keeps a token cached from before the addition. The wake's fresh read stays for the
+// next try, so no read after the event uses that token, and the pull request is read at the cost of
+// one mint.
+func TestMergeStateWakeKeepsItsFreshReadUntilTheMint(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var mu sync.Mutex
+	added, lookupFailures, minted, firstFresh, staleReads := false, 0, 0, 0, 0
+	installation := `{"id":7,"account":{"login":"acme"},"permissions":{"metadata":"read","pull_requests":"read"}}`
+	base := githubtest.Server(t, githubtest.Spec{
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.Method + " " + r.URL.Path {
+			case "GET /repos/acme/tool/installation", "GET /app/installations/7":
+				fmt.Fprint(w, installation)
+			case "GET /repos/acme/gone/installation":
+				switch {
+				case !added:
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"message":"Not Found"}`)
+				case lookupFailures > 0:
+					lookupFailures--
+					w.WriteHeader(http.StatusBadGateway)
+					fmt.Fprint(w, `{"message":"Server Error"}`)
+				default:
+					fmt.Fprint(w, installation)
+				}
+			case "POST /app/installations/7/access_tokens":
+				minted++
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"token":"ghs_%d","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, minted, time.Now().Add(2*time.Hour).UTC().Format(time.RFC3339))
+			case "POST /graphql":
+				var query struct {
+					Variables struct{ Name string } `json:"variables"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
+					t.Error(err)
+				}
+				var token int
+				fmt.Sscanf(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ghs_"), "%d", &token)
+				if query.Variables.Name == "gone" && (!added || token < firstFresh) {
+					if added {
+						staleReads++
+					}
+					fmt.Fprint(w, `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name 'acme/gone'."}]}`)
+					return
+				}
+				number := map[string]string{"tool": "1", "gone": "2"}[query.Variables.Name]
+				fmt.Fprintf(w, `{"data":{"repository":{"p%s":{"number":%s,"state":"OPEN","headRefOid":"h1","baseRefName":"main","mergeable":"MERGEABLE"}}}}`, number, number)
+			default:
+				githubtest.Unexpected(t, w, r)
+			}
+		},
+	})
+	counts := func() (int, int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return minted, staleReads, lookupFailures
+	}
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := mergestate.PullRequest{Owner: "acme", Repo: "tool", Number: "1"}
+	gone := mergestate.PullRequest{Owner: "acme", Repo: "gone", Number: "2"}
+	bucket := &mergeStateMemBucket{values: map[string]mergeStateMemValue{}}
+	now := time.Unix(100, 0)
+	clock := func() time.Time { return now }
+	quiet := slog.New(slog.DiscardHandler)
+	listener := &mergestate.Listener{Bucket: bucket, Subscribers: mergeStateSubscribers{tool, gone}, Publisher: mergeStateNoPublisher{}, Log: quiet, Now: clock}
+	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: newAppMergeStates(client), Log: quiet, Now: clock}
+	pass := func() {
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		reader.Pass(ctx)
+		now = now.Add(mergestate.PassInterval)
+	}
+	owed := func() bool {
+		value, _, err := bucket.Get(mergestate.Key(gone))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record mergestate.Record
+		if err := json.Unmarshal(value, &record); err != nil {
+			t.Fatal(err)
+		}
+		return record.Owed
+	}
+	for range int(time.Hour / mergestate.PassInterval) {
+		pass()
+	}
+	if !owed() {
+		t.Fatal("the pull request of a repository the App is not installed on was read")
+	}
+	mu.Lock()
+	added, lookupFailures, firstFresh = true, 3, minted+1
+	mu.Unlock()
+	before, _, _ := counts()
+	body := map[string]any{"action": "added", "installation": map[string]any{"id": float64(7), "account": map[string]any{"login": "acme"}},
+		"repositories_added": []any{map[string]any{"name": "gone", "full_name": "acme/gone"}}}
+	if err := listener.Observe(ctx, "installation_repositories", body); err != nil {
+		t.Fatal(err)
+	}
+	for start := now; owed() && now.Before(start.Add(10*mergestate.LadderWait)); {
+		pass()
+	}
+	mints, stale, failuresLeft := counts()
+	if failuresLeft != 0 {
+		t.Fatalf("%d of the installation lookups GitHub answers 502 were never asked, want every one asked", failuresLeft)
+	}
+	if owed() || stale != 0 || mints-before != 1 {
+		t.Fatalf("after the added event the pull request is owed %t, %d reads used the token cached before the event, and %d tokens were minted; want it read with no such read and one mint", owed(), stale, mints-before)
+	}
+}

@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The end of a merge-forward ask no longer stops every fact of the project for 30 seconds. It took the fact lock and then the supervisor''s lock, while the admission of a new claim holds the supervisor''s lock and waits for the fact lock, so the two waited on each other until PostgreSQL ended the transaction (SQLSTATE 25P03) and the ask ran again. The end of a conflict notice waited the same way, and the notice was sent again. Both ends now read the role''s claim without the supervisor''s lock. So does every other read of a claim through the same lookup, for held messages, notices to an architect, role messages, update asks, and the news and settlement of a start: those hold no fact lock, and no longer wait while an admission writes its claim.'
+time: 2026-11-30T08:27:11.000000000Z
+custom:
+    Issue: pr6409

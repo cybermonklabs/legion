@@ -1,0 +1,5 @@
+kind: Added
+body: The airlock proxy revalidates GitHub GET responses from a token-isolated in-memory cache and records the upstream status and cache outcome. One memory budget covers entries, active buffers and gzip inspection. Entries expire 60 minutes after storage, even when a 304 updates their metadata or access order. Credential checks inspect received bytes and overlapping decoded gzip windows without changing streamed responses, including when a 304 changes the body's encoding. Invalid gzip, decoded bodies over 2 MiB and unsupported encodings are not stored. No-store requests revalidate without changing stored metadata.
+time: 2026-12-05T01:15:12.470553454Z
+custom:
+    Issue: pr7206
