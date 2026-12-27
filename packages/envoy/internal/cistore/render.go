@@ -130,6 +130,9 @@ func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
+// SummaryOf answers the summary of one head's record: each check's name under the group its state
+// puts it in, the failing checks with their links, the check runs with the app that made each, the
+// runs that concluded without running, and one entry for each commit status, by context.
 func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
