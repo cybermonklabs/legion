@@ -4,31 +4,42 @@ import { HttpError } from "../../http";
 import { surfacePreparation } from "../../model";
 import { readWork } from "../../model/work-sums";
 import { type Bindings, experimentScopeSql, iso, type SelectionRead } from "../../selection";
-import type { DeliveredKind, Experiment, ExperimentList } from "./contract";
+import type { Experiment, ExperimentList } from "./contract";
 import { readGraded } from "./graded";
+import { gradesSurface } from "./grades";
+import { readMerges, surfaceSource } from "./merges";
 import { experimentSurface, hourMs } from "./storage";
 
 /** The sessions of each role that the page lists, most agent work first. */
 const topSessions = 8;
 /** The classes of tool call each listed session shows. */
 const topClasses = 3;
-const dayMs = 86_400_000;
 /** A Linux experiment's repository is named for it: `<owner>/linux-exp-…`. */
 const repositoryExperiment = /^linux-exp-[a-z0-9-]+$/;
-export const deliveredRule =
-  'A merged pull request whose title says "prove" is listed as a proof, one whose title says "link" as a link, and any other as another change. On 30 random merges of one experiment (27 December), this agreed with the files each merge changed on 19 only: some "link" merges add proofs, and some "prove" merges add only helpers or boot-path proofs. So the page counts what the experiment delivered from its CI grades, and lists merges by title only as a guide.';
-
-export function deliveredKind(title: string | null): DeliveredKind {
-  if (title !== null && /\bprov(e|es|ed|ing)\b/i.test(title)) return "proof";
-  if (title !== null && /\blinks?\b/i.test(title)) return "link";
-  return "other";
-}
 
 function rounded(parts: TimeParts | null): TimeParts | null {
   if (parts === null) return null;
   return Object.fromEntries(
     Object.entries(parts).map(([part, ms]) => [part, Math.round(ms)])
   ) as TimeParts;
+}
+
+/**
+ * The agents' work and model cost for each delivered proof. Both are unknown while the delivered
+ * proofs or their own total is, and there is nothing to show for no delivered proof; the cost
+ * also needs tool time and cost over the whole window (`wholeWindow`).
+ */
+export function perProofOf(
+  proofs: number | null,
+  workMs: number | null,
+  usd: number | null,
+  wholeWindow: boolean
+): Experiment["perProof"] {
+  if (proofs === null || proofs === 0) return { workMs: null, usd: null };
+  return {
+    workMs: workMs === null ? null : Math.round(workMs / proofs),
+    usd: usd === null || !wholeWindow ? null : usd / proofs,
+  };
 }
 
 /**
@@ -203,24 +214,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   for (const role of counts.keys()) if (!roles.has(role)) roles.set(role, { rows: [], top: [] });
 
   const repositories = scope.ids.filter((id) => repositoryExperiment.test(id));
-  const pulls = db
-    .query<{ repo: string; number: number; title: string | null; mergedAt: number }, Bindings>(
-      `SELECT repo, number, title, merged_at AS mergedAt FROM pulls_pull
-       WHERE merged_at >= $from AND merged_at < $to
-         AND substr(repo, instr(repo, '/') + 1) IN (SELECT value FROM json_each($repositories))
-       ORDER BY merged_at, repo, number`
-    )
-    .all({ from: read.from, to: read.to, repositories: JSON.stringify(repositories) })
-    .map((pull) => ({ ...pull, mergedAt: iso(pull.mergedAt), kind: deliveredKind(pull.title) }));
-  const kinds = { proof: 0, link: 0, other: 0 };
-  const days = new Map<number, typeof kinds>();
-  for (const pull of pulls) {
-    kinds[pull.kind]++;
-    const day = Math.floor(Date.parse(pull.mergedAt) / dayMs) * dayMs;
-    const bucket = days.get(day) ?? { proof: 0, link: 0, other: 0 };
-    bucket[pull.kind]++;
-    days.set(day, bucket);
-  }
+  const merges = readMerges(db, repositories, read.from, read.to, read.receipt.generation);
 
   const totalParts = workTimeParts(work);
   const roleList = [...roles]
@@ -278,11 +272,9 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     uncosted.size > 0 || unpriced > 0
       ? null
       : [...costs.values()].reduce((sum, value) => sum + value.usd, 0);
-  // A cost per graded function needs cost read over the same window as the grades.
+  // A cost for each delivered proof needs cost read over the whole window.
   const wholeWindow = toolsRead && toolFrom === firstHour;
   const graded = readGraded(db, repositories, read.from, read.to);
-  // Work and cost per graded function need the change to cover the window they are summed over.
-  const added = graded.coversWindow ? graded.functionsAdded : null;
 
   // Sessions on the same hosts that belong to no experiment, over the same hours.
   let others: Experiment["others"] = null;
@@ -335,7 +327,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   if (graded.reason !== null) notes.push(`Graded output is unknown: ${graded.reason}.`);
   else if (!graded.coversWindow)
     notes.push(
-      "No grade from before the window is kept, so the graded change runs from the window's first grade and the work and cost per graded function are not shown."
+      "No grade from before the window is kept, so the graded change runs from the window's first grade."
     );
   if ((totalParts?.outsideClassifier ?? 0) > 0)
     notes.push(
@@ -345,7 +337,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   else {
     if (!wholeWindow)
       notes.push(
-        `Tool time and model cost are read only from ${iso(toolFrom)} so far; the earlier days are still loading, so the cost per graded function is not shown.`
+        `Tool time and model cost are read only from ${iso(toolFrom)} so far; the earlier days are still loading, so the cost per delivered proof is not shown.`
       );
     notes.push(
       "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
@@ -363,19 +355,15 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   return {
     receipt: read.receipt,
     graded,
-    delivered: {
-      rule: deliveredRule,
-      repositories,
-      counts: kinds,
-      days: [...days].sort(([a], [b]) => a - b).map(([day, n]) => ({ day: iso(day), ...n })),
-      pulls,
-    },
+    delivered: merges.delivered,
     roles: roleList,
     total: { sessions: totalSessions, parts: rounded(totalParts) },
-    workPerFunctionMs:
-      added !== null && added > 0 && totalParts !== null
-        ? Math.round(totalParts.work / added)
-        : null,
+    perProof: perProofOf(
+      merges.delivered.proofs,
+      totalParts === null ? null : totalParts.work,
+      toolsRead ? usd : null,
+      wholeWindow
+    ),
     tools:
       toolsRead && toolThrough !== null
         ? {
@@ -386,16 +374,14 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
               .sort((a, b) => b.ms - a.ms || a.class.localeCompare(b.class)),
           }
         : null,
-    cost: toolsRead
-      ? {
-          usd,
-          unpriced,
-          uncosted: uncosted.size,
-          perFunctionUsd:
-            usd !== null && wholeWindow && added !== null && added > 0 ? usd / added : null,
-        }
-      : null,
+    cost: toolsRead ? { usd, unpriced, uncosted: uncosted.size } : null,
     others,
+    sources: {
+      sessions: { observedAt: iso(read.observedAt), reason: read.receipt.refreshError },
+      calls: surfaceSource(preparation, read.receipt.generation),
+      merges: merges.source,
+      grades: surfaceSource(surfacePreparation(db, gradesSurface), read.receipt.generation),
+    },
     notes,
   };
 }

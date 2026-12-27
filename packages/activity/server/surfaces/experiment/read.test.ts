@@ -1,30 +1,34 @@
 import { describe, expect, test } from "bun:test";
-import { deliveredKind } from "./read";
+import { perProofOf } from "./read";
 
-describe("a merged pull request's delivered kind", () => {
-  test("a title that proves something is a proof, even when it also links", () => {
-    expect(deliveredKind("VLX-6616: Prove live memcmp after DR7 restoration")).toBe("proof");
-    expect(deliveredKind("VLX-6622: prove dirty-counter returns for both PCE callers")).toBe(
-      "proof"
-    );
-    expect(deliveredKind("VLX-6571: Prove and link CPU detection")).toBe("proof");
-    expect(deliveredKind("Proves the swap dispatcher")).toBe("proof");
+const hour = 3_600_000;
+
+describe("the agents' work and model cost for each delivered proof", () => {
+  test("they divide the totals by the delivered proofs", () => {
+    expect(perProofOf(4, 10 * hour, 50, true)).toEqual({ workMs: 2.5 * hour, usd: 12.5 });
   });
 
-  test("a title that links and proves nothing is a link", () => {
-    expect(deliveredKind("VLX-6621: Link the CR4.PCE update through the native writer")).toBe(
-      "link"
-    );
-    expect(deliveredKind("VLX-6585: Preserve DF in CPU signature and platform links")).toBe("link");
+  test("while the delivered proofs are unknown, neither is shown", () => {
+    expect(perProofOf(null, 10 * hour, 50, true)).toEqual({ workMs: null, usd: null });
   });
 
-  test("a word that only contains prove or link is another change", () => {
-    expect(deliveredKind("Improve the memblock region filter")).toBe("other");
-    expect(deliveredKind("Approve the linker script")).toBe("other");
-    expect(deliveredKind("VLX-6614: Preserve DF in the memblock region filter")).toBe("other");
+  test("with no delivered proof, neither is shown", () => {
+    expect(perProofOf(0, 10 * hour, 50, true)).toEqual({ workMs: null, usd: null });
   });
 
-  test("a pull request with no title is another change", () => {
-    expect(deliveredKind(null)).toBe("other");
+  test("an unknown model cost leaves the cost for each proof unknown, and the work shown", () => {
+    expect(perProofOf(4, 10 * hour, null, true)).toEqual({ workMs: 2.5 * hour, usd: null });
+  });
+
+  test("the cost is not shown while tool time and cost cover only part of the window", () => {
+    expect(perProofOf(4, 10 * hour, 50, false)).toEqual({ workMs: 2.5 * hour, usd: null });
+  });
+
+  test("unknown agent work leaves the work for each proof unknown", () => {
+    expect(perProofOf(4, null, 50, true)).toEqual({ workMs: null, usd: 12.5 });
+  });
+
+  test("the work for each proof is whole milliseconds", () => {
+    expect(perProofOf(3, 10, 3, true)).toEqual({ workMs: 3, usd: 1 });
   });
 });

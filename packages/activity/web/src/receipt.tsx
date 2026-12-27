@@ -66,7 +66,7 @@ export function LoadError({
 }
 
 /** The clock, read again every `intervalMs`, so an age on the page grows while it is open. */
-function useNow(intervalMs: number) {
+export function useNow(intervalMs: number) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), intervalMs);

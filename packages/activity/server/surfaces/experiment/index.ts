@@ -4,10 +4,11 @@ import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListSchema, experimentSchema } from "./contract";
 import { gradeMigrations, gradesRefresh } from "./grades";
+import { mergeMigrations } from "./merges";
 import { readExperiment, readExperimentList } from "./read";
 import { refresh as costAndToolsRefresh, migrations as storageMigrations } from "./storage";
 
-export const migrations = [...storageMigrations, ...gradeMigrations];
+export const migrations = [...storageMigrations, ...gradeMigrations, ...mergeMigrations];
 
 /** Tool time, model cost and the CI grades, all from the store. */
 export function refresh(store: StoreReader) {
@@ -21,7 +22,7 @@ export function routes({ model }: SurfaceDependencies) {
       schema: experimentSchema,
       experiments: true,
       summary:
-        "Read the selected experiments' graded output and merges beside their agents' time and model cost by role, with each role's sessions of most work.",
+        "Read the selected experiments' delivered proofs and other merges, with the CI grades beside them, beside their agents' time and model cost by role, with each role's sessions of most work and the age of each source.",
       handle({ selection }) {
         return withSelection(model, selection, (read) => readExperiment(model.db, read));
       },
