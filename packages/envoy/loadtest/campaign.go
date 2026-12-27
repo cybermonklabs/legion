@@ -103,6 +103,8 @@ type campaignConfig struct {
 	Hub                 *campaignHubFile  `json:"hub,omitempty"`
 	DryRun              bool              `json:"dry_run,omitempty"`
 	RecallOnly          bool              `json:"recall_only,omitempty"`
+	OneRecallCheck      bool              `json:"one_recall_check,omitempty"`
+	NoControls          bool              `json:"no_controls,omitempty"`
 	DegradedCauses      string            `json:"degraded_causes,omitempty"`
 	DryRunSteps         string            `json:"dry_run_steps,omitempty"`
 	TenTimesSteps       string            `json:"ten_times_steps,omitempty"`
@@ -1493,7 +1495,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 	snapshot := c.st.Dumps[0].Snapshot
 	ready := maxTime(c.now(), snapshot).Add(time.Duration(cfg.CopyTime))
 	recallCopy := func(shape string) string {
-		if s, ok := c.table.shape(shape); ok && cfg.RecallCommand != "" {
+		if s, ok := c.table.shape(shape); ok && cfg.RecallCommand != "" && !(cfg.OneRecallCheck && s.Copy == tableCopyDerived) {
 			return s.Copy
 		}
 		return ""
@@ -2017,7 +2019,7 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	}
 	if late, why, byLoad := c.lateness(d, j); late != "" {
 		own := late == runLateOwnSteps
-		return false, c.late(j, late, own && !byLoad && waitsOnVerdicts(j.Kind) && c.recallOf(d, cp).WaitedNoHold, why)
+		return false, c.late(j, late, own && !byLoad && waitsOnVerdicts(j.Kind) && c.recallOf(d, c.checkedCopy(d, cp)).WaitedNoHold, why)
 	}
 	if cp.Instance == "" || !placed {
 		return false, nil
@@ -4151,7 +4153,7 @@ func (c *campaign) verdictReady(j *campaignJob) bool {
 	}
 	d := c.st.Dumps[j.Dump-1]
 	serving, _ := c.copyOf(d, j.Shape)
-	rc := c.recallOf(d, serving)
+	rc := c.recallOf(d, c.checkedCopy(d, serving))
 	return rc.NotRun != "" || rc.File != "" || rc.HostLost != ""
 }
 
@@ -4179,8 +4181,19 @@ func (c *campaign) recallOf(d *campaignDump, cp *campaignCopy) *campaignCopyReca
 		if c.st.Config.RecallCommand == "" {
 			cp.Recall.NotRun = "no recall check given: the check did not run"
 		}
+		if checked := c.checkedCopy(d, cp); checked != cp && cp.Recall.NotRun == "" {
+			cp.Recall.NotRun = "a clone of the copy " + checked.Key + ", whose check decides its runs"
+		}
 	}
 	return cp.Recall
+}
+
+func (c *campaign) checkedCopy(d *campaignDump, cp *campaignCopy) *campaignCopy {
+	if !c.st.Config.OneRecallCheck || cp.Role != campaignRoleDerive {
+		return cp
+	}
+	prepared, _ := c.copyOf(d, "")
+	return prepared
 }
 
 func (c *campaign) waitsForHost(d *campaignDump, cp *campaignCopy) bool {
@@ -5122,6 +5135,9 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 				if rc == nil {
 					continue
 				}
+				if checked := c.checkedCopy(d, cp); checked != cp && cp.Instance != "" {
+					args = append(args, "-clone-of", cp.Instance+"="+checked.Instance)
+				}
 				for _, a := range rc.Attempts {
 					if host := c.job(a.Host); rc.File != "" && (rc.File == a.Record || filepath.Dir(rc.File) == c.path("runs", a.Job)) && host.Judged {
 						args = append(args, "-recall", cp.Instance+"="+rc.File)
@@ -5604,7 +5620,7 @@ func (c *campaign) decide(rep *campaignReport, d *campaignDump, dumpStart bool) 
 			return
 		}
 		runs = append(runs, campaignPlannedRun{Shape: shape, Kind: kind, Fleet: fleet(shape), Steps: steps})
-		if kind == shapeKindSecond && steps == nil {
+		if kind == shapeKindSecond && steps == nil && !c.st.Config.NoControls {
 			for _, k := range []shapeRunKind{shapeKindControl, shapeKindControlDelay} {
 				runs = append(runs, campaignPlannedRun{Shape: shape, Kind: k, Fleet: fleet(shape)})
 			}
@@ -6961,6 +6977,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 	scheduleFullCount := fs.String("schedule-full-count", "", "where the hour's full count of request lines is posted, which the result names beside the schedule's counts (with -schedule)")
 	rehearsal := fs.String("rehearsal", "", "with -dry-run, why this dry run is a rehearsal: it runs with no -schedule, and its result and shapes reports say so, so none of its records is the dry run's")
 	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
+	oneRecallCheck := fs.Bool("one-recall-check", false, "a copy derived from the prepared copy, a clone of it with the same rows and graphs, runs no recall check of its own: the prepared copy's decides its runs (default: each copy runs its own)")
+	noControls := fs.Bool("no-controls", false, "plan each second run alone, without its two controls (default: each with both)")
 	clusterSh := fs.String("cluster-sh", "", "the cluster.sh whose run-job --create makes each Job (required)")
 	image := fs.String("image", "", "the loadtest image the Jobs run, REF@sha256:<digest> (required)")
 	dispatchImage := fs.String("dispatch-image", "", "the head's Dispatch build every run but the base's control serves, REF@sha256:<digest> (required)")
@@ -7433,7 +7451,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, Namespace: *namespace, ClusterSh: *clusterSh,
-				HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
+				HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, NoControls: *noControls, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
 				NeighbourTier: *neighbourTier, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,

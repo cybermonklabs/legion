@@ -1447,6 +1447,28 @@ func TestShapesReportNamesNoShapeWhoseCopysRecallCheckMissed(t *testing.T) {
 	}
 }
 
+func TestShapesReportDecidesAClonesRunsByTheCheckOfTheCopyItClones(t *testing.T) {
+	runs := func(recall string) []testRun {
+		checked, clone := shared("checked", 3000, passingLines()), shared("clone", 3500, passingLines())
+		checked.recall, clone.copyID, clone.recall = recall, "copy-hd", recallNone
+		return []testRun{checked, clone}
+	}
+	of := func(recall string, flags ...string) shapeResult {
+		sum, _ := runShapesReportIn(t, t.TempDir(), flags, runs(recall)...)
+		return shapeNamed(t, sum, "clone")
+	}
+	cloned := []string{"-clone-of", "copy-hd=" + testCopy}
+	if s := of("", cloned...); s.CountedPasses != 1 {
+		t.Errorf("the checked copy passed: the clone's run counts %d passes (pending %q, void %q), want one", s.CountedPasses, s.Runs[0].Pending, s.Runs[0].VoidReasons)
+	}
+	if s := of(recallMissed, cloned...); s.CountedPasses+s.CountedFails != 0 || !s.Runs[0].Void || s.Runs[0].VoidClass != voidRecall {
+		t.Errorf("the checked copy missed: the clone's run is void=%v class=%q and counts %d, want it void for the miss", s.Runs[0].Void, s.Runs[0].VoidClass, s.CountedPasses+s.CountedFails)
+	}
+	if s := of(""); s.CountedPasses != 0 || s.Runs[0].Pending == "" {
+		t.Errorf("a copy that no flag calls a clone counts %d passes with no check of its own (pending %q), want it pending", s.CountedPasses, s.Runs[0].Pending)
+	}
+}
+
 func TestShapesReportJudgesTheSpecsSevenShapesEndToEnd(t *testing.T) {
 	root := t.TempDir()
 	sum, err := runShapesReportIn(t, root, []string{"-table", writeTable(t, root, specLadders, specTableShapes())}, specFixedSet(t, "")...)

@@ -173,7 +173,7 @@ func (c *campaign) answerSwap(ctx context.Context, j *campaignJob, jobs []*campa
 }
 
 func (c *campaign) swapDryRunEnd() error {
-	if !c.st.Config.DryRun {
+	if _, hosted := c.table.shape(campaignSwapShape); !c.st.Config.DryRun || !hosted {
 		return nil
 	}
 	var hosts []string
@@ -210,6 +210,9 @@ var swapEndedTexts = map[string]string{
 }
 
 func (c *campaign) swapText() string {
+	if _, hosted := c.table.shape(campaignSwapShape); !hosted {
+		return ""
+	}
 	var b strings.Builder
 	b.WriteString("\n## The index swap under load\n\nNone of it changes a run's verdict or the named shape.\n\n")
 	hosts := 0

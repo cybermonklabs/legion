@@ -74,6 +74,7 @@ var loadgenCommands = []struct {
 	{"job-files", "Write framed step files to stdout for Cloud Logging", runJobFiles},
 	{"job-files-fetch", "Reassemble framed step files from Cloud Logging", runJobFilesFetch},
 	{"judge", "Judge a run and write report.json and REPORT.md", runJudge},
+	{"search-times", "Write each search request's time and marks in a judged run's window from Cloud Logging", runSearchTimes},
 	{"shapes-report", "Judge each candidate Cloud SQL shape's runs at ten times, apply the late-run rules and name the shape or the next wave", runShapesReport},
 	{"campaign-plan", "Plan one dump's shape runs: its restores, each wave's start and end, and whether each replay starts within 24 hours of the dump's snapshot", runCampaignPlan},
 	{"campaign", "Run the campaign of candidate Cloud SQL shapes at ten times from the issue pod: its copies, its waves of shape runs as Jobs, their judging and the next wave, taken up again from its state", runCampaign},

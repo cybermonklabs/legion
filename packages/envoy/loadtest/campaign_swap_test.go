@@ -320,6 +320,21 @@ func TestCampaignDryRunFailsWhereNoHostRanTheSwapsFirstCommands(t *testing.T) {
 	}
 }
 
+func TestCampaignDryRunEndsWithNoSwapWhereItsTableHoldsNoShapeToHostIt(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	table := testShapeTable()
+	table["shapes"] = slices.DeleteFunc(table["shapes"].([]any), func(s any) bool { return s.(map[string]any)["name"] == campaignSwapShape })
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+	err := tc.run(append(dropFlags(testDryRunStart(tc.start), "-aprime-sql"), "-one-recall-check", "-no-controls")...)
+	st := tc.stateNow()
+	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
+		t.Fatalf("the dry run with no %s ended with %v and %+v, want a named shape; it printed:\n%s", campaignSwapShape, err, st.Outcome, &tc.out)
+	}
+	if b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile)); err != nil || strings.Contains(string(b), campaignSwapShape) {
+		t.Errorf("%s names a shape its table does not hold (%v):\n%s", campaignResultFile, err, b)
+	}
+}
+
 // A dry run's recall checks gate no verdict, so nothing in it waits for INFRA-7302's fix or decision:
 // a check of the host's copy that ended invalid or no_proof still lets its n4-48-inrow host run the
 // swap's first commands, whose reads c-dry-run posts.

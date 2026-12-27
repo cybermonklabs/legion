@@ -233,6 +233,48 @@ func TestCampaignRefusesACheckWithoutItsCopysFrozenAt(t *testing.T) {
 // line, a verdict word other than pass, miss, no_proof and invalid, depths other than those passed),
 // readings that walked a slice without its graph, or a copy whose guard did not refuse it before its
 // mark, fail the dry run.
+func TestCampaignWithOneCheckAndNoControlsChecksNoCloneAndRunsEachSecondRunAlone(t *testing.T) {
+	for name, start := range map[string]func([]string) []string{"counted": slices.Clone[[]string], "dry run": testDryRunStart} {
+		t.Run(name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			if err := tc.run(append(start(tc.start), "-one-recall-check", "-no-controls")...); err != nil {
+				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			st := tc.stateNow()
+			if st.Outcome == nil || st.Outcome.Named == "" {
+				t.Fatalf("the campaign's outcome is %+v, want a named shape", st.Outcome)
+			}
+			seconds := 0
+			for _, j := range st.Jobs {
+				if j.Role == campaignRoleShape && j.Kind.control() {
+					t.Errorf("the campaign made the control %s of %s", j.Name, j.Shape)
+				}
+				if j.Role == campaignRoleShape && j.Kind == shapeKindSecond {
+					seconds++
+				}
+			}
+			if jobOfState(st, st.Outcome.Named, shapeKindSecond) == nil || seconds == 0 {
+				t.Errorf("the named shape %s has no second run among %v", st.Outcome.Named, shapeJobs(st, 0))
+			}
+			clones := 0
+			for _, cp := range st.Dumps[0].Copies {
+				if cp.Role == campaignRoleDerive {
+					clones++
+				}
+				if want := cp.Role != campaignRoleDerive; (len(cp.Recall.Attempts) == 1) != want || (cp.Recall.NotRun == "") != want {
+					t.Errorf("the copy %s (%s) has %d recall attempts and not_run %q, want a check on each copy but a clone", cp.Key, cp.Role, len(cp.Recall.Attempts), cp.Recall.NotRun)
+				}
+			}
+			if clones == 0 {
+				t.Error("the campaign made no clone of its prepared copy")
+			}
+			if j := jobOfState(st, "n4-48", shapeKindFirst); j == nil || !j.Judged {
+				t.Errorf("n4-48's first run on the clone is %+v, want it judged", j)
+			}
+		})
+	}
+}
+
 func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 	dry := func(outcomes map[string][]string, change func(*testCampaign)) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)

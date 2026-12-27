@@ -45,6 +45,7 @@ func (k shapeRunKind) control() bool { return k == shapeKindControl || k == shap
 type shapeRunRecord struct {
 	DumpSnapshot  time.Time       `json:"dump_snapshot"`
 	Copy          string          `json:"copy"`
+	CloneOf       string          `json:"clone_of,omitempty"`
 	Wave          int             `json:"wave"`
 	Kind          shapeRunKind    `json:"kind"`
 	Layout        string          `json:"layout"`
@@ -58,6 +59,8 @@ const (
 	layoutA      = "A"
 	layoutAPrime = "A'"
 )
+
+func (r shapeRunRecord) checkedCopy() string { return cmp.Or(r.CloneOf, r.Copy) }
 
 func (r shapeRunRecord) check() error {
 	switch {
@@ -294,18 +297,20 @@ func ruleRecalls(runs []judgedRun, recalls []shapeRecall) (voided []int) {
 		if r.Late || r.NextDump || rec.Kind == shapeKindControl {
 			continue
 		}
-		m := slices.IndexFunc(recalls, func(c shapeRecall) bool { return c.Copy == rec.Copy && c.DumpSnapshot.Equal(rec.DumpSnapshot) })
+		m := slices.IndexFunc(recalls, func(c shapeRecall) bool {
+			return c.Copy == rec.checkedCopy() && c.DumpSnapshot.Equal(rec.DumpSnapshot)
+		})
 		switch {
 		case m < 0:
-			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("pending: its copy %s's recall check on dump %s is not in", rec.Copy, stamp(rec.DumpSnapshot)))
+			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("pending: its copy %s's recall check on dump %s is not in", rec.checkedCopy(), stamp(rec.DumpSnapshot)))
 		case recalls[m].Fault == shapeRecallFaultAwaitingDryRun:
-			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("pending: its copy %s's recall check on dump %s waits for a fix's dry run", rec.Copy, stamp(rec.DumpSnapshot)))
+			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("pending: its copy %s's recall check on dump %s waits for a fix's dry run", rec.checkedCopy(), stamp(rec.DumpSnapshot)))
 		case recalls[m].held():
 			why := "ended " + recalls[m].Outcome
 			if recalls[m].Fault == shapeRecallFaultInput {
 				why = "ended on one of the campaign's inputs"
 			}
-			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("held: its copy %s's recall check on dump %s %s, so the copy's runs are held", rec.Copy, stamp(rec.DumpSnapshot), why))
+			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("held: its copy %s's recall check on dump %s %s, so the copy's runs are held", rec.checkedCopy(), stamp(rec.DumpSnapshot), why))
 		case recalls[m].Outcome == shapeRecallMiss:
 			c := recalls[m]
 			r.Void, r.Passes, r.VoidClass = true, false, voidRecall
@@ -336,7 +341,7 @@ func heldChecks(runs []judgedRun, recalls []shapeRecall) []shapeCopyStop {
 				dump, c.ServerCommit)
 		}
 		for _, j := range runs {
-			if rec := j.run.Record; !rec.Kind.control() && rec.Copy == c.Copy && rec.DumpSnapshot.Equal(c.DumpSnapshot) && !slices.Contains(h.Shapes, j.arg.Name) {
+			if rec := j.run.Record; !rec.Kind.control() && rec.checkedCopy() == c.Copy && rec.DumpSnapshot.Equal(c.DumpSnapshot) && !slices.Contains(h.Shapes, j.arg.Name) {
 				h.Shapes = append(h.Shapes, j.arg.Name)
 			}
 		}
@@ -357,7 +362,9 @@ func ruleCopyStops(runs []judgedRun, recalls []shapeRecall, dumps []time.Time, p
 		rec := j.run.Record
 		d := slices.IndexFunc(dumps, rec.DumpSnapshot.Equal)
 		outcome := ""
-		record := slices.IndexFunc(recalls, func(c shapeRecall) bool { return c.Copy == rec.Copy && c.DumpSnapshot.Equal(rec.DumpSnapshot) })
+		record := slices.IndexFunc(recalls, func(c shapeRecall) bool {
+			return c.Copy == rec.checkedCopy() && c.DumpSnapshot.Equal(rec.DumpSnapshot)
+		})
 		waited := !j.run.Late && !j.run.NextDump && record >= 0
 		switch {
 		case rec.Kind.control():
@@ -374,7 +381,7 @@ func ruleCopyStops(runs []judgedRun, recalls []shapeRecall, dumps []time.Time, p
 		default:
 			continue
 		}
-		at[d][j.arg.Name] = noPass{copy: rec.Copy, outcome: outcome}
+		at[d][j.arg.Name] = noPass{copy: rec.checkedCopy(), outcome: outcome}
 		shapes[j.arg.Name] = true
 	}
 	stops = []shapeCopyStop{}
@@ -1364,6 +1371,7 @@ type shapesInputs struct {
 	recalls                                      shapeRecallArgs
 	hostLost                                     shapeHostLosts
 	recallNotGating                              bool
+	cloneOf                                      map[string]string
 	stopped, stopResolutions, jobEnded           map[string]string
 	caseNone                                     map[shapeCase]string
 	table                                        *shapeTable
@@ -1443,6 +1451,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 			}
 			run.JobEnded = why
 		}
+		run.Record.CloneOf = in.cloneOf[run.Record.Copy]
 		judged = append(judged, judgedRun{arg: arg, run: run, price: price})
 		if run.HarnessFault != "" {
 			sum.HarnessFaults = append(sum.HarnessFaults, fmt.Sprintf("%s, run %s: %s", arg.Name, arg.Dir, run.HarnessFault))
@@ -2079,7 +2088,7 @@ func firstPassWave(s shapeResult, hosts map[string]shapeVerdictWave) (shapeVerdi
 			continue
 		}
 		w := shapeVerdictWave{dump: r.Record.DumpSnapshot, wave: r.Record.Wave}
-		if h, ok := hosts[recallKey(r.Record.Copy, r.Record.DumpSnapshot)]; ok && h.compare(w) > 0 {
+		if h, ok := hosts[recallKey(r.Record.checkedCopy(), r.Record.DumpSnapshot)]; ok && h.compare(w) > 0 {
 			w = h
 		}
 		if !found || w.compare(first) < 0 {
@@ -2341,12 +2350,12 @@ func ruleLateRuns(runs []judgedRun, unplaced []owedRun, derives []shapeDerive, p
 	for i := range runs {
 		j := &runs[i]
 		rec := j.run.Record
-		if j.run.NextDump || rec.Kind == shapeKindControl || !slices.ContainsFunc(noResult, func(h shapeHostLost) bool { return h.copy == rec.Copy && h.dump.Equal(rec.DumpSnapshot) }) {
+		if j.run.NextDump || rec.Kind == shapeKindControl || !slices.ContainsFunc(noResult, func(h shapeHostLost) bool { return h.copy == rec.checkedCopy() && h.dump.Equal(rec.DumpSnapshot) }) {
 			continue
 		}
 		j.hostLost, j.run.NextDump = true, true
 		j.run.LateRule = fmt.Sprintf("goes to the next dump: late for want of a place: its copy %s's recall check on dump %s has no result and no run of the copy at the head's build on that dump is left to host it; it counts toward no stop and no hold",
-			rec.Copy, stamp(rec.DumpSnapshot))
+			rec.checkedCopy(), stamp(rec.DumpSnapshot))
 		rule.moved = append(rule.moved, i)
 	}
 	together := func(j judgedRun) bool { return j.run.Record.Kind == shapeKindSecond || j.run.Record.Kind.control() }
@@ -2795,7 +2804,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 }
 
 func runShapesReport(args []string) error {
-	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-recall-not-gating] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-rehearsal WHY] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
+	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-clone-of CLONE=COPY ...] [-recall-not-gating] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-rehearsal WHY] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
 control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
@@ -2849,7 +2858,7 @@ names it) on one dump, with the server_commit it ran on and that commit's depths
 head's build (any kind but control: a first, second, rerun or ladder run, or the control-delay)
 whose instance.json name is its instance, of that copy, hosted it and gives its dump, so give that
 run's directory as a -run. A copy restored on a later dump builds its own graphs, so it has a check of
-its own. A run of the head's build (any kind but control) that replayed on its dump, neither late
+its own; a clone of a copy (-clone-of) has none, and that copy's check decides its runs. A run of the head's build (any kind but control) that replayed on its dump, neither late
 nor moved to the next dump, stands only once its copy's check on its dump passed; until then it
 is pending, counted neither way, and its shape (pending) runs nothing more. A check's outcome is
 recall.json's own (outcome): pass, miss, no_result (a non-zero exit with no readings among them),
@@ -3045,6 +3054,8 @@ none is.`)
 	fs.Var(&recalls, "recall", "one copy's recall check on one dump as COPY=FILE: recall.json with its outcome (pass, miss, no_result, control_never_falls, invalid, or setup_stop, taken only with -recall-not-gating), readings, controls, output_tail and ended_at, and the server_commit it ran on, its host a -run of that copy at the head's build (any kind but control) whose instance it names, given once no run is left to host the check again; a copy's latest record on a dump is its check there; repeated for each (default: none, so every run of the head's build is pending)")
 	var hostLost shapeHostLosts
 	fs.Var(&hostLost, "host-lost", "a copy's recall check on one dump that left no record and no run of the copy at the head's build to host it, as COPY@SNAPSHOT, the copy as run.json names it and the dump's RFC 3339 snapshot: a check with no result, whose copy's runs on that dump go to the next dump; repeated for each")
+	cloneOf := shapeTexts{flag: "clone-of", key: "CLONE", text: "COPY", by: map[string]string{}}
+	fs.Var(&cloneOf, "clone-of", "a copy that is a clone of another with the same rows and graphs, as CLONE=COPY, each as run.json names it: it has no -recall of its own, and COPY's check on a dump decides CLONE's runs there (repeated)")
 	recallNotGating := fs.Bool("recall-not-gating", false, "post each -recall check and let none gate a verdict, as the dry run's checks on the seed (recall_not_gating): no run waits on its copy's check, none is void, held or moved for one, and no copy stops for one; refused with -host-lost")
 	var limits shapeLimits
 	fs.Float64Var(&limits.cpuP95, "cpu-p95-limit", 0, "judge db.cpu.p95_1m against this share of the instance's CPU in place of the stored limit (default: the stored one)")
@@ -3073,7 +3084,7 @@ none is.`)
 		specNone[shapeCase(c)] = ref
 	}
 	in := shapesInputs{aloneExtras: extras, asked: asked, prepared: prepared, derived: derived, plans: plans, recalls: recalls, hostLost: hostLost,
-		recallNotGating: *recallNotGating, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits,
+		recallNotGating: *recallNotGating, cloneOf: cloneOf.by, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits,
 		taken: *taken, heldRulings: heldRulings.by, windowRulings: windowRulings.by, copyDied: copyDied}
 	if *tablePath != "" {
 		table, err := readShapeTable(*tablePath)
