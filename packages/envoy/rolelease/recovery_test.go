@@ -3394,9 +3394,13 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 			return step, err
 		}
 		if old := lease.Active.Projects[step.Project].Retention; old != nil && old.Through > in.Basis.Tail {
+			var identity error
 			step.Write, err = rcRewriteLease(step.Write, func(l *rolelease.Lease) {
-				l.Active.Projects[step.Project].Retention.Through = old.Through
+				d := l.Active.Projects[step.Project].Retention
+				d.Through = old.Through
+				d.RangeID, identity = native.GapRangeDigest(s2Subject(step.Project), d.StreamID, d.From, d.Through)
 			})
+			err = errors.Join(err, identity)
 		}
 		return step, err
 	}).with(func(i *rcImpl) {
