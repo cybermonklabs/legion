@@ -38,10 +38,15 @@ type TaskImportPlan struct {
 }
 
 type TaskImportAttempt struct {
-	ID                string             `json:"id" required:"true"`
-	Task              string             `json:"task" required:"true"`
-	TeamRun           string             `json:"team_run" required:"true"`
-	Current           bool               `json:"current"`
+	ID      string `json:"id" required:"true"`
+	Task    string `json:"task" required:"true"`
+	TeamRun string `json:"team_run" required:"true"`
+	Current bool   `json:"current"`
+	// Result names the attempt whose accepted result the slot keeps while another attempt holds
+	// custody. The daemon selects it where an earlier generation delivered the task and the open
+	// generation's attempt has built nothing: the open attempt stays the slot's current attempt, so
+	// its history is retained, and only when it really ends does the reader fall back to this result.
+	Result            bool               `json:"result,omitempty"`
 	StartedAt         *time.Time         `json:"started_at,omitempty"`
 	Previous          string             `json:"previous_attempt,omitempty"`
 	Inputs            []AttemptInput     `json:"inputs,omitempty"`
@@ -161,13 +166,21 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 	}
 	attempts := make(map[string]TaskImportAttempt, len(input.Attempts))
 	current := make(map[string]bool)
+	results := make(map[string]bool)
 	for _, attempt := range input.Attempts {
 		task, found := bySlug[attempt.Task]
 		if !found || completed[attempt.Task] || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
 			return answer, false, ErrTaskStale
 		}
+		// A selected result is one per task, it is not the attempt that holds custody, and it carries
+		// the accepted result it stands for. Without those an import could name a slot's result for
+		// work that never passed.
+		if attempt.Result && (results[task.ID] || attempt.Current || attempt.Report == nil || attempt.Decision != "pass") {
+			return answer, false, ErrTaskStale
+		}
 		attempts[attempt.ID] = attempt
 		current[task.ID] = current[task.ID] || attempt.Current
+		results[task.ID] = results[task.ID] || attempt.Result
 		version := 0
 		if written.Document != nil {
 			version = written.Document.Version
@@ -197,6 +210,12 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		}
 		if attempt.Current {
 			if _, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3::uuid
+				where issue_key = $1 and task_key = $2`, w.Issue, task.TaskKey(), attempt.ID); err != nil {
+				return answer, false, err
+			}
+		}
+		if attempt.Result {
+			if _, err := tx.Exec(ctx, `update workflow_task_slots set result_attempt = $3::uuid
 				where issue_key = $1 and task_key = $2`, w.Issue, task.TaskKey(), attempt.ID); err != nil {
 				return answer, false, err
 			}

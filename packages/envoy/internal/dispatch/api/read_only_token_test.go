@@ -595,8 +595,28 @@ func writesOf(statement string) ([]string, bool) {
 	return slices.Clone(answer.writes), answer.readable
 }
 
+func TestReadAuditDistinguishesQuotedMergeEvidenceFromWrites(t *testing.T) {
+	for _, example := range []struct {
+		name, statement string
+		writes          []string
+	}{
+		{name: "only reads", statement: `select jsonb_build_object('merge', head, 'notes', 'don''t update it') from pull_request_heads`},
+		{name: "writes despite a quoted verb", statement: `with held as (update issues set title = 'merge' returning key) select key from held`,
+			writes: []string{"update issues"}},
+		{name: "writes inside a dollar-quoted body", statement: `do $$ begin delete from issues where title = 'merge'; end $$`,
+			writes: []string{"delete issues"}},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			writes, readable := writesOf(example.statement)
+			if !readable || !slices.Equal(writes, example.writes) {
+				t.Fatalf("writes = %v, readable = %t, want %v and readable", writes, readable, example.writes)
+			}
+		})
+	}
+}
+
 func readWritesOf(statement string) ([]string, bool) {
-	read := pgmigrate.WithoutComments(statement)
+	read := pgmigrate.WithoutCommentsAndStrings(statement)
 	read = upsertUpdate.ReplaceAllString(read, "do upsert")
 	if mergeInto.MatchString(read) {
 		read = mergeAction.ReplaceAllString(read, "then merge_action")

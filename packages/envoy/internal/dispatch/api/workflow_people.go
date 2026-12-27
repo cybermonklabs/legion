@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -51,6 +53,80 @@ func workflowIssueAsks(people workflowstore.WorkflowPeople) []workflowIssueAsk {
 		asks = append(asks, row)
 	}
 	return asks
+}
+
+type workflowAskRead struct {
+	workflowstore.WorkflowAsk
+	QuestionTree displaymodel.DisplayTree            `json:"question_tree,omitempty"`
+	Options      []askOptionRead                     `json:"options" nullable:"false"`
+	Answer       *displaymodel.AskAnswerWithTree     `json:"answer"`
+	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution"`
+}
+
+func (a *workflowAskRead) shape(ask workflowstore.WorkflowAsk, reader *displayTreeReader) {
+	a.WorkflowAsk = ask
+	a.Options = askOptionReads(ask.Options)
+	registerAskTexts(reader, texttrees.AskContent{Question: ask.Question, Options: ask.Options}, func(text texttrees.AskText) *displaymodel.DisplayTree {
+		return askWordingTreeField(&a.QuestionTree, a.Options, text)
+	})
+	a.Answer = newAskAnswerWithTree(ask.Answer, reader)
+	a.Resolution = newAskResolutionWithTree(ask.Resolution, reader)
+}
+
+type workflowIssueAskRead struct {
+	workflowAskRead
+	Wait *workflowIssueWaitRead `json:"wait"`
+}
+
+type workflowIssueWaitRead struct {
+	workflowIssueWait
+	Answer *displaymodel.AskAnswerWithTree `json:"answer"`
+}
+
+type workflowPeopleRead struct {
+	workflowstore.WorkflowPeople
+	Approvals []workflowApprovalRead `json:"approvals" nullable:"false"`
+	Asks      []workflowAskRead      `json:"asks" nullable:"false"`
+	Waits     []workflowWaitRead     `json:"waits" nullable:"false"`
+}
+
+type workflowApprovalRead struct {
+	workflowstore.WorkflowApproval
+	Review *artifactReviewRead `json:"review"`
+}
+
+type workflowWaitRead struct {
+	workflowstore.WorkflowWait
+	Answer     *displaymodel.AskAnswerWithTree     `json:"answer"`
+	Resolution *displaymodel.AskResolutionWithTree `json:"resolution"`
+}
+
+func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *displayTreeReader) workflowPeopleRead {
+	read := workflowPeopleRead{
+		WorkflowPeople: people,
+		Approvals:      make([]workflowApprovalRead, len(people.Approvals)),
+		Asks:           make([]workflowAskRead, len(people.Asks)),
+		Waits:          make([]workflowWaitRead, len(people.Waits)),
+	}
+	for index, approval := range people.Approvals {
+		line := &read.Approvals[index]
+		line.WorkflowApproval = approval
+		if review := approval.Review; review != nil {
+			line.Review = &artifactReviewRead{ArtifactReview: *review}
+			line.Review.shape(reader)
+		}
+	}
+	for index, ask := range people.Asks {
+		read.Asks[index].shape(ask, reader)
+	}
+	for index, wait := range people.Waits {
+		read.Waits[index] = workflowWaitRead{
+			WorkflowWait: wait,
+			Answer:       newAskAnswerWithTree(wait.Answer, reader),
+			Resolution:   newAskResolutionWithTree(wait.Resolution, reader),
+		}
+	}
+	return read
 }
 
 func readWorkflowPeopleFor(ctx context.Context, q queryer, issue string, caller model.Actor) (workflowstore.WorkflowPeople, error) {

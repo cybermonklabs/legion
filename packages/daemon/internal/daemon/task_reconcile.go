@@ -1424,18 +1424,25 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 	if snapshot.Plan == nil {
 		return nil
 	}
-	type taskAttempt struct{ task, attempt string }
-	finished := make(map[taskAttempt]*dispatch.WorkflowAttempt)
+	finished := make(map[string]*dispatch.WorkflowAttempt)
 	for i := range snapshot.Attempts {
 		attempt := &snapshot.Attempts[i]
-		if attempt.Current && attempt.PassStands {
-			finished[taskAttempt{attempt.TaskKey, attempt.ID}] = attempt
+		if !attempt.PassStands || attempt.TaskKey == "" || attempt.ID == "" {
+			continue
+		}
+		// Dispatch sets PassStands on only the selected result, including after release.
+		if _, duplicate := finished[attempt.TaskKey]; duplicate {
+			finished[attempt.TaskKey] = nil
+		} else {
+			finished[attempt.TaskKey] = attempt
 		}
 	}
 	if snapshot.People != nil {
 		for _, wait := range snapshot.People.Waits {
 			if wait.Current && wait.AcknowledgedEventID == nil && wait.TaskKey != nil && wait.Attempt != nil {
-				delete(finished, taskAttempt{*wait.TaskKey, *wait.Attempt})
+				if attempt := finished[*wait.TaskKey]; attempt != nil && attempt.ID == *wait.Attempt {
+					delete(finished, *wait.TaskKey)
+				}
 			}
 		}
 	}
@@ -1449,7 +1456,11 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 			continue
 		}
 		slot := slots[task.ID]
-		attempt := finished[taskAttempt{slot.Key, slot.Attempt}]
+		attempt := finished[slot.Key]
+		held := slot.Attempt != ""
+		if attempt != nil && (attempt.Current != held || held && attempt.ID != slot.Attempt) {
+			attempt = nil
+		}
 		// Older Dispatch versions omit the selected delivery decision.
 		deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
 		if slot.DeliveryReady != nil {
@@ -1511,7 +1522,11 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		if err != nil {
 			return basis{}, err
 		}
-		read := basis{group: experiment.GroupOf(rows[issue]).Plan}
+		assigned := experiment.GroupOf(rows[issue])
+		read := basis{group: assigned.Plan}
+		if read.group == string(config.PlanGroupOwnerAlone) && !assigned.OwnerAlone() {
+			read.group = ""
+		}
 		if attempt == "" {
 			return read, nil
 		}

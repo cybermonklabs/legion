@@ -185,6 +185,7 @@ func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Adm
 	}
 }
 
+// Check the root's wake and the member's separate return after its own resume.
 func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *returnedMemberLog) {
 	t.Helper()
 	for _, key := range rmMembers {
@@ -210,6 +211,27 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	if got := issue(t, pool, rmReopened); got.Tree != rmRoot || got.Phase != phase.Admitted || got.Generation != 2 {
 		t.Fatalf("the reopened %s = %#v, want it re-entered at admitted on generation 2 in %s's tree", rmReopened, got, rmRoot)
 	}
+	if got := issue(t, pool, rmImplementing); got.StoppedBy != "" {
+		if got.StoppedBy != rmRoot {
+			t.Fatalf("the returning member %s is stopped by %q, want its own root %s", rmImplementing, got.StoppedBy, rmRoot)
+		}
+		assertMemberReturnLine(t, pool, admission, true)
+		// Model the committed stop release from the member's own checked resume.
+		if err := store.TransactAdmission(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			changed, err := record.NewStore().ResumeStopped(ctx, tx, rmImplementing)
+			if err == nil && !slices.Equal(changed, []string{rmImplementing}) {
+				t.Fatalf("the member's own resume cleared %v, want only %s", changed, rmImplementing)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertMemberReturnLine(t, pool, admission, false)
+}
+
+func assertMemberReturnLine(t *testing.T, pool *pgxpool.Pool, admission *Admission, stopped bool) {
+	t.Helper()
 	reader := returningMemberAdmission(t, pool, admission.cap)
 	ctx := reader.ReadTaskAdmission(t.Context(), rmMembers)
 	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -219,10 +241,19 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 		}
 		facts := judged.judgedFacts
 		open := facts.Gates[rmRoot].Open()
-		returned := slices.ContainsFunc(judged.line, func(entry record.LineEntry) bool {
-			return entry.Issue.Key == rmImplementing && entry.Kind == record.LineReturning && entry.ReadyTaskWork
-		})
+		at := slices.IndexFunc(judged.line, func(entry record.LineEntry) bool { return entry.Issue.Key == rmImplementing })
+		returned := at >= 0 && judged.line[at].Kind == record.LineReturning && judged.line[at].ReadyTaskWork
 		held := slices.ContainsFunc(judged.slots, func(slot record.Slot) bool { return slot.Issue == rmImplementing })
+		if facts.StoppedIssues[rmImplementing] != stopped || !facts.ReadyTaskWork[rmImplementing] {
+			t.Fatalf("member %s: stopped %t, current ready task %t; want stopped %t and ready work",
+				rmImplementing, facts.StoppedIssues[rmImplementing], facts.ReadyTaskWork[rmImplementing], stopped)
+		}
+		if stopped && (held || at >= 0) {
+			t.Fatalf("the root's resume gave the stopped member %s a slot or a returning place", rmImplementing)
+		}
+		if stopped {
+			return nil
+		}
 		if open && !held && !returned {
 			t.Fatalf("the active returning member %s was absent from the line with its current ready task and its root's gate open", rmImplementing)
 		}
@@ -540,6 +571,10 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 			endTestPause(t, pool, pause, fixedNow)
 			applyFact(t, pool, admission, "resumed", intake.ProjectResumed{})
 			row.after(t, pool, admission)
+			if got := issue(t, pool, rmImplementing); got.StoppedBy != rmRoot {
+				t.Fatalf("after the project and root resumed, member %s is stopped by %q, want %s until its own resume",
+					rmImplementing, got.StoppedBy, rmRoot)
+			}
 			assertMembersBack(t, pool, admission, lines)
 		})
 	}

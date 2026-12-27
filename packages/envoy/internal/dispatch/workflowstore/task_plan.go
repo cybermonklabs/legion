@@ -142,6 +142,28 @@ func taskExecutionDefinition(task PlanTask) PlanTask {
 	return task
 }
 
+func (p *Plan) FixedGroup() bool {
+	return p != nil && (p.Group == "default" || p.Group == "owner-alone")
+}
+
+// AllowsDefaultWorkText accepts only a body change on the saved generated work
+// task. Selecting the first document may attach its blocks, but keeps the slots.
+func (p *Plan) AllowsDefaultWorkText(tasks []PlanTask) bool {
+	return slices.EqualFunc(p.Tasks, tasks, func(held, next PlanTask) bool {
+		if held.TaskKey() != next.TaskKey() {
+			return false
+		}
+		if p.Document == nil && held.BlockID == "" {
+			next.BlockID = ""
+		}
+		held.slotKey, next.slotKey = "", ""
+		if held.ID == "implementer" && held.Role == "implementer" {
+			next.Text = held.Text
+		}
+		return reflect.DeepEqual(held, next)
+	})
+}
+
 func taskNeeds(task PlanTask) []string {
 	if task.Needs == nil {
 		return nil

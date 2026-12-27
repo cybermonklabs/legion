@@ -3,6 +3,7 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_sc
 load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//scripts/e2e/lib:plugin_pack.bzl", "plugin_pack")
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
 load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
 
@@ -126,6 +127,18 @@ _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
 _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 
+_CONTROLLER_P0_DATA = _RIG_DATA + [
+    "//:go_work",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/daemon/internal/api:test_files",
+    "//packages/daemon/internal/daemon:test_files",
+    "//packages/daemon/internal/workflow:all_files",
+    "//packages/envoy/internal/testnats:go_files",
+    "//packages/pi-envoy:package.json",
+]
+
+plugin_pack(name = "rig_plugins")
+
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
@@ -133,6 +146,7 @@ _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+    "SKILL_SCENARIOS_PREBUILT_PLUGINS": ":rig_plugins",
 }
 
 _RIG_ENV = dict(
@@ -324,25 +338,35 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-bun_test(
-    name = "bun_test_controller_p0",
-    size = "small",
-    srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n",
-    bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
-    deadline = 60,
-    env = _RIG_ENV,
-    git_index = "objects",
-    overlay = API_GENERATED,
-    script = None,
-    services = [
-        "nats_jetstream",
-        "postgres_bun",
-    ],
-    tags = ["x86_64"],
-    tools = _GO_TOOLS + ["postgresql"],
-)
+[
+    bun_test(
+        name = "bun_test_controller_p0_" + case,
+        size = "small",
+        srcs = _CONTROLLER_P0_TESTS,
+        before = _LANES_BEFORE + "\n",
+        bun_args = [
+            "--timeout=60000",
+            "--test-name-pattern=^controller-p0.%s:" % case.upper(),
+        ] + _CONTROLLER_P0_TESTS,
+        data = _CONTROLLER_P0_DATA + _RIG_BINARIES.values(),
+        deadline = 60,
+        env = _RIG_ENV,
+        git_index = "objects",
+        overlay = API_GENERATED,
+        script = None,
+        services = [
+            "nats_jetstream",
+            "postgres_bun",
+        ],
+        tags = ["x86_64"],
+        tools = _GO_TOOLS + ["postgresql"],
+    )
+    for case in [
+        "t36",
+        "t37",
+        "texts",
+    ]
+]
 
 bun_test(
     name = "bun_test_replay",

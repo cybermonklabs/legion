@@ -88,6 +88,84 @@ func (f taskSettlementFixture) requireStoredDecision(t *testing.T, receipt, want
 	}
 }
 
+func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
+	f := newTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": true},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
+	const other = settlementPull + 1
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	writeHead(t, f.database, settlementRepo, other, taskWorkflowHead, "open", f.issue.Key)
+	seedExec(t, f.database, "record each pull's branch and attribution", `
+		update pull_request_heads set attribution_complete = true, head_ref = case when number = $3 then 'plain' else 'checked' end
+		where repo = $1 and issue_key = $2`, settlementRepo, f.issue.Key, settlementPull)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	verifyFixturePullRepository(t, f.database, settlementRepo, other)
+	document := createIssueDocument(t, f.handler, f.issue.Key, "verification.md",
+		checkStatesBlock("build", ciCheckOrdinary+` branches="checked"`, "Check the protected change."))
+
+	implementer := f.worker(t, "session-scoped-implementer")
+	work := f.take(t, "work", f.team)
+	f.reportFor(t, work, f.confirmAt(t, work, implementer, taskWorkflowHead), implementer,
+		report.Facts{Summary: "Implemented the intended change", Commit: taskWorkflowHead, Body: "{}"})
+	tester := f.worker(t, "session-scoped-tester")
+	test := f.take(t, "test", f.team)
+	binding := f.confirmAt(t, test, tester, taskWorkflowHead)
+	requireMerger := func(label string, ready bool) {
+		t.Helper()
+		view := f.workflow(t)
+		merge := false
+		for _, slot := range view.Tasks {
+			merge = merge || slot.Role == "merger" && slot.Ready
+		}
+		if merge != ready {
+			t.Fatalf("%s: merger ready = %t, want %t: %+v", label, merge, ready, view.Tasks)
+		}
+	}
+	publish := func(checked int, state, reason, ci string) {
+		t.Helper()
+		set := headStates{repo: settlementRepo, head: taskWorkflowHead, verificationVersion: 1,
+			pullRequests: []int{settlementPull, other}, checks: []string{"build"},
+			states: []checkStateAt{{check: "build", version: 1, state: state, reason: reason, ciCase: ci}}}
+		for _, number := range set.pullRequests {
+			scope := workflowstore.PullCheckScope{Repository: settlementRepo, Number: number, Branch: "plain", Checks: []string{}}
+			if number == checked {
+				scope.Branch, scope.Checks = "checked", []string{"build"}
+			}
+			set.pullChecks = append(set.pullChecks, scope)
+		}
+		if _, err := f.settler.publish(t.Context(), f.issue.Key, nil, 0,
+			checkStatesComputed{artifact: &document.ID, heads: []headStates{set}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish(other, "no", "no_result", "not_completed")
+	pass := f.reportFor(t, test, binding, tester, report.Facts{
+		Summary: "The tested behavior works", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}",
+	})
+	requireMerger("a different pull owes the check", true)
+	seedExec(t, f.database, "switch the pull branches without changing their head", `
+		update pull_request_heads set head_ref = case when number = $3 then 'checked' else 'plain' end
+		where repo = $1 and issue_key = $2`, settlementRepo, f.issue.Key, settlementPull)
+	requireMerger("the same head now has a different applicability branch", false)
+	publish(settlementPull, "no", "no_result", "not_completed")
+	requireMerger("the required check is pending on this pull", false)
+	if got := taskAttemptIn(t, f.workflow(t), test); !got.PassStands || got.Report == nil || got.Report.ID != pass.ID {
+		t.Fatalf("the pending job changed the tester's authored pass: %+v", got)
+	}
+	publish(settlementPull, "no", "fail", "failure")
+	requireMerger("the required check failed on this pull", false)
+	failed := f.workflow(t)
+	if len(failed.CIFailures) != 1 || failed.CIFailures[0].Source != work || failed.CIFailures[0].Head != taskWorkflowHead {
+		t.Fatalf("the failure did not open one repair on the exact subject: %+v", failed.CIFailures)
+	}
+	fix := failed.CIFailures[0].Fix
+	f.reportFor(t, fix, f.confirmAt(t, fix, implementer, taskWorkflowHead), implementer,
+		report.Facts{Summary: "Requested a rerun without changing the revision", Commit: taskWorkflowHead, Body: "{}"})
+	requireMerger("finishing the fix does not pass the failed check", false)
+	publish(settlementPull, "yes", "", "success")
+	requireMerger("the current exact check passed", true)
+}
+
 func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []string{"exact delivery", "changed head", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
@@ -568,6 +646,114 @@ func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
 	unchanged := f.workflow(t)
 	if len(unchanged.CIFailures) != 1 || len(unchanged.FailureRounds) != 0 || len(unchanged.Attempts) != 2 {
 		t.Fatalf("the same reported revision and check started a second fix: %+v", unchanged)
+	}
+}
+
+func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
+	f := newTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": true},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
+	work := f.take(t, "work", f.team)
+	implementer := f.worker(t, "session-unchanged-implementer")
+	f.reportFor(t, work, f.confirmAt(t, work, implementer, taskWorkflowHead), implementer,
+		report.Facts{Summary: "Implemented the change", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}"})
+	test := f.take(t, "test", f.team)
+	tester := f.worker(t, "session-unchanged-tester")
+	binding := f.confirmAt(t, test, tester, taskWorkflowHead)
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{
+		check: "build", state: "no", reason: "no_result", ciCase: "not_completed", version: 1,
+	})
+	pass := f.reportFor(t, test, binding, tester, report.Facts{
+		Summary: "Observed the expected behavior", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}",
+	})
+	failed := checkStateAt{check: "build", state: "no", reason: "fail", ciCase: "failure", version: 1}
+	f.publishAt(t, taskWorkflowHead, nil, failed)
+	view := f.workflow(t)
+	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Head != taskWorkflowHead {
+		t.Fatalf("the required job did not open one fix for the tested work: %+v", view.CIFailures)
+	}
+	if got := taskAttemptIn(t, view, test); got.Report == nil || got.Report.ID != pass.ID || got.Decision == "fail" {
+		t.Fatalf("the failed CI job supplanted the tester's authored pass: %+v", got)
+	}
+	fix := view.CIFailures[0].Fix
+	f.reportFor(t, fix, f.confirmAt(t, fix, implementer, taskWorkflowHead), implementer,
+		report.Facts{Summary: "Inspected the failure without changing the work", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}"})
+	f.publishAt(t, taskWorkflowHead, nil, failed)
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "build", state: "yes", ciCase: "success", version: 1})
+	final := f.workflow(t)
+	if got := taskAttemptIn(t, final, test); !got.Current || !got.PassStands || got.Report == nil || got.Report.ID != pass.ID {
+		t.Fatalf("the passing rerun did not preserve the original test report: %+v", got)
+	}
+	if len(final.CIFailures) != 1 || len(final.FailureRounds) != 0 || len(final.Attempts) != 3 {
+		t.Fatalf("the unchanged fix or its replay started other work: %d fixes, %d rounds, %d attempts",
+			len(final.CIFailures), len(final.FailureRounds), len(final.Attempts))
+	}
+}
+
+func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.T) {
+	for _, example := range []struct {
+		name   string
+		passes bool
+	}{
+		{name: "still failing"},
+		{name: "passed before the fix reported", passes: true},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+			const architect = "session-unresolved-job-architect"
+			wantStatus(t, "record the issue's assigned architect", f.call(t, http.MethodPut,
+				"/role-holder-session-set", f.daemon,
+				map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect}}}), http.StatusOK)
+			confirmed, err := currentTaskArchitect(t.Context(), f.database.Pool, f.issue.Key)
+			if err != nil || confirmed != architect {
+				t.Fatalf("fixture did not prove the assigned architect: %q (%v)", confirmed, err)
+			}
+			worker := f.worker(t, "session-unresolved-job-implementer")
+			work := f.take(t, "work", f.team)
+			f.reportFor(t, work, f.confirmAt(t, work, worker, taskWorkflowHead), worker,
+				report.Facts{Summary: "Implemented the work", Commit: taskWorkflowHead, Body: "{}"})
+			const logURL = "https://github.com/example-org/source/actions/runs/21/job/34"
+			failed := checkStateAt{check: "build", state: "no", reason: "fail", ciCase: "failure",
+				version: 1, ciJobName: "unit", ciLogURL: logURL}
+			f.publishAt(t, taskWorkflowHead, nil, failed)
+			view := f.workflow(t)
+			if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Head != taskWorkflowHead {
+				t.Fatalf("no exact current repair for the reported head: %+v", view.CIFailures)
+			}
+			jobNotices := func() []taskCIDelivery {
+				var selected []taskCIDelivery
+				for _, notice := range taskCIFailureDeliveries(t, f) {
+					if strings.Contains(notice.Body, logURL) {
+						selected = append(selected, notice)
+					}
+				}
+				return selected
+			}
+			fix := view.CIFailures[0].Fix
+			binding := f.confirmAt(t, fix, worker, taskWorkflowHead)
+			if notices := jobNotices(); len(notices) != 0 {
+				t.Fatalf("the repair had not reported but the job already had a notice: %+v", notices)
+			}
+			if example.passes {
+				f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "build", state: "yes", ciCase: "success", version: 1})
+			}
+			facts := report.Facts{Summary: "Inspected the job without changing the work", Commit: taskWorkflowHead, Body: "{}"}
+			receipt := f.reportFor(t, fix, binding, worker, facts)
+			if replay := f.reportFor(t, fix, binding, worker, facts); replay.ID != receipt.ID {
+				t.Fatalf("same report replayed with a different receipt: %+v", replay)
+			}
+			notices := jobNotices()
+			if example.passes {
+				if len(notices) != 0 {
+					t.Fatalf("the recovered job sent an unresolved-failure notice: %+v", notices)
+				}
+				return
+			}
+			if len(notices) != 1 || notices[0].Target != "session:"+architect || notices[0].Type != report.Event ||
+				!strings.Contains(notices[0].Body, receipt.ID) || !strings.Contains(notices[0].Body, taskWorkflowHead) {
+				t.Fatalf("the unchanged fix and its replay must send one exact notice to %s: %+v", architect, notices)
+			}
+		})
 	}
 }
 

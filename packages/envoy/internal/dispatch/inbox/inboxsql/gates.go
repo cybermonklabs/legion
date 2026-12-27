@@ -41,6 +41,16 @@ var AliasedVerificationRole = DocumentRolePredicate("a", model.ArtifactRoleVerif
 // project does not remove the issue from its own project's gate.
 const IssueGateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
 
+// VerificationApprovalApplies uses issue i and its project p.
+const VerificationApprovalApplies = "(not " + IssueGateRoot + " or cardinality(p.gated_steps) > 0)"
+
+var VerificationApprovalSQL = docs.StandingDesignVersionSQL("(case when " + VerificationApprovalApplies + " then a.id end)")
+
+// VerificationInputVersion selects the same document input as the merge
+// checks, in queries with artifact a and a lateral VerificationApprovalSQL.
+const VerificationInputVersion = `coalesce(approved.version,
+	(select max(number) from artifact_versions where artifact_id = a.id), 0)`
+
 // gateStoredSteps is the project's stored list without the retired `decisions` step, as every
 // read of a stored list reads it (gatedStepsWithout): a list of that step alone is [spec].
 // kept for one release: check-narrowings

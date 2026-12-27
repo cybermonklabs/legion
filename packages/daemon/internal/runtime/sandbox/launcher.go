@@ -759,7 +759,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 			workspace.TaskRepositoryVariable+"="+l.spec.Repository.String(),
 			workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
 	}
-	if r.captureSessionEvidence && !l.runsClaude() {
+	if r.captureSessionEvidence && l.runsOMP() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
 	}
 	files := maps.Clone(l.secrets)
@@ -790,12 +790,15 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		TaskScope: l.spec.TaskScope,
 		Argv:      append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
-		ResumeFile: l.spec.ResumeSessionFile, GitHubCredential: l.gitHubCredential,
+		GitHubCredential: l.gitHubCredential,
 	}
-	if !l.spec.ResumeByAgent {
-		command.ResumeSession = l.spec.ResumeSession
+	if !l.runsCodex() {
+		command.ResumeFile = l.spec.ResumeSessionFile
+		if !l.spec.ResumeByAgent {
+			command.ResumeSession = l.spec.ResumeSession
+		}
 	}
-	if !l.runsClaude() {
+	if l.runsOMP() {
 		command.AgentExecutable = agent[0]
 	}
 	return command

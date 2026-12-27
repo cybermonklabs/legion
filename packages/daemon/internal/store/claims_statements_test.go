@@ -166,7 +166,8 @@ func (f *planFixture) inTx(ctx context.Context, body func(ctx context.Context, t
 
 type planBound struct {
 	pgplan.Bound
-	claimsMayBePruned bool
+	claimsMayBePruned     bool
+	independentScanBounds bool
 }
 
 type planRow struct {
@@ -232,6 +233,11 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 			for i, statement := range statements {
 				key := row.keys[min(i, len(row.keys)-1)]
 				pgplan.Require(t, key, statement, "claims", row.bounds[i].Bound)
+				if row.bounds[i].independentScanBounds {
+					for _, measured := range statement.Measured {
+						requireIndependentClaimScans(t, key, measured, row.bounds[i].Scans)
+					}
+				}
 				if row.bounds[i].SeqRows == 0 && len(row.bounds[i].Scans) > 0 {
 					for _, measured := range statement.Measured {
 						if len(pgplan.IndexScans(t, measured.Plan, "claims")) == 0 {
@@ -250,6 +256,25 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 		})
 	}
 	return keys
+}
+
+func requireIndependentClaimScans(t *testing.T, key string, measured pgplan.Measurement, bounds []pgplan.Scan) {
+	t.Helper()
+	scans := pgplan.IndexScans(t, measured.Plan, "claims")
+	for _, bound := range bounds {
+		var read float64
+		var found bool
+		for _, scan := range scans {
+			if scan.Index == bound.Index && scan.Loops > 0 {
+				found = true
+				read += scan.Loops * (scan.Rows + scan.RowsRemovedByFilter + scan.RowsRemovedByIndexRecheck)
+			}
+		}
+		if !found || read > float64(bound.Rows) {
+			t.Errorf("%s: %s plan read %g rows through %s (present: %t); want that scan present and at most %d rows\n%s",
+				key, measured.Form, read, bound.Index, found, bound.Rows, pgplan.Outline(t, measured.Plan))
+		}
+	}
 }
 
 type inventoryLine struct {
@@ -519,10 +544,16 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.PodKeepOf(ctx, "legion", "LEGION-41")
 			return err
 		}),
-		one("internal/store Store.PlanAgents 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
-			return err
-		}),
+		{
+			keys: []string{"internal/store Store.PlanAgents 1"},
+			// Two retained agent tokens and two claims of LEGION-41 are separate reads.
+			bounds: []planBound{{Bound: scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2}, byIssueScan(2)),
+				independentScanBounds: true}},
+			call: func(ctx context.Context, f *planFixture) error {
+				_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
+				return err
+			},
+		},
 		one("internal/store recordDecline 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", planIssue, noReader)
 			return err

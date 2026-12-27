@@ -3,6 +3,10 @@ package workflowstore
 import (
 	"maps"
 	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type TaskDependentNotice struct {
@@ -198,6 +202,42 @@ func (w *TaskWorkflow) taskAttestations(failed map[string]bool) []taskNoticeChan
 		}
 	}
 	return attestations
+}
+
+// UnresolvedCIFixFailures returns the current failed jobs an unchanged fix did
+// not resolve. A different candidate or a superseded check does not qualify.
+func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFailure {
+	fix := w.Attempt(run)
+	if !w.Open || fix == nil || !fix.Current || fix.FixCheck == "" || fix.Report == nil ||
+		fix.Report.ID != receipt || fix.Report.Commit == "" || fix.Decision != "pass" {
+		return nil
+	}
+	var unresolved []TaskCIFailure
+	for _, failure := range w.CIFailures {
+		if failure.Fix != run || failure.Head != fix.Report.Commit {
+			continue
+		}
+		source := w.Attempt(failure.Source)
+		if source == nil || source.ID != fix.Previous || source.TaskKey != fix.TaskKey {
+			continue
+		}
+		pull := w.ReportedPull(source)
+		if pull == nil || pull.State != "open" || pull.Head != failure.Head ||
+			!strings.EqualFold(pull.Repository, failure.Repository) {
+			continue
+		}
+		set := w.checkSet(failure.Repository, failure.Head)
+		if set == nil || !set.Current || !slices.Contains(set.pullRequests, pull.Number) {
+			continue
+		}
+		if slices.ContainsFunc(set.Checks, func(check TaskCheck) bool {
+			return check.ID == failure.Check && check.Cursor != 0 && check.State == model.PassStandsNo &&
+				check.Reason == model.PassSubjectReasonFail && cicase.Ended(check.CI)
+		}) {
+			unresolved = append(unresolved, failure)
+		}
+	}
+	return unresolved
 }
 
 // ActiveCIFixTargets returns the running repairs already holding the exact accepted finding.

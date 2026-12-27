@@ -31,6 +31,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
 	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
 	reflect.TypeOf(workflowstore.PlanTask{}):          "AttemptPlanTask",
+	reflect.TypeOf(issueWorkflowRead{}):               "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(acceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(acceptedDelivery{}):         "AcceptedMessageDelivery",

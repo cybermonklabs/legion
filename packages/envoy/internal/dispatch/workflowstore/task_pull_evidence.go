@@ -193,7 +193,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		var readiness *taskPullWindowReadiness
 		var configured, baseCurrent, policyCurrent bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts,
+			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.applicabilityBranch, &p.applicabilityRepository,
+			&p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts,
 			&readiness, &configured, &baseCurrent, &policyCurrent); err != nil {
 			return err
 		}
@@ -335,6 +336,8 @@ const taskPullEvidenceQuery = `
 	         and h.state = 'merged' and coalesce(h.merge_commit_sha, '') <> '',
 	       case when proof.own then h.repo else '' end,
 	       coalesce(s.original_author, ''), coalesce(s.original_branch, ''),
+	       case when pull_request_head_in_repo(h.repo, h.number) then coalesce(h.head_ref, '') else '' end,
+	       coalesce(h.read_via, h.repo),
 	       array(select c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha

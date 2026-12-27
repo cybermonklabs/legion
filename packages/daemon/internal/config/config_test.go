@@ -524,6 +524,18 @@ func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 	}
 }
 
+func TestBrokeredTmuxWithCodexNeedsASharedDispatchFileOnlyForClaude(t *testing.T) {
+	const codex = "runtime: {tmux: {pane_env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example, LEGION_CODEX_TOKEN_FILE: /var/run/operator/token}}}\n"
+	base := strings.Replace(minimalFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1) + brokerOn + codex
+	cfg, err := LoadForValidation(writeConfigFile(t, base+"worker_backends: {implementer: codex}\n"), noEnv)
+	if err != nil || !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "" {
+		t.Fatalf("broker-only tmux requires no shared Dispatch file, got %v", err)
+	}
+	if _, err := LoadForValidation(writeConfigFile(t, base+"worker_backends: {implementer: codex, reviewer: claude}\n"), noEnv); err == nil || !strings.Contains(err.Error(), "needs dispatch_token_file") {
+		t.Fatalf("combined Claude and Codex tmux without the Claude bearer's path: %v", err)
+	}
+}
+
 func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 	const transition = "dispatch_token_transition_file: tokens/DISPATCH_TOKEN\n"
 	const refusal = "dispatch_token_transition_file is set but dispatch_token_broker is not true: the file holds the shared Dispatch token a pod built before dispatch_token_broker gets, so the daemon reads it only under that setting"

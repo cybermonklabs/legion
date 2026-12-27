@@ -63,6 +63,30 @@ func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 				dedupeID: taskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
 			})
 		}
+		failures := workflow.UnresolvedCIFixFailures(receipt.Run, receipt.ID)
+		if len(failures) == 0 {
+			continue
+		}
+		architect, err := currentTaskArchitect(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		if architect == "" {
+			continue
+		}
+		for _, failure := range failures {
+			body := fmt.Sprintf("The CI fix reported no change. Check `%s` still fails at revision `%s`. Fix report `%s`.",
+				failure.Check, failure.Head, receipt.ID)
+			if failure.JobName != nil {
+				body += " Job: " + *failure.JobName + "."
+			}
+			if failure.LogURL != nil {
+				body += " " + *failure.LogURL
+			}
+			messages = append(messages, taskNoticeMessage{
+				session: architect, body: body, sourceID: finding.event.ID, sourceSeq: int64(finding.event.Seq),
+			})
+		}
 	}
 	return appendTaskNotices(ctx, tx, broker, issue, messages)
 }

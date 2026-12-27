@@ -93,6 +93,9 @@ func (s *server) importedPlanText(ctx context.Context, q queryer, issue string, 
 		if old.Text == next.Text && old.Guidance == next.Guidance {
 			continue
 		}
+		if held.FixedGroup() && (old.ID != "default" || old.Guidance != next.Guidance) {
+			return nil, errorf(apicode.PlanInput, "the recorded plan experiment allows only the default work task's text to change")
+		}
 		task := &tasks[i]
 		if old.Text != next.Text {
 			switch {

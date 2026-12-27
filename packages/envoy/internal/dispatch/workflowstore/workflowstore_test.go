@@ -766,8 +766,14 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if !slices.Equal(workflow.columns, priority.columns) {
 			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
 		}
-		if !slices.Equal(workflow.indexes, priority.indexes) {
-			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair[1], workflow.indexes, pair[0], priority.indexes)
+		wantIndexes := priority.indexes
+		if pair[1] == "workflow_nodes" {
+			// Reverse lookups of plans with qualified needs or child issues use this index.
+			wantIndexes = append(wantIndexes, "CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes "+
+				"USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
+		}
+		if !slices.Equal(workflow.indexes, wantIndexes) {
+			t.Errorf("%s carries the indexes\n%v\nwant\n%v", pair[1], workflow.indexes, wantIndexes)
 		}
 	}
 }

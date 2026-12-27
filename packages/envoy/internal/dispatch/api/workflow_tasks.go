@@ -33,6 +33,12 @@ type issueWorkflowSnapshot struct {
 	OpeningPullRequest *report.ResultPullRequest    `json:"opening_pull_request" nullable:"true"`
 }
 
+type issueWorkflowRead struct {
+	issueWorkflowSnapshot
+	People workflowPeopleRead     `json:"people"`
+	Asks   []workflowIssueAskRead `json:"asks" nullable:"false"`
+}
+
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
@@ -64,6 +70,29 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
+	if wantsDisplayTrees(r) {
+		trees := builtDisplayTrees(true)
+		read := issueWorkflowRead{
+			issueWorkflowSnapshot: answer,
+			People:                newWorkflowPeopleRead(answer.People, trees),
+			Asks:                  make([]workflowIssueAskRead, len(answer.Asks)),
+		}
+		for index, ask := range answer.Asks {
+			if wait := ask.Wait; wait != nil {
+				read.Asks[index].Wait = &workflowIssueWaitRead{
+					workflowIssueWait: *wait,
+					Answer:            newAskAnswerWithTree(wait.Answer, trees),
+				}
+			}
+		}
+		trees.resolve()
+		// workflowIssueAsks keeps the same ask rows in the same order and adds their waits.
+		for index := range read.Asks {
+			read.Asks[index].workflowAskRead = read.People.Asks[index]
+		}
+		WriteJSON(w, http.StatusOK, read)
+		return
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -958,7 +987,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if decision == "" {
 		decision = "pass"
 	}
-	if a.Definition.Testing() {
+	if a.Definition.Testing() && decision != "fail" {
 		decision, serial = workflow.TestingDecision(placement, facts.Commit, historical)
 	}
 	if !historical && decision == "pass" && !workflow.InputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {

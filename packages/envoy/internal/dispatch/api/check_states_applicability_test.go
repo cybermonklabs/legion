@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -141,6 +142,61 @@ func TestTheSettlerUnionsTheChecksOfPullRequestsAtOneCommit(t *testing.T) {
 	writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerPartBranch, formerA, formerC, formerSecond(20))
 	settleOwed(t, rig)
 	requireSettlerCheckSet(t, rig, formerA, "p", "w")
+}
+
+func TestTheSettlerRefreshesScopeWhenTheCheckUnionDoesNotChange(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesBlock("p", ciCheckOrdinary+` branches="`+settlerPartBranch+`"`, "Check the part."))
+	writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerPartBranch, "", formerA, formerSecond(0))
+	writeSettlerBranchHead(t, rig, ciJobRepository, 2, settlerWholeBranch, "", formerA, formerSecond(0))
+	requireScope := func(checked, empty int) {
+		t.Helper()
+		requireSettlerCheckSet(t, rig, formerA, "p")
+		var scope *workflowstore.PublishedPullChecks
+		var seq int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select pull_checks, event_seq from check_state_sets where issue_key = $1 and repo = $2 and head_sha = $3`,
+			rig.issue, ciJobRepository, formerA).Scan(&scope, &seq); err != nil {
+			t.Fatal(err)
+		}
+		if scope == nil || scope.EventSeq != seq || seq == 0 || scope.VerificationVersion < 1 || len(scope.Pulls) != 2 {
+			t.Fatalf("published scope does not identify the current check set: %+v at %d", scope, seq)
+		}
+		for _, input := range scope.Pulls {
+			switch input.Number {
+			case checked:
+				if input.Repository != ciJobRepository || input.Branch != settlerPartBranch || !slices.Equal(input.Checks, []string{"p"}) {
+					t.Fatalf("pull %d does not own the required check: %+v", checked, input)
+				}
+			case empty:
+				if input.Repository != ciJobRepository || input.Branch != settlerWholeBranch || input.Checks == nil || len(input.Checks) != 0 {
+					t.Fatalf("pull %d has no known empty scope: %+v", empty, input)
+				}
+			default:
+				t.Fatalf("unexpected pull in the scope: %+v", input)
+			}
+		}
+	}
+	settleOwed(t, rig)
+	requireScope(1, 2)
+	// A previous image's published set has all existing verdicts but no
+	// applicability. The normal repair must refresh it without a new mark.
+	rig.exec(t, `update check_state_sets set pull_checks = null where issue_key = $1`, rig.issue)
+	if ran, failed, _ := rig.settler.settle(t.Context(), rig.issue); !ran || failed {
+		t.Fatalf("repair of a previous image's unscoped publication: ran=%t failed=%t", ran, failed)
+	}
+	requireScope(1, 2)
+	// An older publisher can also update the containing set without replacing
+	// the scope. Its new event cursor makes the old scope inapplicable.
+	rig.exec(t, `update check_state_sets set event_seq = event_seq + 1 where issue_key = $1`, rig.issue)
+	if ran, failed, _ := rig.settler.settle(t.Context(), rig.issue); !ran || failed {
+		t.Fatalf("repair after older-image publication: ran=%t failed=%t", ran, failed)
+	}
+	requireScope(1, 2)
+	writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerWholeBranch, formerA, formerA, formerSecond(10))
+	writeSettlerBranchHead(t, rig, ciJobRepository, 2, settlerPartBranch, formerA, formerA, formerSecond(10))
+	settleOwed(t, rig)
+	requireScope(2, 1)
 }
 
 func TestTheSettlerUnionsChecksOfParentAndForkPullRequestsWithTheSameNumber(t *testing.T) {

@@ -214,6 +214,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		pull != nil && (pull.State != "open" || !pull.holdsReport(source.Report)) {
 		return nil, false
 	}
+	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) {
+		return nil, false
+	}
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
 		return nil, false
 	}

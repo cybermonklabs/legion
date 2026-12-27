@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -144,6 +144,23 @@ type TaskCheckSet struct {
 	Current      bool        `json:"current"`
 	Checks       []TaskCheck `json:"checks" nullable:"false"`
 	pullRequests []int
+	checkArtifact string
+	pullChecks   *PublishedPullChecks
+}
+
+// PublishedPullChecks records which published states belong to each pull.
+// The event cursor binds the projection to the containing check state set.
+type PublishedPullChecks struct {
+	EventSeq int64            `json:"event_seq"`
+	VerificationVersion int `json:"verification_version"`
+	Pulls    []PullCheckScope `json:"pulls"`
+}
+
+type PullCheckScope struct {
+	Repository string `json:"repository"`
+	Number int      `json:"number"`
+	Branch string   `json:"branch"`
+	Checks []string `json:"checks"`
 }
 
 type TaskPull struct {
@@ -158,6 +175,8 @@ type TaskPull struct {
 	OriginalAuthor  string                  `json:"original_author,omitempty"`
 	OriginalBranch  string                  `json:"original_branch,omitempty"`
 	GitHubReadiness *report.GitHubReadiness `json:"github_readiness,omitempty"`
+	applicabilityBranch string
+	applicabilityRepository string
 	carriedReceipts []string
 	joinedReceipts  []string
 	landedReceipts  []string
@@ -202,6 +221,8 @@ type TaskWorkflow struct {
 	bySlug                 map[string]int
 	dependencies           map[string]resolvedTaskDependencies
 	blockedBy              []string
+	verificationArtifact  string
+	verificationVersion   int
 }
 
 func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string, scan func(pgx.Rows) error) error {
@@ -250,8 +271,18 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		byAttempt: map[string]int{}, byTaskKey: map[string]int{}, bySlug: map[string]int{}}
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
-		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
-		from issues i where i.key = $1`, issue).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.blockedBy); err != nil {
+		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key),
+		       coalesce(v.id, ''), coalesce(v.version, 0)
+		from issues i
+		join projects p on p.key = i.project_key
+		left join lateral (
+			select a.id::text as id, ` + inboxsql.VerificationInputVersion + ` as version
+			from artifacts a
+			left join lateral (` + inboxsql.VerificationApprovalSQL + `) approved on true
+			where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + ` limit 1
+		) v on true
+		where i.key = $1`, issue).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.blockedBy,
+		&w.verificationArtifact, &w.verificationVersion); err != nil {
 		return nil, err
 	}
 	var err error
@@ -595,7 +626,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 
 func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 	return readTaskRows(ctx, q, w.Issue, `
-		select s.repo, s.head_sha, coalesce(v.serial, 0), s.pull_requests,
+		select s.repo, s.head_sha, coalesce(v.serial, 0), s.pull_requests, s.pull_checks, s.event_seq, coalesce(s.check_artifact_id::text, ''),
 		       coalesce(s.verification_serial <= v.verification_serial and v.basis_owed is null and v.parent_verification_owed is null, false),
 		       ids.id, coalesce(c.state, 'unknown'), coalesce(c.reason, ''), coalesce(c.ci_case, ''), coalesce(c.event_seq, 0),
 		       c.ci_result_id, c.ci_log_url, c.ci_job_name
@@ -603,19 +634,24 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		left join lateral unnest(s.checks) ids(id) on true
 		left join check_states c on c.issue_key = s.issue_key and c.repo = s.repo and c.head_sha = s.head_sha and c.check_block_id = ids.id
 		where s.issue_key = $1 order by s.repo, s.head_sha, ids.id`, func(row pgx.Rows) error {
-		var repo, head string
+		var repo, head, artifact string
 		var serial int64
 		var current bool
 		var pullRequests []int
+		var scope *PublishedPullChecks
+		var scopeSeq int64
 		var id *string
 		var check TaskCheck
-		if err := row.Scan(&repo, &head, &serial, &pullRequests, &current, &id, &check.State, &check.Reason,
+		if err := row.Scan(&repo, &head, &serial, &pullRequests, &scope, &scopeSeq, &artifact, &current, &id, &check.State, &check.Reason,
 			&check.CI, &check.Cursor, &check.ciResult, &check.ciLogURL, &check.ciJobName); err != nil {
 			return err
 		}
 		if len(w.Checks) == 0 || w.Checks[len(w.Checks)-1].Repository != repo || w.Checks[len(w.Checks)-1].Head != head {
+			if scopeSeq == 0 || scope != nil && scope.EventSeq != scopeSeq {
+				scope = nil
+			}
 			w.Checks = append(w.Checks, TaskCheckSet{Repository: repo, Head: head, Serial: serial,
-				Current: current, Checks: []TaskCheck{}, pullRequests: pullRequests})
+				Current: current, Checks: []TaskCheck{}, pullRequests: pullRequests, checkArtifact: artifact, pullChecks: scope})
 		}
 		if id != nil {
 			check.ID = *id
@@ -636,6 +672,44 @@ func (w *TaskWorkflow) checkSet(repository, head string) *TaskCheckSet {
 	return nil
 }
 
+// PullChecksAllowMerge reads the publisher's current applicability, then its
+// existing verdicts. A present scope with no checks is a known empty scope.
+func (w *TaskWorkflow) PullChecksAllowMerge(pull *TaskPull) bool {
+	if w.verificationArtifact == "" {
+		return true
+	}
+	set := w.checkSet(pull.applicabilityRepository, pull.Head)
+	if set == nil || !set.Current || set.checkArtifact != w.verificationArtifact || set.pullChecks == nil {
+		return false
+	}
+	if set.pullChecks.VerificationVersion != w.verificationVersion {
+		return false
+	}
+	var scope *PullCheckScope
+	for i := range set.pullChecks.Pulls {
+		candidate := &set.pullChecks.Pulls[i]
+		if candidate.Number != pull.Number || !strings.EqualFold(candidate.Repository, pull.Repository) ||
+			candidate.Branch != pull.applicabilityBranch {
+			continue
+		}
+		if scope != nil {
+			return false
+		}
+		scope = candidate
+	}
+	if scope == nil || scope.Checks == nil {
+		return false
+	}
+	for _, id := range scope.Checks {
+		if !slices.ContainsFunc(set.Checks, func(check TaskCheck) bool {
+			return check.ID == id && check.Cursor != 0 && check.State == model.PassStandsYes
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 func (w *TaskWorkflow) TestingDecision(placement *report.Placement, commit string, historical bool) (string, int64) {
 	set := w.checkSet(placement.Repository, TestedHead(placement, commit))
 	if set == nil {
@@ -647,7 +721,10 @@ func (w *TaskWorkflow) TestingDecision(placement *report.Placement, commit strin
 	waiting, failed := false, false
 	for _, check := range set.Checks {
 		switch {
-		case check.Cursor == 0 || check.CI != "" && !cicase.Ended(check.CI):
+		case check.CI != "":
+			// CI drives repair and delivery, not the tester's verdict.
+			continue
+		case check.Cursor == 0:
 			waiting = true
 		case check.State == model.PassStandsNo && check.Reason == model.PassSubjectReasonFail:
 			failed = true

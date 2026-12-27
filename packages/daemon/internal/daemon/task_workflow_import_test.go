@@ -72,6 +72,39 @@ func TestTaskWorkflowImportCarriesCompletionWithoutAnEarlierRun(t *testing.T) {
 	}
 }
 
+func TestTaskWorkflowImportKeepsOnlyTheRecordedOwnerAloneAssignment(t *testing.T) {
+	t.Parallel()
+	const id = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+	stage := store.TaskWorkflowImportStage{
+		ID: id, Generation: 2, Tasks: json.RawMessage(`[
+			{"id":"implementer","role":"implementer","agent":"owner","generation":2,"legacy_task":"default","legacy_place":1},
+			{"id":"acceptance","role":"acceptance","agent":"owner","generation":2,"legacy_task":"default","legacy_place":2}
+		]`),
+	}
+	for _, tc := range []struct {
+		name, assignments, group string
+	}{
+		{"recorded for this issue", `[{"plan":"owner-alone","unit":"issue","carried":false}]`, "owner-alone"},
+		{"missing assignment", `[]`, ""},
+		{"legacy row missing the unit", `[{"plan":"owner-alone"}]`, ""},
+		{"blank carry marker", `[{"plan":"","unit":"issue","carried":true}]`, ""},
+		{"carried assignment", `[{"plan":"owner-alone","unit":"issue","carried":true}]`, ""},
+		{"tree assignment", `[{"plan":"owner-alone","unit":"tree","carried":false}]`, ""},
+		{"ordinary fixed group", `[{"plan":"default","unit":"issue","carried":false}]`, "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal([]byte(`{"experiments":`+tc.assignments+`}`), &source); err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow("LEGION-209", stage, id, source, nil)
+			if err != nil || imported.Plan == nil || imported.Plan.Group != tc.group || len(imported.Plan.Tasks) != 2 {
+				t.Fatalf("imported plan = %+v (%v), want fixed tasks with recorded group %q", imported.Plan, err, tc.group)
+			}
+		})
+	}
+}
+
 func TestTaskWorkflowImportKeepsOnlyTheExactLiveEarlierLaunch(t *testing.T) {
 	t.Parallel()
 	const (
@@ -239,6 +272,11 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
+	committedTeam, err := store.ReserveImportedTaskTeam(t.Context(), st.Pool(), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalPlacement := report.Placement{Workspace: "issue", PlaceKey: "legion/LEGION-209"}
 	facts := report.Facts{Summary: "The original process reported", Commit: commit, Body: "{}"}
 	if matched, err := store.StageLegacyTaskWorkflowReport(t.Context(), st.Pool(), issue, worker, "another-session", 3, facts); err != nil || matched {
 		t.Fatalf("a different session matched the original launch: matched %t, error %v", matched, err)
@@ -253,6 +291,8 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var imports, reports [][]byte
+	var planID string
+	var readbacks int
 	var problem error
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		mu.Lock()
@@ -272,7 +312,9 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 				len(batch.Plan.Tasks) != 1 || batch.Plan.Tasks[0].ID != "implementation" || batch.Plan.Tasks[0].Text != originalText ||
 				batch.Plan.ProductionCheckRole == nil || *batch.Plan.ProductionCheckRole != "" || len(batch.Attempts) != 1 ||
 				batch.Attempts[0].ID != attempt || len(batch.Attempts[0].Launches) != 1 ||
-				batch.Attempts[0].Launches[0].Session != session || batch.Attempts[0].Launches[0].Number != 3 {
+				batch.Attempts[0].TeamRun != committedTeam ||
+				batch.Attempts[0].Launches[0].Session != session || batch.Attempts[0].Launches[0].Number != 3 ||
+				batch.Attempts[0].Launches[0].Placement == nil || *batch.Attempts[0].Launches[0].Placement != originalPlacement {
 				problem = fmt.Errorf("unexpected import body %s, decode error %v", body, err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -282,10 +324,24 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
+			planID = batch.Plan.ID
 			_ = json.NewEncoder(w).Encode(dispatch.TaskWorkflowImportReceipt{ID: importID, Plan: batch.Plan.ID})
+		case "GET /api/v2/issues/" + issue + "/workflow":
+			if planID == "" {
+				problem = errors.New("readback before Dispatch committed the import")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			readbacks++
+			_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: project, Attempts: []dispatch.WorkflowAttempt{{
+				ID: attempt, Task: "implementation", TeamRun: committedTeam, PlanID: planID,
+				Launches: []dispatch.WorkflowLaunch{{
+					Number: 3, Session: session, Placement: &originalPlacement,
+				}},
+			}}})
 		case "PUT /api/v2/issues/" + issue + "/runs/" + attempt + "/report":
 			var submitted report.Submission
-			if err := json.Unmarshal(body, &submitted); err != nil || submitted.Launch != 3 || submitted.Session != session || !submitted.Facts.SameAs(facts) {
+			if err := json.Unmarshal(body, &submitted); err != nil || readbacks != 1 || submitted.Launch != 3 || submitted.Session != session || !submitted.Facts.SameAs(facts) {
 				problem = fmt.Errorf("unexpected report body %s, decode error %v", body, err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -324,7 +380,9 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	}
 	pending(issue)
 	if err := boot(t.Context()); err != nil {
-		t.Fatalf("reconcile after recovering both replies: %v", err)
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("reconcile after recovering both replies: %v (fixture: %v)", err, problem)
 	}
 	pending()
 	if matched, err := store.StageLegacyTaskWorkflowReport(t.Context(), st.Pool(), issue, worker, session, 3, facts); err != nil || !matched {
@@ -649,7 +707,9 @@ func continueEarlierTester(t *testing.T, verdict string) {
 		switch r.URL.Path {
 		case "/api/v2/issues/" + issue + "/workflow/import/continuation":
 			body, err := io.ReadAll(r.Body)
-			var input struct{ Attempt dispatch.TaskImportAttempt `json:"attempt"` }
+			var input struct {
+				Attempt dispatch.TaskImportAttempt `json:"attempt"`
+			}
 			if err != nil || json.Unmarshal(body, &input) != nil || input.Attempt.ID != id || input.Attempt.TeamRun != team ||
 				len(input.Attempt.Launches) != 1 || input.Attempt.Launches[0].Number != 3 || input.Attempt.Launches[0].Session != session {
 				t.Errorf("wrong continuation lookup: %s, %v", body, err)

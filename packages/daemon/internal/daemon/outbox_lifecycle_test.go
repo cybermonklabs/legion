@@ -1236,6 +1236,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
+			wantPrompt := replacing.Task + stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
 			conn := fake.NewConn()
 			ready := func() {
 				t.Helper()
@@ -1254,7 +1255,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				}
 				prompts := conn.Prompts()
 				if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:93" ||
-					!strings.HasSuffix(prompts[0].Message, replacing.Task) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
+					!strings.HasSuffix(prompts[0].Message, wantPrompt) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
 					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, prompts)
 				}
 				stored, found, err := sup.deps.Store.ReadClaim(ctx, token)

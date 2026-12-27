@@ -50,6 +50,9 @@
     "report": {
       "$ref": "#/components/schemas/Receipt"
     },
+    "result": {
+      "type": "boolean"
+    },
     "role": {
       "type": "string"
     },

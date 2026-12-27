@@ -354,10 +354,16 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				writeError(w, r, apicode.PlanInput, "the recorded plan experiment group is fixed")
 				return
 			}
-			if (previous.Group == "default" || previous.Group == "owner-alone") && !samePlanTaskStructure(previous.Tasks, tasks) {
-				writeError(w, r, apicode.PlanInput, "the plan experiment allows task text edits only")
+			if previous.FixedGroup() && (hasDisposition || input.Generation == nil || *input.Generation != previous.Generation ||
+				(input.ProductionCheckRole != nil && *input.ProductionCheckRole != previous.ProductionCheckRole) ||
+				!previous.AllowsDefaultWorkText(tasks)) {
+				writeError(w, r, apicode.PlanInput, "the recorded plan experiment allows only the default work task's text to change")
 				return
 			}
+		} else if input.PlanGroup == "owner-alone" && (!writer.provesProjectDaemon(project) ||
+			input.Source == nil || *input.Source != workflowstore.PlanSourceDefault) {
+			writeError(w, r, apicode.RunReportForbidden, "only the issue's daemon may record its owner-alone experiment assignment")
+			return
 		}
 	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{

@@ -1,4 +1,5 @@
-# Refresh the repository cache that pull-request and staging CI restore.
+# Refresh the repository cache that each setup-bazel run restores unless it sets
+# restore-repository-cache to 'false', as ci.yaml's ci job does.
 name: Bazel repository cache
 
 on:

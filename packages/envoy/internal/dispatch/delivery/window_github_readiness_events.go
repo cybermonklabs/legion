@@ -576,7 +576,9 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if known && !s.requiredBy(rules, h.required, h.apps) {
 				continue
 			}
-			invalidate = !s.answeredBy(checks) && (known || h.o != nil && s.SHA == h.head)
+			// Keep the delivery while rules are unread, but only a known
+			// required check can make a targeted readiness read due.
+			invalidate = known && !s.answeredBy(checks)
 			if !h.f.rememberStatus(s) {
 				continue
 			}
