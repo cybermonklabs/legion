@@ -13,13 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const idleReleaseRemovedBootMigration = 20261225235258
 
 const seedTheStoppedClaimAtBoot = `insert into claims (token, project, tree, issue, role, generation, state, suspended_by,
 	session, session_file, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-	values ('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'suspended', 'released',
+	values ('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'suspended', 'operator',
 		'ses_one', 'ses_one.jsonl', jsonb_build_object('runtime', 'tmux', 'claim', 'legion-legion-legion-1-implementer',
 		'incarnation', '1:2'), 0, 0, 0, 0)`
 
@@ -95,10 +96,19 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 			var logged syncBuffer
 
 			if !row.stopped {
-				startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
 				newest := strconv.Itoa(newestEmbeddedMigration(t))
-				if got := recordedVersionsOfStore(t, st); !slices.Contains(got, newest) {
-					t.Fatalf("schema_version does not record %s after the boot, want the boot to have migrated the store", newest)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				booted := make(chan error, 1)
+				go func() {
+					booted <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o))
+				}()
+				testwait.Eventually(t, "the boot to migrate the store it was given", func() bool {
+					return slices.Contains(recordedVersionsOfStore(t, st), newest)
+				})
+				cancel()
+				if err := testwait.Receive(t, "the daemon's run to return", booted); err != nil {
+					t.Fatalf("the boot on a store that would lose nothing answered %v, want it to migrate and stop clean", err)
 				}
 				return
 			}

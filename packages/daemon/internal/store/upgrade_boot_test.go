@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,7 +70,7 @@ func TestAnUnknownCheckStopsTheBootUnlessAPendingMigrationStillBuildsWhatItReads
 }
 
 // The refusal an operator reads names the precheck's status, its error code, the version that
-// refused and every finding, and nothing else the precheck holds.
+// refused and every finding, with the projects a writer census finding names.
 func TestTheBootsRefusalNamesThePrecheckAndNothingElse(t *testing.T) {
 	t.Parallel()
 	code := PrecheckErrorWriterUnknown
@@ -77,20 +78,20 @@ func TestTheBootsRefusalNamesThePrecheckAndNothingElse(t *testing.T) {
 		Status: UpgradeRefused,
 		Error:  &code,
 		Checks: []UpgradeCheck{{Name: CheckWriterCensus, Status: UpgradeRefused}},
-		Findings: []UpgradeFinding{{Migration: idleReleaseRemovedVersion, Condition: "claims_suspended_by_released",
+		Findings: []UpgradeFinding{{Migration: idleReleaseRemovedVersion, Condition: "claims_suspended_by_operator",
 			Rows: 2, Issues: []string{"LEGION-1", "LEGION-2"}, Projects: []string{"OTHER"}}},
 	}}
 
 	text := refused.Error()
 
 	for _, named := range []string{UpgradeRefused, code, strconv.Itoa(idleReleaseRemovedVersion),
-		"claims_suspended_by_released", "2", "LEGION-1", "LEGION-2"} {
+		"claims_suspended_by_operator", "2", "LEGION-1", "LEGION-2", "OTHER"} {
 		if !strings.Contains(text, named) {
 			t.Errorf("the refusal %q does not name %q", text, named)
 		}
 	}
-	if strings.Contains(text, "OTHER") {
-		t.Errorf("the refusal %q names the project of a writer census finding, which is not in the text it may print", text)
+	if strings.Contains(text, "dsn") || strings.Contains(text, "postgres") {
+		t.Errorf("the refusal %q names a connection setting", text)
 	}
 	clean := (&UpgradeRefusedError{Result: UpgradePrecheck{Status: UpgradeUnknown}}).Error()
 	if !strings.Contains(clean, "none") || strings.Contains(clean, "at migration") {
@@ -114,7 +115,7 @@ func lossyBootStore(t *testing.T) (*Store, string) {
 
 const seedTheStoppedClaim = `insert into claims (token, project, tree, issue, role, generation, state, suspended_by,
 	session, session_file, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-	values ('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'suspended', 'released',
+	values ('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'suspended', 'operator',
 		'ses_one', 'ses_one.jsonl', jsonb_build_object('runtime', 'tmux', 'claim', 'legion-legion-legion-1-implementer',
 		'incarnation', '1:2'), 0, 0, 0, 0)`
 
@@ -138,8 +139,8 @@ func TestTheUpgradeTheBootRefusesLosesWhyTheClaimWasStopped(t *testing.T) {
 	t.Parallel()
 	st, _ := lossyBootStore(t)
 	execAll(t, st, seedTheStoppedClaim)
-	if got := rowsAsText(t, st, `select suspended_by from claims`); !slices.Equal(got, []string{"released"}) {
-		t.Fatalf("the seeded claim records %q as the reason it was stopped, want the idle release's: the case is not seeded", got)
+	if got := rowsAsText(t, st, `select suspended_by from claims`); !slices.Equal(got, []string{"operator"}) {
+		t.Fatalf("the seeded claim records %q as the reason it was stopped, want the operator's: the case is not seeded", got)
 	}
 
 	if _, err := st.Migrate(t.Context()); err != nil {
@@ -255,6 +256,22 @@ func TestTheHotfixAndEarlySerialStoresBootThroughThePrecheck(t *testing.T) {
 	}
 }
 
+func withoutPoolKeys(t *testing.T, dsn string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("the test database's URL does not parse: %v", err)
+	}
+	query := parsed.Query()
+	for key := range query {
+		if strings.HasPrefix(key, "pool_") {
+			query.Del(key)
+		}
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
+}
+
 const claimsLockWaiters = `select count(*) from pg_locks l join pg_class c on c.oid = l.relation
 	where not l.granted and c.relname = 'claims'`
 
@@ -284,7 +301,7 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 			t.Parallel()
 			ctx := testwait.Context(t)
 			st, dsn := lossyBootStore(t)
-			writer, err := pgx.Connect(ctx, dsn)
+			writer, err := pgx.Connect(ctx, withoutPoolKeys(t, dsn))
 			if err != nil {
 				t.Fatalf("connect the writer: %v", err)
 			}

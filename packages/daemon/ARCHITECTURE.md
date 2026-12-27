@@ -58,6 +58,10 @@ A fact passes through one pipeline:
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
+  The boot migrates through `store.Store.MigrateForBoot`, not `store.Store.Migrate`, so an upgrade that would lose why work was stopped is refused before any schema change and the daemon exits non-zero while the running one keeps serving (INFRA-3570, R20).
+  Where a version of `store.UpgradeGuardedVersions` is pending on a database that already records a version, `store.PrecheckUpgrade` reads the store once in a repeatable-read read-only transaction, and each pending guarded version is checked again by `store.RecheckUpgradeVersion` inside its own migration transaction, where a share lock holds back a writer that could make the loss between the two reads.
+  A check the pre-check cannot run because a migration still pending builds what it reads does not stop the boot there; that version's own transaction runs it.
+  A fresh database and a database with no guarded version pending migrate with no check, and `store.Store.Migrate`, which tools and tests call, keeps its behaviour.
 
 - The rules of `internal/classify` are pure functions.
 
