@@ -1138,6 +1138,7 @@ func TestEveryPrimaryDocumentIsInItsIssuesProjectAfterEachWrite(t *testing.T) {
 		}
 	}
 
+	seedExec(t, database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
 	seedExec(t, database, "the control, a move of "+astrolabe.Key+" to GAMMA that leaves its spec in ALPHA",
 		`update issues set project_key = 'GAMMA' where key = $1`, astrolabe.Key)
 	drainSearchItems(t, ctx, database)

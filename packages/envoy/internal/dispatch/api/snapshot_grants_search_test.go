@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -170,6 +171,7 @@ type betweenTheStagesReads struct {
 	leg   bool
 	act   func()
 	armed atomic.Bool
+	once  sync.Once
 	acted chan struct{}
 }
 
@@ -200,10 +202,11 @@ func (h *betweenTheStagesReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, 
 }
 
 func (h *betweenTheStagesReads) run() {
-	if h.armed.CompareAndSwap(true, false) {
+	h.once.Do(func() {
 		h.act()
+		h.armed.Store(false)
 		close(h.acted)
-	}
+	})
 }
 
 func (h *betweenTheStagesReads) requireActed(t *testing.T, what string, taken *error) {
