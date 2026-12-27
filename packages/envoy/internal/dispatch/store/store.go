@@ -153,7 +153,6 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
-	config.PrepareConn = setUpForWrites
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	return config, nil
@@ -660,7 +659,7 @@ func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn f
 const keyUnlock = "select pg_advisory_unlock($1)"
 
 func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, resetSession, keyUnlock, key)
+	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
