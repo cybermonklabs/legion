@@ -579,14 +579,20 @@ func (rig *reportRig) requireReturned(t *testing.T, what, route, post string, wa
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s %s: status=%d body=%s", route, post, response.Code, response.Body.String())
 	}
-	type read struct {
-		Deliveries []returnedAttempt `json:"deliveries"`
+	posts := postsByID(decodeBody[any](t, response))[post]
+	if len(posts) != 1 {
+		t.Fatalf("the read of %s %s holds the post %d times, want once: %s", route, post, len(posts), response.Body.String())
 	}
-	answer := decodeBody[struct {
-		Comment, Message read
-	}](t, response)
+	encoded, err := json.Marshal(posts[0].object["deliveries"])
+	if err != nil {
+		t.Fatalf("encode the attempts of %s: %v", post, err)
+	}
+	var attempts []returnedAttempt
+	if err := json.Unmarshal(encoded, &attempts); err != nil {
+		t.Fatalf("decode the attempts of %s from %s: %v", post, encoded, err)
+	}
 	var got []string
-	for _, attempt := range append(answer.Comment.Deliveries, answer.Message.Deliveries...) {
+	for _, attempt := range attempts {
 		got = append(got, attempt.String())
 	}
 	if !slices.Equal(got, want) {
@@ -725,9 +731,12 @@ func TestAReadAtACutGivesNoFactOfAReport(t *testing.T) {
 	})
 	message := world.message(t, map[string]any{"body": "Is it ready?", "target": "session:" + asOfListenerSession, "delivery": "btw"}, "alice").ID
 	database := world.served.deps.Store
-	testwait.Until(t, "the mention's send to be recorded", func() (string, bool) {
-		state := readText(t, database, `select state from comment_deliveries where comment_id = $1`, comment)
-		return state, state != model.DeliveryStatePending
+	testwait.Until(t, "both sends to be recorded", func() (string, bool) {
+		pending := readText(t, database, `
+			select ((select count(*) from comment_deliveries where comment_id = $1 and state = 'pending')
+				+ (select count(*) from message_deliveries where message_id = $2 and state = 'pending'))::text
+		`, comment, message)
+		return pending + " attempts pending", pending == "0"
 	})
 	execRows(t, database, 1, `update comment_deliveries set shown_as_comment = true, error_session_id = 's-error' where comment_id = $1`, comment)
 	cut := takeCut()
