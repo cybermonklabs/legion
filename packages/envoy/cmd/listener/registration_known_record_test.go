@@ -231,12 +231,13 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 		requireRegistrationCompletions(t, rig.harness.logs.String(), 0)
 	})
 	for _, row := range []struct {
-		name    string
-		initial bool
-		person  bool
-		status  int
-		events  int
-		line    string
+		name           string
+		initial        bool
+		person         bool
+		status         int
+		events         int
+		line           string
+		busUnanswered  bool
 	}{
 		{name: "same-principal record stands with warning", initial: true, status: http.StatusOK, events: 2,
 			line: "listener known-session record not written; the record that stands names this registration's principal"},
@@ -280,6 +281,15 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 				t.Fatalf("registration did not reach %q:\n%s", row.line, rig.harness.logs.String())
 			}
 			requireRegistrationCompletions(t, rig.harness.logs.String(), row.events)
+			if row.status == http.StatusServiceUnavailable {
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+					t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
+				}
+				if got := strings.HasPrefix(refusal.Error, busUnansweredPrefix); got != row.busUnanswered {
+					t.Errorf("the refusal %q begins with the bus-unanswered prefix: %t, want %t", refusal.Error, got, row.busUnanswered)
+				}
+			}
 		})
 	}
 	t.Run("late principal refusal after admission", func(t *testing.T) {

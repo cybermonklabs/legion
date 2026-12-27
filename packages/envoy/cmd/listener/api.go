@@ -3196,7 +3196,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			logger.Warn("listener refused a registration whose principal it could not record first",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
 			w.Header().Set("Retry-After", "1")
-			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
+			message := err.Error()
+			if !storeAnswered(ctx, err) {
+				message = fmt.Sprintf("%s: %s", busUnansweredPrefix, err)
+			}
+			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, message)
 			return
 		}
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)

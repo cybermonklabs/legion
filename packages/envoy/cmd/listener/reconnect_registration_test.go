@@ -26,9 +26,10 @@ func TestARegistrationThroughANATSReconnectFailsByName(t *testing.T) {
 	answer := callReconnectRoute(t, listener, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
 	t.Logf("the registration during the outage answered %s", answer)
 	if answer.err != nil || answer.status != http.StatusServiceUnavailable ||
+		!strings.HasPrefix(answer.body, `{"error":"`+busUnansweredPrefix) ||
 		!strings.Contains(answer.body, "read the known-session record of "+sessionID) ||
 		!strings.Contains(answer.body, reconnectingReason) {
-		t.Fatalf("the registration during the outage answered %s, want 503 naming the principal admission read and %q", answer, reconnectingReason)
+		t.Fatalf("the registration during the outage answered %s, want 503 whose error begins %q, naming the principal admission read and %q", answer, busUnansweredPrefix, reconnectingReason)
 	}
 	line := waitChildRecord(t, listener, from, "listener refused a registration whose principal it could not record first", "session_id", sessionID)
 	if !strings.Contains(line, reconnectingReason) {
