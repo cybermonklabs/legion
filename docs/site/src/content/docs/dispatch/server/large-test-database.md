@@ -3,48 +3,45 @@ title: A large test database
 ---
 ## A large test database
 
-Use `--profile expert-press` for the expert press corpus below.
-
-The initial `issue_facts` values are stand-ins, not facts computed by the consumer.
-Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass.
+Use an empty, disposable database for the seed.
+The seed uses fixed keys, so reseeding existing rows would fail partway through.
+Do not start a server to migrate the measurement database: its background loops would write to the corpus.
+For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed.
+Keep the profile and scale the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
+Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass, because the seeded `issue_facts` are stand-ins rather than the consumer's computed facts.
 
 ```sh
 cd packages/envoy
 go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
 ```
 
+One full run of the default profile at `--scale 1` took about 80 minutes and left a database of about 14 GB, so size the disk before you start.
+No full run of the larger `expert-press` profile was measured, so allow more time and disk for it.
+It attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs.
 The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`.
 
-It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`.
-`VACUUM` marks eligible heap pages all-visible, and the `ANALYZE` step collects planner statistics.
-`ANALYZE` alone does not set those visibility-map bits; without them, an index-only scan must visit heap pages and can cost more.
+Complete the server's release passes before timing requests through a server; seeding does not replace server startup.
+Do not assume an ask list can read an ask merely because its row exists: an ask also needs its opening event, or the read fails.
+The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
+It finishes with `vacuum (analyze)`: `ANALYZE` alone collects statistics but does not mark heap pages all-visible, so an index-only scan can still need heap reads.
+Choose the term-statistics build from the schema catalogue, not by catching a failed build: a missing column and a genuine build failure need different actions.
 
-The seed dates its rows relative to the fixed `baseTime` and `seedSpan` in [`ids.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch-seed/ids.go), not the time of the run.
-A measurement therefore reads the start of the answers window from the database and binds it as `since`, and never binds `now()` less 72 hours.
+The seeded year is fixed, not relative to the run.
+Read `answerswindow.StartQuery` from the seeded database and bind its answer as `since`; `now()` less the window length measures the wrong year.
 
 The seed prints the subjects a measurement binds (`reportSubjects`), such as the largest project and the row whose embedding is the query vector: this run's plan and draw decide them, so a measurement reads them from the report, not from the code.
 
-Measurements are taken with durability on and memory pinned, and every number is recorded beside those settings:
-`fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, and a `shared_buffers`, `maintenance_work_mem` and `effective_cache_size` the run names.
-On a cluster with `synchronous_commit` off, the seed's closing `vacuum (analyze)` can leave a permanent table's pages unmarked while a row's commit WAL is unflushed and the page's log sequence number (LSN) is below the commit's LSN.
-In that case, PostgreSQL cannot yet set the row's committed hint.
-`VACUUM` requires committed hints and visibility to all transactions before marking a page all-visible.
-A small `shared_buffers` decides a share-of-plan reading on its own.
-A full run at `--scale 1` takes about an hour and twenty minutes and leaves a database of about 14 GB.
+Record durability and memory settings beside each measurement: `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers`, `maintenance_work_mem` and `effective_cache_size`; a small `shared_buffers` can decide a share-of-plan reading on its own.
+With asynchronous commits, the closing vacuum can run before commit WAL is flushed and leave pages without all-visible bits, which changes index-only-scan costs.
 
 **What the seeded documents do not carry.**
-The seed writes `artifact_versions`, the block index and the reference rows, and it does not build the ygo document state that a version written through the API carries.
-Two things follow, and a measurement has to work around both:
-`GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for a seeded document, however large its latest version is;
-and the first upload over one (`POST /api/v1/issues/{key}/artifacts` under its name, with no precondition) gives its blocks new ids and so rewrites each of its mention rows.
-A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
-the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
+A seeded document has version rows without ygo state, so `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for it.
+For read or write measurements of a document, create one through the API and overwrite it; the version-insert triggers do not depend on who wrote earlier versions.
 
 ### Expert press corpus
 
 The issue and thread distributions are synthetic, not measured production percentiles.
 
-Use a fresh, disposable Postgres for a full seed; the default profile's size and runtime measurements above do not apply.
 With `--no-migrate`, use a schema that already includes project access.
 From the repository root, run the reduced profile test against a private test Postgres:
 
@@ -53,7 +50,8 @@ DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test -count=1 -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
 ```
 
-Run the statement-count regression test separately on a small fixture; it does not need a seeded clone:
+Run the statement-count regression test separately on a small fixture; it does not need a seeded clone.
+Keep several comments, ask replies and ask followers in that fixture, so that a query for each row changes the count:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \

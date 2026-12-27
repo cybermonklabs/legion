@@ -10,7 +10,13 @@ cd packages/envoy
 ./scripts/dev-postgres.sh
 ```
 
-It prints the `DATABASE_URL` to use for development and tests.
-The script preloads `pg_stat_statements` and `pg_textsearch` with `-c shared_preload_libraries=pg_stat_statements,pg_textsearch`, replacing the image's own preload argument, and turns `pg_textsearch`'s segment compression off with `-c pg_textsearch.compress_segments=off`: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([Search](/legion/dispatch/server/search/)).
-On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads `pg_textsearch`, which restarts the instance.
+Use the printed `DATABASE_URL` for development and tests.
+The database needs the `vector`, `btree_gin` and `pg_textsearch` extensions; Dispatch's migrations create them.
+Preload `pg_textsearch` before migrating, or its extension cannot be created.
+Preload `pg_stat_statements` for the priorities read-bound tests, and enable prepared transactions for the event-horizon tests.
+The script supplies these server settings.
+Its `shared_preload_libraries` argument replaces the image's own argument, so it lists both libraries.
+Keep `pg_textsearch.compress_segments=off`: version 1.5.1 cannot read a compressed posting block near a segment's end.
+On Cloud SQL, enabling the database flag `cloudsql.enable_pg_textsearch` restarts the instance.
+If the script refuses an existing container, follow its printed dump-and-restore procedure; it does not replace that container for you.
 

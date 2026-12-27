@@ -77,7 +77,7 @@ const (
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
 // module-relative file and then by location: a function, a package-level value, or value.field
-// (site). Each claim is checked from the source (the package doc says how and how far).
+// (site). Each claim is checked from the source.
 var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},

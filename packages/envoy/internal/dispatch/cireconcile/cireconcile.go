@@ -97,7 +97,8 @@
 // repositories projects default to with the App's installations, and names at WARN each one the
 // App is missing from (checkApp).
 //
-// After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
+// After the heads, a pass whose Reconciler sets CIResults reads each CI-results run an event missed
+// (readCIResultsRuns); the server sets none, and delivery.CIResultsRepair reads them there. For each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
 // (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
 // which a process's first pass sets at the 7 days their reports are kept (CIResultsRetention) and

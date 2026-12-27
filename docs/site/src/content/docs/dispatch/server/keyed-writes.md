@@ -4,10 +4,12 @@ title: Keyed writes
 ## Keyed writes
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
+A replay of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
+Results-token keys belong to the CI run rather than the person its result entry names, because that person did not send the write.
 
-For keyed arrays and `204`s, the public stored answer is always the unnegotiated one, whichever `Prefer` header the first caller sent.
-The write's audience (`write_recipients`) is kept separately in the private header metadata namespace and re-resolved from its stored event ids for a preferred replay.
-An older build ignores the preference and that metadata and replays the compatible public columns.
+Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
+An untouched legacy row has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.
 
 After pushing a committed checkout, build the pinned rollback input and run `TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback` on the remote-test runner, not in an issue pod:
 
@@ -22,21 +24,19 @@ A shallow checkout must fetch the history joining its head to the rollback commi
 Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that test server; the command passes it through Dispatch's `DISPATCH_TEST_DATABASE_URL`.
 Never use the sessions database or a production database.
 Expected successful verbose output includes `rollback 6cece6d2631cdcae657df24b08c873a9acc6e08d: 20 intents retained exact 204/array bytes` and the named test's `PASS`.
+This test does not race migration installation or simulate an older envelope writer settling after the newer process stops.
+It runs no unfixed newer build as a negative control.
 
-The API table's body-drain wrapper is `drainBeforeAnswer` (`api/body_drain.go`).
-It does not cover the outer `decideServiceToken` refusal of a service-account token on a route that does not admit it.
-A browser that sends a whole upload before it reads the answer (WebKit, Firefox) would otherwise meet the connection's close as a reset and never see the answer.
+Drain an early answer's unread body within the route's body limit because browsers such as WebKit and Firefox can send the whole upload before reading the answer and otherwise see a connection reset.
+The drain does not wrap the outer service-token refusal.
+An early `401` takes precedence over the drain's size refusal because an unresolved caller is refused before body limits are judged.
 A client that sends `Expect: 100-continue` waits for permission before sending its body, so an early answer must leave that body unread.
 
-A `403 ISSUE_CREATE_SCOPE_REQUIRED` wrote nothing, and the grant it lacked can be turned on while the key is kept, so a repeat under the same key creates the issue once the credential or the project's outage grant allows it.
-`503 CHECK_STATES_UNSETTLED` is stored by the keyed layer (`storedAnswer` in `api/request_keys.go`), for a release whose `test` handoff waits for its issue's check states.
-This build's handoffs wait for no check states, so none answers that refusal (`recordHandoff` in `api/handoffs.go`, and `POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-In a release whose `test` handoff waits, a handoff whose wait ran out records nothing, and its refusal is Dispatch's verdict rather than an outage.
-While the key is within its [retention window](/legion/dispatch/reference/limits/), a repeat of the same request, such as one the client sends after its attempt fell silent, receives that refusal again and does not write the handoff after the states settle.
-To retry the handoff during that window, the caller uses a new key.
-Reusing the key after expiry starts a new attempt.
+`403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored because it writes nothing and the missing issue-create grant can change while the key is retained.
+
+To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's [retention window](/legion/dispatch/reference/limits/), use a new key: replaying the verdict must not write the handoff after its check states settle.
 
 A document that is no longer a project's owns no receipt, so the maintenance pass's settle of an owed delivery attempt on it fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and out of every send batch until an operator restores its document or deletes its rows.
 
-The agents' client reads no `/healthz`: every Dispatch at or above the rollback floor (`91be99d7ce57`, [Running more than one process](/legion/dispatch/server/processes/)) runs this layer on keyed routes, so it sends a failed keyed write again under its key and asks nothing first, whatever the `Idempotency-Key` echo says.
+Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 

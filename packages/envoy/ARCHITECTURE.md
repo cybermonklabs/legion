@@ -19,9 +19,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
-- `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch's first-parent patches, not of each pull request's own commits.
-
-- `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.
+- `event-jobs git-facts` runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict and review-fix facts that only git answers, and approval facts from GitHub's reviews.
   After a repository's first run, it reads pull request facts from the event store alone.
 
 ### The Dispatch server
@@ -32,20 +30,22 @@ The three share one module, which pins their dependency versions, and one image;
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
+  The `ETag` of a comment list or of a page of events holds for one reader, because the document that a `#id` names can differ by reader, and a visibility change can write no event.
+  The store's triggers move a comment list's watermark with every write that decides a listed document, so the validator reads no comment and a `304` costs the same at any length.
+  A process keeps the rows of a comment list for every reader, so a build for another reader first reads again each kept row whose documents can differ by reader: without that read, the row would show one reader the documents of another.
   The one exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and every process runs the worker that counts the marked asks again.
-  A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
-  A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
+  After a logical-replication apply into the counted tables, insert `('everything', '')` into `backlink_pending`: the apply does not fire their statement-level marking triggers.
 
-- An index no statement reads any longer is dropped by the store in the release after the one that stopped reading it (`internal/dispatch/store/README.md`, "Retired indexes").
-  The release that stops reading it keeps it, since a process of the build before may still serve beside it and read it.
-  Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
-  A rebuild of the database's indexes must read the store's retired-index list (`store.RetiredIndexes`) and rebuild no index on it, since no statement reads such an index and an index build on its table holds the store's drop of it back.
+- Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
+  Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
+  Run retirement outside migrations, since a concurrent drop can wait for transactions and maintenance on the table.
+  A database rebuild must exclude `store.RetiredIndexes`: rebuilding a retired index wastes the build and can deadlock with its concurrent drop, whose older snapshot the build waits for while the drop waits for the build's table lock.
 
-- Only required migrations gate readiness.
-  Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
+- Build optional indexes after the server starts serving, under an advisory key of their own, so that a slow build holds back neither this server's requests nor another server's schema preparation.
+  `/readyz` still waits for them.
 
 - A migration runner reads its embedded set with `pgmigrate.LoadBuilt`, which does not parse a non-transactional migration's statement with libpg_query: compiling libpg_query's WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap in a process, and about ten times that time under `-race`.
 
@@ -67,16 +67,12 @@ The three share one module, which pins their dependency versions, and one image;
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
-  A loop that reads the event log up to its safe horizon and leaves an event above it unread reads again on a short timer that doubles up to a bound (the Legion facts consumer's `horizonRetry`, the keyword fill's `rereadFirst`): the event write that holds the horizon back can roll back, and Postgres sends a transaction's notifications only when it commits, so a rollback wakes no loop.
+  The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
   A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows, the answer runs past their deadline and the deliveries a dead process left owed.
 
-- A check's `ci_check` cannot name `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
-  An agent result for an individual CI job requires verified absence at the tested repository and commit: no runs or only skipped runs.
-  Dispatch treats the whole-suite job `ci` as absent for individual checks even when it ran, but still requires a verified CI record at that repository and commit.
-  A map entry cannot give `ci` authority over an individual check.
-  A counted individual-job run takes precedence at that repository and commit, even if it arrives after the agent's result.
-  Expiry of the listener record does not restore a superseded result.
-  A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).
+- A check's `ci_check` must not name `merge-bot` or `merge-window`: their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
+  A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`).
+  Under event-backed and under legacy CI serving, `internal/dispatch/cichecks` is the one selection for the results read, the check states settler and the merge gate.
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
@@ -85,9 +81,8 @@ The three share one module, which pins their dependency versions, and one image;
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
-- Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
-  The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it does not delete them, because deleting a consumer of interest-retention `ENVOY_NOTIFICATIONS` can remove its unread messages.
-  Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub an object named by an unapplied receipt only after its raw copy is proved lost and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+- Do not delete CI intake consumers as a repair: deleting an interest-retention consumer can remove its unread messages.
+  Apply CI repair answers through the intake, not a second record writer, so webhook deliveries and repair answers obey the same ordering rule.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
   A plan, step or role-holder change can change whether an absent-job result counts.
@@ -208,7 +203,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
-  `presence` reads a session's presence through the caller's JetStream client (`ReadSession`).
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
@@ -223,19 +217,19 @@ The three share one module, which pins their dependency versions, and one image;
   Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
-- `internal/pgmigrate` is the migration runner that Dispatch's store and the secrets broker's share.
-  A runner waits for its advisory key by polling `pg_try_advisory_lock`, with no statement and no transaction open between tries, never with a blocking `pg_advisory_lock`: a backend blocked on a lock keeps its statement's snapshot, and `CREATE INDEX CONCURRENTLY` and `DROP INDEX CONCURRENTLY` wait for every older snapshot, so a runner blocked on the key while the key's holder builds a concurrent index would deadlock with it.
-  A secrets broker runner that builds an index outside a transaction holds a session key of its own across its run and takes the older brokers' transaction key only inside each transaction, so an older broker's runner, which waits on that key in a transaction, finishes while the build runs instead of holding a snapshot the build waits for.
-  Each migration runs with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` UTF8, whatever the session, the connection options or the database defaults hold, so PostgreSQL reads a migration's text as the runner's own scanner reads it.
-  Otherwise a backslash can escape a quote in a plain string, an escaped quote in an E string can be refused, or another client encoding can take a backslash into a multibyte character.
-  PostgreSQL converts that UTF8 text to the database encoding and can refuse a character the database encoding cannot hold.
-  Each migration starts with `session_authorization`, `role` and `search_path` at their RESET values, which come from the connection options and the role and database defaults, so it resolves unqualified names as a new connection of the same sign-in does.
-  The runner resets them in that order because setting `session_authorization` ends a `SET ROLE` and changes the user that `"$user"` in the search path names.
-  Nothing resets those settings between the statements of one migration, so a `SET`, or stored code that calls `set_config` from a column default, a constraint, a domain, a cast or a function, changes how a later statement of the same migration resolves a name.
-  `DISCARD ALL`, which resets a migration's connection before it goes back to the pool, also releases session advisory locks, so a runner releases its advisory key before it; pgx's `DeallocateAll` follows it, because pgx would otherwise send statements from its cache that the server no longer holds (SQLSTATE 26000).
+- Migration runners poll their session advisory key rather than waiting in a blocking statement: a waiting statement keeps a snapshot that a concurrent index build under the key may need to outlive.
+  The broker uses a separate session key for non-transactional builds so an older broker can finish its transaction-key wait without holding that build behind its snapshot.
+  The broker does not retry a transactional batch in place after a lock timeout: the failed transaction rolls back the earlier migrations in that batch too.
+  Keep `standard_conforming_strings=on`, `backslash_quote=safe_encoding` and `client_encoding=UTF8` during migrations so PostgreSQL reads their text as the runner's scanner does.
+  Otherwise backslashes can escape plain-string quotes, escaped E-string quotes can be refused, or another encoding can absorb a backslash into a multibyte character.
+  PostgreSQL converts that UTF8 text to the database encoding and can refuse characters that encoding cannot hold.
+  Reset `session_authorization`, `role` and `search_path` before each migration so unqualified names resolve as on a fresh connection of that login.
+  Reset them in that order because setting `session_authorization` ends `SET ROLE` and changes the user that `"$user"` names.
+  A migration's own `SET` or `set_config` can still change how its later statements resolve names.
+  Release session advisory keys before `DISCARD ALL`, which releases them too; follow it with pgx's `DeallocateAll`, since the server has discarded prepared statements that pgx's cache still names.
 
-- A `-- replaces:` line makes a runner accept a database that ran an earlier text of a migration and changes none of that database's schema.
-  So an edit that changes a statement of a landed migration, which only the secrets broker's pre-merge check lets through (`pgmigrate.ReplacesRule`), is safe only where every later release reads and writes both schemas, the one the earlier text made and the one the edit makes, such as through a separate forward migration that adds the edit's schema and keeps the earlier one; otherwise each database that ran the earlier text must be reset.
+- A `-- replaces:` line accepts an earlier migration text but does not change the schema it made.
+  An edited landed migration is safe only if every later release can read and write both resulting schemas; use a forward migration to reconcile them or reset every database that ran the earlier text.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.

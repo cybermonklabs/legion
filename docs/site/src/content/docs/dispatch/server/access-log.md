@@ -3,30 +3,36 @@ title: Access log
 ---
 ## Access log
 
-Dispatch writes one INFO access-log line when a covered request ends, with no setting to turn it off:
+Dispatch logs a line like this for a request:
 
 ```
 time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token
 ```
 
-Dispatch writes each line synchronously to its standard error as the request ends, so a log pipe that stops reading stalls every request.
-A `307` redirect that Go's request router answers itself, for a path that is not clean or that lacks its trailing slash, writes no line, since no route runs.
-The priorities production check (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as adjacent fields, so no field may go between them.
-`user_agent` and `address` together tell apart callers that share one credential, such as the shared agent token.
-`github_calls` counts each hop of a redirect that a GitHub client follows, since Go's HTTP client sends each hop through the counting transport (`accesslog.GitHubTransport`).
+The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 
-A request whose handler panicked before it wrote a status reads `500` with `aborted=true`, though the client gets no status: net/http closes the connection (HTTP/1) or resets the stream (HTTP/2).
-A `499` says the client closed the request before its answer: a page that navigated away, a page or proxy that timed out, or a client that left during a write and so does not know whether it committed.
-A client that closed only its own side of the connection still reads the status the handler wrote.
-Compare `elapsed_ms` with the web app's request deadline, `REQUEST_DEADLINE_MS` (30 s), to tell a slow request from a caller that gave up.
+Dispatch writes each line synchronously to its standard error, so a log pipe that stops reading stalls each request that writes one.
+Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers.
+A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
+After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version.
+On a `caller_kind=session` line the session id is the caller's own text unless `credential` starts with `broker-token:`, since the secrets broker binds its token to one session.
+For callers that share one credential, `address` and `user_agent` can tell them apart.
+A `499` on a write does not say whether it committed: the client can leave while the commit runs.
+The server logs at INFO and above, so the DEBUG line that replaces an error line when the client left never reaches the log.
+A handler that panics before it writes a status logs `500` with `aborted=true`, but net/http closes the connection and sends none.
 
-To trace a result read that used a token from the secrets broker, join its access line to the `dispatch: broker-backed GitHub token used` and `dispatch: broker-backed GitHub comparison answered` lines by `log_id`.
-Join the token-use line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
-The comparison line names the repository and the compared `base` and `head`, not the authorization header or the response body.
+`packages/dispatch/e2e/acceptance/priorities-production.sh` reads `user_agent`, `status`, `elapsed_ms` and `bytes` as adjacent fields, so no field may go between them.
+No field may go between `bytes` and `db_ms` either, since `packages/dispatch/e2e/tools/lane-cost.ts` reads `db_ms` right after `bytes`.
+Go's text log handler quotes a value that holds `=`, as in `read_shape="exclude=artifacts"`.
+Each process draws its own random key for `search_key`, so that nobody can hash a guessed query to match it.
+So two equal values mean the same search only within one process.
 
-Each line's `db_ms` is charged to its caller (a person, a session, a token by its own id, else the line's address) and counted by caller kind in `envoy_dispatch_caller_database_seconds_total`, and at each UTC minute boundary the process logs `dispatch: caller share` for each caller that held more than a tenth of that process's database time in the minute that ended.
+To trace a result read that used a secrets broker token, join its access line by `log_id` to the `dispatch: broker-backed GitHub token used` line and, where GitHub compared the commits, the `dispatch: broker-backed GitHub comparison answered` line.
+Join the token line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
 
 ## Handler error lines
 
-The handler, caller-lookup and restricted-member lines never contain the error's message, which can quote private document text even after formatting loses the identifying error chain.
-Use a handler error line's route and time to narrow the nearby access-log lines and their callers, paths, statuses and durations; these fields do not uniquely identify overlapping requests on the same route.
+A line with an `error.types` field may hold only fixed words and names, such as a constraint's, and never the error's message or a Postgres error's detail.
+A line about a document that does not parse or read back must not quote it.
+That text can be private, and a handler that formats an error with `%v` loses the chain that says which refusal it is.
+To find the request of a handler's error line, match its `route` and the time to an access line of the same process; overlapping requests with one route and one status cannot be told apart.

@@ -3,17 +3,17 @@ title: Moving uploaded files to the bucket
 ---
 ## Moving uploaded files to the bucket
 
-A `backfill-files` run exits 1 when any row failed, and can be run again at any time, since each row is done or untouched and the server serves a row until its bytes are cleared.
+A `backfill-files` run exits 1 when any row fails, and can be rerun after fixing the failure because completed rows stay done and untouched rows still serve from the database.
+The bucket checks each write before it stores the object, S3 against the row's SHA-256 ([AWS's upload integrity rule](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity-upload.html)) and Cloud Storage against a CRC32C and an MD5, so a write that the bucket took holds the row's bytes.
+`--verify-only` takes no lock and writes nothing, so it can run beside a move or a restore, but it checks only the rows that were already moved when it started.
 
-A release that rolls the bucket out, or that runs beside a build before it that writes a `server_processes` row, serves every upload from every process;
-run `backfill-files` once every process has the bucket.
+Run `backfill-files` only after every server process has the bucket, because a bucketless process serves bytes from database rows.
+While a live bucketless process is registered, a bucket-enabled process also keeps new uploads in their rows.
 
-`--restore` is the rollback, at any point before or after the clear:
-it reads every cleared row's object back, verified against the row's hash, and writes the bytes into the row again, so a server with `DISPATCH_FILE_STORE_BUCKET` unset, or an image from before the store existed, serves every file from its row.
-The objects stay in the bucket, and a later `backfill-files` moves the rows out once more.
-Turning the store off takes a restore before the release that unsets the setting.
-An image from before the store serves a cleared row as an empty `200` under the file's own `ETag`, which a browser then caches.
-Restore first, then roll the release out.
+To turn the bucket off without an upload gap, stop every server process and run `backfill-files --restore` with the bucket still configured for the command.
+Require restore to succeed before starting servers with `DISPATCH_FILE_STORE_BUCKET` unset.
+A restore followed by a live rollout is not enough: an upload after the pass but before the first bucketless process registers can exist only in the bucket.
+A later `backfill-files` does not need the objects that a restore leaves in the bucket: it uploads each absent object from the row's bytes.
 
 ```bash
 envoy-dispatch backfill-files                 # move every row still holding bytes; prints each one and a total; exit 1 if any failed
@@ -21,7 +21,7 @@ envoy-dispatch backfill-files --verify-only   # read back every moved row; exit 
 envoy-dispatch backfill-files --restore       # the rollback: write every moved row's bytes back from the bucket
 ```
 
-It needs `DATABASE_URL` and `DISPATCH_FILE_STORE_BUCKET`, which it opens as the server does (`gs://<bucket>` or an S3 bucket's name, with the same credentials and grant), refuses a bucket whose health probe fails (the one `/healthz` runs) before touching a row, and reads nothing else of the server's configuration.
+Use the server's `DATABASE_URL`, `DISPATCH_FILE_STORE_BUCKET` and bucket credentials for these commands.
 Clearing a row's bytes leaves dead tuples behind:
 the table shrinks on disk only after `VACUUM FULL` or `pg_repack`, while the nightly dump shrinks at once; measure the dump, or vacuum first.
 

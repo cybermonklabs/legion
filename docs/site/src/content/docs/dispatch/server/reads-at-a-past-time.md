@@ -4,19 +4,31 @@ title: Reads at a past time
 ## Reads at a past time
 
 A fraction of a second in `as_of` follows a period, though Go's `time.Parse` also reads a comma.
-Dispatch rounds an `as_of` time down to the microsecond, the precision of PostgreSQL (`asof.ParseCut`).
+The time in UTC must be in year 1 or later, because PostgreSQL does not accept an earlier year in a `timestamptz` literal.
+PostgreSQL's timestamp precision is one microsecond.
 
 `asOfGate` resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
-The database holds each statement bound at a cut to reading: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 
 An answer at a cut leaves a member that the records cannot supply out of its object, and never writes it as `null`, because `null` already means "none" on these answers.
 
 ## Fields left out at a cut
 
-Code comments, test descriptions and the reasons in `asof.MachineryTables` name a reason of `asof.AbsentFields` by one letter.
-L is `reasonLiveness`, G is `reasonGraph`, M is `reasonComponents`, P is `reasonParts`, D is `reasonProjectDefault`, B is `reasonMigrationFill` and T is `reasonBody`.
-H is `reasonGitHub` and `reasonCurrentDeploy`.
-E is `reasonNoEvent`, `reasonPullRequest`, `reasonDeliveryState`, `reasonSessionPublication`, `reasonReplyBlock`, `reasonAnchorBlock`, `reasonNoToken`, `reasonUntypedBlockID`, `reasonUndatedBlockIndex`, `reasonAnchorOrphaned`, `reasonAnchorBlockID`, `reasonAskWording`, `reasonReviewHashFill` and `reasonRewrite`.
+The route roster and the Envoy listener keep no past state.
+The reference graph combines present projections with tuple history, so it cannot supply past backlink counts or past block links at a cut.
+Imports replace the component rows, so those rows cannot supply a past component model.
+Events do not record design-gate lists, snooze deadlines, block tokens or embeddings, so replay cannot recover those values.
+`pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request at a cut.
+An ask's events do not give a complete history of its revision or part ids, so unchanged text cannot prove those values at a cut.
+The block index can be rewritten after a version is saved with no record of when, so it cannot date a check's version, digest or moved words.
+Comment and message block indexes are rewritten without events, so a reply to a nondeleted post cannot reconstruct the block's text or removal state at a cut.
+Stored markdown preserves typed-block ids, but not untyped-block identities or table row and cell ids; the historical block index can identify an untyped block only where it retains the version and the text is unique.
+An old document version stored without a token has no dated record from which to recover one.
+The review-hash fill appends no event and records no fill time, so a backfilled review's hash and source are unknown at a cut.
+The person an ask waits on can be unknown where no event at the cut records the project default.
+The migration that filled approval-request documents appended no event, so an ask whose latest event at the cut predates 2026-11-04T16:42Z can lack them.
+An event can hold only a truncated comment body, and edits before `post_body_history` can replace the rest without retaining it.
+The outbox records when it settles an event, not when it reaches each topic, so it cannot prove that a topic received an event before an earlier cut.
+Where no receipt or reply event at the cut dates a delivery attempt, its state and the fields written by the send cannot be reconstructed, including its delivery mode and session.
 
 ## Read-only tokens with a cut
 
@@ -24,27 +36,48 @@ Dispatch does not compare a read-only token's cut with `now()`, because the brok
 
 ## Request refusals
 
-On a route that answers `as_of`, a query that names `as_of` (a pair whose key, as sent or decoded, is `as_of`) and does not decode is refused `400 INVALID_AS_OF`, because the pair that `url.ParseQuery` drops can be the `as_of`.
-Examples are `as_of=%zz`, an `as_of` whose value ends in a `%` that escapes nothing, and an `as_of` pair that holds a semicolon.
+On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode (`400 INVALID_AS_OF`), because `url.ParseQuery` can drop the pair that names the requested cut.
+A client must require `Dispatch-As-Of` when it asks for a cut, because a build without past-time support can ignore the query parameter and answer the present.
 
 ## Search at a cut
 
-The keyword statement at a cut reads the keyword table of past text and took 2.9 s on production's data, where a search of the present gives its fallback 1 s.
-Each batch of the keyword fill sets `idle_in_transaction_session_timeout` to 10 s, so Postgres ends the session of a fill that stalls inside a batch's transaction and frees its lock on the fill's cursor row.
+The meaning statement must leave time for the keyword fallback: giving meaning the whole search bound produced `503 SEARCH_TIMEOUT` on production, while the keyword statement alone took 2.9 s.
+The present-time fallback's allowance cannot cover that measured keyword read.
+The keyword fill sets `idle_in_transaction_session_timeout` so PostgreSQL frees the cursor-row lock if a batch stalls inside its transaction.
+
+Dispatch disables PostgreSQL JIT compilation: compiling a meaning search at a cut took 7.5 s of an 8.3 s read.
+Production's Cloud SQL runs with JIT off too, so a time measured with JIT on includes compilation that production never pays.
+A statement bound to a cut holds the cut in its text, so the pool sends it in pgx's describe-cache mode: the default mode would leave a prepared statement on the connection for each cut.
+Each such statement outside a batch or a transaction costs two more round trips, for its own begin and rollback.
+pgx has no mode for one batch, so the pool sends a batch's statements at a cut one at a time.
+Name each base table of a shadow with the schema `public`, so that no shadow reads another shadow.
+The approval-event GIN index carries `payload ? 'approval'` in its predicate so unrelated ask-event queries do not imply the partial index and scan it whole; candidate reads must state the same predicate to use it.
+Its `fastupdate` setting stays off so lookups do not scan a pending list of unrelated event writes.
+Build it concurrently outside a transaction so ordinary event reads and writes can continue; a failed build can leave an invalid index, which the migration runner removes before retrying.
+
+A member whose payload key an older event lacks, because its column held nothing then, is not left out: the answer gives its default.
+An invalid omission must discard the handler's answer, because it can otherwise expose a present value as a past one.
+If the status has already gone out, abort the response rather than letting a partial body look complete.
 
 **The error of a cut.**
-Three measurements of production (INFRA-4620's plan, 2026-11-19) bound the error of a cut by the length of one write transaction.
-The longest write request in a sample of the access log took 46,578 ms (`POST /api/v1/issues/{key}/results`), and a request's time bounds its transaction's time.
-The sample was the write requests of at least 1 s from 2026-11-16 00:55Z to 2026-11-19 21:22Z, 20,000 lines, which is the most that Cloud Logging gives one read.
-In the whole event log, the largest amount by which an event was older than an event with a lower id was 249 s (2026-10-26, `artifact.version`).
-Within one issue, the largest amount by which an event was older than an event with a lower `seq` was 8.9 s.
-
-A close written by a release older than the first one that answers `as_of` records in its event the start of its transaction, earlier than the stamp its row held by at most the length of that transaction, which is the error of a cut, so the answer does not leave `closed_at` out.
+Dispatch dates events and append-only rows by transaction start time rather than commit time, so a write that begins before the cut and commits after it reads as made at its start.
+A priority tuple takes its handler's clock instead, so its error is at most the length of its transaction too.
+A close stamps `closed_at` with `clock_timestamp()`, so it can be later than the cut when the cut falls inside the close transaction.
+A close recorded by a build from before `as_of` carries its transaction's start, so `closed_at` at a cut can be earlier than the time the row held.
+Read the timestamp from the newest state event at the cut, not the present issue row, which can reflect a later close.
+The longest write request in a sample of production's access log took 46,578 ms, which bounds that request's transaction time.
+The sample contains 20,000 write requests lasting at least one second, the most that Cloud Logging gives one read, from 2026-11-16 00:55Z to 2026-11-19 21:22Z; it does not bound every production write.
+In the event log on 2026-11-19, an event was up to 249 s older than an event with a lower id, and up to 8.9 s older than an event with a lower sequence within one issue.
 
 **What a read at a cut costs.**
-On a copy of 1,307,926 events in a gVisor pod (to 2026-11-27T09:05Z), the listing of every issue at a cut took, on its first run, 2.9 s at 2026-10-26T12:00Z (1,410 issues), 4.9 s at 2026-11-10T00:00Z (5,465 issues) and 12.7 s at the copy's newest event (14,289 issues), where the present listing of the 14,289 issues took 1.5 s, and 0.8 s as the median of three.
-The read of the issue with the most events took 1.3 s to 2.9 s on its first run at a cut, and 0.6 s to 0.8 s as the median of three where it ran three times, where the present read took 0.8 s on its first run and 0.2 s as the median.
-On a copy of 1,127,985 events in the pod, with PostgreSQL restarted before each query and the copy in the pod's page cache, a keyword search for the commonest word at the copy's newest event took 6.3 s on its first run and 5.7 s warm, a common word 2.9 s and 2.6 s, and no past-time first run took more than 6.3 s.
-With the copy out of the page cache, each first run read its pages from the pod's disk and took up to 15.1 s, as the present search for the commonest word took 16.6 s there, against 4.8 s with the copy in the page cache.
-A query of excluded words alone at the copy's newest event, which matches nearly every post, took 19 s warm.
+On a copy of 1,307,926 production events in a gVisor pod, the first issue listing took 2.9 s for 1,410 issues, 4.9 s for 5,465 issues and 12.7 s for 14,289 issues at the newest event.
+The time grows with the issues at the cut, because the listing names `issues` in several places and PostgreSQL rebuilds the issues from their events at each one.
+The present listing of 14,289 issues took 1.5 s on its first run and a median of 0.8 s over three runs.
+The issue with the most events took 1.3–2.9 s to read at a cut on its first run and a median of 0.6–0.8 s where it ran three times, against 0.8 s and 0.2 s at the present.
+On a copy of 1,127,985 events, with PostgreSQL restarted before each query and the copy in the pod's page cache, the commonest-word keyword search took 6.3 s on its first run and 5.7 s warm.
+A common word took 2.9 s and 2.6 s, and no past-time first run in that cached-copy measurement exceeded 6.3 s.
+Outside the page cache, first runs took up to 15.1 s; the present commonest-word search took 16.6 s there, against 4.8 s in the page cache.
+A query of excluded words alone, matching nearly every post at the newest event, took 19 s warm.
+Those keyword measurements exclude document text, which the event-log copy does not hold.
+Synthetic random-vector timings are not a measure of production's meaning search, because random vectors give HNSW a different graph.
 

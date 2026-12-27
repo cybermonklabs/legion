@@ -278,7 +278,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
 		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.DeliveryReconcilePassDeadline.IsZero() {
-			t.Errorf("%s unset: DeliveryReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", name, boot.DeliveryReconcilePassDeadline)
+			t.Errorf("%s unset: DeliveryReconcilePassDeadline = %q, want the zero value (the CI-results repair bound at its share of the interval)", name, boot.DeliveryReconcilePassDeadline)
 		}
 		for _, want := range []clock.Deadline{
 			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),

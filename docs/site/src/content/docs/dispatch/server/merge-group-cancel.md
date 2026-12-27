@@ -3,15 +3,32 @@ title: Merge-group cancel
 ---
 ## Merge-group cancel
 
-The merge group events the cancel acts on come from the listener's `merge_group` publications (`notifications.github.<owner>.<repo>.merge_group`), so the App whose webhooks the listener receives needs Merge queues read and the `merge_group` event ([Merge window](/legion/dispatch/server/merge-window/)).
-The runs it judges come from the listener's `workflow_run` publications of each workflow `DISPATCH_MERGE_GROUP_CANCELS` lists (`notifications.github.<owner>.<repo>.workflow.<file>.<action>`), which name no pull request for a run on a queue branch, so that App also needs the `workflow_run` event.
+The App whose webhooks the listener receives needs Merge queues read and the `merge_group` event.
+It also needs the `workflow_run` event: GitHub names no pull request for a run on a queue branch, so no pull-request event tells Dispatch of it.
+The worker lists runs from GitHub only where it finds no recorded run of the new group or, for a removed group, none of the removed head, so another run whose deliveries were lost can be left running.
 
-A pass deletes, at most once an hour in each process (`purgeEvery`), each event last received more than 72 hours before (`cancel.Retention`, the span GitHub redelivers a webhook in) that no live claim holds and none of whose force-cancels is still `attempting`, each call row no longer `attempting` whose last attempt and answer are past the same span and that no remaining event names, and each run whose last delivery is past it (`cancel.Purge`).
-Only a pass purges, so while `DISPATCH_MERGE_GROUP_CANCELS` is unset the rows stay.
+In the log lines, "CI's own act" means that no cancel follows.
+Dispatch stops acting on that event unless GitHub's delivery is repeated, and no workflow of the Legion repository cancels a merge-group run.
+A run that was not cancelled yet goes on to its end unless the repository's own workflow cancels it.
 
-The cancel's hourly call projections multiply 170 created groups an hour, ten times the busiest UTC hour of the replay window (17 groups at 2026-12-04T02:00Z, of the 149 merge-group runs of `ci.yaml` from 2026-12-03T17:00Z to 2026-12-04T17:00Z), by the costliest `checks_requested` event plus the costliest `destroyed` one.
-They compare with the cancel App's installation's core limit, 15,000 an hour by its `x-ratelimit-limit` on 2026-12-06, and with the deployment's threshold, 80% of it, 12,000.
-They are arithmetic on counted maxima, never observed totals, and the cancel's share alone: every other caller of that installation spends from the same budget, and destroyed events need not come in the hour their groups were created.
+GitHub answers a force-cancel of a run that has ended with 409, which counts as accepted.
+A page of a hundred runs passes the client's 1 MiB answer limit, so `runsPageSize` is small.
+The worker does not ask again after an answer over that limit or a missing read grant, because each attempt would fail the same way.
+
+When a force-cancel's attempt or answer cannot be recorded, the write may still have committed, so the pass lets its claim lapse instead of releasing the event.
+After a release the next claim is no takeover, and only a takeover marks `unknown` a row that an earlier pass left `attempting`.
+`RecordAttempt` locks the event's row and a claim skips a locked row, so the takeover's mark finds every attempt that committed.
+
+`cancel.Retention` is the span in which GitHub can redeliver a webhook.
+Only a worker's pass purges, so while `DISPATCH_MERGE_GROUP_CANCELS` is unset the rows stay.
+
+The hourly projections of `TestCancelCallBudgetBoundaries` multiply 170 new groups an hour by the costliest `checks_requested` event plus the costliest `destroyed` one.
+That is ten times the busiest hour of one measured day: 17 groups at 2026-12-04T02:00Z.
+The costliest cases of the shared table project to 3,400 requests an hour, below the deployment's threshold of 12,000, 80% of the cancel App's installation limit of 15,000 (its `x-ratelimit-limit` on 2026-12-06).
+The costliest boundary cases project to 26,860, above that limit.
+The `checks_requested` part rests on 1,004 queued runs and no recorded delivery in each group, and the `destroyed` part on two failed tries of every read.
+These are arithmetic on counted maxima, not observed totals: every other caller of that installation spends the same budget, and a group can be destroyed in a later hour than it was created.
+They are no upper bound either: each boundary case was counted alone, and an event that meets two of them costs more.
 
 To turn the cancel on:
 
@@ -21,9 +38,8 @@ To turn the cancel on:
 
 3. Read `dispatch: merge group cancel on` at each process's boot, then a `recorded` intake line and an outcome line for each event.
 
+A force-cancel ends the tests a run is running and skips the steps that would keep their results, so those results are lost.
+
 To turn it off, or roll it back, unset `DISPATCH_MERGE_GROUP_CANCELS`; the three App settings may stay.
-An open event of an entry no longer listed is handed off with no request, and one past its deadline sends none when the cancel runs again.
-Legion's `ci` workflow runs only for pull requests, so this integration does not cancel it.
-The deployment's separate `legion/full-suite` check is not a GitHub merge-group run.
-For a repository that uses this integration, the worker records a GitHub 409 response for an ended run as accepted.
+Legion's `ci` workflow has no `merge_group` trigger, so this integration finds none of its runs to cancel.
 

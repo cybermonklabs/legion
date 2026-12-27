@@ -53,10 +53,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   request to the worker carries. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
   The bot takes ready units in delivery-rank order
-  ([`Order`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/order.go));
-  N is the only cap. A unit is one pull
-  request, or a GitHub stack's layers from the lowest unmerged one up to the highest layer that is
-  ready with every layer below it ready, bottom first; each layer counts one place, and no group
+  ([`Order`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/order.go)).
+  A unit is one pull request, or a GitHub stack's layers, bottom first, from the lowest unmerged one up to the highest layer that is ready with every layer below it ready.
+  Each layer counts one place, and no group
   boundary splits a unit. A plain pull request goes in while the group then holds at most N, a unit
   of more layers while it then holds at most N plus half of N (12 at N = 8), and a larger unit is a
   group of its own. The first unit that does not go in closes the group: no lower-ranked unit takes
@@ -70,48 +69,26 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
-- `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
-  broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
-  or none. For the bot's writes, Dispatch trades its purpose account's identity token for a
-  session the broker serves as `dispatch-writer`, and takes each write's grant from a profile of
-  App 5341240: a staging build or push takes `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
-  `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`. A staging
-  build or push whose members include one that changes a file under `.github/workflows/`, and a
-  merge whose unit has such a member, takes the `_WORKFLOWS` profile of the same write, read from
-  those members' changed files. So does
-  one whose member's list GitHub cut short or answered for another head: no read decides those. A
-  read of a change list that fails holds the write until a later step reads it. A ref delete takes
-  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each GitHub call
-  made with a grant carries its placeholder through the proxy, which swaps in the profile's token.
-  The conflict worker's staging builds, pushes and ref deletes for the bot go through the proxy the
-  same way. The worker's fetch for the proof of an owner's acceptance (below) takes no profile: it
-  carries a token of Dispatch's own GitHub App that can only read that repository's contents, and
-  goes through no proxy. A bot that writes through the broker reads the push runs and `merge-bot`
-  runs of App 5341240 as its own. While a repository is in
-  stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
-  repository through each, one repository at a time, logs `merge bot profile served` or `merge
-  bot profile refused` for each repository and profile, and refuses to start when a profile a
-  repository's mode needs failed for that repository, or when no broker is configured: stage
-  needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
-  `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
-- `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS`, comma
-  separated, trimmed, lowercased and each named once, whose pull requests the merge window labels
-  `merge-window:held` while their verdict is held. After each decision there the window adds the
-  label to a held pull request and removes it from a free or unread one, also where another
-  writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
-  session the bot's writes use; a write GitHub refused is sent again by the next pass. A pass
-  spends at most 20 seconds on label writes; a write left over then is sent by the next pass. A gated
-  start with no broker, or whose broker does not serve that profile with a token that reads each
-  gated repository, refuses startup. When a repository leaves the setting, the window removes the
-  label of each open pull request whose last counted write (one GitHub took, or an add of unknown
-  outcome) was its own add, and no other.
+- `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets broker the bot writes to GitHub through.
+  Set all three before a repository enters stage, drain or land mode, or `DISPATCH_MERGE_WINDOW_CI_GATE` names one while the merge window runs; Dispatch refuses to start otherwise.
+  The broker hands Dispatch a placeholder, never the token, so each write made with a grant must pass through the airlock proxy, which swaps in the token.
+  GitHub requires the workflows permission of a push or a merge that changes a workflow file, which only the `_WORKFLOWS` profiles add.
+  A truncated change list cannot show that no workflow file changed, so that write takes the `_WORKFLOWS` profile too.
+  GitHub needs no workflows permission to delete a ref, so a ref delete takes `GITHUB_MERGE_BOT_STAGE`.
+  GitHub names App 5341240 as the actor of each push and check run made with a profile, so the bot reads that App's push runs and `merge-bot` runs as its own.
+  When Dispatch refuses to start after a mode change, its `merge bot profile refused` lines name each repository and profile that failed.
+  Such a line alone does not mean that the start failed: a refused profile that the repository's mode does not need is only logged.
+- A pass writes the `merge-window:held` labels while it holds the merge-window lease, so `defaultLabelBudget` bounds them.
+  When you remove a repository from `DISPATCH_MERGE_WINDOW_CI_GATE`, keep the broker settings until Dispatch has removed its own labels there: without a label writer they stay.
 
 A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
 it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there
 keeps any `merge-bot` success it posted. Drain merges nothing and starts no staging; it reads each
 stack merge GitHub still runs until it resolves, posts `merge-bot` failure on each head where a
-success of the bot's stands and did not merge, and then writes the journal's `drained` row, only in
-a step whose read of each such head shows no success standing. A repository is drained when the
+success of the bot's stands and did not merge, and then writes the journal's `drained` row, only once it
+has read each such head with no success standing. It reads only the heads of the rows
+after the latest `drained` row, because the drain that wrote that row found the earlier heads clear.
+A repository is drained when the
 latest entry of its journal is `drained`. The two reads that show what is in flight take
 `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
 `GET /api/v2/merge-bot/staging` and `GET /api/v2/merge-bot/journal`. Read them for each repository
@@ -161,7 +138,9 @@ as `not_ready` before it builds or pushes again. In stage and land mode the bot 
 `from_fork` departure for each head of such a pull request, naming the group that left it out,
 and tells its issue, where it has one.
 
-The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
+Where the repository's rules require the window's approval check (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`),
+a successful run of that check by its App at the current head is the approval, and no review counts.
+Elsewhere, the window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
 `required_approving_review_count` requires, and one at least, by distinct reviewers, and, under
 `require_code_owner_review`, a standing approval by an owner of each owned file the pull
@@ -211,9 +190,9 @@ an ancestor of the current head and that every added commit not contained in the
 history is a two-parent merge with a parent in that history, whatever tree the merge records: a
 clean merge, a conflict's resolution or a merge that adds an edit. A merge whose base parent its
 other parent already holds brings in no base commit, and counts only where it records that other
-parent's tree. The proof uses the pull request's own base branch, including a lower layer's branch
-in a stack. An own change does not inherit acceptance. The window's approval rule, which counts an
-approval at every later head, remains a separate readiness condition.
+parent's tree, so it hides no edit. The proof uses the pull request's own base branch, including a lower layer's branch
+in a stack. Any other added commit ends the earlier acceptance. The window's approval rule
+remains a separate readiness condition.
 
 A pull request with no Dispatch issue has no issue acceptance requirement.
 
@@ -532,8 +511,7 @@ The live bot does not start or continue keyed retries. A staging with a stored r
 start another merge. The staging report keeps the original records for historical inspection.
 
 Before judging a concluded non-incomplete run, the staging step's readiness read
-([notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go),
-which `stagingReadyAtConclusion` wraps)
+([notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go))
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
 or the window's recorded input has moved past that evaluation, the verdict waits; the stall
 bounds still apply. Outside-cancel recovery runs before this read and can restart the same
@@ -563,17 +541,8 @@ way when the bot ends its staging for that.
 recognizes cancelled jobs, a failed job with no steps or no failed-step evidence, and setup-only
 failures, including `ci-ok` when it fails only in setup. It reads the run's jobs
 alone, so an unreadable run listing does not hold a restart.
-Setup classification uses known workflow step identities
-([`stagingSetupSteps`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go),
-whose comments say why each step is setup), plus that job's artifact evidence. They include the
-runner's own steps, which no workflow names, and the upload of evidence earlier steps wrote,
-which GitHub's artifact service fails. A job failed in
-setup when its first failed step is a setup step. When the job's work ran before that step, as a
-Bazel leg's test step does (it records the tests' status and passes), the setup step is the failure
-only if no step after it failed: a red leg whose upload also failed still fails in `Judge this leg`,
-its own result, and the group splits rather than runs again. Setup
-evidence matches the check-run ID, not the display name; it does not search failure-message
-words. A real failed work step prevents setup recovery from hiding the test failure.
+The setup steps include GitHub's own, such as `Set up job`, which no workflow file names.
+A setup failure must not hide failed test work: the upload of a leg's evidence can fail after one of its tests failed.
 Beside a setup failure, any other job with a conclusion that `cievidence` classes as neither a
 pass, no result nor cancelled is a test failure, but for four kinds of job: a setup-only one, `ci-ok`, the
 run's `private-names` job, and one that failed with no steps or no failed step (a lost runner,
@@ -820,123 +789,22 @@ merged, the row is confirmed only where the squash commits chain from the commit
 before its post, as [a merge found done](#a-merge-found-done) requires; any other such merge is
 none of the bot's, and its row records the refusal and the failure, never a confirmation.
 
-At each start of the process, before its first merge, the bot waits while a stack merge of the
-landing in flight still runs, then lists every open pull request from GitHub with the `merge-bot`
-check runs of its App at each one's current head, a page of pull requests a GraphQL query
-([`openPullRequestsQuery`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotgithub/open_pull_requests.go),
-whose comment gives a page's size and cost), and posts failure on each success there that did
-not merge. A head whose page did not hold all of its App's check suites or `merge-bot` runs is
-read alone through REST. A list it
-cannot read whole merges nothing. The journal's own part of the sweep is the settling above: a row
-that records the failure posted is not read again, since each later success the bot posts has its
-own row. The sweep keeps, for the life of the process, what it learned at each head: a read that
-found no standing success, or a failure it posted. A step with less than
-[`sweepReserve`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/landing.go)
-of its lease left, or a check run it cannot read, stops the sweep there, and the next step reads
-only the heads
-left; a head that moved is a new head. The bot merges nothing until the sweep has reached every
-open head. Drain reads, with the same kept progress, every head with no confirmed merge of the
-journal rows written after its latest `drained` row (the drain that wrote that row read the
-earlier ones clear), and writes its `drained` row only once a read of each shows no success
-standing.
+At process start, the bot merges nothing until a sweep has reached every open pull-request head: a process that stopped between a post and its merge can leave a passing `merge-bot` check on a head it did not merge.
+GitHub's dry run (`rateLimit(dryRun: true)`) priced the sweep's list page of 100 open pull requests of cybermonklabs/legion at 4 points on 2026-12-18.
 
 While a success stands, from its post to the end of the merge call, GitHub accepts a merge of that
 head by anyone who can merge, auto-merge included; [a merge found done](#a-merge-found-done)
 counts it as the bot's own or stops the landing.
 
-Only the landing store,
-[`mergebotstore`'s `landing.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/landing.go),
-writes the journal, and
-`GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stored-records-and-reports)).
-
 ## Stored records and reports
 
-`merge_bot_groups` records changed proposals and their omissions. `merge_bot_judgements` fences
-each repository's accepted judgement. `merge_bot_outcomes` describes heads that left the queue.
-`merge_bot_run_causes` records failed run attempts independently of member outcomes.
-Its `base_runs` records the base run and attempt numbers used in the comparison.
-`merge_bot_queue_reads` stores exact queue membership.
-[recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
-prunes that repository's reads older than `queueReadRetention` when recording a new read. The window's
-`pull_request_window_facts` stores mergeability pairs and read times.
-
-Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
-Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
-derive infrastructure retry deadlines; the current staging API does not return those deadlines.
-`GET /api/v2/merge-bot/staging` returns each push's `base_runs`; an empty list means the
-recorded verdict used no base run.
-Roll back the reader before running the down migration that removes `base_runs`.
-`merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
-GitHub stack's unit, written before the bot posts `merge-bot` success on its heads, and a
-`drained` row for each drain that read no standing success of the bot's. A row's action is one of
-[`mergebot.MergeActions`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/land_write.go),
-whose comment says what each means. Migrations document their own tables and columns in SQL
-headers.
-The loop reads the staging it just advanced by repository and staging id, not by sorting
-completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
-ordered by repository, ending time and id.
-
-All five routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
-UTC date in `YYYY-MM-DD` form. The [HTTP API reference](/legion/dispatch/reference/api/) is generated
-from the route table, each route's description and its declarations (who may call it, its scopes,
-what it serves and how a client pages it); it shows no response schema:
-
-- `GET /api/v2/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
-  reasons for omitted pull requests. For `stack_not_proven`, `own_readiness` gives `ready` or a
-  readiness reason such as `ci_ok_not_passed`. Older rows omit the field. Issue rank and check
-  details require access to the linked project.
-- `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
-  A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
-  heads. Missing membership, entry evidence or tests does not imply agreement.
-- `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
-  terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
-  day they started. It returns an empty list when none started (or ended). Departure test details
-  and issue comment links require visibility of the linked project; this is not a blanket
-  redaction of retry target/key fields. The operator's
-  `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
-- `GET /api/v2/merge-bot/tree-checks` reads stored tested-tree check intents created on that day,
-  including later phase updates. The bot creates no tree check; the route returns an empty list
-  when that day has none. Bound members contain only public pull-request identities, not private
-  issue rank fields.
-- `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
-  refused or whose failure was posted on that day, or a layer of which landed that day, and each
-  unit row open at that day's start (written before it, and neither confirmed nor its failure
-  posted before it), oldest written first. A unit row is thus in the answer of every day from its
-  write to its confirmation or failure post. An entry is one row: what each of its fields means,
-  its layers' included, is in the comments of `mergeBotJournalEntryV2` and `mergeBotJournalLayerV2`
-  ([merge_bot_journal.go](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/merge_bot_journal.go)).
-  Its `refused_kind` is empty for none, else one of the kinds of
-  [`mergebot.Refusals`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/land_write.go),
-  which says what each kind means. A layer's `commit` is empty
-  and its `landed_at` null until the bot records its merge, as it confirms the row or posts its
-  failure, also for a layer GitHub already merged. A row the bot wrote by the day GitHub merged a
-  layer is in that day's answer, as a row written that day or open at its start, unless the bot
-  posted the row's failure before that day; a row the bot wrote later, finding the merge done, is
-  in it once the bot records the layer's `landed_at`. A Dispatch without merge bot records answers
-  404 `FEATURE_OFF`.
+Roll back the staging reader before applying a down migration that removes its `base_runs` column.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical
 staging departure. A stored notice claim likewise does not prove comment delivery.
 
-The merge window journals each event that can change a pull request's verdict, with the verdict
-each pass gave it, and `GET /api/v2/merge-window/decisions` reads a UTC day of that journal. A change of
-an issue's design gates appends no Dispatch event ([The decision journal](/legion/dispatch/server/merge-window/#the-decision-journal)), so
-`design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
-UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
-acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
-write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
-it with, for the issues the caller may see, oldest first. These routes write nothing.
-
-In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
-`merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
-`remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
-did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
-answer that tells whether it landed). The next pass sends again each label a failed write, or one
-of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
-other write past 30 days is deleted.
-`GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
-oldest first, and writes nothing.
+The last counted held-label write of each pull request outlives the journal's retention, because Dispatch finds its own labels by it when a repository leaves the CI gate.
 
 ## Clean groups for a train run by hand
 

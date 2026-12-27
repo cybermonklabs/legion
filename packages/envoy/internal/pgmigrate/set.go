@@ -79,7 +79,7 @@ type Migration struct {
 //
 // A runner reads its set with LoadBuilt rather than this, and reads a marked migration's
 // statement when it applies it with this package's own scanner (ExecNonTransactional,
-// scanConcurrentIndex), not with the libpg_query parse this makes: LoadBuilt says why.
+// scanConcurrentIndex), not with the libpg_query parse this makes.
 func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }

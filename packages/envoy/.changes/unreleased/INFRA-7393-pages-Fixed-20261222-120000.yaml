@@ -2,9 +2,8 @@ kind: Fixed
 body: |-
   Dispatch's server guides and the store's README keep only what is true and what the code cannot
   show: an outside constraint, a boundary or an invariant with its reason, or a true operator step.
-  Their paragraphs that restated the code, told history or were false are gone, and so are five
-  guides that held nothing else: Closing stale pull requests, Document edit operations, Element
-  weights, Identifier warnings and Dispatch topics. Code comments that held text moved out of the
+  Their paragraphs that restated the code, told history or were false are gone, and so are three
+  guides that held nothing else: Element weights, Identifier warnings and Dispatch topics. Code comments that held text moved out of the
   server README are deleted, the package comments of `cmd/dispatch` and `internal/pgmigrate`
   among them, and each fact of theirs that the code cannot show is now on its module's page or in
   `packages/envoy/ARCHITECTURE.md`. Migration header notes and complete standalone comment blocks
@@ -16,12 +15,18 @@ body: |-
   beside the nkey seed, and says which of those variables conflict.
   Dispatch's `ENVOY_NATS_REPLICAS` setting is described as the webhook redelivery
   bucket's replica count alone: the private-projects bucket's writer neither creates nor raises it.
+  `ENVOY_SESSION_GONE_HORIZON` says that Dispatch keeps a gone holder's event for the role's next
+  holder. The help of `redeliver-webhooks --dry-run` says that a dry run still opens the redelivery
+  bucket and records GitHub's rate limits.
   The listener guides distinguish conditional session cleanup, broker-only authentication,
   keep windows, projected relay frames and degraded-health checks. Migration startup prose
   distinguishes deferred index work from readiness requirements and removes obsolete rollout
   history and copied release-pass inventories.
   The store guide preserves why concurrent index builds have no statement or transaction timeout.
   The merge-bot guide excludes queued pull requests and shared-stack changes from in-flight holds.
+  Dispatch's tool catalogue says that a `plan_task` takes `pull_request` from block schema 24.
+  `envoy-dispatch settings` says that
+  `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE` ends a test's CI-results repair, not its whole pass.
 time: 2026-12-22T12:00:00Z
 custom:
     Issue: INFRA-7393

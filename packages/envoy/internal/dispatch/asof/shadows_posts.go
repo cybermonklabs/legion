@@ -45,7 +45,7 @@ var (
 
 // CommentBodiesNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id of each
 // comment that its author did not delete and whose body at the cut $2 (timestamptz) no record
-// holds (reason T). The first edit of such a comment after the cut was made before
+// holds (reasonBody). The first edit of such a comment after the cut was made before
 // post_body_history began, so no history row keeps the body that the edit replaced, and the newest
 // event of the comment at the cut holds only the first part of the body (body_truncated). The
 // comments shadow gives such a body as the empty text (postBodyAtCut), so a past-time answer
@@ -68,7 +68,7 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 
 // CommentAnchorsOrphanedNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the
 // id of each comment whose anchor at the cut $2 (timestamptz) the comments shadow gives as not
-// orphaned, and whose orphaned flag at the cut no record gives (reason E). The shadow gives the
+// orphaned, and whose orphaned flag at the cut no record gives (reasonAnchorOrphaned). The shadow gives the
 // anchor of the comment's newest state event at the cut. An anchor refresh that finds the mark
 // gone writes orphaned true and appends comment.anchor_refreshed, which carries the comment, in
 // its own transaction, and a refresh that changes nothing appends no event. Two writes set the
@@ -109,7 +109,7 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 		end`
 
 // CommentAnchorBlocksNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id
-// of each comment whose anchor's block id at the cut $2 (timestamptz) no record gives (reason E).
+// of each comment whose anchor's block id at the cut $2 (timestamptz) no record gives (reasonAnchorBlockID).
 // The backfill of anchor blocks (docs' Service.BackfillAnchorBlocks, the command
 // backfill-anchor-blocks) writes a block id into the row of a comment or an ask whose anchor names
 // none, an anchor written before anchors named their block, and appends no event. The shadow

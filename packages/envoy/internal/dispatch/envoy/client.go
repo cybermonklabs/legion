@@ -257,8 +257,8 @@ type SendInput struct {
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
 // reports that the stream already held this message, so it stored nothing new; the publish still
-// reached the agent's subject. What recognises that repeat, and for how long, is stated on
-// DELIVERY_DUPLICATE_WINDOW_MS in @legion/contracts (contracts.DeliveryDuplicateWindow here). The
+// reached the agent's subject. JetStream recognises that repeat by message id within
+// contracts.DeliveryDuplicateWindow. The
 // envelope id then names the copy the stream holds under the same key where the listener is of
 // this release, which may be an earlier attempt's or another sender's (whose text the answer
 // leaves out, listenerwire.ReadsKeyTaken), and the envelope it built for the repeat, which

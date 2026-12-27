@@ -14,10 +14,12 @@ The shared bearer `dispatch_token_file` names is never the daemon's own credenti
 The setting changes the Dispatch credential alone: the daemon and every pod present the Envoy bearer `envoy_token_file` names, unless the file is left out ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
 
 Under `runtime: kubernetes` the loader takes the setting beside `dispatch_url` and `runtime.kubernetes.agent_secrets.exchange_audience`, and never beside `dispatch_token_file`.
-Under `runtime: tmux` it takes the setting beside `dispatch_url` and `dispatch_token_file`, and needs no exchange audience; the daemon's own calls present only its traded token.
+Under `runtime: tmux` it takes the setting beside `dispatch_url`, and beside `dispatch_token_file` too unless `worker_backends` names Codex and no Claude Code.
+It needs no exchange audience there, and the daemon's own calls present only its traded token.
 Each refusal names the setting.
 Each Oh My Pi pane trades for a token of its own Oh My Pi session, proved with a key of its own: before the pane opens, the daemon registers that session and the key at the secrets broker under the box's machine identity (`POST /v1/oauth/exchange/pane-sessions`), and the pane is told `DISPATCH_TOKEN_BROKER=1` and `AGENT_SECRETS_MACHINE_IDENTITY=pane` in place of `DISPATCH_TOKEN_FILE` ([deployment.md](../deployment.md), "What a pane's Dispatch credential is").
-A Claude Code pane still presents the bearer `dispatch_token_file` names, which is why the loader requires the file under tmux.
+A Claude Code pane still presents the bearer `dispatch_token_file` names.
+The loader also requires the file of a tmux deployment with Oh My Pi alone, though no Oh My Pi pane presents it.
 A pane inherits none of the daemon's machine identity (`AGENT_SECRETS_MACHINE_IDENTITY` and the names beside it; [deployment.md](../deployment.md), the `runtime.tmux` table), and the broker admits a pane's trade only under the registration its daemon wrote.
 The local Dispatches of the e2e harness, the skill-scenario rig and the daemon package's tests each run a broker that mints the daemon's token on such a trade (`packages/dispatch/e2e/fake-broker.ts`, `packages/daemon/internal/daemon/scratch_broker_test.go`).
 A tmux daemon that writes the deployed Dispatch needs a broker entry that fixes `legion-daemon:<PROJECT>` for its machine's identity; the google provider sets no `legion-status` today (`resolveDispatchTokenBroker`, `packages/daemon/internal/config/stage3.go`).
@@ -185,8 +187,8 @@ The same binding lets it write one of its own project's four project settings (`
 With the setting off, its default, the daemon sends `session: null` and the controller can neither make work P0 nor write a setting without those scopes.
 Turning the setting off takes effect at the next daemon boot without revoking the controller's status authority.
 A daemon without `dispatch_token_broker` publishes neither binding.
-A controller that presents the shared bearer `dispatch_token_file` names, as every pane does under `runtime: tmux`, proves no session: Dispatch holds its settings and P0 writes to the scopes of its token.
-Ticking `settings` and `p0` on that bearer lets every pane write the deployment's settings and make work P0, and where the file holds a shared agent token there is no box to tick.
+A controller that presents the shared bearer `dispatch_token_file` names, as a Claude Code pane does under `runtime: tmux`, proves no session: Dispatch holds its settings and P0 writes to the scopes of its token.
+Ticking `settings` and `p0` on that bearer lets every pane that presents it write the deployment's settings and make work P0, and where the file holds a shared agent token there is no box to tick.
 So tick the two scopes only on a token that the controller alone holds, the `dispatch_token_file` of an operator-launched controller's own file ([Operator-launched controller](operator-launched-controller.md#operator-launched-controller)), never the panes' bearer.
 
 Complete the Dispatch rollout before deploying daemons that publish `status_session`.

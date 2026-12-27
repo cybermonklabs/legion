@@ -3,7 +3,7 @@ title: Carry a check result to a new commit
 ---
 
 Carry a pass only when the earlier check result still applies to the new commit.
-Dispatch does not compare the commits or carry a pass automatically.
+Dispatch does not compare the commits for you.
 
 ```sh
 dispatch result --issue DSP-1 --check k1 \
@@ -12,33 +12,16 @@ dispatch result --issue DSP-1 --check k1 \
   --reason "Only an unrelated guide changed."
 ```
 
-Use a nonblank reason of at most 300 characters on one line.
-Do not send a verdict, run command, surface, observation, negative control or run counts.
-Dispatch copies the run, surface and negative control from the earlier pass.
-
+Give a nonblank reason of one line, no longer than `contracts.ResultCarryReasonMax`.
+Send no verdict, run command, surface, observation, negative control or run counts: Dispatch refuses them on a carry.
 Use `--dry-run` to preview the result line without storing it.
-A successful carry stores an ordinary pass under your session at the new commit.
-`dispatch results --issue DSP-1` shows `carried from <earlier commit>: <reason>` as the result's observed text.
 
-If this Dispatch does not offer the carry yet, no result is recorded.
-Use a server that offers it, or run the check and record a fresh result.
+If this Dispatch does not offer the carry, it records no result: use a server that offers it, or run the check and record a fresh result.
 
 ## Refusals
 
-- `CARRY_SOURCE_NOT_IN_PULL_REQUEST`: Both commits must be current or former heads of the same open or merged pull request for the issue.
-  If Dispatch has no record of an earlier head of a merged pull request, run the check and record a new result.
+- Where Dispatch has no record of an earlier head of the pull request, run the check and record a new result.
 
-- `CARRY_SOURCE_HAS_NO_PASS`: The earlier commit must have a standing pass for the current check revision.
-  A retracted pass, an older revision's pass, or a pass contradicted by a fail does not count.
+- Where the earlier pass names no negative control, run the check and record a new pass that names one.
 
-- `NEGATIVE_CONTROL_REQUIRED`: The earlier pass must have a nonblank negative control.
-  If it has none, run the check and record a fresh pass with a negative control.
-
-- `CHECK_PROVED_BY_CI`: A check that names a continuous integration (CI) job needs a new result at the new commit.
-
-- `CHECK_CANNOT_BE_CARRIED`: A check that reads production or another live system needs a new result.
-  Results from tests that declare the check also do not carry to another commit.
-
-- `RESULT_INPUT`: Dispatch refuses a malformed carry, for example one with the same source and destination commit.
-
-This command implements the agent-result carry in Dispatch's check-results specification, requirement R41.
+- Run the check again where it names a continuous integration (CI) job, or reads production or another live system.

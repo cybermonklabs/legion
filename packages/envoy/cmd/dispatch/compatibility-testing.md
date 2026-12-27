@@ -10,7 +10,16 @@ To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<fu
 Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
-See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
+This tree's servers in both targets build under the tag set of their inner test, so that each package they share compiles once.
+See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for what two builds serving together must accept.
+
+A passing two-build run covers the attempts and messages it observes, not every future poll of a process left running.
+For resident-memory and multi-process evidence, run the separate tagged suites:
+
+```sh
+bazel test //packages/envoy/cmd/dispatch:dispatch_memory_test
+bazel test //packages/envoy/cmd/dispatch:dispatch_multiprocess_test
+```
 
 ## Forward repair
 
@@ -84,7 +93,7 @@ All three pass conditions must hold:
 
 ### Standalone version readers
 
-`TestStandaloneVersionReadersRefuseStoredFiles` is a native, per-change Go test under `basebuild`.
+Run `TestStandaloneVersionReadersRefuseStoredFiles` with the `basebuild` tag:
 It needs a clean committed checkout, the root Bun dependencies, Go, Bun, Python 3, Bash, Git, curl and jq.
 Set `DISPATCH_TEST_DATABASE_URL`, or `LEGION_TEST_PG_DSN` as its fallback, to a disposable test Postgres server with the server settings that [Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md) names.
 

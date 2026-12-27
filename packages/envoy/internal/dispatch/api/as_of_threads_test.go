@@ -217,7 +217,7 @@ func askObjects(doc any) map[string][]postAt {
 // TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread: a post its author deletes after the cut
 // reads at the cut as deleted, with no part of its body, in every thread of a post or ask route
 // (decision 14). The comment and message routes, and the threads of the ask routes and of the
-// inbox, leave its body out and name it absent (reason T); an agent's answers give the deleted
+// inbox, leave its body out and name it absent (reasonBody); an agent's answers give the deleted
 // mark and an empty text; the history routes give the post's present mark and every body empty
 // (decision 17). The posts: a reply in an issue's comment thread, a reply in an open ask's
 // thread, a comment on a project document, and an issue message sent to a live session that a
@@ -548,7 +548,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 // post_body_history began: its edit before the cut was longer than an event carries whole, so the
 // comment.edited event carries the body cut at 32,000 UTF-16 units (body_truncated), and its edit
 // after the cut kept no history row. No record holds its body at the cut, so the comment routes
-// leave the body out and name it absent (reason T), and give no part of either body. The comment
+// leave the body out and name it absent (reasonBody), and give no part of either body. The comment
 // is a reply in an open ask's thread, so the ask's read, the issue's ask list with its threads and
 // the inbox leave it out of the thread too.
 func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
@@ -609,7 +609,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 // TestADeliveryWhoseStateNoEventDatesIsNamedAbsent: a delivery attempt that no receipt event and no
 // reply event dates, as attempts written before the receipts read (here stored as sent with an
 // envelope and no event), holds no state the records at the cut give. The comment and message
-// routes leave out every member of it the send writes, and name each absent (reason E): state,
+// routes leave out every member of it the send writes, and name each absent (reasonDeliveryState): state,
 // reply_id, envelope_id, created_at and the comment's resolve_error or the message's
 // requested_by, with the delivery mode and the session the send resolves. Its place (the comment
 // or message, the target and the attempt) and what an unsettled attempt holds (no error, no
@@ -765,9 +765,9 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 
 // TestAReplyBlockAtACutIsLeftOut: no record gives at a cut the block a reply names. The block
 // index keeps no record of the blocks of a comment or a message at the cut, and no record gives a
-// part of an ask either (reason P, leaveOutAskParts), whether or not the ask changed after the
+// part of an ask either (reasonParts, leaveOutAskParts), whether or not the ask changed after the
 // cut (one ask answered after it, one not). So every route that shows a reply to such a block
-// leaves out the block's text and whether it is removed, and names both absent (reason E), for a
+// leaves out the block's text and whether it is removed, and names both absent (reasonReplyBlock), for a
 // comment or a message edited after the cut and for a comment that was not. A read with display
 // trees leaves out the tree of that text too, and names it absent, so no word written after the
 // cut reaches the answer through the tree; a read with none gives no tree and names none. The
@@ -976,7 +976,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 
 // TestAnAsksPartsAreLeftOutAtEveryCut: an ask's revision and the part ids of its options and of
 // its answer come from the block index now, and no record gives them at a cut. An answer at a cut
-// leaves them out and names them absent (reason P, leaveOutAskParts) for every ask, also for one
+// leaves them out and names them absent (reasonParts, leaveOutAskParts) for every ask, also for one
 // that did not change after the cut: an ask with options, one with no option, and one answered
 // before the cut. Each route that gives the ask leaves them out (its own read, the issue's ask
 // list, the issue read's open asks and the inbox), and so does each of its events in the issue's
@@ -1083,7 +1083,7 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 // the place of its anchored block in the document (anchor_block), which it reads from the live
 // document. At a cut the read reads no document: a stored version is markdown, which holds the id
 // of a typed block only, so no record gives the place of this paragraph at the cut. The read
-// leaves anchor_block out and names it absent (reason E).
+// leaves anchor_block out and names it absent (reasonAnchorBlock).
 func TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOA")
@@ -1124,7 +1124,7 @@ func TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut(t *testing.T) {
 // TestAnAsksRouteReachAtACutIsLeftOutWhole: the reach of an ask's route is read from the route
 // roster now, which keeps no past state. At a cut every read of the ask gives the route, which the
 // issue held then, and leaves out the route's status, its holder and the reason for its status,
-// and names the three absent (reason L): the ask's read, the issue's ask list with its threads and
+// and names the three absent (reasonLiveness): the ask's read, the issue's ask list with its threads and
 // the inbox.
 func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
 	t.Parallel()
@@ -1172,7 +1172,7 @@ func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
 // TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent: an approval request written before
 // approval requests held their documents (its events carry an approval with no documents, which
 // migration 20261102110100 filled in the row with no event) gives no documents at the cut. The
-// inbox at the cut leaves approval.documents out and names it absent (reason B), as the ask's own
+// inbox at the cut leaves approval.documents out and names it absent (reasonMigrationFill), as the ask's own
 // read does, rather than give the empty list of documents.
 func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 	t.Parallel()

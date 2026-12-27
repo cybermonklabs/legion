@@ -15,6 +15,8 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
+// MaxDocumentElements weighs attribute-bearing non-text Proof nodes about like two inline nodes,
+// because lower weights can admit documents that exceed the 256 MiB per-request memory bound.
 const MaxDocumentElements = 65_536
 
 const nodeGuard = 2

@@ -3,30 +3,37 @@ title: Webhook redelivery
 ---
 ## Webhook redelivery
 
-GitHub does not redeliver a webhook delivery that failed.
-When NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present, Dispatch redelivers them itself, following GitHub's documented approach.
-GitHub's endpoints that list an App webhook's deliveries and redeliver one accept only an App JWT, which is why Dispatch runs this.
-The webhook the App delivers to is the Envoy listener's `/webhook/github`.
-A redelivery carries the original `X-GitHub-Delivery`, and the listener publishes GitHub envelopes under a JetStream MsgId of it.
-So redelivering a delivery that did reach the stream adds nothing to the stream.
+GitHub does not redeliver a failed webhook delivery by itself.
+Its endpoints that list an App webhook's deliveries and redeliver one accept only the App's JWT, so Dispatch runs the redelivery sweep where it has NATS and the App's private key.
+The App delivers to the Envoy listener's `/webhook/github`.
+A redelivery carries the original `X-GitHub-Delivery`, and the listener makes the JetStream message id of a GitHub envelope from it.
+So redelivering a delivery that did reach the stream adds nothing to `ENVOY_NOTIFICATIONS`.
 
+A delivery that the listener refused with a 4xx is asked for again too, because what the listener cannot take now it may take later.
+The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.
+A delivery that waits for its next request can have left the part of the listing that a sweep reads, so the sweep reads its own index of due deliveries too.
+While it owes older pages, sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget.
+A page whose next link has no readable cursor is an error, so that a listing that was cut short does not pass for a whole one.
 Dispatch's redelivery sweep stops asking for a failed delivery 72 hours after the first failed attempt it saw for it, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
+The redelivery bucket drops a record 72 hours after its last write, because GitHub no longer has the delivery by then.
 Redelivery requests go a second apart, as GitHub asks of a large number of POSTs.
+Rate-limited answers start and then double a wait of the sweep's own, under a scope of its own in `github_rate_limits`, so that token mints and installation lookups wait only as long as GitHub asked.
+Both waits end by the database's clock, so that processes whose own clocks differ agree on when a wait ends.
 
-The operator command runs the same sweep over a chosen window.
-It does not move the running sweep's cursor.
-`--dry-run` lists every failed delivery and what the sweep would do with it, and requests and writes nothing of its own but the open of the redelivery bucket below;
-a rate limit GitHub answers its listing with is recorded for every process, as any process's is:
+Use the operator command to ask for the failed deliveries of a window that you choose.
+It also asks for each delivery whose record is still open, even one from before the window:
 
 ```bash
 envoy-dispatch redeliver-webhooks --since 72h --dry-run   # list what would be redelivered
 envoy-dispatch redeliver-webhooks --since 72h             # redeliver under the sweep's rules
 ```
 
-It reads the same App credentials and NATS configuration as the server, and opens the database `DATABASE_URL` names for the rate limits every process shares;
-it migrates nothing, so it runs against a database the server of its release has already migrated.
-Run the command with the server's `ENVOY_NATS_REPLICAS`, the copies each of them opens the redelivery bucket at: no open lowers a bucket's copies, so a bucket the command raises above that value stays there, and a bucket it creates below that value stays below until the server's sweep opens it.
-Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
-It connects with the NATS credential its environment names: the service token `NATS_SERVICE_TOKEN_FILE` names, a token minted for the audience `NATS_SERVICE_GOOGLE_AUDIENCE` names, or the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names.
-It never uses `envoy.natsSeed`, whether that holds a seed or a `!` command, so a run against a NATS that requires a credential needs one of these set.
+A dry run asks for no redelivery, but it is not read-only.
+It opens the redelivery bucket, which can create the bucket or raise its copies, and it records a rate limit that GitHub answers its listing with.
+Without `DISPATCH_APP_ID`, that limit also holds the server's own App calls.
 
+Run the command with the server's App credentials, NATS settings and `DATABASE_URL`.
+It migrates nothing, so the server of its release must have migrated that database first.
+Give it the server's `ENVOY_NATS_REPLICAS`, because opening the bucket never lowers its copies: a bucket that the command raises above that value stays there, and one that it creates below that value stays below until a server's sweep opens it.
+In the Dispatch container, run it with `ENVOY_ALLOW_REMOTE_NATS=1`, because it otherwise refuses a NATS server on another machine.
+It never uses `envoy.natsSeed`, so a run against a NATS that requires a credential needs `NATS_SERVICE_TOKEN_FILE`, `NATS_SERVICE_GOOGLE_AUDIENCE`, `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, or a credential in its server URL.

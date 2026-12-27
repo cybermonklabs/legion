@@ -3,7 +3,7 @@ title: Rewrite and Define
 ---
 ## Rewrite and Define
 
-The latest Rewrite run of each ask, where that run started today, with why a failed one failed (`ask_rewrites` keeps one row for each ask, which the ask's next run replaces):
+To investigate today's Rewrite failures, query the latest run of each ask:
 
 ```sql
 select ask_id, state, reason, asked_by->>'id' as person, started_at, finished_at
@@ -15,10 +15,15 @@ order by started_at;
 ### Define completion and recovery
 
 An unknown or uncoded proxy `5xx` does not establish that Dispatch refused the Define: its process may have committed the definition before its answer was lost.
+The browser's `DEFINE_BOUND_MS` is shorter than the server's `DefineBound`, to leave time to draw the end of a Define within that bound.
+Post-send bookkeeping uses the server lifetime so a Define deadline does not prevent recording whether its side question was sent.
 
-A Define whose model call ends with a provider error status gives a failure that names the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
+For a provider error status, Define omits the provider's response text because it can contain an address or credential.
 
 ### One pacer per deployment
 
-Beside a refused setting, config check and `migrate` refuse a model group's ceiling or its deployment's quota only where it is too small to serve any call, whatever value fixes the refused setting, since the operator may change either setting.
+A quota-floor refusal beside invalid `DISPATCH_REVIEWER_RULES` must hold under every allowed rule set, because the operator can fix either setting.
+Rewrite and Define need quota above their shortest prompt and whole reply reservation, because each call also includes the request's text.
+A call held back by its own caller's ceiling does not hold the deployment's other callers back in the deployment's queue, though the charge it already took still counts until it settles.
+Test-model requests refuse rather than fall back, so a deployment's own model never answers a request that asked for another.
 

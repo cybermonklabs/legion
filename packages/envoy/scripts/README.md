@@ -427,8 +427,8 @@ and in an agent pod, where the probe came early, the whole run took 2.5 minutes.
 
 ## dev-postgres.sh
 
-`dev-postgres.sh` starts PostgreSQL for local Dispatch and broker development.
-See [Local Postgres](../../../docs/site/src/content/docs/dispatch/server/local-postgres.md) for how to start it and the server settings it passes.
+Start local Dispatch and broker Postgres with `dev-postgres.sh` ([Local Postgres](../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
+Keep `max_prepared_transactions=10` when recreating its container: the event-horizon tests prepare transactions.
 
 ## dev-broker.sh
 
@@ -1122,7 +1122,8 @@ An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout.
 If it is unset or empty, a Bazel `-binaries` run uses `TEST_TIMEOUT`, and other runs use `10m`.
 Under a Bazel target's deadline (`LEGION_DEADLINE_END`, from `bazel/sh/deadline.sh`), each test binary's timeout is held to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing; go test starts each binary through a launcher (`-exec`) that takes the cap, a timeout of 0 takes it too, a binary that starts with 60 s or less left fails at once, and the timeout must be whole hours, minutes and seconds.
-The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener`, `cmd/dispatch` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
+The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener`, `cmd/dispatch` and `internal/dispatch/legion` against the version the workspace links.
+Each test runs in its own process.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 In the repository's declared forced-order targets, the Legion package's three regressions run only in `forced_order_linked_test`.
 They need `DISPATCH_TEST_DATABASE_URL`, which that target's own Postgres service gives them (`services = ["postgres"]`).
@@ -1207,7 +1208,7 @@ the refusal's text is proved in process only. It needs uv, curl, python3 and go.
 
 This script holds the airlock model's theorems to the axioms Lean's own kernel admits.
 The Bazel target `//packages/envoy/internal/cipher/proxyrules:formal_model_airlock` and `k15` of `airlock-check.sh` both run it.
-`k15` checks the script's exit status, so it checks every theorem printed in `Axioms.lean`; `formal_model_airlock` judges only the theorems listed in `tests/models/manifest.json`, so a new theorem must be added to both.
+Add each theorem to both `Axioms.lean` and `tests/models/manifest.json`: `k15` checks the script's exit status, but `formal_model_airlock` judges the manifest's named theorems.
 
 ```bash
 packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
@@ -1977,10 +1978,7 @@ For its own tests, it can also restore a local directory that holds a dump of a 
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
 A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
-`artifact_version_forms` is optional in `corpus-copy-tables.txt`.
-`internal/dispatch/versions` reads a restored version without a form row as whole text only if its `markdown` is non-null.
-Such a version records no schema version.
-A delta row restored without its form row reads as a file and loses its text.
+Before restoring an export without `artifact_version_forms`, confirm that each document version holds whole text in `markdown`: a delta without its form row loses its text.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
@@ -2070,40 +2068,22 @@ where no model can be called, and production's embedder does not answer a develo
   body of is not one), and a failed meaning control: one query whose hit production finds with
   `keywords_only=false` and does not find with `keywords_only=true`. `manifest.json` says which
   projects, how many items of each kind, and when they were read.
-- `load` migrates the empty database by starting the server once, writes the slice into it with
-  production's keys, ids, block ids and read times, each block's text cut by its byte range of the
-  markdown's UTF-8, and then starts the server again and reads each issue, document, comment and
-  message back through it. It reads no ask back, since an ask's read loads its events, which the
-  slice does not hold, and the card reads an ask from its row alone. The
-  slice goes in in one transaction, from the plan `card_questions.py load-plan` writes, a
-  statement or a document version a line. Where the database the binary migrated has the version
-  accessor (its function `artifact_version_text`), the binary's own `envoy-dispatch
-  load-card-corpus` writes the plan, each version through the accessor's writer (`versions.Insert`),
-  with a form row holding the schema version its text needs; a binary with no such command is
-  UNKNOWN there. Where it has none, as a database a build from before the accessor migrated has
-  none, `card_questions.py plan-sql` writes the plan as SQL with each version a whole row, the one
-  form such a build stores, so the harness still loads a corpus for such a build. It also takes the
-  loaded documents out of the server's re-index queues and records each as indexed and stated at
-  its version: the server's block and references passes would otherwise cut each
-  document again from a tree the slice does not hold, give its unnamed blocks new ids and write
-  production's as deleted. Each block's stored text is checked against the database's own rows
-  once the server has run, not read back through it: the card reads those rows, no route serves
-  them, and the text route renders the document service's tree, which answers an empty document
-  here. A status, assignee, claim holder, child's status, document text, block text or body that
-  differs from production's read is UNKNOWN.
-- `ask` first checks that the frozen answers can seed every question as the server takes them: a
-  line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
-  question named twice, and a question with no answer are UNKNOWN before any server starts. It
-  then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
-  with the question's words takes production's answer, held for that read's `took_ms`, and the
-  server logs which read it served the run. The n-th such search of a question since the server
-  started takes read ((n - 1) mod r) + 1, where r is how many reads the corpus holds of the
-  question (`read --reads`, 3 by default). Every other search of a run, a later one with the same
-  words included, is the local keyword search. The server's environment is `PATH`, `TMPDIR` where
-  it is set, the harness's own settings and the caller's chat-model settings
-  (`DISPATCH_ANSWERER*`, `DISPATCH_CHAT_*`, `DISPATCH_COMMAND_BAR_MODEL_*`), and nothing else of
-  the caller's.
+- `load` migrates the empty database by starting the server once, writes the slice with production's keys, ids, block ids and read times, then starts the server again and reads each issue, document, comment and message back through it.
+  It reads no ask back, since an ask's read loads its events, which the slice does not hold, and the card reads an ask from its row alone.
+  The slice goes in in one transaction, from the plan `card_questions.py load-plan` writes, a statement or document version a line.
+  A database with `artifact_version_text` needs a binary with `envoy-dispatch load-card-corpus`, which writes each version through `versions.Insert` with its schema-version form row.
+  Without that accessor, `card_questions.py plan-sql` writes whole rows for the older schema.
+  The loader removes documents from the re-index queues: a block or references pass would otherwise rebuild from a tree the slice does not hold, replace unnamed block ids and mark production's blocks deleted.
+  Check stored block text against database rows, not the text route, which renders that missing tree.
+  A status, assignee, claim holder, child's status, document text, block text or body that differs from production's read is UNKNOWN.
+- `ask` refuses unusable frozen answers before starting a server.
+  It starts the server with `DISPATCH_TEST_HOOKS=1`, `DISPATCH_TEST_EMBEDDER_OFF=1` and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming those answers.
+  A run's first search with the question's words takes production's recorded answer, delayed by its `took_ms`.
+  Across runs since the server started, each question rotates through however many reads its corpus holds.
+  Every other search of a run, a later one with the same words included, is the local keyword search.
+  The server takes the caller's `DATABASE_URL`, `PATH`, `TMPDIR` where set, and chat-model settings
+  (`DISPATCH_ANSWERER*`, `DISPATCH_CHAT_*`, `DISPATCH_COMMAND_BAR_MODEL_*`), plus the harness's own server settings.
+  Other caller settings are not inherited.
   It asks each question `--tries` times, one run after another, and writes one line per run to
   `runs.jsonl`:
   - the client's time to the first text that stays (a `replace` frame voids the text before it) and
@@ -2347,10 +2327,8 @@ CAPTURE_DATABASE_URL='postgres://<user>@127.0.0.1:5432/<empty database>?sslmode=
   packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v<version> <out-dir>
 ```
 
-It needs `git`, `tar`, `go`, `curl`, `jq` and `psql`, and a clone that holds the tag. Capturing
-every fixture's release builds one server per fixture (`storedFormatFixtures` in
-`internal/dispatch/api/stored_formats_test.go` lists them), which is heavy work: run it in a
-Kubernetes Job, not on a machine that runs other work.
+It needs `git`, `tar`, `go`, `curl`, `jq` and `psql`, and a clone that holds the tag.
+Capture fixture releases in a Kubernetes Job, not on a machine running other work: each fixture's release requires a server build.
 
 ## build-released-scalar-client.sh
 
@@ -2989,35 +2967,24 @@ fake Dispatch, with the real curl, in about a second; the `test-x86_64` legs run
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 
-These are INFRA-325's own measurements: every changed statement's plan and time (A8), and the
-median wall time of the six write routes the new triggers slow (A9). Both run against the seeded
-measurement database `cmd/dispatch-seed` fills, never against a test database and never against
-production. `DISPATCH_BENCH_DATABASE_URL` is the one gate: CI leaves it unset, so CI runs no
-measurement.
+Use a disposable database filled by `cmd/dispatch-seed`, never production or another test's database.
+The statement timings run only where `DISPATCH_BENCH_DATABASE_URL` is set, and CI leaves it unset.
 
 ### The statement timings
 
-`internal/dispatch/benchtime` is the runner, and each package that owns statement texts carries
-its own `statement_timing_test.go`, all named `TestStatementTimings`: `internal/dispatch/api`,
-`internal/dispatch/refs`, `internal/dispatch/docs`, `internal/dispatch/sessionanswers` and
-`internal/dispatch/legion/metrics`, whose one run takes a database `main`'s seeder filled and migrates it itself (its doc comment says how).
-`Pair` takes a named pair of statement texts with their arguments, runs `EXPLAIN (ANALYZE, BUFFERS)` of each alternately on one connection, reports planning plus execution as the median of runs 2 to 12, prints both plans and fails when the after text's median is not below the before text's.
-`Report` is that same two-sided reading with no bound, for a statement whose gain is real but smaller than the run-to-run spread of the parts it shares a statement with: the gate then sits on the piece whose text differs, as a pair of its own.
-`PairBuffers` reads the shared buffers of each side's top plan node, under the plan made for its values and under the generic plan, prints each count with its plan, and fails when the after text does not read fewer under each plan.
-The runner records the server settings it found and the subjects it bound (the largest project, its most heavily linked issue, the most anchored document, five sessions, an embedding, three words, and the start of the agents' answers window with its three sessions), each read from the database at run time, so a re-seed moves them with it.
-A database seeded before the seed wrote deliveries holds no answers subjects, so every package's `TestStatementTimings` then fails when it binds its subjects: seed the database again with this checkout's `cmd/dispatch-seed`.
+For the Legion metrics `TestStatementTimings`, seed a separate database with `cmd/dispatch-seed` from `6fe28d84` and set `DISPATCH_BENCH_COMMIT` to the tested build's commit.
+Do not migrate that database first: the test measures the earlier schema before applying the newer migrations itself.
+For the other statement-timing packages, re-seed with this checkout's `cmd/dispatch-seed` if the database lacks delivery subjects.
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
   go test -run TestStatementTimings -v -count=1 -timeout 90m \
-  ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
+  ./internal/dispatch/refs ./internal/dispatch/sessionanswers
 ```
 
-A statement whose gain needs a table a migration of this release adds has no such pair, because one schema cannot hold both sides of it.
-`Before` and `After` measure one side of such a statement alone, with its plan and no bound, each line naming the side it read: the after side on a database at this release's schema, the before side on one migrated from the release before it.
-Running this same test against each of the two databases is what puts the two sides together.
-A statement whose gain needs only an index is a pair all the same, as `benchtime`'s package comment says: its before side's `Setup` drops that index, or puts back the one the release before read through, in the measuring transaction, which the run rolls back, so one database holds both sides.
-Each test file says which statement is under which protocol and why.
+A statement that reads a table added by a migration cannot be compared on one schema: measure the earlier statement on the earlier database and the later statement on the later database.
+For an index-only change, put the index change in the before side's `Setup`; the measurement transaction rolls it back, so one database can hold both sides.
+Use `Report`, which sets no bound, for a statement whose gain is smaller than its run-to-run spread, and give the part whose text differs a `Pair` of its own as the gate.
 
 `TestRelatedTermsRefreshTiming`, in `internal/dispatch/api`, measures the related-terms refresh,
 which has no statement pair: it times one whole pass of the release before this one, one whole

@@ -2,20 +2,40 @@
 title: API errors
 ---
 
-A standard Dispatch API refusal is a JSON object with `code` to identify the refusal and `error` to describe it for a person.
-Clients should branch on `code`, not the message in `error`.
+Clients should branch on `code`, not the message in `error`, except on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
+A `404` for an item the caller cannot see is the same answer as for an item that does not exist, and a short ID never lists a candidate from a project the caller cannot see.
 
-For refusal codes and their meanings, read [`apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) or, from `packages/envoy`, run `go doc ./internal/dispatch/api/apicode`.
+For refusal codes and their comments, read [`apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
 For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes` in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
 
+For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key: the old key replays its refusal.
+The wait is the reconciliation period, not a promise that the index finishes by then.
+For `ID_AMBIGUOUS`, supply more of the ID before retrying.
+After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body` again and edit that body so a stale editor does not overwrite another save.
+
+## Document repair
+
+For `DOC_NEWER_CONTENT`, retry in one minute; replacing or rebuilding the document would lose an element a newer build may have written.
+Retry `DOC_SERVICE_UNAVAILABLE` instead of rebuilding: an unavailable room or store does not establish that the stored history needs repair.
+Rebuilding a `DOCUMENT_UNLOADABLE` document from its latest saved version discards every later edit; a person decides whether to rebuild.
+A `409 DOC_SCHEMA` repair uploads Markdown under the same document name and discards everything that Markdown omits, so a person decides whether to replace it.
+On `/api/v1`, `500 DOC_SCHEMA` is a server fault, so do not replace the document for it.
+For `DOCUMENT_LOADS`, stop and ask a person what to do rather than trying another rebuild.
+For `DOCUMENT_LIVE` because a room still holds the document, stop and ask a person whether to rebuild after two minutes.
+If the refusal instead says the head moved, read again first because another rebuild may have repaired it.
+A rebuild already in progress needs no second repair attempt.
+
+When an `INSERT_DOES_NOT_FIT` refusal offers no anchor because block IDs are missing or duplicated, read the document again after it settles those IDs: an anchor cannot safely name such a block.
+
 ## Closing issues with merged work
 
 For a refused close, read the checks named in the refusal with `dispatch results --issue <KEY>`.
-If the refusal reports failed reads or changing inputs, retry the close.
+Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED`.
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
 
-For a close sent with an `Idempotency-Key`, retry a 503 with the same key.
-A 409 refusal is replayed under that key; after you fix the cause, send the close with a new key.
+For a close sent with an `Idempotency-Key`, retry a `503` or `409 KEY_IN_FLIGHT` with the same key.
+After `409 KEY_COMMITTED` the close was made and only its answer was lost, so read the issue instead of sending the close again.
+A `409` that refuses the close itself is replayed under that key; after you fix the cause, send the close with a new key.
 See [Statuses](/legion/dispatch/issues-and-projects/#statuses).

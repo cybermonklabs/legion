@@ -3,18 +3,30 @@ title: Node and tuple store census
 ---
 
 Run `envoy-dispatch census --store` to compare the node and tuple store with the tables that project it.
-It reads `DATABASE_URL`, applies no migrations and writes nothing.
-Exit 0 means the census passed, 1 means the report found a refusal, and 2 means the census could not complete.
+Exit 1 means the report refuses; it is not a failure to take the census, which exits 2.
 
-The rule of which documents give up their address to the next document is defined by `graphcensus.removableDocument` in the [project census](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/graphcensus/projects.go): the rows that the removal of an untouched document takes away, in this build ([`removeArtifact`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/artifact_removal.go)) and in a build before the deleted mark; a build of the deleted mark keeps the row and marks it deleted.
-A change that lets a physical removal take another shape of row must update that predicate too.
+A document creation that can reuse a physically removed document's address must append `artifact.created` with the new row's id, so equal timestamps cannot make the census accept the previous row's node.
+Keep `graphcensus.removableDocument` aligned with physical removal, because that predicate decides when an address can belong to a replacement row.
+The role census must include historical routes: rerouting an issue does not erase the first role's node or page.
+The relation census reads source addresses from the tuple log rather than `graph_nodes`, because a writer can state `moved_to` or `removed_by` without creating its source node.
+Projected node kinds are compared by their current facts, not raw tuple totals: sentinel writes can repeat one fact without changing a read, and a missing relation can hide a link even while its node still exists.
+
+The dangling-citation count excludes citations unrelated to the restore or a recorded move: prose `#b-` links are unvalidated and deleted blocks can remain unresolved on a healthy store.
+Do not widen that count and continue to require the moved set to be zero.
+For a project finding, run the cure printed on its line rather than assuming the backfill repairs every class.
+A `differs` finding needs a person to compare the row and node: a node's project cannot move.
+A row with an empty or whitespace-containing party has no command cure because the store refuses that party.
 
 ## Growth and backlog
 
-`envoy-dispatch census --store --sizing` adds a growth report over the same snapshot.
-
-Size and backlog measurements do not cause a refusal.
-`--store --sizing` exits 1 when the store census refuses and 2 when it cannot complete a read.
-A completed growth report ends with `census: sizing ok` even if the store census refuses.
-Use the report's block-index backlog together with its write rate to decide whether reconciliation is keeping pace.
+Run `envoy-dispatch census --store --sizing` for growth and backlog measurements.
+Size and backlog do not refuse the census: the acceptable backlog depends on the write rate, not a fixed count.
+`census: sizing ok` does not mean the store census passed; read its verdict and exit code.
+Use the report's block-index backlog together with its write rate to decide whether reconciliation is keeping pace: a loop that falls behind fails nothing, so no error shows it.
+The backlog's age is measured against the newest recorded event rather than wall-clock time, so an unchanged event log gives a stable comparison time.
+The moved-parent estimate matches unnamed blocks with equal text in document order, because markdown does not preserve their ids.
+For tables below `measurableRows`, sizing uses the measured 783-byte row baseline because there are too few rows for a useful size measurement.
+Read `driver=` and `rate=assumed` before using a growth projection: kinds with no recorded history use assumptions rather than a measured zero.
+Backlog dating uses the latest markdown version's creation time, or the document's when no version exists, because a null indexed version has no timestamp of its own.
+Sizing parses versions against the store's block schema where it holds one, so a type absent from the binary's embedded schema does not make those versions unreadable.
 

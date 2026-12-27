@@ -7,7 +7,11 @@ title: Reference graph
 DATABASE_URL=postgres://... envoy-dispatch rebuild-refs
 ```
 
-It reads `DISPATCH_SERVER_URL`, or `dispatch.serverUrl` in `envoy.json`, the same way the server does and refuses an empty value:
-dashboard-URL mentions are recognised only against it and the addresses beside it, so an empty URL would drop them all.
-It reads `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` too, and refuses before it opens the database what the server refuses at its start (`rebuildRefsOrigins`), so a link at a served or a former address keeps its edge.
+`rebuild-refs` requires `DISPATCH_SERVER_URL` or `dispatch.serverUrl` in `envoy.json`.
+Supply the server's `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` too when rebuilding: an omitted served or former origin makes its links disappear from the graph.
+
+A standing node's location is a `part_of` tuple, so moving it must not change its reference.
+Do not pin a message block or a lens finding: neither keeps the revisions needed to read an earlier state.
+
+Before applying migration `0032_refs_provenance`, repair any non-UUID `anchor.artifact_id` in asks or comments: the graph casts that value to UUID.
 

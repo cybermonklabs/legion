@@ -111,7 +111,7 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 //     issue_components, and writeIssueComponents writes members only for explicit);
 //   - an explicit attachment at the cut (the issue's own, and one an issue inherits) leaves out
 //     its ids and its unknown ids and names both absent: the members and the project's component
-//     model keep no history (reason M).
+//     model keep no history (reasonComponents).
 func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)

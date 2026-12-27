@@ -504,15 +504,6 @@ func detachTextTreePartitionOn(ctx context.Context, conn *pgxpool.Conn, name, ho
 	return nil
 }
 
-// withDetachTimeouts runs statement, a DETACH ... CONCURRENTLY or FINALIZE, on conn under a
-// statement_timeout of textTreeDetachStatementTimeout and a lock_timeout of
-// textTreeDetachLockTimeout (their comment says why). Both refuse to run in a transaction block, so
-// the bounds are session SETs: it runs the two SETs, the statement and the two RESETs as separate
-// statements, never one multi-statement string, which is an implicit transaction block. RESET gives
-// back the connection's own bounds: on the display tree pool its startup parameters
-// (TextTreeStatementTimeout; no lock_timeout), and on the shared pool, where the boot repairs, the
-// session's default, the role's (RoleStatementTimeout) on a session opened after the role-default
-// migration; a connection whose RESET fails is closed rather than given back with a SET on it.
 func withDetachTimeouts(ctx context.Context, conn *pgxpool.Conn, statement string) error {
 	for _, set := range []string{
 		fmt.Sprintf(`set statement_timeout = %d`, textTreeDetachStatementTimeout.Milliseconds()),

@@ -39,7 +39,7 @@ const (
 	// (cistore.Writer.ReadRequests). A listing makes a watch of the read keys of its own, and the
 	// server serves a new watch by walking the CI stream from its oldest read message, which an
 	// answered request leaves as a delete marker for the bucket's seven days; the verify requests
-	// are listed from one watch kept for the process's life (cistore.VerifyWatch) for that reason.
+	// are listed from one kept watch (cistore.VerifyWatch) for that reason.
 	// A read request is written only after ten minutes with no event and holds no settlement, so a
 	// listing a minute costs one walk a minute in each process, and a head waits at most a minute
 	// more for its read.
@@ -168,7 +168,7 @@ var errVerifyRequestTimeout = errors.New("the request reached its own deadline")
 // The verify requests are answered in two groups, each oldest first (answerVerify): first every
 // request of a head that is the current head of an open pull request by Dispatch's own row of it,
 // then every request of a head that row says merged, closed or moved on to another head commit
-// (closedHeads). A listener that restarts asks about every head of every record it holds.
+// (closedHeads).
 // Answering current open heads first keeps those settlements ahead of heads no one waits on.
 // A head Dispatch holds no row of, or whose row it cannot read, counts as open.
 // Every request of either group is still answered with a whole GitHub read, as below:

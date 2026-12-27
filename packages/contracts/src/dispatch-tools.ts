@@ -762,7 +762,7 @@ const PLAN_TASK_WRITE_RULES =
   'Set plan_task size to a whole number of minutes from 1 to 10000, such as size="90". Omit signs and units. ' +
   "The plan_task issue attribute names one issue as dispatch://<KEY>. The attests attribute names plan_task blocks in the same document. " +
   "Set workspace to issue for the issue's working copy, worktree for its own working copy, or pod for its own pod. " +
-  "Omitting workspace uses issue. To add pull_request, use block schema 23 or later. To add attests or workspace, use schema 24 or later. " +
+  "Omitting workspace uses issue. To add pull_request, attests or workspace, use block schema 24 or later. " +
   "Reads show attests and pull_request from schema 20, and workspace from schema 22. " +
   PLAN_ROLE_WRITE_RULE;
 
@@ -3431,7 +3431,7 @@ export const dispatchToolSpecs = byOrderThenName([
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
       "Claude Code may write a JSON response above its output limit to the file it names. Raw bodies print in full. " +
-      "\n\nThe command retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
+      "\n\nThe command sends a session move once. For any other request, it retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
       "For GET, it also retries DATABASE_BUSY and REQUEST_TIMEOUT. " +
       "It uses Retry-After and makes at most three sends for these refusals, within the command deadline. " +
       "If Dispatch says the token is no longer live, nothing ran. The command retries once if it can refresh the credential. " +

@@ -6,6 +6,9 @@ body: |-
   expired key starts a new attempt. The `IDEMPOTENCY_KEY_HEADER` comment also says that
   `POST /api/v1/definitions` answers `201` without waiting for its model work, and that a repeat may
   resume an interrupted model run.
+  The help of the document tools says that a `plan_task` takes `pull_request` from block schema 24,
+  as it takes `attests` and `workspace`, and not from 23.
+  The help of `dispatch api` says that it sends a session move once.
 time: 2026-12-26T02:30:00Z
 custom:
   Issue: INFRA-7393

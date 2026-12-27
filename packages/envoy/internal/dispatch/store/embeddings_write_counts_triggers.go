@@ -29,9 +29,8 @@ import (
 // do, and after a rollback the triggers stay and the build rolled back to is counted.
 
 // EmbeddingsWriteCountsTriggersLockTimeout bounds every lock wait of an attempt: every write of
-// embeddings queues behind its request while it waits, so it waits no longer than the migrations
-// that lock a written table for a moment do (they set `lock_timeout` to 500 ms for their own
-// statements).
+// embeddings queues behind its request while it waits, so the bound is far under the migration
+// runner's own (pgmigrate.LockTimeout).
 const EmbeddingsWriteCountsTriggersLockTimeout = 500 * time.Millisecond
 
 // ErrEmbeddingsWriteCountsTriggersHeld is an attempt giving up within its lock timeout behind
