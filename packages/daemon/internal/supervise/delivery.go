@@ -138,10 +138,10 @@ type Delivery struct {
 // silent run.
 //
 // A delivery's UpdateRetryRevision is set only on a retry of a phase assignment whose carried turn
-// an invalidation outdated. It holds the work revision the retry stands at, which each send of it
-// moves to the revision the send goes out at, and that send's RetryRevision holds the same. Only a
-// result of a send whose RetryRevision is the delivery's may complete the assignment. Nil means no
-// such retry, so a stored zero is a revision, not an absence.
+// an invalidation outdated. It holds the work revision the retry stands at, which the retry's first
+// send in a launch moves to the revision that send goes out at; each send's RetryRevision holds the
+// revision it went out at. Only a result of a send whose RetryRevision is the delivery's may
+// complete the assignment. Nil means no such retry, so a stored zero is a revision, not an absence.
 type IssuedSend struct {
 	Request       string
 	Generation    uint64
@@ -1238,9 +1238,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	token, generation := m.claim.Token, m.claim.Generation
 	prompted := runtime.NewSend(d.ID)
 	live, retry := m.issued, d.UpdateRetryRevision
-	if retry != nil {
-		// This send, not the turn an update answer outdated, may complete the assignment, at the
-		// revision it goes out at.
+	if retry != nil && m.retryRevisionMayMove(d.ID) {
+		// The first send of the retry in this launch, not the turn an update answer outdated, may
+		// complete the assignment, at the revision it goes out at.
 		revision := m.claim.WorkRevision
 		m.claim.Pending.UpdateRetryRevision, m.claim.Pending.PhaseAssignmentRevision = &revision, revision
 	}

@@ -206,6 +206,20 @@ func (m *Machine) updateRetryOwnsResult(p *Delivery, id string) bool {
 	return i >= 0 && m.issued[i].RetryRevision != nil && *m.issued[i].RetryRevision == *p.UpdateRetryRevision
 }
 
+// retryRevisionMayMove tells whether a send of update retry id may take the claim's current work
+// revision: only while no earlier send of the retry went out in this launch. The worker shim
+// answers a later send of a delivery with the result of an earlier send whose turn ran
+// (shimwire.Dedupe), under the later send's ID, so a result cannot show which send's turn made it.
+// A later send therefore keeps the revision of the first, which an invalidation since then outdates.
+func (m *Machine) retryRevisionMayMove(id string) bool {
+	for _, s := range m.issued {
+		if s.delivery == id && s.Generation == m.claim.Generation && s.RetryRevision != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func askerMoved(live, asker Claim) bool {
 	return live.Generation != asker.Generation || (live.Session != "" && !live.HoldsSession(string(asker.Session))) ||
 		!bytes.Equal(live.CapabilityHash, asker.CapabilityHash)

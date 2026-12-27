@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var askedDelivery = RequestDeliver{Claim: testToken, ID: "outbox:7", Task: "Implement the change.", Phase: phase.Implementing, Generation: 3, Entry: 2}
@@ -475,7 +476,49 @@ func TestACodexUpdateRetryCompletesOnlyByASendOfItsRevision(t *testing.T) {
 		r.completed(latest, 4)
 		r.wantCompletion(r.answered.WorkRevision)
 	})
-	t.Run("a send of an earlier retry revision", func(t *testing.T) {
+	t.Run("a resend the worker shim answers with an invalidated send's result", func(t *testing.T) {
+		r := updateRetryHeld(t)
+		var shim shimwire.Dedupe
+		r.conn.FailPrompt(errBoom)
+		lost := r.endRound()
+		if forward, _ := shim.DaemonFrame(shimwire.Prompt{ID: lost, DeliveryID: r.delivery.ID}); !forward {
+			t.Fatal("control: the shim did not forward the first send of the retry")
+		}
+		shim.AgentFrame(shimwire.Response{ID: lost, Command: shimwire.TypePrompt, Success: true})
+		shim.AgentFrame(shimwire.AgentStart{DeliveryID: r.delivery.ID})
+		if err := r.m.ReleaseAnswered(r.ctx, "project-release:fixture"); err != nil {
+			t.Fatal(err)
+		}
+		shim.AgentFrame(shimwire.AgentEnd{})
+		shim.AgentFrame(shimwire.PromptResult{ID: lost, AgentInvoked: true, Status: "completed", TurnSequence: 3})
+		r.conn.FailPrompt(nil)
+		r.observe(runtime.Alive)
+		r.m.Wait()
+		latest := r.wantPrompts(3)[2].SendID
+		forward, frames := shim.DaemonFrame(shimwire.Prompt{ID: latest, DeliveryID: r.delivery.ID})
+		replayed := 0
+		for _, frame := range frames {
+			switch f := frame.(type) {
+			case shimwire.AgentStart:
+				r.must(StreamTurnStart{Claim: r.token, DeliveryID: f.DeliveryID})
+			case shimwire.AgentEnd:
+				r.mustQuiet(StreamTurnEnd{Claim: r.token})
+			case shimwire.PromptResult:
+				replayed++
+				r.completed(f.ID, f.TurnSequence)
+			}
+		}
+		if forward || replayed != 1 {
+			t.Fatalf("control: the shim forwarded the resend %t and replayed %d results; want the first send's result under %s", forward, replayed, latest)
+		}
+		if c := r.wantNoCompletion(); c.WorkRevision != r.answered.WorkRevision+1 {
+			t.Fatalf("the release answer left revision %d, want %d", c.WorkRevision, r.answered.WorkRevision+1)
+		}
+	})
+	// The daemon cannot tell this resend's own turn from the shim's replay of the send before it:
+	// both carry the new send ID and the same frames. It records no completion rather than one the
+	// invalidation outdates, and the workflow gives the assignment again at the next ready.
+	t.Run("a resend after an invalidation of a send whose fate is unknown", func(t *testing.T) {
 		r := updateRetryHeld(t)
 		r.conn.FailPrompt(errBoom)
 		lost := r.endRound()
@@ -486,14 +529,15 @@ func TestACodexUpdateRetryCompletesOnlyByASendOfItsRevision(t *testing.T) {
 		r.observe(runtime.Alive)
 		r.m.Wait()
 		latest := r.wantPrompts(3)[2].SendID
-		r.must(StreamTurnStart{Claim: r.token, DeliveryID: r.delivery.ID})
-		r.completed(lost, 3)
-		if c := r.wantNoCompletion(); c.Pending == nil || c.Pending.Ran {
-			t.Fatalf("the result of the send before the release's answer changed the retry: %+v", c.Pending)
+		if latest == lost || latest == "" {
+			t.Fatalf("control: the resend has no send ID of its own: %q", latest)
 		}
-		r.mustQuiet(StreamTurnEnd{Claim: r.token})
+		r.turn()
 		r.completed(latest, 4)
-		r.wantCompletion(r.answered.WorkRevision + 1)
+		if c := r.wantNoCompletion(); c.Pending != nil || c.WorkRevision != r.answered.WorkRevision+1 {
+			t.Fatalf("the resend's own turn left delivery %+v at revision %d; want it retired unfinished at revision %d",
+				c.Pending, c.WorkRevision, r.answered.WorkRevision+1)
+		}
 	})
 	t.Run("an invalidation in the retry's turn", func(t *testing.T) {
 		r := updateRetryHeld(t)
