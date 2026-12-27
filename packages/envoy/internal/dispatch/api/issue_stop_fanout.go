@@ -23,17 +23,24 @@ import (
 // notification goes to every issue whose project differs from that one. So in P1 -> P2 -> P1 the P2
 // child is notified, and so is the P1 grandchild beneath it, which P1's daemon cannot reach: its
 // walk does not cross the P2 link.
+// "Open" here is the reading the rest of this package already uses for a descendant of another
+// project, `refuseOpenForeignChildren`'s `status not in ('done', 'icebox')`, and not merely
+// `closed_at is null`. A fixture whose only excluded descendant is closed cannot tell the two
+// apart, which is how an icebox descendant would have been notified with no case noticing; the
+// fixture now carries one of each.
+const stopFanoutOpenSQL = `i.closed_at is null and i.status not in ('done', 'icebox')`
+
 var stopFanoutWalkStatement = `
 	with recursive reached as (
 		select i.key, i.project_key, $2::text as walked_from, 1 as depth, array[$1::text, i.key] as path
-		from issues i where i.parent_key = $1 and i.key <> $1 and i.closed_at is null
+		from issues i where i.parent_key = $1 and i.key <> $1 and ` + stopFanoutOpenSQL + `
 		union all
 		select i.key, i.project_key,
 		       case when r.project_key <> r.walked_from then r.project_key else r.walked_from end,
 		       r.depth + 1, r.path || i.key
 		from reached r
 		join lateral (
-			select i.key, i.project_key from issues i where i.parent_key = r.key and i.closed_at is null
+			select i.key, i.project_key from issues i where i.parent_key = r.key and ` + stopFanoutOpenSQL + `
 			offset 0
 		) i on true
 		where r.depth < ` + parentDepthCapSQL + ` and not (i.key = any(r.path))
