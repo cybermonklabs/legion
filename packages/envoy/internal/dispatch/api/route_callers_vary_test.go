@@ -166,7 +166,7 @@ var callerValueChecks = []callerValueCheck{
 			if err := v.w.database.Pool.QueryRow(context.Background(), `select session from workflow_run_launches where run_id = $1::uuid`, run).Scan(&bound); err != nil {
 				t.Fatalf("read the session the launch of %s binds: %v", run, err)
 			}
-			if v.mount.method != http.MethodGet && strings.HasPrefix(session, legionDaemonSessionPrefix) {
+			if v.mount.method != http.MethodGet && session == legionDaemonSessionOf(v.mount.pathValue(built.send.target, "{key}")) {
 				return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) { body["session"] = bound }), built.target)
 			}
 			const bind = `update workflow_run_launches set session = $2 where run_id = $1::uuid`
