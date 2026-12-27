@@ -260,10 +260,12 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		if _, known := legacy[name]; known || (in.controlCredential != "" && credential != in.controlCredential) || !in.Served(credential) {
 			continue
 		}
-		// The set does not serve a refused file entry, but its limits are converted all the same.
+		// The set does not serve a refused file entry, but its row holds the entry's scope, tier and
+		// proxy limits. The entry's requesters and maxGrant are in no row: they limit a permit, and a
+		// refused entry gets none.
 		if entry := in.Profiles.Lookup(name); entry != nil {
-			c := Case{Credential: credential, Profile: name, Operation: string(policy.ActionUse)}
-			if err := compareProxyKind(in, c, policy.ProfileKind(entry, in.Sources[credential].Proxy), profiles[name], credentials[credential], report); err != nil {
+			refused := policy.Secret{Name: name, Proxy: policy.ProfileKind(entry, in.Sources[credential].Proxy), Profile: entry}
+			if err := compareDecisionScope(in, refused, profiles[name], credentials[credential], report); err != nil {
 				return err
 			}
 		}
@@ -356,6 +358,10 @@ func compareDecisionScope(in Inputs, legacy policy.Secret, converted policyrev.P
 		}
 		c.Variant = "proxy allow"
 		addDecisionDifference(report, c, string(before), string(converted.Allow))
+	}
+	if legacy.Profile.Tier != converted.Tier {
+		c.Variant = "tier"
+		addDecisionDifference(report, c, legacy.Profile.Tier, converted.Tier)
 	}
 	return nil
 }

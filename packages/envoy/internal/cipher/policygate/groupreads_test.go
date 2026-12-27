@@ -148,6 +148,7 @@ func TestGateNamesTheRequesterBeforeTheProject(t *testing.T) {
 		// A service's own App, whose list also names Bob's group: only the service is served.
 		{"a service's App, unlisted, project closed", empty, serviceOwned, outside, "deny: " + policy.ReasonNoPolicyPermits},
 		{"a service's App, unread, project closed", nil, serviceOwned, outside, "deny: " + policy.ReasonRequesterGroupUnread},
+		{"a service's App, unread, project open", nil, serviceOwned, inside, "deny: " + policy.ReasonRequesterGroupUnread},
 		{"a service's App, listed, project closed", member, serviceOwned, outside, "deny: " + policy.ReasonProjectNotNamed},
 		{"a service's App, listed, project open", member, serviceOwned, inside, "deny: " + policy.ReasonNoPolicyPermits},
 		{"a service's App, the service, project closed", empty, serviceOwned, service, "deny: " + policy.ReasonProjectNotNamed},

@@ -209,14 +209,13 @@ func requirePolicyGateControls(t *testing.T, got Report, requireFallback bool) {
 	}
 }
 
-// The control's instrument must read as the gate's. A gate with no group source admits nobody to
-// a group, which is how policy.Set.Groups documents its own nil; a source that has not read a
-// group must keep answering that it has not, since Cedar answers requester-group-unread for an
-// unread group and no-policy-permits for one that admits nobody.
+// The control's instrument must read as the gate's. A group no source has read is unread, whether
+// there is a source or none, since Cedar answers requester-group-unread for an unread group and
+// no-policy-permits for one that admits nobody.
 func TestControlGroupsTakeTheGateReadingOfASourceAndOfNone(t *testing.T) {
 	var none controlGroups
-	if listed, fresh := none.Membership(gateTeamGroup, requestOwner); listed || !fresh {
-		t.Fatalf("with no source: listed %t, fresh %t; want not a member, read", listed, fresh)
+	if listed, fresh := none.Membership(gateTeamGroup, requestOwner); listed || fresh {
+		t.Fatalf("with no source: listed %t, fresh %t; want unread", listed, fresh)
 	}
 	unread := controlGroups{base: groupstest.New()}
 	if listed, fresh := unread.Membership(gateTeamGroup, requestOwner); listed || fresh {

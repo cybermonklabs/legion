@@ -279,14 +279,16 @@ func TestConvertedByNameRules(t *testing.T) {
 	for _, tc := range []struct {
 		name, owner, tier string
 		admin             bool
-		automatic, person string
-		floor             string
+		judge             uint32
+		automatic, floor  string
 	}{
-		{name: "person", owner: "ada@example.com", automatic: ` && principal in Person::"ada@example.com"`, person: ` && (!(principal in Person::"ada@example.com") || context.withheld)`},
-		{name: "group", owner: "group:eng@example.com", automatic: ` && principal in Group::"eng@example.com"`, person: ` && (!(principal in Group::"eng@example.com") || context.withheld)`},
-		{name: "human", owner: "ada@example.com", tier: policy.TierHuman, automatic: ` && principal in Person::"ada@example.com"`, floor: `context.decision == "judge" || context.decision == "person"`},
-		{name: "human-group", owner: "group:eng@example.com", tier: policy.TierHuman, automatic: ` && principal in Group::"eng@example.com"`, floor: `context.decision == "judge" || context.decision == "person"`},
+		{name: "person", owner: "ada@example.com", automatic: ` && principal in Person::"ada@example.com"`},
+		{name: "group", owner: "group:eng@example.com", automatic: ` && principal in Group::"eng@example.com"`},
+		{name: "human", owner: "ada@example.com", tier: policy.TierHuman, automatic: ` && principal in Person::"ada@example.com"`, floor: `context.decision == "person"`},
+		{name: "human-group", owner: "group:eng@example.com", tier: policy.TierHuman, automatic: ` && principal in Group::"eng@example.com"`, floor: `context.decision == "person"`},
+		{name: "human-judged", owner: "ada@example.com", tier: policy.TierHuman, judge: 600, automatic: ` && principal in Person::"ada@example.com"`, floor: `context.decision == "judge" || context.decision == "person"`},
 		{name: "admin", owner: "ada@example.com", tier: policy.TierHuman, admin: true, automatic: ` && principal in Person::"ada@example.com"`, floor: `context.decision == "person"`},
+		{name: "admin-judged", owner: "ada@example.com", tier: policy.TierHuman, admin: true, judge: 600, automatic: ` && principal in Person::"ada@example.com"`, floor: `context.decision == "person"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := fixture(tc.owner)
@@ -294,10 +296,10 @@ func TestConvertedByNameRules(t *testing.T) {
 			if tc.tier != "" {
 				s.Tier = tc.tier
 			}
-			s.Admin = tc.admin
+			s.Admin, s.Judge = tc.admin, tc.judge
 			in.Set.Secrets[s.Name] = s
 			raw := in.Sources[testApp]
-			raw.Tier, raw.Admin = s.Tier, s.Admin
+			raw.Tier, raw.Admin, raw.Judge = s.Tier, s.Admin, s.Judge
 			in.Sources[testApp] = raw
 			rows := converted(t, in)
 			if got := rows.Credentials[0].Attributes.Owner; got != tc.owner {
@@ -306,8 +308,19 @@ func TestConvertedByNameRules(t *testing.T) {
 			if got, want := textFor(t, rows, "converted/EXAMPLE_APP/use/EXAMPLE_READ/1"), head+` when { context.decision == "automatic"`+tc.automatic+project+` };`; got != want {
 				t.Fatalf("automatic\n got %s\nwant %s", got, want)
 			}
-			if got, want := textFor(t, rows, "converted/EXAMPLE_APP/use/EXAMPLE_READ/3"), head+` when { context.decision == "person"`+tc.person+project+` };`; got != want {
+			// It leaves nobody out: a group nobody has read may hold the requester or not, and a person
+			// may approve either way.
+			if got, want := textFor(t, rows, "converted/EXAMPLE_APP/use/EXAMPLE_READ/3"), head+` when { context.decision == "person"`+project+` };`; got != want {
 				t.Fatalf("person\n got %s\nwant %s", got, want)
+			}
+			has := func(id string) bool {
+				return slices.ContainsFunc(rows.Policies, func(p policyrev.PolicyRow) bool { return p.ID == id })
+			}
+			if got, want := has("converted/EXAMPLE_APP/use/EXAMPLE_READ/2"), tc.judge != 0 && !tc.admin; got != want {
+				t.Fatalf("the App has a judge permit: %t, want %t", got, want)
+			}
+			if got, want := has("converted/EXAMPLE_APP/floor"), tc.floor != ""; got != want {
+				t.Fatalf("the App has a floor: %t, want %t", got, want)
 			}
 			if tc.floor != "" {
 				if got, want := textFor(t, rows, "converted/EXAMPLE_APP/floor"), `forbid (principal, action == Action::"use", resource in Credential::"EXAMPLE_APP") unless { `+tc.floor+` };`; got != want {

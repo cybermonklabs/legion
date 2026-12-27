@@ -446,13 +446,16 @@ func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[strin
 			}
 			continue
 		}
-		// The tags that limit the App are kept as written, though the load refused it: its row
-		// outlives the refusal, and a limit it does not carry holds no profile added to it later.
+		// The row of an App the load refused outlives the refusal, so it holds each tag that limits a
+		// profile added to it later, as written where it does not parse. An accounts list that does
+		// not parse is empty, which admits no account. The requesters, max-grant and judge tags are
+		// left out: they limit a permit, and this App gets none.
 		_, admin := observed.Tags[TagAdmin]
 		_, narrowed := observed.Tags[TagProxyNarrowed]
+		accounts, _ := ParseGitHubOwners(observed.Tags[TagGitHubOwners])
 		sources[name] = Secret{
 			Name: name, Source: TypeSource(kind, observed.Source),
-			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier], Admin: admin,
+			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier], Admin: admin, GitHubOwners: accounts,
 			Project: observed.Tags[TagProject], ProjectChannels: observed.Tags[TagProjectChannels],
 			Proxy: observed.Tags[TagProxy], ProxyNarrowed: narrowed,
 		}

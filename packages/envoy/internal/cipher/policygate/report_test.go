@@ -142,11 +142,43 @@ func TestPolicyGateRejectsOwnerlessAppSources(t *testing.T) {
 	}
 }
 
+// TestGateAccountsForEveryProfileItLeavesOut: no comparison reaches a profile without a converted
+// row, so each is listed with a reason that explains it, or stops the run.
+func TestGateAccountsForEveryProfileItLeavesOut(t *testing.T) {
+	github := func(name, source string) string {
+		return `{"name":"` + name + `","source":"` + source + `","github":{"accounts":["acme"],"permissions":{"metadata":"read"}}}`
+	}
+	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(decisionProfile,
+		github("ABSENT_READ", "ABSENT_APP"), github("PENDING_READ", "PENDING_APP"), github("TOKENS_READ", "TOKENS")))
+	in.Sources["PENDING_APP"] = policy.Secret{Name: "PENDING_APP", Source: policy.TypeSource(policy.TypeGitHubApp, "PENDING_APP"), Tier: policy.TierAgent}
+	in.Owners["PENDING_APP"], in.Unserved = decisionOwner, map[string]string{"PENDING_APP": policy.ReasonPendingValue}
+	in.Set.Secrets["TOKENS_READ"] = policy.Secret{Name: "TOKENS_READ", Source: policy.TypeSource(policy.TypeGitHubInstallations, "TOKENS"), Profile: in.Profiles.Lookup("TOKENS_READ")}
+	rows := decisionRows(t, in)
+	report := Report{AllowUnknown: true}
+	nameUnconvertedProfiles(in, rows, &report)
+	want := []UnconvertedProfile{
+		{Profile: "PENDING_READ", Source: "PENDING_APP", Reason: policy.ReasonPendingValue},
+		{Profile: "TOKENS_READ", Source: "TOKENS", Reason: "made from a " + policy.TypeGitHubInstallations + " secret"},
+	}
+	if !slices.Equal(report.NotConverted, want) || len(report.Differences) != 0 {
+		t.Fatalf("explained omissions %+v, differences %+v; want %+v and none", report.NotConverted, report.Differences, want)
+	}
+	if len(report.Unknown) != 1 || !strings.Contains(report.Unknown[0], "ABSENT_READ") || !strings.Contains(report.Unknown[0], "ABSENT_APP") || report.ExitCode() != 3 {
+		t.Fatalf("exit %d, unknown %q; want 3 for the one profile whose source is no listed App", report.ExitCode(), report.Unknown)
+	}
+	rows.Profiles = slices.DeleteFunc(rows.Profiles, func(p policyrev.ProfileRow) bool { return p.Name == decisionRead })
+	report = Report{}
+	nameUnconvertedProfiles(in, rows, &report)
+	if len(report.Differences) != 1 || report.Differences[0].Case.Profile != decisionRead || report.Differences[0].Case.Variant != "profile row" || report.ExitCode() != 1 {
+		t.Fatalf("exit %d, differences %+v; want the served App's lost profile alone", report.ExitCode(), report.Differences)
+	}
+}
+
 func TestPolicyGateReportsLegacyUnservedAppAndChecksItsAdministration(t *testing.T) {
 	const name, reason = "PENDING_APP", "owner-tag-missing"
 	in := Inputs{Inputs: cedarconvert.Inputs{
 		Set:      policy.NewSet(nil),
-		Sources:  map[string]policy.Secret{name: {Name: name, Source: policy.TypeSource(policy.TypeGitHubAppKMS, name)}},
+		Sources:  map[string]policy.Secret{name: {Name: name, Source: policy.TypeSource(policy.TypeGitHubAppKMS, name), Tier: policy.TierAgent}},
 		Owners:   map[string]string{name: decisionOwner},
 		Unserved: map[string]string{name: reason},
 	}}
@@ -173,7 +205,7 @@ func TestPolicyGateReportsLegacyUnservedAppAndChecksItsAdministration(t *testing
 	}
 
 	// The App's own project does not hide the permit, though no principal here holds a state for it.
-	control.Sources = map[string]policy.Secret{name: {Name: name, Source: policy.TypeSource(policy.TypeGitHubAppKMS, name), Project: "PRIVATE"}}
+	control.Sources = map[string]policy.Secret{name: {Name: name, Source: policy.TypeSource(policy.TypeGitHubAppKMS, name), Tier: policy.TierAgent, Project: "PRIVATE"}}
 	control.Convert = func(inputs cedarconvert.Inputs) (policyrev.PolicyChange, error) {
 		change, err := cedarconvert.Convert(inputs)
 		change.Put.Policies = append(change.Put.Policies, policyrev.PolicyRow{

@@ -30,6 +30,28 @@ func TestSnapshotDigestsAPrivateKind(t *testing.T) {
 	}
 }
 
+// TestAProxiedProfileIsNotSentToAProxy: project-channels asks for a proxy, and the profile's own is
+// one, so another denial of such a profile is not explained by that tag.
+func TestAProxiedProfileIsNotSentToAProxy(t *testing.T) {
+	r := policy.Requester{
+		Holder: "workload", Withheld: []string{"github.a.read"}, Projects: []string{"PRIVATE"}, Named: []string{"PRIVATE"},
+		ProjectStates: map[string]policy.ProjectState{"PRIVATE": policy.ProjectPrivate},
+	}
+	for kind, want := range map[string]string{"": policy.ReasonProjectChannelsNeedAirlock, "airlock": policy.ReasonNoPolicyPermits} {
+		rows := appRows(permit("not-withheld", `permit(principal, action == Action::"use", resource) when { context.decision == "automatic" && !context.withheld };`))
+		rows.Credentials[0].Attributes.ProjectChannels = policy.ProjectChannelsSlack
+		rows.Profiles[0].ProxyKind = kind
+		s, err := NewSnapshot(12, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := s.Decide(policy.ActionUse, "github.a.read", r, policy.Lifetime{Seconds: 1}, policy.Target{}, false, nil)
+		if err != nil || d.Outcome != policy.Deny || d.Reason != want {
+			t.Errorf("behind the kind %q: %+v, %v; want a denial for %s", kind, d, err, want)
+		}
+	}
+}
+
 func TestSnapshotWithholdsEveryNameOfTheCredential(t *testing.T) {
 	rows := appRows()
 	rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: "CI_WRITE", Credential: "github.a"})

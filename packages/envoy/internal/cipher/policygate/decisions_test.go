@@ -199,7 +199,7 @@ func TestSharedAppGatePreservesAutomaticUseAndRequiresApprovalRouting(t *testing
 				})
 			},
 			before: "automatic for 1s",
-			after:  "deny: no-policy-permits",
+			after:  "person by ada@example.com for 1s",
 		},
 		{
 			name: "still routes to anyone",

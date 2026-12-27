@@ -60,14 +60,23 @@ func requesters(entries []string) string {
 	return disjunction(terms)
 }
 
-func floorLimit(tier string, admin bool) string {
-	if admin {
-		return personDecision
-	}
-	if tier == policy.TierHuman {
+// judgeMayDecide is today's rule for the model judge (requests' judgeKey): the App has a judge tag,
+// and is none whose every release a person approves.
+func judgeMayDecide(s policy.Secret) bool {
+	return s.Judge != 0 && !s.PersonApprovesEveryRelease()
+}
+
+// floorLimit is the decisions s may be used by whatever a permit says, "" for any of them. The
+// agent tier alone is served automatically. Above it a person decides, or the judge where it does
+// today, so no permit written later hands the judge an App it was never given.
+func floorLimit(s policy.Secret) string {
+	switch {
+	case s.Tier == policy.TierAgent && !s.PersonApprovesEveryRelease():
+		return ""
+	case judgeMayDecide(s):
 		return judgeOrPerson
 	}
-	return ""
+	return personDecision
 }
 
 type decisionCondition struct {
@@ -79,31 +88,21 @@ type decisionCondition struct {
 const automaticDecisionIndex = "1"
 
 func decisions(s policy.Secret) []decisionCondition {
-	var ownerTest string
 	auto := decisionCondition{index: automaticDecisionIndex, condition: automaticDecision}
 	if isService(s.Owner) {
 		return []decisionCondition{auto}
 	}
 	if s.Owner != policy.OwnerShared {
-		ownerTest = ownerScope(s.Owner)
-		auto.condition += " && " + ownerTest
+		auto.condition += " && " + ownerScope(s.Owner)
 	}
+	// The two below do not leave the owner out, whose own request the agent tier serves
+	// automatically: automatic is asked first. A permit for those outside the owner group alone
+	// would take a group nobody has read for one that does not hold the requester.
 	person := decisionCondition{index: "3", condition: personDecision}
-	judge := decisionCondition{index: "2", condition: `context.decision == "judge"`, judge: true}
-	if floorLimit(s.Tier, s.Admin) == "" {
-		approval := "context.withheld"
-		if ownerTest != "" {
-			approval = "(!(" + ownerTest + ") || context.withheld)"
-		}
-		person.condition += " && " + approval
-		// Create applies the judge's time bound before the settlement path
-		// determines that only the person can approve a withheld request.
-		judge.condition += " && " + approval
-	}
-	if s.Judge == 0 || s.PersonApprovesEveryRelease() {
+	if !judgeMayDecide(s) {
 		return []decisionCondition{auto, person}
 	}
-	return []decisionCondition{auto, judge, person}
+	return []decisionCondition{auto, {index: "2", condition: `context.decision == "judge"`, judge: true}, person}
 }
 
 func useCondition(d decisionCondition, s policy.Secret, row policyrev.CredentialRow) (term, annotations string) {
@@ -131,15 +130,13 @@ func useCondition(d decisionCondition, s policy.Secret, row policyrev.Credential
 	return strings.Join(terms, " && "), annotations
 }
 
-func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret) {
+func (c *conversion) addUse(row policyrev.CredentialRow, source, s policy.Secret) {
 	profile := s.Profile
 	prefix := "converted/" + row.Name
 	form := "resource == " + entity("Profile", profile.Name)
-	profileFloor := floorLimit(s.Tier, s.Admin)
-	sourceFloor := floorLimit(row.Attributes.Tier, row.Attributes.Admin)
-	ownFloor := profileFloor != "" && profileFloor != sourceFloor && !isService(s.Owner)
-	if ownFloor {
-		c.addPolicy(prefix+"/floor/"+profile.Name, "forbid", row.Name, statement("forbid", "principal", "use", form, "", "", profileFloor))
+	floor := floorLimit(s)
+	if floor != "" && floor != floorLimit(source) && !isService(s.Owner) {
+		c.addPolicy(prefix+"/floor/"+profile.Name, "forbid", row.Name, statement("forbid", "principal", "use", form, "", "", floor))
 	}
 	// A person or a group approves for others, so the rule of an App one owns is everybody's. A
 	// service approves for nobody, so its rule is its own: the scope says so, apart from the

@@ -168,7 +168,7 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 		if err := c.addProfile(p, served.Proxy, in.Profiles); err != nil {
 			return policyrev.PolicyChange{}, err
 		}
-		c.addUse(row, served)
+		c.addUse(row, in.Sources[p.Source], served)
 	}
 	for _, name := range in.Profiles.Names() {
 		// Only the applied set can confer access. Keep the file entry's row
@@ -185,12 +185,12 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 		}
 	}
 	for _, row := range c.rows.Credentials {
+		source := in.Sources[row.Name]
 		// A served App a service owns has no approver to ask, so no permit the floor could stop.
-		if _, served := c.servedCredentials[row.Name]; served && isService(in.Sources[row.Name].Owner) {
+		if _, served := c.servedCredentials[row.Name]; served && isService(source.Owner) {
 			continue
 		}
-		limit := floorLimit(row.Attributes.Tier, row.Attributes.Admin)
-		if limit != "" {
+		if limit := floorLimit(source); limit != "" {
 			c.addPolicy("converted/"+row.Name+"/floor", "forbid", row.Name,
 				statement("forbid", "principal", "use", "resource in "+entity("Credential", row.Name), "", "", limit))
 		}

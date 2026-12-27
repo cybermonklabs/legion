@@ -89,7 +89,16 @@ func compareProxyKind(in Inputs, c Case, today string, row policyrev.ProfileRow,
 	}
 	report.Sources["proxy kinds"]++
 	// CanonicalScope writes both with their defaults and in one order, so what differs is a rule.
-	was, is := reflect.ValueOf(before.CanonicalScope()), reflect.ValueOf(after.CanonicalScope())
+	// The allow rows are compared as written: of the rows that match a request and name a body, the
+	// last one holds (proxyrules.Allow.Operation), so their order is a rule too.
+	was, is := before.CanonicalScope(), after.CanonicalScope()
+	was.Allow, is.Allow = before.Allow, after.Allow
+	return compareFields(c, "proxy kind ", reflect.ValueOf(was), reflect.ValueOf(is), report)
+}
+
+// compareFields adds a difference for each field of was, a struct, that is holds another value of.
+// It reads the fields from the type, so one added to the type later is compared too.
+func compareFields(c Case, prefix string, was, is reflect.Value, report *Report) error {
 	for i := range was.NumField() {
 		old, now := was.Field(i).Interface(), is.Field(i).Interface()
 		if reflect.DeepEqual(old, now) {
@@ -104,7 +113,7 @@ func compareProxyKind(in Inputs, c Case, today string, row policyrev.ProfileRow,
 			return err
 		}
 		field, _, _ := strings.Cut(was.Type().Field(i).Tag.Get("json"), ",")
-		c.Variant = "proxy kind " + field
+		c.Variant = prefix + field
 		addDecisionDifference(report, c, string(oldText), string(nowText))
 	}
 	return nil

@@ -606,10 +606,8 @@ func (g controlGroups) Membership(group, login string) (bool, bool) {
 		return false, true
 	}
 	if g.base == nil {
-		// No source at all admits nobody to a group, which is how policy.Set.Groups reads its
-		// own nil. A base that has a source keeps its answer, so a group it has not read stays
-		// unread here.
-		return false, true
+		// With no source, whom a group names is unknown, as both evaluators answer without one.
+		return false, false
 	}
 	return g.base.Membership(group, login)
 }

@@ -66,7 +66,7 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	if sources["SHARED_APP"].Owner != "shared" || sources["MISSING_APP"].Type() != policy.TypeGitHubApp {
 		t.Fatalf("conversion lost the legacy tags: %v", sources)
 	}
-	if got := sources["MISSING_APP"]; !got.Admin || got.Project != "WIDGETS" || got.ProjectChannels != policy.ProjectChannelsSlack || got.Proxy != "github" || !got.ProxyNarrowed {
+	if got := sources["MISSING_APP"]; !got.Admin || got.Project != "WIDGETS" || got.ProjectChannels != policy.ProjectChannelsSlack || got.Proxy != "github" || !got.ProxyNarrowed || got.GitHubOwners != policytest.FixtureGitHubOwners {
 		t.Fatalf("a refused App lost its limits: %+v", got)
 	}
 	delete(sources, "SHARED_APP")

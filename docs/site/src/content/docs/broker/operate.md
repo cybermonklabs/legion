@@ -3422,6 +3422,9 @@ It compares each limit of a profile's proxy kind: the hosts, headers, ways, meth
 The converted side reads those limits from the converted profile, or from a kind that the profiles file declares, and never from the profile's old entry in the file.
 A limit that the conversion loses is then a difference, even where no compared request reaches it.
 A profile behind a proxy kind counts once under `proxy kinds` in `sources`.
+It compares each field of a converted App with the App's own tags, and its owner with the owner table.
+The full report lists under `not_converted` each GitHub profile that the conversion leaves out for a known reason: the broker does not serve its App today, or its secret is not a GitHub App.
+A GitHub profile whose source is not a listed App is unknown, and the gate then exits 3 even on an empty database.
 The full report names credentials the broker could not compare because it refused their stored value or binding.
 It reports pending or malformed App values as unknown, not as unchanged refusals.
 Both the summary and full report count installation tokens minted and revoked.
@@ -3459,7 +3462,8 @@ The report lists two allowed differences: approval moving from anyone to the tab
 Other changes in credential use block conversion.
 The report names each App's owner and whether it came from its tag or from the table.
 An App the legacy broker refused stays refused and receives a credential row with no use permit.
-The row keeps the App's tier and its `admin`, project and proxy tags, so a profile added later is held to them.
+The row keeps the App's tier, its accounts and its `admin`, project and proxy tags, so a profile added later is held to them.
+After the conversion a person approves each use of a human-tier App, or the model judge does if the App has a `judge` tag.
 A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
 At a higher generation it reports the changed configuration members and uses its own configuration.
 

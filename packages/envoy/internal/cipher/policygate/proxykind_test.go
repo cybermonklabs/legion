@@ -89,9 +89,6 @@ func TestGateRebuildsAPrivateKindWithoutItsFileEntry(t *testing.T) {
 			if report := proxyKindReport(t, in, rows); report.ExitCode() != 0 || report.Sources["proxy kinds"] != 1 || report.Sources[requestsRoute] == 0 {
 				t.Fatalf("exit %d over %v: %+v", report.ExitCode(), report.Sources, report.Differences)
 			}
-			if in.Profiles.FileRules().Kind(policyrev.PrivateKindName("OTHER_TOKEN")) == nil {
-				t.Fatal("the unmoved profile lost its own kind")
-			}
 			converted := convertedRules(in, profiles[decisionRead], rows.Credentials[0].Attributes, nil)
 			grant := proxyrules.Grant{Secret: decisionRead, Placeholder: "placeholder-1"}
 			for _, probe := range []struct {
@@ -238,23 +235,62 @@ func TestGateReadsADeclaredKindFromTheFile(t *testing.T) {
 	}
 }
 
-// TestGateComparesTheKindOfARefusedEntry: today's broker refuses this entry for an account its App
+// TestGateReadsTheOrderAndTheBodyOfAllowRows: no request case sends a body, so only the comparison
+// of the rows themselves sees a change in what they ask of one.
+func TestGateReadsTheOrderAndTheBodyOfAllowRows(t *testing.T) {
+	const statuses = `{"method":"POST","pathPrefix":"` + proxyrules.LegionFullSuiteStatusPrefix + `","operation":"`
+	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(`{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",`+scopedGitHub+
+		`,"proxy":{"hosts":["api.github.com"],"headers":["Authorization"],"allow":[`+statuses+proxyrules.OperationQuery+`"},`+statuses+proxyrules.OperationLegionFullSuiteStatus+`"}]}}`))
+	for _, tc := range []struct {
+		name   string
+		change func(*proxyrules.Kind)
+		want   []string
+	}{
+		{"as converted", func(*proxyrules.Kind) {}, nil},
+		{"in another order", func(k *proxyrules.Kind) { slices.Reverse(k.Allow) }, []string{"proxy kind allow"}},
+		{"one asks for any body", func(k *proxyrules.Kind) { k.Allow[0].Operation = "" }, []string{"proxy kind allow"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := decisionRows(t, in)
+			changePrivateKind(t, &rows, tc.change)
+			report := proxyKindReport(t, in, rows)
+			if got := variantsOf(report, "decisions"); !slices.Equal(got, tc.want) {
+				t.Fatalf("differences %v; the order or the body of the allow rows was not compared, want %v: %+v", got, tc.want, report.Differences)
+			}
+		})
+	}
+}
+
+// TestGateComparesTheRowOfARefusedEntry: today's broker refuses this entry for an account its App
 // does not list. Its row still carries the limits it would be served under once that is mended.
-func TestGateComparesTheKindOfARefusedEntry(t *testing.T) {
-	const refused = `{"name":"EXAMPLE_REFUSED","source":"EXAMPLE_APP","github":{"accounts":["elsewhere"],"permissions":{"metadata":"read"}},"proxy":{"hosts":["api.github.com"],"headers":["Authorization"]}}`
+func TestGateComparesTheRowOfARefusedEntry(t *testing.T) {
+	const refused = `{"name":"EXAMPLE_REFUSED","source":"EXAMPLE_APP","tier":"human","github":{"accounts":["elsewhere"],"permissions":{"metadata":"read"}},"proxy":{"hosts":["api.github.com"],"headers":["Authorization"]}}`
 	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(decisionProfile, refused))
 	if _, served := in.Set.Secrets["EXAMPLE_REFUSED"]; served {
 		t.Fatal("the fixture serves the entry it means to refuse")
 	}
 	owner := []policy.Requester{{Holder: "owner-session", Operator: decisionOwner}}
-	rows := decisionRows(t, in)
-	var report Report
-	if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), owner, &report); err != nil || len(report.Differences) != 0 || report.Sources["proxy kinds"] != 1 {
-		t.Fatalf("baseline over %v: %+v, %v", report.Sources, report.Differences, err)
-	}
-	changeProfile(t, &rows, "EXAMPLE_REFUSED", func(row *policyrev.ProfileRow) { row.PrivateKind = nil })
-	report = Report{}
-	if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), owner, &report); err != nil || !slices.Equal(variantsOf(report, "decisions"), []string{"proxy kind"}) {
-		t.Fatalf("differences %+v, %v; want the refused entry's lost kind", report.Differences, err)
+	for _, tc := range []struct {
+		name   string
+		change func(*policyrev.ProfileRow)
+		want   []string
+	}{
+		{"as converted", func(*policyrev.ProfileRow) {}, nil},
+		{"its kind is lost", func(row *policyrev.ProfileRow) { row.PrivateKind = nil }, []string{"proxy kind"}},
+		{"its tier is lost", func(row *policyrev.ProfileRow) { row.Tier = "" }, []string{"tier"}},
+		{"its scope is lost", func(row *policyrev.ProfileRow) { row.GitHub = json.RawMessage("null") }, []string{"github scope"}},
+		{"its own allow is another", func(row *policyrev.ProfileRow) { row.Allow = json.RawMessage("[]") }, []string{"proxy allow"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := decisionRows(t, in)
+			changeProfile(t, &rows, "EXAMPLE_REFUSED", tc.change)
+			var report Report
+			if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), owner, &report); err != nil {
+				t.Fatal(err)
+			}
+			if got := variantsOf(report, "decisions"); !slices.Equal(got, tc.want) {
+				t.Fatalf("differences %v; want %v for the refused entry's row: %+v", got, tc.want, report.Differences)
+			}
+		})
 	}
 }

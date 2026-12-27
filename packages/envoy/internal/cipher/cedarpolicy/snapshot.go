@@ -241,7 +241,9 @@ func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester,
 	default:
 		d.Outcome = policy.Deny
 		facts := LabelFacts{Requester: r, Attributes: row.Attributes}
-		if projectReason(facts) != "" {
+		// The proxy that project-channels asks for is the profile's own as well as its App's.
+		facts.Attributes.Proxied = facts.Attributes.Proxied || s.compiled.profiles[name].ProxyKind != ""
+		if projectReason(facts) != "" || len(a.StaleGroups) != 0 {
 			// An error here loses only the explanation, so the project's own reason stands.
 			listed := s.compiled.unscoped(resourceKey{uid("Action", string(action)), resource})
 			if open := listed.Authorize(openProjects(request, row.Attributes.Project)); open.Err == nil && len(open.Errors) == 0 {

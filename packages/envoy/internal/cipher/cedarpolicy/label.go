@@ -11,8 +11,8 @@ import (
 type LabelFacts struct {
 	Requester  policy.Requester
 	Attributes policyrev.CredentialAttributes
-	// Open is the answer the requester would get were no project in the way (openProjects) and
-	// every permit anybody's (unscoped), nil where that was not asked.
+	// Open is the answer the requester would get were no project in the way (openProjects) and a
+	// service's permit anybody's (unscoped), nil where that was not asked.
 	Open *Answer
 }
 
@@ -26,7 +26,9 @@ func Label(answer Answer, facts LabelFacts) string {
 	if facts.Requester.Restricted {
 		return policy.ReasonRestrictedMember
 	}
-	if answer.StaleWouldAllow {
+	// A group the broker could not read may name the requester, so the request pauses rather than
+	// ends, whether the permit that would allow it is anybody's or its owner's alone (unscoped).
+	if answer.StaleWouldAllow || facts.Open != nil && facts.Open.StaleWouldAllow {
 		return policy.ReasonRequesterGroupUnread
 	}
 	reason := projectReason(facts)
@@ -35,8 +37,6 @@ func Label(answer Answer, facts LabelFacts) string {
 		return policy.ReasonNoPolicyPermits
 	case facts.Open == nil || facts.Open.Kind != "":
 		return reason
-	case facts.Open.StaleWouldAllow:
-		return policy.ReasonRequesterGroupUnread
 	}
 	return policy.ReasonNoPolicyPermits
 }
@@ -64,10 +64,11 @@ func openProjects(req Request, project string) Request {
 	return req
 }
 
-// unscoped is c with each permit on key's action and resource open to every principal that meets
-// its condition. A permit's scope says whose rule it is and its condition who may ask, so this
-// tells a requester the rule lists from one it does not, as openProjects needs. It explains a
-// denial and grants nothing.
+// unscoped is c with each permit of a service on key's action and resource open to every principal
+// that meets its condition. A service approves for nobody, so its permit's scope says whose rule it
+// is and the condition who may ask: this tells a requester the rule lists from one it does not, as
+// openProjects needs. Any other scope may itself say who may ask, and is left. It explains a denial
+// and grants nothing.
 func (c *Compiled) unscoped(key resourceKey) *Compiled {
 	view, ok := c.resourceViews[key]
 	if !ok {
@@ -76,7 +77,7 @@ func (c *Compiled) unscoped(key resourceKey) *Compiled {
 	open, changed := make(cedar.PolicyMap, len(view)), false
 	for id, p := range view {
 		tree := *(*xast.Policy)(p.AST())
-		if _, anybodys := tree.Principal.(xast.ScopeTypeAll); tree.Effect == xast.EffectPermit && !anybodys {
+		if scope, in := tree.Principal.(xast.ScopeTypeIn); in && scope.Entity.Type == "Service" && tree.Effect == xast.EffectPermit {
 			tree.Principal, changed = xast.ScopeTypeAll{}, true
 			p = cedar.NewPolicyFromAST((*ast.Policy)(&tree))
 		}

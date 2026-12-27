@@ -79,6 +79,13 @@ type ComparisonRefusal struct {
 	Reason     string `json:"reason"`
 }
 
+// UnconvertedProfile is a GitHub profile of the file that the conversion leaves out, and why.
+type UnconvertedProfile struct {
+	Profile string `json:"profile"`
+	Source  string `json:"source"`
+	Reason  string `json:"reason"`
+}
+
 type ControlResult struct {
 	Name        string       `json:"name"`
 	Caught      bool         `json:"caught"`
@@ -122,6 +129,7 @@ type Report struct {
 	ExpectedDifferences      []Difference         `json:"expected_differences"`
 	Unserved                 []Case               `json:"unserved"`
 	NotCompared              []ComparisonRefusal  `json:"not_compared"`
+	NotConverted             []UnconvertedProfile `json:"not_converted,omitempty"`
 	ProfileCases             map[string]Count     `json:"profile_cases"`
 	ExpectedCases            map[string]Count     `json:"expected_cases"`
 	Controls                 []ControlResult      `json:"controls"`
@@ -193,7 +201,7 @@ func (r Report) Summary() ([]byte, error) {
 	return policy.CanonicalJSON(map[string]any{
 		"revision": r.Revision, "sources": r.Sources, "differences": len(r.Differences),
 		"expected_differences": len(r.ExpectedDifferences), "unserved": len(r.Unserved),
-		"not_compared": len(r.NotCompared), "controls": len(r.Controls),
+		"not_compared": len(r.NotCompared), "not_converted": len(r.NotConverted), "controls": len(r.Controls),
 		"profile_cases": r.ProfileCases, "expected_cases": r.ExpectedCases,
 		"controls_caught": r.controlsCaught(),
 		"owner_controls":  r.OwnerControls,
@@ -273,9 +281,10 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	if err != nil {
 		return report, fmt.Errorf("compile converted GitHub Apps: %w", err)
 	}
+	nameUnconvertedProfiles(in, change.Put, &report)
 	in.Persons = append(slices.Clone(in.Persons), readGroups(ctx, in, snapshot.Groups(), &report)...)
 	principals := gatePrincipals(ctx, in, change.Put, &report)
-	for _, gate := range []comparison{compareRequests, compareAppOperations, compareDecisions} {
+	for _, gate := range []comparison{compareCredentialRows, compareRequests, compareAppOperations, compareDecisions} {
 		if err := gate(ctx, in, snapshot, principals, &report); err != nil {
 			return report, err
 		}
@@ -428,5 +437,38 @@ func (r *Report) checkCounts() {
 				Before: fmt.Sprint(want), After: fmt.Sprint(got),
 			})
 		}
+	}
+}
+
+// nameUnconvertedProfiles accounts for every GitHub profile of the file that has no converted row,
+// since no comparison reaches one. A profile of an App today's broker does not serve, or of a
+// secret that is no App, is out of this conversion for that reason, and is listed. A profile of a
+// served App must have a row, so one without is a difference. Any other names a source the secret
+// listing does not hold as an App: what became of it is unknown, and the run cannot pass.
+func nameUnconvertedProfiles(in Inputs, rows policyrev.Rows, report *Report) {
+	converted := make(map[string]bool, len(rows.Profiles))
+	for _, row := range rows.Profiles {
+		converted[row.Name] = true
+	}
+	for _, name := range in.Profiles.Names() {
+		entry := in.Profiles.Lookup(name)
+		if entry.GitHub == nil || converted[name] {
+			continue
+		}
+		_, app := in.Sources[entry.Source]
+		reason, unserved := in.Unserved[entry.Source]
+		served := in.Set.Secrets[name]
+		switch {
+		case unserved:
+		case app:
+			addDecisionDifference(report, Case{Credential: entry.Source, Profile: name, Variant: "profile row"}, "a profile of a served App", "no converted row")
+			continue
+		case served.Profile != nil && !policy.ActsAsGitHubApp(served.Type()):
+			reason = "made from a " + served.Type() + " secret"
+		default:
+			report.missingPopulation("GitHub profile " + name + ": its source " + entry.Source + " is no App of the secret listing")
+			continue
+		}
+		report.NotConverted = append(report.NotConverted, UnconvertedProfile{Profile: name, Source: entry.Source, Reason: reason})
 	}
 }
