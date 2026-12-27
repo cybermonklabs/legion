@@ -1060,6 +1060,8 @@ for a module with no workspace, on a copy of the
 module's `go.mod`. A workspace that does not use the module, or that replaces a module with a
 directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
+The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
+`-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
 A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
 the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
@@ -1109,6 +1111,9 @@ package fails unless one of those subtests ran; a path element is letters, digit
 hyphens. Any other value is refused.
 `-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
 Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
+Go also writes a replaced module's path into the binary. The copy of `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them; `hooked_copy_path_test` reads that path from every test binary the build actions make.
+The race builds of `forced_order_binaries` also compile C with Zig, which lies at another path on each run: the action calls it by name and leaves out debug information, C's and the binary's, since both the path given in `CC` and the paths in that information changed the bytes.
+A module with no workspace has no such name: Go reads a `go.mod`'s relative path from the module's own directory, so that build keeps the copy's absolute path and its binary differs each time.
 `-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
 Each binary's output reaches the log as it comes, and a binary that ends with no verdict of its package, as one that panics on its timeout does, gets its package's `FAIL` line and fails the run.
 
@@ -2278,9 +2283,11 @@ include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_r
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
 edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
-`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each release it
-tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
-pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
+`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each published
+release's commit on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key).
+When checkout lacks the release tag, the helper fetches its exact remote object and verifies its
+commit before creating the pin-push key; INFRA's controller opens or updates the one pull request
+from that branch.
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through
@@ -2766,7 +2773,7 @@ is read by its row count alone, because the serving clock moves its beat every
 | `tokens.principal.baseline-parity` | The same flows on the baseline broker give the same outcomes. |
 | `tokens.validity.delay-0s`, `-3s`, `-4.9s` | With each answer delayed that long, the revoked token is last admitted at most 10 s after the revocation was sent. The answer in flight across the commit is kept until its send plus `valid_for` and no longer. No admission comes at or after its answer's send plus `valid_for`. The kept token is still admitted 12 s later. |
 | `tokens.validity.waiters` | Eight requests on a cold token share one introspection, and each is admitted before its send plus `valid_for`. |
-| `tokens.validity.exhausted` | An answer that arrives after its send plus `valid_for` admits neither its opener nor any waiter: each is refused as the broker unreachable. |
+| `tokens.validity.exhausted` | A live answer that carries `valid_for` and arrives after its send plus `valid_for` admits neither its opener nor any waiter: each is refused as the broker unreachable because that answer ran out. A refusal for another cause, or an answer with no `valid_for`, fails the row. |
 | `tokens.validity.cache-expiry` | A live token probed every 100 ms for 18 s is introspected again each time its answer's deadline passes, and every probe is admitted. |
 | `tokens.bucket.drained` | Introspections from one source address run their own bucket dry (429) only past the literal burst 22,400: the first 429 answers request 22,336 or later, the burst less the 64 concurrent senders. |
 | `tokens.bucket.bounded` | The drain's 200s stay within the bucket from above. Up to each 200's arrival, the 200s number at most the literal burst 22,400 plus the literal rate 2,800 for each second from the first request's send to that arrival, and at least one 200 arrives. Every 200 of the drain counts, those that arrive while the controls are in flight among them. Of 200s that arrive at the same time, the last carries the full count. The observation names the count, the time from the first send to the last 200, and the largest excess over the bound, or else the smallest headroom under it, with the 200 and the time it is at. |

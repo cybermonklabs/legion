@@ -55,7 +55,12 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	values := r.URL.Query()
+	values, undecodable := url.ParseQuery(r.URL.RawQuery)
+	if undecodable != nil && queryNames(r.URL.RawQuery, "dependency_kind") {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
+			"dependency_kind: the query names dependency_kind and does not decode (%v): send a query in which each pair decodes", undecodable))
+		return
+	}
 	query, ref, unknownKinds, err := parseReferencesQuery(values, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

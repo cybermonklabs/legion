@@ -805,6 +805,13 @@ const busUnansweredRemoval = (what: string): string =>
   "The registry may already be without them. " +
   "The session's next registration sets its consumer's filter to the topics the registry holds.";
 
+const controllerSlackMention = (topic: string): boolean => {
+  const segments = topic.split(".");
+  return (
+    segments.length === 5 && segments[4] === "mention" && slackTopicChannel(topic) !== undefined
+  );
+};
+
 function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise<unknown>): void {
   const settled = pending.then(
     () => undefined,
@@ -2384,6 +2391,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       let accepted: AcceptedUserTurnDelivery | undefined;
       let input: PendingDispatchInput | undefined;
       let resumedCommand: CommandReceipt | undefined;
+      let acceptance: Promise<void> | undefined;
       if (held !== undefined && claim !== undefined && !repeat && isUserTurnCandidate(rendered)) {
         const address = {
           session_id: session,
@@ -2465,20 +2473,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
             const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
             acceptingDispatchAttempts.set(scoped, accepting);
-            try {
-              accepted = await accepting;
-            } finally {
-              acceptingDispatchAttempts.delete(scoped);
-            }
-            if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
-              claim.releaseReservation();
-              input = undefined;
-            } else if (input !== undefined && relayOpen(owner)) {
-              input.state = "accepted";
-            }
-            if (relayOpen(owner) && owner.pendingCommands.has(key)) {
-              await activeSessionContext?.sessionManager.ensureOnDisk();
-            }
+            acceptance = accepting
+              .finally(() => acceptingDispatchAttempts.delete(scoped))
+              .then(async (result) => {
+                accepted = result;
+                if (result === undefined || commandKind(result.turn.body) === "shell") {
+                  claim.releaseReservation();
+                  input = undefined;
+                } else if (input !== undefined && relayOpen(owner)) {
+                  input.state = "accepted";
+                }
+                if (relayOpen(owner) && owner.pendingCommands.has(key)) {
+                  await activeSessionContext?.sessionManager.ensureOnDisk();
+                }
+              });
+            void acceptance.catch(() => undefined);
           } else if (
             resumedCommand.state === "pending" &&
             commandKind(resumedCommand.body) === "shell" &&
@@ -2496,6 +2505,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       }
       const handoff = owner.handoff.then(async () => {
+        await acceptance;
         if (returnBtw?.() === true) return;
         if (
           rendered.delivery === undefined &&
@@ -5193,8 +5203,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
     const registry = await handle.readInterest(sessionID);
-    const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
-    const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
+    const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
@@ -5213,8 +5222,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? "follow"
           : roleTopics.names(topic)
             ? "role"
-            : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-                (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
+            : controllerRetires &&
+                (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
               ? "retired"
               : "follow";
     const fates = new Map(

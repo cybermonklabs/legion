@@ -363,6 +363,17 @@ test_suite(
     tests = [":dispatch_delivery_intents_" + case.replace("-", "_") + "_test" for case in DELIVERY_INTENTS_CASES],
 )
 
+tool_harness_test(
+    name = "daemon_dispatch_skew_test",
+    size = "small",
+    src = "daemon-dispatch-skew.test.sh",
+    data = [
+        "e2e/daemon-dispatch-skew.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["git"],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",
