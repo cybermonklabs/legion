@@ -10,7 +10,6 @@ COPY packages/envoy/cmd/intake-receiver/*.go ./cmd/intake-receiver/
 COPY packages/envoy/checknames/*.go ./checknames/
 COPY packages/envoy/cievidence/*.go ./cievidence/
 COPY packages/envoy/consumernames/*.go ./consumernames/
-COPY packages/envoy/keyshape/*.go ./keyshape/
 COPY packages/envoy/internal/buildversion/*.go ./internal/buildversion/
 COPY packages/envoy/clock/*.go ./clock/
 COPY packages/envoy/internal/id/*.go ./internal/id/
@@ -18,6 +17,7 @@ COPY packages/envoy/httpoutage/*.go ./httpoutage/
 COPY packages/envoy/listenerwire/*.go ./listenerwire/
 COPY packages/envoy/listenerwire/native/*.go ./listenerwire/native/
 COPY packages/envoy/internal/contracts/*.go ./internal/contracts/
+COPY packages/envoy/internal/contracts/keyshape/*.go ./internal/contracts/keyshape/
 COPY packages/envoy/internal/prtext/*.go ./internal/prtext/
 COPY packages/envoy/internal/nettimeout/*.go ./internal/nettimeout/
 COPY packages/envoy/tlsalert/*.go ./tlsalert/

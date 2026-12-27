@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/keyshape"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 var (

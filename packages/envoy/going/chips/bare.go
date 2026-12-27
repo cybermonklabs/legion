@@ -6,7 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/keyshape"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 func LinkBareKeys(answer string, returned func(key string) bool) string {

@@ -21,8 +21,8 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/keyshape"
 )
 
 const loopIDsDDL = `create table if not exists public.loadtest_loop_ids (

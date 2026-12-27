@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/keyshape"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
