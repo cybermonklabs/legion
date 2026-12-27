@@ -34,12 +34,14 @@ claude-envoy is the same design for Claude Code.
   A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
   The plugin takes the next frame as soon as it has handed this one to the records, which keep the frames in order: a frame that waits for the records would otherwise hold the later ones back, where no Stop reaches them.
   A command can end while the session stops, after its relay closed and before its journal does, so its frame then saves the outcome by itself; the frame of a card that the host took does not, since its delivery outlasts the relay and saves its own.
-  Oh My Pi waits for the plugin's event handlers, so a handler waits for a written message to settle only on a host that confirms nothing, which lists the message at once, and never on a confirming host, whose store can be out.
-  On a host that exposes `sendMessageConfirmed` and `appendEntryConfirmed`, every card and host record waits for confirmed storage before answering `done`, and storage outages keep frames pending with `progress` rather than failing or giving up while the host holds acting model requests and tells the person which store does not answer.
+
+- On a host that exposes `sendMessageConfirmed` and `appendEntryConfirmed`, every card and host record waits for confirmed storage before answering `done`, and storage outages keep frames pending with `progress` rather than failing or giving up while the host holds acting model requests and tells the person which store does not answer.
   The records' first entry of a journal is saved before its first card, since the first confirmation of a journal can wait for other sessions' writes, and a card holds the model's requests while it waits.
+  Oh My Pi waits for the plugin's event handlers, so a handler waits for a written message to settle only on a host that confirms nothing, which lists the message at once, and never on a confirming host, whose store can be out.
   Older hosts without those calls use the same projection and repeat matcher in unconfirmed mode and do not advertise durable gap confirmation.
   Such a host gives a journal no id, so its records name the session in that place, and they stay the session's own once a later Oh My Pi has given the journal an id.
-  Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.
+
+- Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.
   The plugin marks its own command receipts with `host_records`, since takeover would otherwise take them for an older plugin's.
   Takeover confirms only the newest row it imports, since an entry's confirmation covers each entry before it.
   An imported row keeps the time it was written, since a Retry counts its 72 hours from when the message was shown.
