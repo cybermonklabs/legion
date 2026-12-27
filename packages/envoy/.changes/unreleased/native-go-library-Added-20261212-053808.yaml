@@ -123,7 +123,8 @@ body: |-
   A predecessor's retention gap item is reported as a `retention`
   gap of that predecessor's mailbox at the item's sequence, and its progress
   passes the item only after the host answers. A retention gap on the frame of a
-  predecessor's copy is reported the same way before that copy. A page larger than the live
+  predecessor's copy is reported the same way before that copy. A run reports each
+  such gap once. A page larger than the live
   buffer is taken as handled prefixes. A truncated prefix that moves no
   progress retries after `Periods.Retry`, letting the context's own read run
   between attempts; the two reads never overlap.

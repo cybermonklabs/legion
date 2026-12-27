@@ -186,7 +186,11 @@ type Machine struct {
 	contexts     map[string]*contextState
 	// newerFormats keys each copy the host was told waits for a newer reader, so a reconnect or
 	// a scope change's merged view that meets it again in this session neither counts nor tells.
-	newerFormats map[newerFormatKey]struct{}
+	newerFormats map[storedCopyKey]struct{}
+	// toldGaps holds each place whose retention gap the host took, so a read asked again or a scope
+	// change's new context that meets the gap once more in this run, before the copy at that place or
+	// as an item in its stead, does not tell it again.
+	toldGaps map[storedCopyKey]struct{}
 	// armed is the time each armed timer is set for.
 	armed map[Timer]time.Time
 	out   []Effect

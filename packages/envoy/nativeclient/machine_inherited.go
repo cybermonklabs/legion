@@ -32,21 +32,13 @@ import (
 
 // inheritedState is a context's predecessor mail: wanted while a tail answer offered it or a page
 // named the predecessor to go on from (from), hold while its next attempt waits for a retry, the
-// progress not yet reported in a request an answer took, the attempt in progress, and the last copy
-// whose gap the host was told, which a read asked again can send with its gap once more.
+// progress not yet reported in a request an answer took, and the attempt in progress.
 type inheritedState struct {
 	wanted   bool
 	hold     bool
 	from     string
 	progress native.ProgressReport
 	attempt  *inheritedAttempt
-	told     gapPlace
-}
-
-type gapPlace struct {
-	stream  string
-	subject string
-	seq     uint64
 }
 
 // inheritedAttempt is one inherited read: its request, the pending request its frames are accepted
@@ -220,11 +212,24 @@ func (m *Machine) nextInherited(c *contextState, now time.Time) bool {
 	}
 	if i := c.first(entryInherited); i >= 0 {
 		e := c.buf[i]
-		if m.reportInheritedGap(c, &e.frame) {
-			return true
+		f := &e.frame
+		item := f.Item.Type == native.ItemTypeGap && f.Item.Gap.Kind == native.GapKindRetention
+		_, told := m.toldGaps[storedCopyKey{stream: f.MailboxStreamID, subject: f.Subject, seq: f.Sequence}]
+		untold := (item || f.GapBefore != nil) && !told
+		if item || !untold {
+			c.remove(i)
 		}
-		c.remove(i)
-		m.handle(c, e)
+		g := gapAt(f, native.GapKindRetention)
+		switch {
+		case untold && item:
+			m.reportGap(c, g, f)
+		case untold:
+			m.reportGap(c, g, nil)
+		case item:
+			m.passInherited(c, f)
+		default:
+			m.handle(c, e)
+		}
 		return true
 	}
 	m.endInherited(c)
@@ -239,20 +244,6 @@ func (m *Machine) nextInherited(c *contextState, now time.Time) bool {
 	}
 	c.inherited.from = a.result.Next
 	c.inherited.wanted = a.result.Next != ""
-	return true
-}
-
-func (m *Machine) reportInheritedGap(c *contextState, f *native.Frame) bool {
-	if f.GapBefore == nil {
-		return false
-	}
-	g := Gap{Kind: f.GapBefore.Kind, MailboxStreamID: f.MailboxStreamID, MailboxSubject: f.Subject, MailboxSeq: f.Sequence}
-	at := gapPlace{stream: g.MailboxStreamID, subject: g.MailboxSubject, seq: g.MailboxSeq}
-	if c.inherited.told == at {
-		return false
-	}
-	c.inherited.told = at
-	m.reportGap(c, g, nil)
 	return true
 }
 

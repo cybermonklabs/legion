@@ -220,8 +220,8 @@ func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter, 
 	}, nil, nil
 }
 
-// newerFormatKey names one stored copy: its mailbox_stream_id, mailbox and sequence.
-type newerFormatKey struct {
+// storedCopyKey names one stored copy: its mailbox_stream_id, mailbox and sequence.
+type storedCopyKey struct {
 	stream, subject string
 	seq             uint64
 }
@@ -230,12 +230,12 @@ type newerFormatKey struct {
 // machine's life for each stored copy: the host learns of the wait once, and a new session, whose
 // reader may still be too old, tells it again.
 func (m *Machine) newerFormat(c *contextState, cp *NewerFormatCopy) {
-	key := newerFormatKey{stream: cp.MailboxStreamID, subject: cp.MailboxSubject, seq: cp.MailboxSeq}
+	key := storedCopyKey{stream: cp.MailboxStreamID, subject: cp.MailboxSubject, seq: cp.MailboxSeq}
 	if _, told := m.newerFormats[key]; told {
 		return
 	}
 	if m.newerFormats == nil {
-		m.newerFormats = map[newerFormatKey]struct{}{}
+		m.newerFormats = map[storedCopyKey]struct{}{}
 	}
 	m.newerFormats[key] = struct{}{}
 	m.count(c, CountNewerFormat, strconv.FormatFloat(float64(cp.Format), 'g', -1, 64))

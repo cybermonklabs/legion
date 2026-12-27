@@ -76,7 +76,8 @@
 // successor, is reported as a retention gap of that predecessor's mailbox at the item's sequence,
 // and that predecessor's progress passes it only once the host answers. A retention gap on the
 // frame of a predecessor's copy is reported before that copy in the same form, at the copy's
-// sequence. A page larger than the live buffer is taken as handled prefixes, each followed by the
+// sequence. A run reports each such gap once, in whichever form it comes again and to whichever
+// context. A page larger than the live buffer is taken as handled prefixes, each followed by the
 // same page from its reported progress. A truncated prefix that moved no progress waits
 // Periods.Retry before the next attempt. During that wait a wanted own-mailbox read can run; it
 // finishes before the inherited retry sends.

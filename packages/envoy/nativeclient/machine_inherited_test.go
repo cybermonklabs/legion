@@ -905,3 +905,125 @@ func TestMachineInheritedGapBeforeACopyIsToldOnceAcrossAReconnect(t *testing.T) 
 		t.Fatalf("the host was given copy %d, want 20", d.Copy.MailboxSeq)
 	}
 }
+
+// One gap is told once in a run whichever way catch-up sends it. The host has the report of the gap
+// before P's copy when the connection goes; P's project then turns private, so the next read sends a
+// gap item in that copy's place. The host's answer to the first report settles the gap: the item is
+// not reported, and P's progress passes it. Catches: a library that keeps what it told for one of
+// the two forms alone, and one that never passes the item it does not report.
+func TestMachineInheritedGapToldBeforeACopyIsNotToldAgainByAnItem(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []nativeclient.HostOutcome{nativeclient.HostApplied, nativeclient.HostWait} {
+		t.Run(string(outcome), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(10))
+			began := r.now
+			req := inheritedOffer(r)
+			p := inheritedMailbox(t, r, "predecessor")
+			covered := []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}
+			r.live(inheritedAfterGap(r, req.Request.Request, p, 30, 0, copyHeader(t, p, streamA, 30), envelopeBody(t, 30)))
+			report := one[nativeclient.ReportGap](t, inheritedResult(r, req.Request.Request, covered, ""))
+			r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			effects := r.host(report.Ticket, outcome)
+			if outcome == nativeclient.HostWait {
+				report = one[nativeclient.ReportGap](t, r.fire(nativeclient.TimerHost, r.armedAt(effects, nativeclient.TimerHost)))
+				effects = r.host(report.Ticket, nativeclient.HostAlreadyApplied)
+			}
+			none[nativeclient.ReportGap](t, effects)
+			again := one[nativeclient.SendInherited](t, r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+				RequestID: r.subscribe(), Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 10, TailAt: r.now, PredecessorMail: true, Registration: tailRegistration(streamA, began)},
+			}}))
+			r.live(inheritedGapItem(r, again.Request.Request, p, 30, 0))
+			effects = inheritedResult(r, again.Request.Request, covered, "predecessor0")
+			none[nativeclient.ReportGap](t, effects)
+			none[nativeclient.Deliver](t, effects)
+			next := one[nativeclient.SendInherited](t, effects)
+			if !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 30}}) {
+				t.Fatalf("after the item in the place of a gap already told the read reports %+v, want P's progress through 30", next.Request.Progress)
+			}
+		})
+	}
+}
+
+// A read asked again can bring gaps that were not due before, ahead of one the host was told. Each
+// new one is told and the told one is not, whatever mailbox they are of. Catches: a library that
+// remembers the last gap it told alone, or the last one of each mailbox.
+func TestMachineInheritedGapToldStaysToldAfterOthers(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(10))
+	p, q := inheritedMailbox(t, r, "predecessor"), inheritedMailbox(t, r, "predecessor0")
+	after := func(id, mailbox string, seq, last uint64) {
+		t.Helper()
+		r.live(inheritedAfterGap(r, id, mailbox, seq, last, copyHeader(t, mailbox, streamA, seq), envelopeBody(t, seq)))
+	}
+	id := inheritedOffer(r).Request.Request
+	after(id, p, 30, 0)
+	report := one[nativeclient.ReportGap](t, inheritedResult(r, id, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, ""))
+	r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+	r.host(report.Ticket, nativeclient.HostApplied)
+	id = inheritedOffer(r).Request.Request
+	after(id, q, 24, 0)
+	after(id, p, 26, 24)
+	after(id, p, 30, 26)
+	effects := inheritedResult(r, id, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}, {Session: "predecessor0", LastSeq: 24}}, "")
+	for _, step := range []struct {
+		mailbox string
+		seq     uint64
+		told    bool
+	}{{q, 24, false}, {p, 26, false}, {p, 30, true}} {
+		if !step.told {
+			g := one[nativeclient.ReportGap](t, effects)
+			if want := inheritedGapAt(step.mailbox, step.seq); !reflect.DeepEqual(g.Gap, want) {
+				t.Fatalf("reported %+v, want %+v", g.Gap, want)
+			}
+			effects = r.host(g.Ticket, nativeclient.HostApplied)
+		}
+		none[nativeclient.ReportGap](t, effects)
+		d := one[nativeclient.Deliver](t, effects)
+		if d.Copy.MailboxSubject != step.mailbox || d.Copy.MailboxSeq != step.seq {
+			t.Fatalf("the host was given copy %d of %s, want %d of %s", d.Copy.MailboxSeq, d.Copy.MailboxSubject, step.seq, step.mailbox)
+		}
+		effects = r.host(d.Ticket, nativeclient.HostApplied)
+	}
+}
+
+// A scope change's new context reads the predecessors' mail from the start, since catch-up keeps
+// their progress for each context, and meets the gap the host took from the old context. The run has
+// told it, so the new context reports nothing and P's progress for it passes the item. Catches: a
+// library that keeps what it told with the context that told it.
+func TestMachineInheritedGapToldByTheOldContextIsNotToldByTheNew(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(10))
+	o, n := r.ctx, r.sibling
+	began := r.now
+	p := inheritedMailbox(t, r, "predecessor")
+	covered := []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}
+	id := inheritedOffer(r).Request.Request
+	r.live(inheritedGapItem(r, id, p, 30, 0))
+	report := one[nativeclient.ReportGap](t, inheritedResult(r, id, covered, ""))
+	own := one[nativeclient.SendCatchup](t, r.host(report.Ticket, nativeclient.HostApplied))
+	r.readDone(own.Request.RequestID, 10, 10)
+
+	r.step(nativeclient.ChangeScope{Now: r.now, From: o, To: nativeclient.ContextConfig{ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic}}})
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: n})
+	reg := one[nativeclient.SendRegistration](t, effects)
+	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID, Result: &listenerwire.CatchupTailResult{
+		MailboxStreamID: streamA, TailSeq: 10, TailAt: r.now, PredecessorMail: true, Registration: tailRegistration(streamA, began),
+	}}})
+	effects = r.registered(n, reg, 11)
+	retire := one[nativeclient.SendRetirement](t, effects)
+	write := one[nativeclient.WritePosition](t, effects)
+	r.retirementAnswer(retire, nil)
+	read := one[nativeclient.SendInherited](t, r.step(nativeclient.PositionWritten{Now: r.now, Context: n, Write: write.Write}))
+	if read.Context != n || len(read.Request.Progress) != 0 {
+		t.Fatalf("the read after the scope change is %+v, want the new context's from the start", read)
+	}
+	item := inheritedGapItem(r, read.Request.Request, p, 30, 0)
+	r.step(nativeclient.LiveMessage{Now: r.now, Context: n, Header: item.header, Data: item.data})
+	result := listenerwire.CatchupInheritedResult(native.InheritedReadAnswer{Request: read.Request.Request, Covered: covered, Next: "predecessor0"})
+	effects = r.step(nativeclient.InheritedAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupInheritedAnswer{RequestID: read.Request.Request, Result: &result}})
+	none[nativeclient.ReportGap](t, effects)
+	if next := one[nativeclient.SendInherited](t, effects); !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 30}}) {
+		t.Fatalf("the new context's next read reports %+v, want P's progress through 30", next.Request.Progress)
+	}
+}

@@ -200,12 +200,7 @@ func (m *Machine) handle(c *contextState, e *entry) {
 			key, _ := native.GapLossRecordKey(g.Loss)
 			m.reportGap(c, Gap{Kind: GapContextUnknown, Context: g.Context, RecordKey: key}, &e.frame)
 		default:
-			m.reportGap(c, Gap{
-				Kind:            g.Kind,
-				MailboxStreamID: e.frame.MailboxStreamID,
-				MailboxSubject:  e.frame.Subject,
-				MailboxSeq:      e.frame.Sequence,
-			}, &e.frame)
+			m.reportGap(c, gapAt(&e.frame, g.Kind), &e.frame)
 		}
 	default:
 		if m.holdPairMarker(c, e) || m.passInherited(c, &e.frame) {
@@ -228,6 +223,10 @@ func (m *Machine) replay(c *contextState, i int) {
 	m.hostCall(func(t uint64) Effect { return Deliver{Context: c.id, Ticket: t, Copy: *e.copy} }, func(t uint64) {
 		c.item = &item{ticket: t, copy: e.copy}
 	})
+}
+
+func gapAt(f *native.Frame, kind string) Gap {
+	return Gap{Kind: kind, MailboxStreamID: f.MailboxStreamID, MailboxSubject: f.Subject, MailboxSeq: f.Sequence}
 }
 
 func (m *Machine) reportGap(c *contextState, g Gap, f *native.Frame) {
@@ -406,6 +405,12 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 	c.item = nil
 	c.hostWaiting = false
 	m.disarm(c, TimerHost)
+	if g := it.gap; g != nil && g.Kind == native.GapKindRetention && g.MailboxSeq != 0 {
+		if m.toldGaps == nil {
+			m.toldGaps = map[storedCopyKey]struct{}{}
+		}
+		m.toldGaps[storedCopyKey{stream: g.MailboxStreamID, subject: g.MailboxSubject, seq: g.MailboxSeq}] = struct{}{}
+	}
 	switch {
 	case it.copy != nil && it.copy.Replay != "":
 		// A replay's copy moves no position and writes nothing.
