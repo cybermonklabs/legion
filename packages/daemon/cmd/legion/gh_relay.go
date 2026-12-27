@@ -140,6 +140,10 @@ func (c *ghRelayConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// SetWriteDeadline relies on Go 1.27.3 net/http conn.serve clearing the write deadline immediately
+// after w.finishRequest() writes final HTTP/1 chunk and trailer bytes, pinned by
+// TestRelayObservesServerOwnedChunkAndTrailerFinalization; observing that reset confirms
+// Unix-socket write acceptance, not downstream gh process receipt.
 func (c *ghRelayConn) SetWriteDeadline(deadline time.Time) error {
 	err := c.Conn.SetWriteDeadline(deadline)
 	if deadline.IsZero() {
@@ -485,15 +489,13 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 	if write != nil || capture != nil && !streaming || !r.owner.deadline.IsZero() {
-		if !r.owner.deadline.IsZero() {
-			write.answered(upstream.Context(), response.StatusCode)
-		}
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	}
-	ghRelayFlushed(upstream, len(response.Trailer) == 0 && (w.Header().Get("Content-Length") != "" || request.Method == http.MethodHead || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusNotModified))
-	if r.owner.deadline.IsZero() {
+	delivered := len(response.Trailer) == 0 && (w.Header().Get("Content-Length") != "" || request.Method == http.MethodHead || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusNotModified)
+	ghRelayFlushed(upstream, delivered)
+	if r.owner.deadline.IsZero() || delivered {
 		write.answered(upstream.Context(), response.StatusCode)
 	}
 	responseWritten = true
