@@ -60,7 +60,8 @@ func decidePostIntentCopy(
 			where d.comment_id = $1
 			  and d.target = any($3)
 			  and (`+model.MentionSessionSQL("d")+` = $2
-			       or (d.session_id is null and d.target like 'role:%'))
+			       or (d.session_id is null and d.target like 'role:%'
+			           and d.state not in `+model.DeliveryTakenStatesSQL+`))
 			order by d.target, d.attempt desc
 		`, commentID, sessionID, named)
 		if qErr != nil {
