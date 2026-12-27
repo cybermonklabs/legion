@@ -19,9 +19,15 @@ import (
 )
 
 type issueTreeTextSource struct {
-	issuetree.Source
+	issuetree.Rows
 	query store.Queryer
 	trees bool
+	held  indexedRevision
+}
+
+type indexedRevision struct {
+	artifactID string
+	stored     versions.Stored
 }
 
 func (s *issueTreeTextSource) Prepare(ctx context.Context, node *displaymodel.IssueTreeNode, allowance int) error {
@@ -155,6 +161,9 @@ func (s *issueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 }
 
 func (s *issueTreeTextSource) indexedDocument(ctx context.Context, artifactID string) (versions.Stored, error) {
+	if s.held.artifactID == artifactID {
+		return s.held.stored, nil
+	}
 	var version *int
 	err := s.query.QueryRow(ctx, `select version from document_block_versions where artifact_id=$1::uuid`, artifactID).Scan(&version)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && version == nil {
@@ -163,5 +172,10 @@ func (s *issueTreeTextSource) indexedDocument(ctx context.Context, artifactID st
 	if err != nil {
 		return versions.Stored{}, fmt.Errorf("read a tree block's indexed revision: %w", err)
 	}
-	return documentVersionIn(ctx, s.query, artifactID, *version)
+	stored, err := documentVersionIn(ctx, s.query, artifactID, *version)
+	if err != nil {
+		return versions.Stored{}, err
+	}
+	s.held = indexedRevision{artifactID: artifactID, stored: stored}
+	return stored, nil
 }

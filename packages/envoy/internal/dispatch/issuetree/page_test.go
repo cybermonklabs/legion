@@ -54,7 +54,7 @@ func TestTreeProjectionBounds(t *testing.T) {
 				if page == 0 {
 					first = &root
 				}
-				answer, err := Page(t.Context(), source, branch, first, displaymodel.IssueTreeRead{}, cursor, MaxChildren)
+				answer, err := Page(t.Context(), unprepared{source}, branch, first, displaymodel.IssueTreeRead{}, cursor, MaxChildren)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -227,7 +227,7 @@ func TestTreeProjectionLongCursorWireBoundary(t *testing.T) {
 								if page == 0 {
 									first = root
 								}
-								answer, err := Page(t.Context(), source, branch, first, envelope, cursor, MaxChildren)
+								answer, err := Page(t.Context(), unprepared{source}, branch, first, envelope, cursor, MaxChildren)
 								if overflow > 0 {
 									if !errors.Is(err, ErrNodeTooLarge) {
 										if err != nil {

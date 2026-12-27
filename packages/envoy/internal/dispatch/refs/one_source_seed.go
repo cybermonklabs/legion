@@ -292,7 +292,8 @@ type OneSourceSeedBatch struct {
 	// Kind is the kind the batch read, empty where every kind was seeded before it began.
 	Kind string
 	// Read is how many sources it read, Candidates how many of them its pre-filter held for and it
-	// parsed, and Owed how many rows it inserted into RefsOneSourceSeedOwed.
+	// parsed, and Owed how many rows it inserted into the queue it owes: RefsOneSourceSeedOwed for
+	// the seed, RefsOneSourceOwed for the ask catch-up.
 	Read, Candidates int
 	Owed             int64
 	// NewKind is that the batch read its kind to its end, so the next batch reads another kind,

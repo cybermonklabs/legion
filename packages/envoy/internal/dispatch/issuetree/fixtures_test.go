@@ -1,6 +1,7 @@
 package issuetree
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -26,6 +27,10 @@ var productionTreeShapes = []productionTreeShape{
 	{name: "document-heavy", comments: 113, asks: 5, docs: 69, blocks: 45738, spec: 663},
 	{name: "comment-heavy", comments: 9252},
 }
+
+type unprepared struct{ Rows }
+
+func (unprepared) Prepare(context.Context, *displaymodel.IssueTreeNode, int) error { return nil }
 
 func TestTreeProductionFixtureBounds(t *testing.T) {
 	for _, shape := range productionTreeShapes {
@@ -121,7 +126,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 						}
 						top = &root
 					}
-					answer, err := Page(ctx, source, pos, top, frame, cursor, MaxChildren)
+					answer, err := Page(ctx, unprepared{source}, pos, top, frame, cursor, MaxChildren)
 					if err != nil {
 						t.Fatal(err)
 					}

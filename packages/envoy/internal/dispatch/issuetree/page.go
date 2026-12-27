@@ -37,23 +37,25 @@ type Children struct {
 	Rows      []Child
 }
 
-// Source reads one breadth layer at a time. Rows are bounded by limit per
+// Rows reads one breadth layer at a time. Rows are bounded by limit per
 // parent. ChildCount is the visible count over all pages, before any offset.
-type Source interface {
+type Rows interface {
 	Children(context.Context, []Position, int) ([]Children, error)
+}
+
+// Source is the rows of a page and what the page does to each before it admits
+// it. Prepare hides what a node's reader may not read of its text and adds the
+// display trees the reader asked for, within an allowance of serialized bytes.
+type Source interface {
+	Rows
+	Prepare(context.Context, *displaymodel.IssueTreeNode, int) error
 }
 
 type Cursor func(Position) *string
 
-type candidatePreparer interface {
-	Prepare(context.Context, *displaymodel.IssueTreeNode, int) error
-}
-
 func prepareCandidate(ctx context.Context, source Source, node *displaymodel.IssueTreeNode, allowance int) ([]byte, error) {
-	if preparer, ok := source.(candidatePreparer); ok {
-		if err := preparer.Prepare(ctx, node, allowance); err != nil {
-			return nil, err
-		}
+	if err := source.Prepare(ctx, node, allowance); err != nil {
+		return nil, err
 	}
 	return EncodeWithin(node, allowance)
 }

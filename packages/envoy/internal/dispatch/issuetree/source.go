@@ -152,7 +152,7 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 
 func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDocuments, []displaymodel.IssueTreeDocumentNode, error) {
 	rows, err := s.q.Query(ctx, `select a.id::text,a.slug,a.is_primary,coalesce(a.role,''),
-		case when `+roleDocument+` then 0 else (select count(*) from document_blocks d where d.artifact_id=a.id and `+eligibleBlock("d", "$2")+`) end
+		case when `+roleDocument+` then 0 else (select count(*) from document_blocks d where d.artifact_id=a.id and `+refs.VisibleKind("block", "d.node_id", "$2")+`) end
 		from artifacts a where a.issue_key=$1 and a.kind='doc' and `+visibleDocumentWith("a", "$2", "$3")+`
 		order by a.created_at,a.id`, s.issue, s.actor, s.viewer)
 	if err != nil {

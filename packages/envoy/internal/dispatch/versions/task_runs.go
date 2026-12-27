@@ -100,11 +100,6 @@ func PreviousTaskRunStarts(ctx context.Context, q Querier, artifactID string, nu
 	if err := extendTaskRuns(ctx, q, artifactID, number, starts); err != nil {
 		return nil, err
 	}
-	for id, start := range starts {
-		if start == number {
-			delete(starts, id)
-		}
-	}
 	return starts, nil
 }
 

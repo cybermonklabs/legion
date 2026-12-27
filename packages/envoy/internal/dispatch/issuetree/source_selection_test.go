@@ -138,7 +138,7 @@ func selectionChildren(t *testing.T, source *StoreSource, parent Position, want 
 func selectionPage(t *testing.T, source *StoreSource) displaymodel.IssueTreeRead {
 	t.Helper()
 	root := displaymodel.IssueTreeNode{Kind: "issue", ID: "TREE-1", Text: "Source selection"}
-	page, err := Page(t.Context(), source, Position{Kind: root.Kind, ID: root.ID}, &root,
+	page, err := Page(t.Context(), unprepared{source}, Position{Kind: root.Kind, ID: root.ID}, &root,
 		displaymodel.IssueTreeRead{Issue: root.ID}, func(p Position) *string { return &p.After }, MaxChildren)
 	if err != nil {
 		t.Fatalf("walk the database source: %v", err)
@@ -349,7 +349,7 @@ func TestStoreSourceSkipsUnprojectableBlocks(t *testing.T) {
 				t.Fatalf("long block reference no longer resolves: kind=%s id bytes=%d err=%v", branch.Kind, len(branch.ID), err)
 			}
 			selectionChildren(t, source, branch)
-			direct, err := Page(t.Context(), source, branch, nil, displaymodel.IssueTreeRead{},
+			direct, err := Page(t.Context(), unprepared{source}, branch, nil, displaymodel.IssueTreeRead{},
 				func(p Position) *string { return &p.After }, MaxChildren)
 			if err != nil || len(direct.Nodes) != 0 || direct.Cursor != nil || direct.Remaining != nil {
 				t.Fatalf("long block branch = %+v, err=%v, want an empty page without refusal", direct, err)
@@ -376,8 +376,8 @@ func TestStoreSourceBlockAddressEligibilityUsesBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(documents) != 1 || documents[0].BlockCount != 1 {
-		t.Fatalf("eligible block metadata = %+v, want one block", documents)
+	if len(documents) != 1 || documents[0].BlockCount != 3 {
+		t.Fatalf("the document's metadata = %+v, want the three blocks its own read lists", documents)
 	}
 }
 
@@ -399,7 +399,7 @@ func TestStoreSourceRefusesPendingDocumentOrder(t *testing.T) {
 				t.Errorf("source reads a genuinely pending %s as %v, want ErrDocumentOrderOwed", pending.name, err)
 			}
 			root := displaymodel.IssueTreeNode{Kind: "issue", ID: "TREE-1"}
-			_, err = Page(t.Context(), source, Position{Kind: root.Kind, ID: root.ID}, &root,
+			_, err = Page(t.Context(), unprepared{source}, Position{Kind: root.Kind, ID: root.ID}, &root,
 				displaymodel.IssueTreeRead{}, func(p Position) *string { return &p.After }, MaxChildren)
 			if !errors.Is(err, ErrDocumentOrderOwed) {
 				t.Errorf("Page reads a genuinely pending %s as %v, want ErrDocumentOrderOwed", pending.name, err)
