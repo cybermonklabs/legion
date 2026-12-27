@@ -34,15 +34,19 @@ func runtimeOMP() (*shimwire.HarnessIdentity, error) {
 		}
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(harnessDefaults, "omp"))
+	return imageHarness(harnessDefaults, "omp")
+}
+
+func imageHarness(dir, tool string) (*shimwire.HarnessIdentity, error) {
+	data, err := os.ReadFile(filepath.Join(dir, tool))
 	if err != nil {
 		return nil, err
 	}
 	fields := strings.Fields(string(data))
 	if len(fields) != 2 {
-		return nil, errors.New("runtime image has no complete default Oh My Pi executable identity")
+		return nil, fmt.Errorf("worker image has no complete %s executable identity", tool)
 	}
-	h := &shimwire.HarnessIdentity{Tool: "omp", Version: fields[0], SHA256: fields[1]}
+	h := &shimwire.HarnessIdentity{Tool: tool, Version: fields[0], SHA256: fields[1]}
 	return h, h.Validate()
 }
 
@@ -119,6 +123,19 @@ func (m *manager) runningHarness(active *child) *memoryguard.Process {
 	if shim == nil {
 		return nil
 	}
+	if active.harness == nil {
+		if active.resume.claude == "" {
+			return roleAgent(table, shim, active.agent)
+		}
+		for _, bridge := range table.Children(shim.PID) {
+			if bridge.Exe == exe && argument(bridge, 1) == "claude-bridge" {
+				if children := table.Children(bridge.PID); len(children) == 1 {
+					return children[0]
+				}
+			}
+		}
+		return nil
+	}
 	return preparedRoleAgent(table, shim, exe, proc, active.harness)
 }
 
@@ -151,10 +168,11 @@ func (m *manager) awaitHarness(ctx context.Context, active *child, mark startMar
 }
 
 func (m *manager) holdServingHarness(active *child, candidate shimwire.LauncherStart, resume harnessResume) *preparedHarness {
-	if active.harness == nil || resume.file == "" && resume.id == "" || candidate.Generation == ^uint64(0) {
+	if resume.file == "" && resume.id == "" || candidate.Generation == ^uint64(0) {
 		return nil
 	}
-	if active.harness.request.Harness.Tool != startHarnessTool(candidate.Env) ||
+	tool := startHarnessTool(candidate.Env)
+	if (tool == "claude") != (active.resume.claude != "") ||
 		active.resume.file != "" && active.resume.file != candidate.ResumeFile ||
 		active.resume.claude != "" && active.resume.claude != resume.claude {
 		return nil
@@ -167,14 +185,34 @@ func (m *manager) holdServingHarness(active *child, candidate shimwire.LauncherS
 	if err != nil {
 		return nil
 	}
-	info, err := file.Stat()
-	if err != nil || !os.SameFile(info, active.harness.info) {
-		_ = file.Close()
-		return nil
+	var identity shimwire.HarnessIdentity
+	var info os.FileInfo
+	if active.harness != nil {
+		identity = active.harness.request.Harness
+		info, err = file.Stat()
+		if identity.Tool != tool || err != nil || !os.SameFile(info, active.harness.info) {
+			_ = file.Close()
+			return nil
+		}
+	} else {
+		defer file.Close()
+		dir := m.cfg.harnessDefaults
+		if dir == "" {
+			dir = harnessDefaults
+		}
+		installed, err := imageHarness(dir, tool)
+		if err != nil {
+			return nil
+		}
+		identity = *installed
+		file, info, err = sealHarnessFile(file, identity.SHA256)
+		if err != nil {
+			return nil
+		}
 	}
 	return &preparedHarness{
 		request: shimwire.LauncherPrepareHarness{
-			ID: randomID(), Generation: candidate.Generation + 1, Harness: active.harness.request.Harness,
+			ID: randomID(), Generation: candidate.Generation + 1, Harness: identity,
 		},
 		file: file, info: info, resume: resume,
 	}

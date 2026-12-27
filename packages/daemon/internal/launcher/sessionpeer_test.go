@@ -663,6 +663,7 @@ func sessionPeerShim() int {
 	}
 	args := reentryUntil(plan.End, "TestSessionPeerStandInHelper")
 	if plan.Sleep {
+		self = "sleep"
 		args = []string{"600"}
 	}
 	agent := exec.Command(self, args...)

@@ -91,6 +91,12 @@ checks the session store before stopping the old generation. If the replacement
 cannot start after that stop, the daemon can resume the same session on the held
 executable with a new generation and boot token. This requires the original
 launcher and pod to remain available.
+For the first switch from an installed client, the launcher checks the running
+executable against the image's version and digest in `/opt/legion/harness-defaults/omp`
+or `/opt/legion/harness-defaults/claude`. A derived image that changes an installed
+client must update that file too. Each file holds the full version and the
+executable SHA-256 separated by a space. Claude Code must initialize the requested
+conversation successfully before a replacement is ready.
 
 `LEGION_HARNESS_CACHE_URL` can name a deployment's internal cache. The image's
 `/opt/legion/bin/harness-runtime serve 13385` serves configured releases from

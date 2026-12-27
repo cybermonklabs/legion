@@ -630,6 +630,45 @@ type rig struct {
 	stopped context.CancelFunc
 }
 
+func TestPreparedResumeNeedsSuccessfulClaudeInitialization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, answer string
+	}{
+		{"accepted", `{"type":"control_response","response":{"subtype":"success","request_id":"legion-initialize"}}`},
+		{"refused", `{"type":"control_response","response":{"subtype":"error","request_id":"legion-initialize"}}`},
+		{"missing session", `{"type":"result","subtype":"error_during_execution","is_error":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stop := make(chan struct{})
+			defer close(stop)
+			in, out := io.Pipe()
+			defer in.Close()
+			defer out.Close()
+			b := &bridge{cfg: Config{SessionID: sessionID, PreparedHarness: &os.File{}}, log: log.New(io.Discard, "", 0)}
+			b.toShim = newOutput("shim", out, stop, b.log)
+			b.frames = shimwire.NewWriter(&b.encoded)
+			b.initializeBound = make(chan time.Time)
+			b.fromClaude([]byte(`{"type":"control_response","response":{"subtype":"success","request_id":"other"}}`))
+			if b.toShim.waiting() != 0 || !b.holdingStartup() {
+				t.Fatal("unrelated control response released the replacement")
+			}
+			b.fromClaude([]byte(tc.answer))
+			if tc.name != "accepted" {
+				if b.startupErr == nil || b.toShim.waiting() != 0 {
+					t.Fatal("a refused resume signaled readiness or left the bridge running")
+				}
+				return
+			}
+			var frame struct{ Type, SessionID string }
+			if b.toShim.waiting() != 1 || json.NewDecoder(in).Decode(&frame) != nil || frame.Type != "ready" || frame.SessionID != sessionID {
+				t.Fatalf("no readiness for the resumed session: %+v", frame)
+			}
+		})
+	}
+}
+
 func newRig(t *testing.T, args ...string) *rig {
 	t.Helper()
 	return newRigWithEnv(t, nil, args...)

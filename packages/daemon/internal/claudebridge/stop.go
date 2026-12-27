@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +54,13 @@ func (b *bridge) controlResponse(id, subtype string) {
 	switch {
 	case id == initializeID && b.initializeBound != nil && !b.claudeExited && (subtype == "success" || subtype == "error"):
 		b.log.Printf("initialize control response: %s", subtype)
+		if b.cfg.PreparedHarness != nil {
+			if subtype != "success" {
+				b.startupErr = errors.New("Claude Code refused to initialize the resumed session")
+				return
+			}
+			b.emitRaw(map[string]any{"type": "ready", "sessionId": b.cfg.SessionID})
+		}
 		b.initializeBound = nil
 		b.releaseStartup()
 	case strings.HasPrefix(id, interruptPrefix):

@@ -75,6 +75,7 @@ type Config struct {
 	watchmanRestartDelay                    time.Duration
 	testPG                                  testPGConfig
 	harnessRuntime                          string
+	harnessDefaults                         string
 }
 
 func (c Config) cover() RoleCover {
@@ -1131,7 +1132,7 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	go keeper.run()
 	go m.wait(process.cmd, active)
 	if recovery != nil || prepared != nil && prepared.resume != (harnessResume{}) {
-		if err := m.awaitHarness(ctx, active, mark, command.AgentExecutable != ""); err != nil {
+		if err := m.awaitHarness(ctx, active, mark, command.AgentExecutable != "" || resume.claude != ""); err != nil {
 			select {
 			case <-active.done:
 				_ = m.state()

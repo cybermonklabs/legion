@@ -990,13 +990,19 @@ COPY --chmod=0555 packages/daemon/docker/harness-runtime.py /opt/legion/bin/harn
 COPY --chmod=0555 packages/daemon/docker/omp-runtime.sh /opt/legion/lib/omp-runtime
 COPY --chmod=0555 packages/daemon/docker/claude-runtime.sh /opt/legion/bin/claude-runtime
 RUN --mount=type=bind,source=.omp-pin,target=/tmp/omp-pin \
-    --mount=type=bind,source=packages/daemon/docker/claude-code/package.json,target=/tmp/claude-code.json \
+    --mount=type=bind,source=packages/daemon/docker/claude-code,target=/tmp/claude-lock \
+    --mount=type=tmpfs,target=/tmp/claude-verification \
     set -eu; \
     pin="$(cat /tmp/omp-pin)"; \
-    claude="$(python3 -c 'import json; print(json.load(open("/tmp/claude-code.json"))["dependencies"]["@anthropic-ai/claude-code"])')"; \
+    cd /tmp/claude-verification; \
+    cp /tmp/claude-lock/package*.json .; \
+    PATH="/opt/node/bin:$PATH" npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$PWD/cache"; \
+    claude="$(python3 -c 'import json; print(json.load(open("package.json"))["dependencies"]["@anthropic-ai/claude-code"])')"; \
     install -d -m 0755 /opt/legion/harness-defaults; \
     hash="$(sha256sum /opt/omp/bin/omp)"; \
     printf '%s %s\n' "${pin##*@}" "${hash%% *}" > /opt/legion/harness-defaults/omp; \
+    hash="$(sha256sum node_modules/@anthropic-ai/claude-code-linux-x64/claude)"; \
+    printf '%s %s\n' "$claude" "${hash%% *}" > /opt/legion/harness-defaults/claude; \
     printf '%s\n' "$OMP_MIN_VERSION" > /opt/legion/harness-defaults/min-omp; \
     printf '%s\n' "$CLAUDE_MIN_VERSION" > /opt/legion/harness-defaults/min-claude
 COPY --chmod=555 packages/daemon/docker/legion-testpg /usr/local/bin/legion-testpg

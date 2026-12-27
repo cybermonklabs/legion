@@ -347,7 +347,7 @@ func TestPreparingTheReplacementLeavesTheOldProcessUntilVerifiedStart(t *testing
 
 //nolint:paralleltest // sessionDatabaseAt sets PGPASSWORD for this process.
 func TestAStoppedHarnessIsRecoveredFromItsRunningExecutable(t *testing.T) {
-	for _, fault := range []string{"startup", "socket", "credential"} {
+	for _, fault := range []string{"startup", "socket", "credential", "installed", "wrong installed digest"} {
 		t.Run(fault, func(t *testing.T) { recoverStoppedHarness(t, fault) })
 	}
 }
@@ -376,7 +376,7 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 	if err := os.WriteFile(file, []byte(dsn), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	g := claudeRigOn(t, newSessionRig(t, Config{harnessRuntime: helper, StopGrace: time.Second,
+	g := claudeRigOn(t, newSessionRig(t, Config{harnessRuntime: helper, harnessDefaults: dir, StopGrace: time.Second,
 		SessionDatabase: database, SessionDialer: dialer.build}), file)
 	if _, err := ompsessions.Import(t.Context(), g.conn, g.transcript, []byte("{}\n"), time.Now()); err != nil {
 		t.Fatal(err)
@@ -402,8 +402,30 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 			Env: append(h.Environment(), peerPlanEnv+`={"Sleep":true}`, ompsessions.StorageVariable+"="+ompsessions.SQLStorage,
 				ompsessions.DSNFileVariable+"="+filepath.Join(g.generationDir(generation), ompsessions.DSNFileName))}
 	}
-	prior := prepare("first", sleep, "1.2.3", 1)
-	if got := g.start(start(1, "first", prior)); !got.OK {
+	installed := fault == "installed" || fault == "wrong installed digest"
+	var prior shimwire.HarnessIdentity
+	var first shimwire.LauncherStart
+	if installed {
+		data, err := os.ReadFile(sleep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prior = shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+		expected := prior.SHA256
+		if fault == "wrong installed digest" {
+			expected = strings.Repeat("b", 64)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "omp"), []byte(prior.Version+" "+expected+"\n"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		first = start(1, "", prior)
+		first.AgentExecutable = sleep
+		first.Env = withoutHarnessSelection(first.Env)
+	} else {
+		prior = prepare("first", sleep, "1.2.3", 1)
+		first = start(1, "first", prior)
+	}
+	if got := g.start(first); !got.OK {
 		t.Fatalf("initial start: %+v", got)
 	}
 	running := func() bool {
@@ -415,6 +437,9 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 			return false
 		}
 		for _, agent := range table.Children(g.latest.Child.PID) {
+			if installed && g.latest.Child.Generation == 1 && agent.Exe == sleep {
+				return true
+			}
 			if agent.Exe == harnessMemfdPrefix+prior.SHA256+harnessMemfdSuffix {
 				return true
 			}
@@ -435,11 +460,17 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 		candidate.GitHubCredential = credentialFor("ghs_fixture", 3*time.Second)
 		candidate.Env = append(candidate.Env, "LEGION_GH_OWNERS_DIR="+g.generationDir(1))
 		reason = "credential changed"
-	case "startup":
+	case "startup", "installed", "wrong installed digest":
 		candidate.AgentExecutable = shimwire.DefaultOMPExecutable
 		reason = "role exited"
 	}
 	got := g.start(candidate)
+	if fault == "wrong installed digest" {
+		if got.OK || got.PreservedGeneration != 1 || got.Recovery != nil || !running() {
+			t.Fatalf("unverified installed executable did not preserve the running generation: %+v", got)
+		}
+		return
+	}
 	if got.OK || !strings.Contains(got.Error, reason) || got.Recovery == nil || got.Recovery.StoppedGeneration != 1 || got.Recovery.Harness != prior {
 		t.Fatalf("late startup failure: %+v", got)
 	}

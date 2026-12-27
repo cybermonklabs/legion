@@ -92,6 +92,7 @@ type bridge struct {
 	native                     nativeStep
 	foreignTurn                bool
 	initializeBound            <-chan time.Time
+	startupErr                 error
 	claudeExited               bool
 	pendingStop                *turnStop
 	interrupts                 uint64
@@ -203,6 +204,11 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		flushWait                      time.Duration
 	)
 	for {
+		if b.startupErr != nil {
+			_ = cmd.Process.Kill()
+			<-claudeExited
+			return 1, b.startupErr
+		}
 		if !claudeDone && b.claudeExited && drained == nil {
 			b.log.Printf("Claude Code exited with status %d", status)
 			claudeDone = true
@@ -266,6 +272,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case <-b.stopBound():
 			b.answerStop("not_taken", nil, nil)
 		case <-initialize:
+			if cfg.PreparedHarness != nil {
+				b.startupErr = fmt.Errorf("Claude Code did not initialize the resumed session within %v", initializeTimeout)
+				continue
+			}
 			b.initializeBound = nil
 			b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
 			b.releaseStartup()
@@ -525,6 +535,10 @@ func (b *bridge) fromClaude(line []byte) {
 	case "control_response":
 		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
 	case "result":
+		if b.cfg.PreparedHarness != nil && b.initializeBound != nil && head.IsError {
+			b.startupErr = errors.New("Claude Code could not resume the recorded session")
+			return
+		}
 		b.result(resultLine{
 			subtype:        head.Subtype,
 			isError:        head.IsError,

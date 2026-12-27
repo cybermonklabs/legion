@@ -20,11 +20,15 @@ func sealHarness(path, digest string) (_ *os.File, _ os.FileInfo, failed error) 
 	}
 	source := os.NewFile(uintptr(fd), path)
 	defer source.Close()
+	return sealHarnessFile(source, digest)
+}
+
+func sealHarnessFile(source *os.File, digest string) (_ *os.File, _ os.FileInfo, failed error) {
 	if info, err := source.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxExecutableSize {
 		return nil, nil, errors.New("selected harness source is not a bounded regular executable")
 	}
 	name := strings.TrimPrefix(harnessMemfdPrefix, "/memfd:") + digest
-	fd, err = unix.MemfdCreate(name, unix.MFD_ALLOW_SEALING|unix.MFD_CLOEXEC)
+	fd, err := unix.MemfdCreate(name, unix.MFD_ALLOW_SEALING|unix.MFD_CLOEXEC)
 	if err != nil {
 		return nil, nil, err
 	}
