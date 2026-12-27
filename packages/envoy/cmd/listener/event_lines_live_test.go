@@ -318,11 +318,9 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 				t.Errorf("UNKNOWN: the server's audit advisories leave out direct gets, so no recorded answer can stand behind the DIRECT.GET line %v", line)
 			}
 		}
-		// A line's answer is audited at or before the line: nats-server v2.15.4's sendAPIErrResponse
-		// sends the answer and then calls sendJetStreamAPIAuditAdvisory, which stamps time.Now()
-		// (server/jetstream_api.go:1208-1213, :6038-6043), and only once the answer reaches the
-		// listener does it write the line. A worker that paused between those two statements for
-		// longer than that whole path is the one way a correct build leaves a line unanswered.
+		// A line's answer is audited before the line, or at most apiAuditAfterLine after it when the
+		// server's goroutine stalls between sending the answer and stamping its audit; the window and
+		// the server order it rests on are those of apiAnswerWindow and apiAuditAfterLine.
 		left, lag := r.apiErrors.unanswered(t, errorsGot)
 		t.Logf("the largest lag from an error answer's audit to its line: %s", lag)
 		for _, missing := range left {
@@ -330,12 +328,12 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 				continue
 			}
 			if len(missing.kvNearby) > 0 {
-				t.Errorf("no error answer of its family and code is left for the line %v: the STREAM.INFO answers on %v within %s before it are nats.go's binds of KV buckets, which the comparison leaves out, so a call site that reads a KV stream's info needs the comparison to take them",
-					missing.line, missing.kvNearby, apiAnswerWindow)
+				t.Errorf("no error answer of its family and code is left for the line %v. The STREAM.INFO answers on %v in its window, %s before it to %s after it, are nats.go's binds of KV buckets, which the comparison leaves out: if the line reports a KV stream's info, the comparison must take them; else it is a line with no answer of its own",
+					missing.line, missing.kvNearby, apiAnswerWindow, apiAuditAfterLine)
 				continue
 			}
-			t.Errorf("no error answer of its family and code that the server's audit shows it sent the listener's connections within %s before it is left for the line %v: a line with no answer of its own",
-				apiAnswerWindow, missing.line)
+			t.Errorf("no error answer of its family and code that the server's audit shows it sent the listener's connections from %s before to %s after it is left for the line %v: a line with no answer of its own",
+				apiAnswerWindow, apiAuditAfterLine, missing.line)
 		}
 	})
 

@@ -241,6 +241,15 @@ const apiAuditClient = "lines-api-audit"
 // window can claim such an answer, and is not seen.
 const apiAnswerWindow = time.Second
 
+// apiAuditAfterLine is how long after its line a line's error answer may be audited. nats-server
+// v2.15.4's sendAPIErrResponse sends the answer and only then stamps its audit with time.Now()
+// (server/jetstream_api.go:1208-1213, :6038-6043), so a stall of that goroutine between the two lets
+// the listener receive the answer and write its line first. In the run at 7def8395 on 2026-12-27
+// that logged every answer and line, the 110 lines trailed their audits by 0.206 ms at least and
+// 0.355 ms at the median, so a stall of a millisecond reaches past the line; 50 ms covers a stall on
+// a loaded runner.
+const apiAuditAfterLine = 50 * time.Millisecond
+
 func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
 	t.Helper()
 	w := &apiErrorAnswers{conn: testnats.Connect(t, uri, natsgo.Name(apiAuditClient))}
@@ -359,19 +368,20 @@ func (w *apiErrorAnswers) durableInfo(durable string) (int, []string) {
 }
 
 // unansweredLine is an API-error line that no recorded answer is left for, with the streams of the
-// left-out STREAM.INFO answers on KV_ streams that lay within apiAnswerWindow before it.
+// left-out STREAM.INFO answers on KV_ streams that lay within its window.
 type unansweredLine struct {
 	line     map[string]any
 	kvNearby []string
 }
 
 // unanswered matches each API-error line to a distinct error answer of its family and code that the
-// server's audit shows it sent a listener connection at most apiAnswerWindow before the line, taking
-// the earliest such answer still free, and returns the lines no answer is left for. Lines taken in
-// time order and each given the earliest answer still in its window find a pairing whenever one
-// exists. An answer with no line is no fault: nats.go handles some answers inside itself, and they
-// reach no call site. A STREAM.INFO answer on a KV_ stream is left out (apiAnswerWindow), so a line
-// of one fails, naming the stream. It also returns the largest lag of a matched line.
+// server's audit shows it sent a listener connection within the line's window, from apiAnswerWindow
+// before the line to apiAuditAfterLine after it, taking the earliest such answer still free, and
+// returns the lines no answer is left for. Lines taken in time order and each given the earliest
+// answer still in its window find a pairing whenever one exists. An answer with no line is no
+// fault: nats.go handles some answers inside itself, and they reach no call site. A STREAM.INFO
+// answer on a KV_ stream is left out (apiAnswerWindow), so a line of one fails, naming the stream.
+// It also returns the largest lag of a matched line.
 func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) ([]unansweredLine, time.Duration) {
 	t.Helper()
 	type kvAnswer struct {
@@ -418,10 +428,10 @@ func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) ([]un
 			for next < len(answers) && w.at.Sub(answers[next]) > apiAnswerWindow {
 				next++
 			}
-			if next == len(answers) || answers[next].After(w.at) {
+			if next == len(answers) || answers[next].After(w.at.Add(apiAuditAfterLine)) {
 				missing := unansweredLine{line: w.line}
 				for _, out := range kvOut[kind] {
-					if !out.at.After(w.at) && w.at.Sub(out.at) <= apiAnswerWindow {
+					if !out.at.After(w.at.Add(apiAuditAfterLine)) && w.at.Sub(out.at) <= apiAnswerWindow {
 						missing.kvNearby = append(missing.kvNearby, out.stream)
 					}
 				}
