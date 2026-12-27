@@ -3113,7 +3113,7 @@ wait_dispatch_quiet() {
 }
 
 wait_block_index() {
-  local db=$1 skip="" parts=() sql pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
+  local db=$1 skip='' counts='' pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
   BLOCK_INDEX_EXCLUDED=null
   if pg_has_table "$db" document_block_versions; then
     skip=$(replay_block_index_skip "$2")
@@ -3122,20 +3122,16 @@ wait_block_index() {
         --args "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
       note "seed dump $2: the block-index wait leaves out its unindexable documents ${REPLAY_UNINDEXABLE_ARTIFACTS[*]}"
     fi
-    parts+=("(select count(*) from document_block_versions where version is null$skip)")
+    counts="(select count(*) from document_block_versions where version is null$skip)"
   fi
-  if pg_has_table "$db" block_grammar_owed; then parts+=("(select count(*) from block_grammar_owed)"); fi
-  if ((${#parts[@]} == 0)); then
+  if pg_has_table "$db" block_grammar_owed; then counts="${counts:+$counts+}(select count(*) from block_grammar_owed)"; fi
+  if [ -z "$counts" ]; then
     note "database $db has no block-index backfill tables"
     return 0
   fi
-  sql="select $(
-    IFS=+
-    printf '%s' "${parts[*]}"
-  )"
   note "waiting for Dispatch's block-index backfill in $db (at most 3600 s)"
   while :; do
-    pending=$(psql_at "$db" "$sql") || die "counting the block-index entries owed in $db failed"
+    pending=$(psql_at "$db" "select $counts") || die "counting the block-index entries owed in $db failed"
     [ "$pending" != 0 ] || break
     ((EPOCHSECONDS - started < 3600)) || die "Dispatch still owes $pending block-index entries after 3600 s"
     if ((EPOCHSECONDS - logged >= 30)); then

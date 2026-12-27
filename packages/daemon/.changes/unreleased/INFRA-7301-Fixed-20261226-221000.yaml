@@ -1,9 +1,7 @@
 kind: Fixed
 body: |-
-  A launcher that is given a GitHub directory writes refreshed credentials there, as its starts already do. Only the daemon's simulated pods give one, and their stopped roles start again.
   Daemon tests seed earlier releases' rows in their own schema, give each new plan's tasks their implementer step, leave the hourly goal check out of a drained outbox, and read workers by the claim words the daemon serves.
   The controller sandbox test looks for a stopped controller every 50 ms, not once a minute.
-  The step-model live tests tell a subagent's request from the main worker's by the subagent's own prompt text.
 time: 2026-12-26T22:10:00Z
 custom:
   Issue: INFRA-7301
