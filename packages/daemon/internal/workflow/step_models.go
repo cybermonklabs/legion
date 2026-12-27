@@ -320,6 +320,12 @@ func (e *Engine) latestProfile(ctx context.Context, tx pgx.Tx, agent claim.Token
 	return profile, nil
 }
 
+func countsUnavailable(spans []launchSpan) bool {
+	return slices.ContainsFunc(spans, func(span launchSpan) bool {
+		return span.end != nil && span.end.Unavailable
+	})
+}
+
 func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 	if len(spans) == 0 {
 		none := []record.ModelCalls{}
@@ -333,6 +339,9 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 	}
 	if !steprecord.AgentTextHolds(setModel) {
 		setModel = ""
+	}
+	if countsUnavailable(spans) {
+		return setModel, nil, "model call totals are unavailable"
 	}
 	sums := map[string]uint64{}
 	for _, span := range spans {
@@ -491,7 +500,7 @@ const usedReadLine = "workflow: a step used a read of its agent's calls"
 
 func (e *Engine) logUsedRead(ctx context.Context, read stepRead) {
 	counts := read.read.Totals.Counts
-	if counts == nil {
+	if counts == nil && !read.read.Totals.Unavailable {
 		counts = []shimwire.ModelCount{}
 	}
 	args := []any{"step", read.step, "issue", read.issue, "task", read.place.Task, "kind", read.place.Kind, "place", read.place.Place,
@@ -499,6 +508,9 @@ func (e *Engine) logUsedRead(ctx context.Context, read stepRead) {
 		"claim", string(read.key.Claim), "generation", read.key.Generation, "read", read.read.Totals.Read, "final", read.final,
 		"setModel", read.read.Totals.SetModel, slog.Any("counts", counts), "outsideForm", read.read.Totals.OutsideForm,
 		"overflowed", read.read.Totals.Overflowed, "readAt", read.read.At}
+	if read.read.Totals.Unavailable {
+		args = append(args, "unavailable", true)
+	}
 	if read.side == "end" {
 		args = append(args, "endedBy", read.endedBy)
 	}

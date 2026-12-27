@@ -94,9 +94,6 @@ projects:
                                        # resolves for it, and the project's default is set in Dispatch
   # WIDGETS:                           # optional: a pull request touching a by_hand path is merged by a
   #   merge: { by_hand: ['^migrations/versions/'] } # person; each pattern matches anywhere in a path, so anchor it
-  #   slack_channels: [C00000000]      # optional: Slack channels whose @Legion mentions reach this
-  #                                    # project's controller, which answers in the thread; needs
-  #                                    # controller: daemon and runtime.kubernetes.agent_secrets
   #   production_check: tester         # optional: who works the production check a merge closing
   #                                    # one of this project's issues opens: tester (the default,
   #                                    # and what a project that names no key gets) runs the check
@@ -113,24 +110,6 @@ projects:
   #                                    # The daemon compares the list with nothing at boot, so a
   #                                    # misspelled name stamps no commit and no line says so; a
   #                                    # pane of any other repository stamps nothing
-  #   watched_workflows:
-  #     - acme/widgets/release.yml     # optional: the workflows whose runs on their repository's
-  #     - acme/widgets/nightly.yaml@schedule,workflow_dispatch # default branch are watched:
-  #                                    # with LEGION_ALERT_TOPIC in the daemon's environment, the
-  #                                    # daemon sends each failed run to that topic; without it,
-  #                                    # the alert is logged as undelivered and reaches no
-  #                                    # controller. An entry is <owner>/<repo>/<file>, the file
-  #                                    # one of the
-  #                                    # repository's .github/workflows/, then optionally @ and
-  #                                    # the trigger events whose runs count, comma-separated, as
-  #                                    # a workflow's on: names them; an entry with no @ watches
-  #                                    # schedule runs alone. Write one entry a line, as here: in
-  #                                    # a [...] list a comma ends the entry. Write the owner and
-  #                                    # the repository as GitHub spells them (gh api
-  #                                    # repos/<owner>/<repo> --jq .full_name): a topic is
-  #                                    # case-sensitive, so an entry spelled otherwise hears
-  #                                    # nothing. No run a pull request names is watched. It
-  #                                    # needs no controller setting, runtime or secrets broker
   #   memory:                          # optional: what each tree this project opens runs with. The
   #                                    # block is the experiment named memory (experiments below),
   #                                    # so write the block or experiments.memory, never both; the

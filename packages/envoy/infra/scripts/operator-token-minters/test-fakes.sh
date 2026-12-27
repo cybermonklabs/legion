@@ -300,6 +300,14 @@ shaped_answer() {
   [ ! -e "$dir/object-$1" ] || { echo '{}'; exit 0; }
   [ ! -e "$dir/emptylist-$1" ] || { echo '{"apiVersion":"v1","kind":"List","items":[]}'; exit 0; }
 }
+list_input() {
+  if [ -e "$1" ]; then
+    exec <"$1"
+  else
+    printf '{\n  "apiVersion": "v1",\n  "kind": "List",\n  "items": []\n}\n'
+    exit 0
+  fi
+}
 case "${args[*]}" in
   "create -f - -o json") . "$fake_dir/kubectl-create-reviews" ;;
   "get serviceaccounts --all-namespaces -o json") . "$fake_dir/kubectl-get-serviceaccounts-all" ;;
@@ -620,40 +628,40 @@ jq --arg key "${args[3]}/${args[4]}" --arg name "${args[4]}" \
 @@ kubectl-get-webhooks
 shaped_answer webhooks
 [ ! -e "$dir/refuse-webhooks" ] || forbidden mutatingwebhookconfigurations.admissionregistration.k8s.io 'list resource "mutatingwebhookconfigurations" in API group "admissionregistration.k8s.io"' container.mutatingWebhookConfigurations.list
-world_input "$dir/webhooks.json" '[]'
-jq '{apiVersion: "v1", kind: "List", items: .}'
+list_input "$dir/webhooks.json"
+exec jq '{apiVersion: "v1", kind: "List", items: .}'
 @@
 
 # The cluster's CRDs: the world's crds.json (each a CustomResourceDefinition), or none.
 @@ kubectl-get-crds
 shaped_answer crds
 [ ! -e "$dir/refuse-crds" ] || forbidden customresourcedefinitions.apiextensions.k8s.io 'list resource "customresourcedefinitions" in API group "apiextensions.k8s.io"' container.customResourceDefinitions.list
-world_input "$dir/crds.json" '[]'
-jq '{apiVersion: "v1", kind: "List", items: .}'
+list_input "$dir/crds.json"
+exec jq '{apiVersion: "v1", kind: "List", items: .}'
 @@
 
 # Autopilot's installed workload allowlists: the world's allowlists.json (names), or none.
 @@ kubectl-get-allowlists
 shaped_answer allowlists
 [ ! -e "$dir/refuse-allowlists" ] || forbidden workloadallowlists.auto.gke.io 'list resource "workloadallowlists" in API group "auto.gke.io"' container.thirdPartyObjects.list
-world_input "$dir/allowlists.json" '[]'
-jq '{apiVersion: "v1", kind: "List", items: [.[] | {apiVersion: "auto.gke.io/v1", kind: "WorkloadAllowlist", metadata: {name: .}}]}'
+list_input "$dir/allowlists.json"
+exec jq '{apiVersion: "v1", kind: "List", items: [.[] | {apiVersion: "auto.gke.io/v1", kind: "WorkloadAllowlist", metadata: {name: .}}]}'
 @@
 
 # The cluster's admission policies and their bindings: the world's admission-policies.json, or none.
 @@ kubectl-get-policies
 shaped_answer policies
 [ ! -e "$dir/refuse-policies" ] || forbidden validatingadmissionpolicies.admissionregistration.k8s.io 'list resource "validatingadmissionpolicies" in API group "admissionregistration.k8s.io"' container.thirdPartyObjects.list
-world_input "$dir/admission-policies.json" '[]'
-jq '{apiVersion: "v1", kind: "List", items: .}'
+list_input "$dir/admission-policies.json"
+exec jq '{apiVersion: "v1", kind: "List", items: .}'
 @@
 
 # A namespace's pods: the world's pods.json entries (each a Pod) there, or none.
 @@ kubectl-get-pods
 shaped_answer pods
 [ ! -e "$dir/refuse-pods" ] || forbidden pods 'list resource "pods" in API group ""' container.pods.list
-world_input "$dir/pods.json" '[]'
-jq --arg ns "${args[3]}" '{apiVersion: "v1", kind: "List", items: [.[] | select(.metadata.namespace == $ns)]}'
+list_input "$dir/pods.json"
+exec jq --arg ns "${args[3]}" '{apiVersion: "v1", kind: "List", items: [.[] | select(.metadata.namespace == $ns)]}'
 @@
 
 # The API server's metrics, the seats of global-default among them: 40, as on the operator's

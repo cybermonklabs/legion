@@ -73,7 +73,7 @@ var v87NoWayBackAdded = []string{
 	`["column", "public.pull_requests", "review_applied_head", "text", true, "", "", "default", "''::text"]`,
 	`["column", "public.pull_requests", "review_fences", "jsonb", false, "", "", null, null]`,
 	`["column", "public.step_starts", "sign_off_placeholder", "boolean", true, "", "", null, "false"]`,
-	`["constraint", "public.agent_conversations", "agent_conversations_harness_check", "CHECK ((harness = ANY (ARRAY['omp'::text, 'claude'::text])))", true]`,
+	`["constraint", "public.agent_conversations", "agent_conversations_harness_check", "CHECK ((harness = ANY (ARRAY['omp'::text, 'claude'::text, 'codex'::text]))) NOT VALID", false]`,
 	`["constraint", "public.agent_conversations", "agent_conversations_harness_not_null", "NOT NULL harness", true]`,
 	`["constraint", "public.agent_conversations", "agent_conversations_issue_not_null", "NOT NULL issue", true]`,
 	`["constraint", "public.agent_conversations", "agent_conversations_location_not_null", "NOT NULL location", true]`,

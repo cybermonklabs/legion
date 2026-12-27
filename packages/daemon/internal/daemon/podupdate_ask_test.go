@@ -7,9 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -66,7 +69,10 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
 			}
 			other := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-			if key := published[0].key; key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
+			key := published[0].key
+			_, ownKey := record.CanonicalUpdateAskKey(token, key)
+			_, otherKey := record.CanonicalUpdateAskKey(other, key)
+			if key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !ownKey || otherKey {
 				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q, which the implementer's claim does not read as its own",
 					key, role, row.ID, record.UpdateAskKey(token, row.ID, row.CreatedAt))
 			}
@@ -84,6 +90,78 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 				t.Errorf("the line's level = %v, want INFO", lines[0]["level"])
 			}
 			t.Logf("the %s was asked on %s: %v", role, topic, lines[0])
+		})
+	}
+}
+
+type updateAskKeyObserver struct {
+	outboxPublisher
+	atPublish func(context.Context, string)
+}
+
+func (p *updateAskKeyObserver) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+	p.atPublish(ctx, key)
+	return p.outboxPublisher.Publish(ctx, topic, message, payload, key)
+}
+
+func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
+	t.Parallel()
+	for _, release := range []bool{false, true} {
+		t.Run(fmt.Sprintf("project release %t", release), func(t *testing.T) {
+			ctx := t.Context()
+			const issue, role = "LEGION-208", claim.RoleImplementer
+			publisher := &updateAskKeyObserver{}
+			runner, _ := askRunner(t, publisher, map[claim.Role]string{role: askedRound})
+			token := mustClaimToken(t, issue, role)
+			now, round := time.Now(), askedRound
+			var reached claim.Token
+			if release {
+				const releaseID = 1
+				round = projectReleaseRound(releaseID)
+				runner.release = &projectRelease{}
+				runner.release.mark()
+				runner.release.recorded(releaseAskHook{id: releaseID, bound: now.Add(time.Minute),
+					reached: func(token claim.Token) { reached = token }})
+			}
+			row := leasedOutboxRow(t, runner.pool, runner.records,
+				mustOutboxRow(t, issue, record.UpdateAsk{Role: role, Round: round, Pod: askedPod, Text: askedText}, now))
+			generated := record.UpdateAskKey(token, row.ID, row.CreatedAt)
+			want := generated
+			if release {
+				want = fmt.Sprintf("legion-update-ask:%s:%d", token, row.ID)
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := runner.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, record.FirstPublish{
+						Message: askedText, Payload: fmt.Sprintf("%q", askedText), DedupeKey: want,
+					})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, want); err != nil || kept {
+				t.Fatalf("the key %q was already kept before the executor ran: %t, %v", want, kept, err)
+			}
+			publisher.atPublish = func(ctx context.Context, key string) {
+				t.Helper()
+				kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, key)
+				if key != want || !kept || err != nil {
+					t.Errorf("when publishing %q the ledger answered %t, %v; want %q already kept", key, kept, err, want)
+				}
+			}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("execute the update ask: %v", err)
+			}
+			if published := publisher.publishes(); len(published) != 1 || published[0].key != want {
+				t.Fatalf("publishes = %+v, want one under %q", published, want)
+			}
+			if release {
+				if reached != token {
+					t.Fatalf("release marked %q reached, want %q", reached, token)
+				}
+				if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, generated); err != nil || kept {
+					t.Fatalf("the unused regenerated key %q was kept: %t, %v", generated, kept, err)
+				}
+			}
 		})
 	}
 }
@@ -173,7 +251,9 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 			keys, row.ID, second.ID)
 	}
 	for _, key := range []string{keys[0], keys[3]} {
-		if !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(tester, key) {
+		_, ownKey := record.CanonicalUpdateAskKey(token, key)
+		_, otherKey := record.CanonicalUpdateAskKey(tester, key)
+		if !ownKey || otherKey {
 			t.Fatalf("the key %q is not the implementer's update-ask key alone", key)
 		}
 	}

@@ -53,6 +53,29 @@ const dequeueRetry = 20 * time.Millisecond
 
 func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
+	t.Run("the project review mode reaches the merger from daemon startup", func(t *testing.T) {
+		rig := newDequeueRig(t)
+		if rig.cfg.Projects == nil {
+			rig.cfg.Projects = make(map[string]config.Project)
+		}
+		project := rig.cfg.Projects[rig.cfg.Project]
+		project.CommentReviews = true
+		rig.cfg.Projects[rig.cfg.Project] = project
+		issue := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+		rig.boot(t)
+
+		rig.publishReason(t, issue, issue.head, "CI_FAILURE")
+		rig.registerResumed(t, issue)
+		rig.await(t, "the listener to refuse the message before the merger holds the role", func() bool {
+			return rig.listener.refused(issue.topic) >= 1
+		})
+		rig.listener.holds(issue.topic)
+		rig.await(t, "the merger to receive the removal notice", func() bool {
+			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
+		})
+		rig.told(t, issue, false, true)
+	})
+
 	rig := newDequeueRig(t)
 	resumed := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	merged := rig.seed(t, phase.Merging, supervise.StateQueued, false)
@@ -98,7 +121,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the message's row to finish once the merger's session holds its role", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		rig.told(t, issue, false)
+		rig.told(t, issue, false, false)
 		rig.readsWere(t, issue, reads, 1)
 		checkRemovalLog(t, issue, dequeueReadQueued, "CI_FAILURE", true, 1)
 		rig.resumedByBootOnly(t, issue)
@@ -146,7 +169,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 			return len(rig.logged(t, dequeueDelivered, issue.key)) == 1 &&
 				outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		rig.told(t, issue, true)
+		rig.told(t, issue, true, false)
 		rig.readsWere(t, issue, reads, mergeStateLadderReads)
 		rig.resumedByBootOnly(t, issue)
 	})
@@ -218,7 +241,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the message's row to finish once the merger's session holds its role", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		rig.told(t, issue, false)
+		rig.told(t, issue, false, false)
 		rig.readsWere(t, issue, reads, 1)
 		rig.resumedOnce(t, issue)
 	})
@@ -281,7 +304,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the message's row to finish once the merger's session holds its role", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		rig.told(t, issue, false)
+		rig.told(t, issue, false, false)
 		rig.readsWere(t, issue, reads, 1)
 		rig.resumedOnce(t, issue)
 	})
@@ -824,12 +847,19 @@ func (r *dequeueRig) nothingPublished(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-func (r *dequeueRig) told(t *testing.T, issue dequeueIssue, unread bool) {
+func (r *dequeueRig) told(t *testing.T, issue dequeueIssue, unread, comment bool) {
 	t.Helper()
 	delivered := r.listener.accepted(issue.topic)
-	want := record.MergeQueueRemoval{Number: issue.number, Head: issue.head, Unread: unread}.Message(issue.key, startedAgainRepo)
-	if len(delivered) != 1 || delivered[0].Message != want {
-		t.Fatalf("the merger's topic was delivered %v, want exactly one message, %q", delivered, want)
+	if len(delivered) != 1 {
+		t.Fatalf("the merger's topic was delivered %v, want exactly one message", delivered)
+	}
+	event := record.MergeQueueRemoval{Number: issue.number, Head: issue.head, Unread: unread}.Message(issue.key, startedAgainRepo)
+	guidance, found := strings.CutPrefix(delivered[0].Message, event+"\n\n")
+	if !found || !strings.Contains(guidance, "`merged_pull_request`") {
+		t.Fatalf("the merger received %q, want the removal followed by its merge reporting instructions", delivered[0].Message)
+	}
+	if freshReview := strings.Contains(guidance, "ask the reviewer for a fresh review"); freshReview == comment {
+		t.Fatalf("comment mode %t, fresh-review instructions present %t: %q", comment, freshReview, guidance)
 	}
 }
 

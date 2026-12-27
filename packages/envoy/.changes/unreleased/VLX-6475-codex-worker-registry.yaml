@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  Envoy's Legion agent registry accepts and returns `codex` as the harness of a native Codex worker. Upgrade serving Envoy listeners before introducing Codex workers so their daemon can record the new harness.
+time: 2026-12-26T06:42:52Z
+custom:
+  Issue: VLX-6475

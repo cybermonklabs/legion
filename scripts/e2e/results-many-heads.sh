@@ -72,7 +72,7 @@ stop_stack() {
   stack_dir=''
 }
 
-admin_sql() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
+admin_sql() { psql_env database_url -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 
 cleanup() {
   local rc=$1

@@ -82,16 +82,16 @@ fi
 scratch=$((${disk%Gi} - 2))Gi
 mapfile -t template_names < <(sed -nE 's/^ *- (\{name: |name: )"?([A-Z_][A-Z0-9_]*).*/\2/p' "$here/daemon-go-job.yaml")
 declare -A owned=() built=()
-for name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
+for owned_name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
   LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_IMAGE_HELPER_ABSENT LEGION_PREPUSH_STRACE DISPATCH_TEST_DATABASE_URL \
   DISPATCH_TEST_DATABASE_URL_FROM DISPATCH_PG_STAT_DATABASE_URL BROKER_TEST_DATABASE_URL JOB_NATS_SERVER RUNFILES_DIR \
   CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET "${template_names[@]}"; do
-  owned[$name]=1
+  owned[$owned_name]=1
 done
 build_json='[]'
 for pair in "${builds[@]}"; do
   [[ $pair =~ ^([A-Z_][A-Z0-9_]*)=([0-9a-f]{40})$ ]] || refuse "invalid --build-dispatch: $pair; it takes NAME=<a whole 40-hex commit>"
-  name=${BASH_REMATCH[1]} commit=${BASH_REMATCH[2]}
+  name=${pair%%=*} commit=${pair#*=}
   [[ -z ${owned[$name]:-} && $name != TESTNATS_SERVER_* ]] || refuse "runner-owned name: $name"
   [ -z "${built[$name]:-}" ] || refuse "--build-dispatch names $name twice"
   built[$name]=$commit
@@ -822,7 +822,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     NOT_RUN)
       IFS=, read -r -a result_packages <<<"$packages"
       for package in "${result_packages[@]}"; do
-        if [[ ! ${ci_only_packages[$subtest_key:$package]:-} ]]; then
+        if [[ ! ${ci_only_packages["$subtest_key:$package"]:-} ]]; then
           printf 'Not run here: %s in %s requires an image helper.\n' "$name" "$package"
           ((not_run_count+=1))
         fi

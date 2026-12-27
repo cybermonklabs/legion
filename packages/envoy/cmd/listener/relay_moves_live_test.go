@@ -39,6 +39,15 @@ func pacedMoveListenerBinary(t *testing.T) string {
 	}})
 }
 
+func pacedPullListenerBinary(t *testing.T) string {
+	t.Helper()
+	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
+		"main.storeRequestWaitBuild=150s",
+		"main.sessionAckWaitBuild=1h",
+		"main.sessionPullExpiresBuild=" + pacedPullExpires.String(),
+	}})
+}
+
 func startMoveListener(t *testing.T, uri, machine string, held bool, env ...string) *listenertest.Listener {
 	t.Helper()
 	return startMoveListenerOf(t, moveListenerBinary(t), uri, machine, held, env...)

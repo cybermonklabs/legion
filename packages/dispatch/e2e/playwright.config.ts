@@ -2,7 +2,6 @@ import "./module-timing";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
-import { baseUrl } from "./api";
 import { heldFromHostNetwork } from "./chromium-network";
 import {
   busSpecPattern,
@@ -18,7 +17,9 @@ import {
   timingFileWithoutProject,
   verifiedGithubSpecs,
 } from "./configurations";
+import { previousPgTemplateVariable } from "./cross-build-channel";
 import { expectTimeout } from "./expect-timeout";
+import { baseUrlOf } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
@@ -336,7 +337,7 @@ function stubUse(name: string) {
   return {
     ...devices[project.device],
     browserName: project.engine,
-    baseURL: stub.recording ? baseUrl : stubOrigin(),
+    baseURL: stub.recording ? baseUrlOf() : stubOrigin(),
   };
 }
 
@@ -395,6 +396,9 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
+  build: process.env[previousPgTemplateVariable]
+    ? { external: ["**/packages/contracts/dist/**"] }
+    : undefined,
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
@@ -441,7 +445,7 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     actionTimeout,
-    baseURL: baseUrl,
+    baseURL: baseUrlOf(),
     headless: true,
     trace: {
       mode: "retain-on-first-failure",

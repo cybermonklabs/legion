@@ -244,7 +244,7 @@ func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.Re
 }
 
 const (
-	pwCommitAndPush    = "Commit and push what you have to the issue's branch, and do no more work on %s."
+	pwCommitAndPush    = "Commit and push what you have to your task's branch, and do no more work on %s."
 	pwNextTask         = "The daemon gives the issue its next task once its children are finished."
 	pwLeaveUncommitted = "leave whatever you have uncommitted"
 )

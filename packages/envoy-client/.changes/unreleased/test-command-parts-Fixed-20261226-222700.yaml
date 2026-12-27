@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch CLI and proxy subprocess tests run in time-balanced targets within their existing
+  60-second limits. Each independent proxy-start failure keeps its assertions and cleanup,
+  and filtered runs start the Dispatch API fixtures only when their rows run.
+time: 2026-12-26T22:27:00Z

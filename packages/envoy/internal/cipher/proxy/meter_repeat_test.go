@@ -1,12 +1,13 @@
 // packages/envoy/internal/cipher/proxy/meter_repeat_test.go
 // The rows of broker_airlock_github_calls_total: each call that the proxy forwards to the GitHub
-// API host and GitHub answers counts once, by the installation whose token it carries, the
-// configured name it is handled for and whether it is a repeat. A repeat is a GITHUB_READ REST GET
-// that GitHub answered 304, or one of the exact URL that a GITHUB_READ REST GET of the same grant,
-// one GitHub answered, already sent from the same pod in the same UTC hour. The rows drive the
-// rig's real proxy and read the counter from a registry of their own. The grant source is the rig's
-// fake (fakeGrants), but for the rows of the broker's own release (newProfileRig). The cache rows
-// of the same grants are in github_conditional_test.go.
+// API host, and each owner lookup it sends there to forward one, counts once GitHub answers it, by
+// the installation whose token it carries, the configured name it is handled for and whether it is
+// a repeat. A repeat is a GITHUB_READ REST GET that GitHub answered 304, or one of the exact URL
+// that GitHub already answered a GITHUB_READ REST GET of the same grant for on the same pod in the
+// same UTC hour, the hour each answer arrived in. The rows drive the rig's real proxy and read the
+// counter from a registry of their own. The grant source is the rig's fake (fakeGrants), but for
+// the rows of the broker's own release (newProfileRig). The cache rows of the same grants are in
+// github_conditional_test.go.
 package proxy
 
 import (
@@ -577,4 +578,77 @@ func TestAGetAnsweredAfterTheShutdownKeepsNoRepeatIdentity(t *testing.T) {
 	requireCalls(t, registry, "a GET before the shutdown and two GitHub answered after it", map[string]int{
 		callsLabelled(strconv.Itoa(repeatInstallation), gitHubReadProfile, false): 3,
 	})
+}
+
+// TestAnOwnerLookupCountsAsAGitHubCall: each owner lookup GitHub answers, a 404 among them, counts
+// on broker_airlock_github_calls_total once, under the profile of the call it was sent for and the
+// installation whose token it carried, by the repeat rule of any GITHUB_READ REST GET: a lookup of
+// /repositories/{id} is a repeat after that grant's GET of that URL in the same UTC hour, whichever
+// installation carried either, and a later GET of that URL by the grant is a repeat after it. A
+// lookup the owner cache answers sends nothing and counts nothing. The call a lookup was sent for
+// counts as it would without one, GitHub's 404 to it among them. Each slot's GitHubScopes names
+// another installation than the value generation's Installations, the source a count takes.
+//
+// The negative control: proxy-owner-lookup-uncounted, which counts no lookup, and the first row
+// counts one call.
+func TestAnOwnerLookupCountsAsAGitHubCall(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	stand := routedStand()
+	stand.RepositoryIDs["acme/d"] = 104
+	rr := newRoutedRigWith(t, newFakeGrants(), Options{GitHubCalls: NewGitHubCalls(registry), Clock: fakeClock()}, stand, appGrant(gitHubReadProfile, "acme", "beta"))
+	rr.grants.mu.Lock()
+	for _, secret := range rr.grants.values[testGrantID] {
+		for slot, scope := range secret.GitHubScopes {
+			scope.InstallationID += 90_000
+			secret.GitHubScopes[slot] = scope
+		}
+	}
+	rr.grants.mu.Unlock()
+	held := rr.holder(gitHubReadProfile, "acme")
+	acme := func(repeat bool) string { return callsLabelled("7001", gitHubReadProfile, repeat) }
+	beta := func(repeat bool) string { return callsLabelled("7002", gitHubReadProfile, repeat) }
+	for _, row := range []struct {
+		name, path string
+		status     int
+		sent       []string
+		want       map[string]int
+	}{
+		{
+			"(a) a repository's first call", "/repositories/101/pulls", http.StatusNotFound,
+			[]string{"GET /repositories/101 7001", "GET /repositories/101/pulls 7001"},
+			map[string]int{acme(false): 2},
+		},
+		{
+			"(b) the same call while the owner cache holds its repository", "/repositories/101/pulls", http.StatusNotFound,
+			[]string{"GET /repositories/101/pulls 7001"},
+			map[string]int{acme(false): 2, acme(true): 1},
+		},
+		{
+			"(c) a repository the first installation is answered 404 for", "/repositories/1900000202/pulls", http.StatusNotFound,
+			[]string{"GET /repositories/1900000202 7001", "GET /repositories/1900000202 7002", "GET /repositories/1900000202/pulls 7002"},
+			map[string]int{acme(false): 3, acme(true): 1, beta(true): 1, beta(false): 1},
+		},
+		{
+			"(d) a bare GET of a repository's id", "/repositories/104", http.StatusOK,
+			[]string{"GET /repositories/104 7001", "GET /repositories/104 7001"},
+			map[string]int{acme(false): 4, acme(true): 2, beta(true): 1, beta(false): 1},
+		},
+	} {
+		from := len(rr.standCalls(0))
+		if answer, body := rr.call(http.MethodGet, row.path, "", held); answer.StatusCode != row.status {
+			t.Fatalf("%s: GET %s answered %d %q; want %d", row.name, row.path, answer.StatusCode, body, row.status)
+		}
+		var sent []string
+		for _, call := range rr.standCalls(from) {
+			sent = append(sent, call.Method+" "+call.Path+" "+strconv.FormatInt(call.Installation, 10))
+		}
+		if !slices.Equal(sent, row.sent) {
+			t.Fatalf("%s: the stand answered %q; want %q", row.name, sent, row.sent)
+		}
+		requireCalls(t, registry, row.name, row.want)
+	}
+	requireNoSensitiveLabel(t, registry, []string{gitHubReadProfile},
+		rr.tokens["acme"], rr.tokens["beta"], held, rr.holder(gitHubReadProfile, "beta"), testGrantID,
+		"/repositories/", "pulls", "1900000202", "acme", "beta")
 }

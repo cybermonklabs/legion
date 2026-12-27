@@ -33,7 +33,6 @@ go_library(
         "stallbackstop.go",
         "stalldefaults.go",
         "tmux.go",
-        "watched_workflows.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/config",
     visibility = ["//packages/daemon:__subpackages__"],

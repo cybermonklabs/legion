@@ -5,7 +5,6 @@ body: |-
   Reviewers and their subagents can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
   They coordinate shared writes, preserve unrelated work, and identify the source commit and local edits for each run.
   The implementer still authors and pushes fixes.
-  The daemon's `go/reviewer.md` keeps these workspace and evidence instructions when `role_prompt_files` replaces the reviewer's job text.
   The launch records the head and base tip as `LEGION_REVIEW_HEAD` and `LEGION_REVIEW_BASE`.
   Before launch, preparation fills missing commits by their full IDs with the existing read credential, without changing shared refs, the index or working tree.
   A merged pull request whose branch was deleted can still be reviewed.

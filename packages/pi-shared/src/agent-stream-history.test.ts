@@ -12,7 +12,7 @@ import {
   isAgentStreamHistoryTie,
   parseAgentStreamHistoryRequest,
 } from "@legion/contracts";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   type AssistantMessage,
   type AssistantMetadata,
@@ -394,7 +394,7 @@ test("a page whose bodies are being read cannot reply after the conversation is 
   if (typeof before !== "string") throw new Error("Expected an earlier cursor");
 
   const page = stream.history(SESSION, before);
-  await reading.promise;
+  await settled("the history page to begin reading a message body", reading.promise);
   stream.resetConversation();
   stream.attachHistory(SESSION, source, () => true);
   release.resolve();

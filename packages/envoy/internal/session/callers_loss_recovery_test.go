@@ -29,7 +29,7 @@ func newSessionLossRig(t *testing.T) *sessionLossRig {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{hold.URL()}, append(givenUpOptions(t), bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				}
 				return
 			}
-			reg := openBindingRegistry(t, r.client, WithSessionGoneHorizon(time.Second), WithSessionLiveWindow(time.Second))
+			reg := openBindingRegistry(t, r.client, WithSessionGoneHorizon(time.Second), WithSessionLiveWindow(time.Second), WithSessionTTL(time.Minute))
 			reg.StopWatch()
 			kv := reg.watcher.KV()
 			if name == "applyMaxAge" {
@@ -206,7 +206,7 @@ func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTT
 	}
 	proxy := testnats.StartProxy(t, uri)
 	t.Cleanup(proxy.Restore)
-	client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+	client, err := bus.Connect([]string{proxy.URL()}, append(givenUpOptions(t), bus.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTT
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		reg, err := OpenSessionRegistry(testwait.Context(t), client.Connection(), WithSessionReplicas(1), WithSessionTTL(time.Minute))
+		reg, err := OpenSessionRegistry(testwait.Context(t), client.Connection(), WithSessionReplicas(1), WithSessionRequestWait(untilGiveUp(t)), WithSessionTTL(time.Minute))
 		answered <- answer{reg, err}
 	}()
 	for range 3 {

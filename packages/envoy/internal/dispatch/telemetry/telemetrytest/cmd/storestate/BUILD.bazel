@@ -24,7 +24,14 @@ go_binary(
 go_test(
     name = "storestate_test",
     size = "small",
-    srcs = ["backup_test.go"],
+    srcs = [
+        "backup_test.go",
+        "wait_test.go",
+    ],
     embed = [":storestate_lib"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/testwait",
+    ],
 )

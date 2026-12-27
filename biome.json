@@ -57,6 +57,7 @@
       "!!packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json",
       "!!packages/envoy/internal/cipher/api/testdata",
       "!!tools/moves/internal/transform/testdata/specifiers",
+      "!!tools/testkeys/testdata",
       "!!packages/envoy/internal/cipher/approval/templates",
       "!!packages/daemon/docker/language-servers/package-lock.json",
       "!!docs/research/internet-of-cognition/published",

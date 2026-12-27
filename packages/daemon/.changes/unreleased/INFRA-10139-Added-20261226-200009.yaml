@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The worker image now reports the installed Oh My Pi version in the
+  `dev.legion.omp-version` label.
+time: 2026-12-26T20:00:09Z
+custom:
+  Issue: INFRA-10139

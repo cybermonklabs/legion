@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -54,8 +55,9 @@ type frontMatter struct {
 }
 
 type dependsOn struct {
-	edges    []Dependency
-	problems []string
+	edges          []Dependency
+	problems       []string
+	hasFormProblem bool
 }
 
 // UnmarshalYAML reads depends_on from its node, and answers one problem for each bad edge rather
@@ -66,21 +68,21 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 	case node.Kind == yaml.SequenceNode && len(node.Content) > 0:
 		for _, entry := range node.Content {
 			if entry.Kind != yaml.ScalarNode {
-				d.problems = append(d.problems, dependsOnForm)
+				d.addFormProblem()
 				continue
 			}
 			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has no kind (write build or runtime)", entry.Value))
 		}
 		return nil
 	case node.Kind != yaml.MappingNode || node.Style&yaml.FlowStyle == 0:
-		d.problems = append(d.problems, dependsOnForm)
+		d.addFormProblem()
 		return nil
 	}
 	written := map[string]int{}
 	for pair := 0; pair+1 < len(node.Content); pair += 2 {
 		key, value := node.Content[pair], node.Content[pair+1]
 		if key.Kind != yaml.ScalarNode {
-			d.problems = append(d.problems, dependsOnForm)
+			d.addFormProblem()
 			continue
 		}
 		target := key.Value
@@ -107,6 +109,13 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 
 const dependsOnForm = "depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
 
+func (d *dependsOn) addFormProblem() {
+	if !d.hasFormProblem {
+		d.hasFormProblem = true
+		d.problems = append(d.problems, dependsOnForm)
+	}
+}
+
 func nodeKindName(kind yaml.Kind) string {
 	switch kind {
 	case yaml.SequenceNode:
@@ -122,6 +131,7 @@ func Parse(files map[string][]byte) (Model, error) {
 	var problems []error
 	components := map[string]Component{}
 	firstFile := map[string]string{}
+	named := map[string]bool{}
 
 	names := make([]string, 0, len(files))
 	for name := range files {
@@ -135,6 +145,7 @@ func Parse(files map[string][]byte) (Model, error) {
 			problems = append(problems, fmt.Errorf("%s: file name must be <slug>.md (slug: %s)", name, text.ComponentIDPattern))
 			continue
 		}
+		named[id] = true
 		content := files[name]
 		if !text.StorableBytes(content) {
 			problems = append(problems, fmt.Errorf("%s: file must be valid UTF-8 text without NUL bytes", name))
@@ -186,7 +197,7 @@ func Parse(files map[string][]byte) (Model, error) {
 		component := components[id]
 		name := firstFile[id]
 		if component.Parent != "" {
-			if _, ok := components[component.Parent]; !ok {
+			if !named[component.Parent] {
 				problems = append(problems, fmt.Errorf("%s: unknown parent %q", name, component.Parent))
 			}
 		}
@@ -195,7 +206,7 @@ func Parse(files map[string][]byte) (Model, error) {
 				problems = append(problems, fmt.Errorf("%s: component depends on itself", name))
 				continue
 			}
-			if _, ok := components[dependency.ID]; !ok {
+			if !named[dependency.ID] {
 				problems = append(problems, fmt.Errorf("%s: unknown depends_on %q", name, dependency.ID))
 			}
 		}
@@ -293,20 +304,20 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	if err := decoder.Decode(&matter); err != nil && !errors.Is(err, io.EOF) {
 		return frontMatter{}, "", fmt.Errorf("front matter: %w", err)
 	}
-	if key := flowDependsOn(block); key != nil && flowDependsOn(block[:lineEnd(block, key.Line)]) == nil {
-		matter.DependsOn = dependsOn{problems: []string{dependsOnForm}}
+	if key, value := flowDependsOn(block); key != nil && !dependsOnOnItsLine(block, key, value) {
+		matter.DependsOn.addFormProblem()
 	}
 	return matter, body, nil
 }
 
-func flowDependsOn(block string) *yaml.Node {
+func flowDependsOn(block string) (*yaml.Node, *yaml.Node) {
 	var document yaml.Node
 	if yaml.Unmarshal([]byte(block), &document) != nil || len(document.Content) == 0 {
-		return nil
+		return nil, nil
 	}
 	root := document.Content[0]
 	if root.Kind != yaml.MappingNode {
-		return nil
+		return nil, nil
 	}
 	for pair := 0; pair+1 < len(root.Content); pair += 2 {
 		key, value := root.Content[pair], root.Content[pair+1]
@@ -314,24 +325,56 @@ func flowDependsOn(block string) *yaml.Node {
 			continue
 		}
 		if value.Kind != yaml.MappingNode || value.Style&yaml.FlowStyle == 0 {
-			return nil
+			return nil, nil
 		}
-		return key
+		return key, value
 	}
-	return nil
+	return nil, nil
 }
 
-func lineEnd(block string, line int) int {
+func dependsOnOnItsLine(block string, key, value *yaml.Node) bool {
+	if value.Line != key.Line {
+		return false
+	}
+	line := blockLine(block, key.Line)
+	at := 0
+	for column := 1; column < value.Column && at < len(line); column++ {
+		_, size := utf8.DecodeRuneInString(line[at:])
+		at += size
+	}
+	depth := 0
+	for ; at < len(line); at++ {
+		switch line[at] {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth--; depth == 0 {
+				return true
+			}
+		case '#':
+			return false
+		case '!':
+			for at+1 < len(line) && line[at+1] != ' ' && line[at+1] != '\t' {
+				at++
+			}
+		}
+	}
+	return false
+}
+
+func blockLine(block string, line int) string {
+	start := 0
 	for at, char := range block {
 		switch {
 		case char == '\r' && strings.HasPrefix(block[at+1:], "\n"):
 		case char == '\r', char == '\n', char == '\u0085', char == '\u2028', char == '\u2029':
 			if line--; line == 0 {
-				return at
+				return block[start:at]
 			}
+			start = at + utf8.RuneLen(char)
 		}
 	}
-	return len(block)
+	return block[start:]
 }
 
 func validRepoPath(path string) bool {

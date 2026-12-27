@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A load-test replay measures saturation against the CPUs that Dispatch's process may run on. With
+  `LOADTEST_GENERATOR_CPUS` set, it counted the generator's own CPUs, so a Dispatch on 8 CPUs beside
+  a generator on 2 was called saturated at 1.8 cores.
+time: 2026-12-27T07:25:00Z
+custom:
+  Issue: INFRA-7344

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -66,7 +67,8 @@ type Package struct {
 // Binary is the packages of one test binary, each after the packages it imports. Tests are the
 // packages that hold the test functions: the package under test compiled with its _test.go files,
 // and its external test package when it has one. Env holds the go command's settings, without those
-// that only name places or say how modules are fetched, Tags the build tags, Workspace the go,
+// that only name places or say how modules are fetched, Tags the build tags, Race whether the
+// binary is built with the race detector, Workspace the go,
 // toolchain and godebug lines of the workspace file, and GODEBUG the binary's default GODEBUG,
 // which the //go:debug lines of its main package and its module set. Unknown says why these
 // settings do not show what the binary is made of. GOROOT is the Go toolchain's directory, and
@@ -76,6 +78,7 @@ type Binary struct {
 	Tests     []*Package
 	Env       map[string]string
 	Tags      []string
+	Race      bool
 	Workspace []string
 	GODEBUG   string
 	Unknown   string
@@ -143,23 +146,35 @@ func fields() string {
 	return strings.Join(names, ",")
 }
 
+// Options are the build of the test binary beyond the go command's own settings: Tags are its
+// build tags, Race builds it with the race detector, as a Bazel target with race = "on" does, and
+// Env adds variables to the go command's environment.
+type Options struct {
+	Tags []string
+	Race bool
+	Env  []string
+}
+
 // Load lists the test binary of the one package pattern names, as a go test run from dir with
-// these build tags builds it. env adds variables to the go command's environment.
-func Load(ctx context.Context, dir, pattern string, tags []string, env ...string) (*Binary, error) {
+// these options builds it.
+func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error) {
 	args := []string{"list", "-e", "-deps", "-test", "-json=" + fields()}
-	if len(tags) > 0 {
-		args = append(args, "-tags="+strings.Join(tags, ","))
+	if len(opt.Tags) > 0 {
+		args = append(args, "-tags="+strings.Join(opt.Tags, ","))
+	}
+	if opt.Race {
+		args = append(args, "-race")
 	}
 	var settings, list []byte
 	var envErr, listErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { settings, envErr = goCommand(ctx, dir, env, "env", "-json") })
-	wg.Go(func() { list, listErr = goCommand(ctx, dir, env, append(args, "--", pattern)...) })
+	wg.Go(func() { settings, envErr = goCommand(ctx, dir, opt.Env, "env", "-json") })
+	wg.Go(func() { list, listErr = goCommand(ctx, dir, opt.Env, append(args, "--", pattern)...) })
 	wg.Wait()
 	if err := errors.Join(envErr, listErr); err != nil {
 		return nil, err
 	}
-	b := &Binary{Tags: tags}
+	b := &Binary{Tags: opt.Tags, Race: opt.Race}
 	if err := json.Unmarshal(settings, &b.Env); err != nil {
 		return nil, fmt.Errorf("go env: %w", err)
 	}
@@ -308,6 +323,33 @@ func goCommand(ctx context.Context, dir string, env []string, args ...string) ([
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("go %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+// ModuleFiles are the files of a checkout that say which version of each module its workspace links: the
+// workspace file, the go.mod of each module it uses, and the checksums beside them, as slash paths.
+func ModuleFiles(root string) ([]string, error) {
+	raw, err := os.ReadFile(filepath.Join(root, "go.work"))
+	if err != nil {
+		return nil, err
+	}
+	work, err := modfile.ParseWork("go.work", raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{"go.work"}
+	sums := []string{"go.work.sum"}
+	for _, use := range work.Use {
+		dir := path.Clean(filepath.ToSlash(use.Path))
+		out, sums = append(out, path.Join(dir, "go.mod")), append(sums, path.Join(dir, "go.sum"))
+	}
+	for _, sum := range sums {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(sum))); err == nil {
+			out = append(out, sum)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 	return out, nil
 }

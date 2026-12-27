@@ -56,7 +56,7 @@ type checkStatesSettler struct {
 	docs              docs.API
 	evidence          cievents.Reader
 	stagedCI          bool
-	legacyCI          delivery.CIRecords
+	ciRecords         delivery.CIRecords
 	currentHeadExpiry bool
 	dispatch          cievents.DispatchChecks
 	heads             *delivery.Attributor
@@ -107,7 +107,7 @@ func (r *refusedIssues) list() []string {
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
-		stagedCI: deps.StagedCI, legacyCI: deps.CIRecords,
+		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
 		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
@@ -414,6 +414,12 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
 		}
+		if err := c.recordCIExpiry(ctx, &computed); err != nil {
+			return false, err
+		}
+		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
+			return false, err
+		}
 		published, err = c.publish(ctx, issue, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
 			return c.dropRefused(ctx, issue, marks, refusal)
@@ -502,7 +508,19 @@ type checkStatesComputed struct {
 	legacySerialMoved bool
 	heads             []headStates
 	retry             bool
+	expiries          []checkStateExpiry
+	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
+}
+
+type checkStateWholeReads struct {
+	repo, head string
+	reads      ciWholeReads
+}
+
+type checkStateExpiry struct {
+	repo, head string
+	byPR       map[checkStatePRRow]prExpiry
 }
 
 type checkStateSubject struct {
@@ -579,7 +597,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	var ciMaps map[string]cichecks.Map
 	mapFailed := modeErr
-	if event && modeErr == nil {
+	if modeErr == nil {
 		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	}
 	derived := map[string]map[string][]displaymodel.CheckResult{}
@@ -592,13 +610,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		if event || modeErr != nil {
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
 		} else {
-			var expires map[int]legacyHeadExpiry
-			cis, expires, err = legacyCheckStatesWithBridge(ctx, c.legacyCI, head)
-			if expiryErr := c.recordLegacyCIExpiry(ctx, &computed, head, expires); err == nil {
-				err = expiryErr
+			var expiry ciExpiry
+			var whole ciWholeReads
+			cis, expiry, whole, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
+			if len(expiry.byPR) > 0 {
+				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
+			}
+			if len(whole.ask) > 0 || len(whole.clear) > 0 {
+				computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.repo, head: subject.head, reads: whole})
 			}
 		}
-		if err != nil {
+		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
 		reads[index].cis = cis
@@ -736,7 +758,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
-	add := func(repo, head, branch, rowRepo string, number int, isFormer bool) {
+	add := func(repo, head string, pr checkStatePullRequest) {
 		key := subjectKey{strings.ToLower(repo), head}
 		subject, held := grouped[key]
 		if !held {
@@ -744,20 +766,20 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 			grouped[key] = subject
 			order = append(order, key)
 		}
-		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
-			return pr.number == number && strings.EqualFold(pr.rowRepo, rowRepo)
+		if slices.ContainsFunc(subject.pullRequests, func(held checkStatePullRequest) bool {
+			return held.number == pr.number && strings.EqualFold(held.rowRepo, pr.rowRepo)
 		}) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, branch: branch, isFormer: isFormer, rowRepo: rowRepo})
-		subject.current = subject.current || !isFormer
+		subject.pullRequests = append(subject.pullRequests, pr)
+		subject.current = subject.current || !pr.isFormer
 	}
 	var repos, branches, rowRepos []string
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
 			branch, rowRepo := head.ApplicabilityBranch(), head.RowRepo()
-			add(head.Repo, head.HeadSHA, branch, rowRepo, head.Number, false)
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{number: head.Number, branch: branch, rowRepo: rowRepo, wholeRead: head.CIReadWholeSHA})
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
 			branches, rowRepos = append(branches, branch), append(rowRepos, rowRepo)
 		}
@@ -792,7 +814,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {
-			add(f.repo, f.head, f.branch, f.rowRepo, f.number, true)
+			add(f.repo, f.head, checkStatePullRequest{number: f.number, branch: f.branch, rowRepo: f.rowRepo, isFormer: true})
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
@@ -869,6 +891,57 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		placed[check.BlockID] = check
 	}
 	return placed
+}
+
+func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
+	for _, subject := range computed.expiries {
+		for row, pr := range subject.byPR {
+			givenUp := false
+			if !pr.isFormer && !pr.latest.IsZero() {
+				rows, err := c.pool.Query(ctx, `
+					update pull_request_heads
+					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
+						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
+					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
+					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
+				if err != nil {
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
+				}
+				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+				if err != nil {
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
+				}
+				givenUp = slices.Contains(answers, true)
+			}
+			if pr.earliest.IsZero() || (!pr.isFormer && !pr.multiKey && !givenUp && !c.currentHeadExpiry) {
+				continue
+			}
+			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
+				computed.expiresAt = pr.earliest
+			}
+		}
+	}
+	return nil
+}
+
+func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+	var asks []delivery.CIWholeRead
+	for _, subject := range wholeReads {
+		for _, row := range subject.reads.ask {
+			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+		}
+	}
+	if err := delivery.RequestCIWholeReads(ctx, c.pool, asks); err != nil {
+		return err
+	}
+	for _, subject := range wholeReads {
+		for _, row := range subject.reads.clear {
+			if err := delivery.ClearCIWholeRead(ctx, c.pool, row.repo, row.number, subject.head); err != nil {
+				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
+			}
+		}
+	}
+	return nil
 }
 
 type checkStateKey struct {

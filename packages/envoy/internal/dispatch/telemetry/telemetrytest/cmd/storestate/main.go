@@ -98,7 +98,7 @@ func run() error {
 	url := "http://127.0.0.1:" + httpPort
 	ctx := context.Background()
 	admin := telemetry.NewClient(url, telemetrytest.Admin)
-	migrate := func() error {
+	migrate := func(<-chan error) error {
 		migrationURL, closeProxy, err := fixtureEndpoint(url)
 		if err != nil {
 			return err
@@ -138,11 +138,11 @@ func run() error {
 	}
 	env = append(env, "TEST_TMPDIR="+filepath.Join(logs, "restored"))
 	restoreEnv := append(slices.Clone(env), "CLICKHOUSE_INTERSERVER_PORT="+ports[5], "CLICKHOUSE_PAUSE_VIEWS=1")
-	if err := serve(*launcher, restoreEnv, log, url, func() error { return restoreBackup(ctx, url, *out) }); err != nil {
+	if err := serve(*launcher, restoreEnv, log, url, func(<-chan error) error { return restoreBackup(ctx, url, *out) }); err != nil {
 		return err
 	}
 	restart := append(env, "CLICKHOUSE_INTERSERVER_PORT="+ports[6])
-	return serve(*launcher, restart, log, url, func() error { return settle(ctx, admin) })
+	return serve(*launcher, restart, log, url, func(ended <-chan error) error { return settle(ctx, admin, ended) })
 }
 
 func fillStore(ctx context.Context, admin *telemetry.Client, path string) error {
@@ -162,20 +162,11 @@ func fillStore(ctx context.Context, admin *telemetry.Client, path string) error 
 	return nil
 }
 
-func settle(ctx context.Context, admin *telemetry.Client) error {
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		ready, err := telemetrytest.PrebuiltStoreReady(ctx, admin)
-		if err != nil {
-			return err
-		}
-		if ready {
-			break
-		}
-		if time.Now().After(deadline) {
-			return errors.New("the events database did not take DDL within 2 minutes of its restart")
-		}
-		time.Sleep(100 * time.Millisecond)
+func settle(ctx context.Context, admin *telemetry.Client, ended <-chan error) error {
+	if err := await(ctx, ended, "the events database to take DDL after its restart", func(ctx context.Context) (bool, error) {
+		return telemetrytest.PrebuiltStoreReady(ctx, admin)
+	}); err != nil {
+		return err
 	}
 	broken, err := admin.Query(ctx, "SELECT name FROM system.databases WHERE name LIKE 'events\\_broken%' FORMAT TabSeparated")
 	if err != nil {
@@ -187,7 +178,7 @@ func settle(ctx context.Context, admin *telemetry.Client) error {
 	return nil
 }
 
-func serve(launcher string, env []string, log *os.File, url string, work func() error) error {
+func serve(launcher string, env []string, log *os.File, url string, work func(ended <-chan error) error) error {
 	server := exec.Command("bash", launcher)
 	server.Env = env
 	server.Stdout, server.Stderr = log, log
@@ -201,7 +192,7 @@ func serve(launcher string, env []string, log *os.File, url string, work func() 
 	}()
 	err := awaitServer(url, ended)
 	if err == nil {
-		err = work()
+		err = work(ended)
 	}
 	http.DefaultClient.CloseIdleConnections()
 	if err != nil {
@@ -227,22 +218,59 @@ func serve(launcher string, env []string, log *os.File, url string, work func() 
 
 func awaitServer(url string, ended <-chan error) error {
 	client := http.Client{Timeout: time.Second}
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
+	request, err := http.NewRequest(http.MethodGet, url+"/ping", nil)
+	if err != nil {
+		return fmt.Errorf("prepare ClickHouse /ping: %w", err)
+	}
+	var lastPing error
+	err = await(context.Background(), ended, "ClickHouse to answer /ping", func(ctx context.Context) (bool, error) {
+		response, err := client.Do(request.WithContext(ctx))
+		if err != nil {
+			lastPing = err
+			return false, nil
+		}
+		_ = response.Body.Close()
+		if response.StatusCode == http.StatusOK {
+			return true, nil
+		}
+		lastPing = fmt.Errorf("HTTP %s", response.Status)
+		return false, nil
+	})
+	if errors.Is(err, context.DeadlineExceeded) && lastPing != nil {
+		return fmt.Errorf("%w; last /ping: %v", err, lastPing)
+	}
+	return err
+}
+
+func await(parent context.Context, ended <-chan error, fact string, read func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("wait for %s: %w", fact, err)
+		}
 		select {
 		case err := <-ended:
-			return fmt.Errorf("ClickHouse ended before it answered /ping: %v", err)
+			return fmt.Errorf("ClickHouse ended while waiting for %s: %v", fact, err)
 		default:
 		}
-		if response, err := client.Get(url + "/ping"); err == nil {
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return nil
-			}
+		ready, err := read(ctx)
+		if err != nil {
+			return err
 		}
-		time.Sleep(100 * time.Millisecond)
+		if ready {
+			return nil
+		}
+		retry := time.NewTimer(100 * time.Millisecond)
+		select {
+		case err := <-ended:
+			retry.Stop()
+			return fmt.Errorf("ClickHouse ended while waiting for %s: %v", fact, err)
+		case <-ctx.Done():
+			retry.Stop()
+		case <-retry.C:
+		}
 	}
-	return errors.New("ClickHouse did not answer /ping within 2 minutes")
 }
 
 func reservePorts() ([7]string, [7]int, error) {
