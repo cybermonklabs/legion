@@ -117,9 +117,8 @@ func commentScopes(rows, askIDs, param string) string {
 			select id, issue_key, reply_to, own_doc from fetched
 		),
 		documents as materialized (
-			select document.id, own.id is not null and ` + reservedOnly(visible.of("artifact", `own.ref_key`)) + ` as visible
+			select document.id, ` + reservedOnly(visible.of("artifact", `(select own.ref_key from artifacts own where own.id = document.id)`)) + ` as visible
 			from (select distinct own_doc as id from nodes where own_doc is not null) document
-			left join artifacts own on own.id = document.id
 		),
 		specs as materialized (
 			select issue.issue_key, spec.id, ` + reservedOnly(visible.of("artifact", `spec.ref_key`)) + ` as visible

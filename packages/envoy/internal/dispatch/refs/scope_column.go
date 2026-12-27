@@ -53,7 +53,7 @@ var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
 		left join artifacts own on own.id = ` + commentOwnScope
 
 func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
-	return `own.id is not null and ` + visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)
+	return visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)
 }
 
 func commentScopeWalk(start string, visible scopeVisibility) string {
@@ -112,7 +112,7 @@ func sourceScope(kind string, visible scopeVisibility) string {
 	case "artifact":
 		return `scope_source.id::text`
 	case "ask":
-		return `(select s.id::text ` + askScopeFrom(`scope_source.id`, visible) + `)`
+		return `(select ` + askScope + `::text ` + askScopeFrom(`scope_source.id`, visible) + `)`
 	case "comment":
 		return `(with recursive ` + commentScopeWalk(`scope_source.id`, visible) + `
 		select doc_id::text from resolved)`
@@ -173,7 +173,7 @@ func (scope loaderScopeAccess) source(kind string) string {
 	switch kind {
 	case "ask":
 		document := askScopeUsing("k", "ks", scope.document)
-		return `(select s.id::text ` + askScopeFromUsing(`scope_source.id`, visible, document) +
+		return `(select ` + document + `::text ` + askScopeFromUsing(`scope_source.id`, visible, document) +
 			` and ` + scope.readable("ask", `k.id`) + `)`
 	case "comment":
 		return `(with recursive ` + scope.commentWalk(`scope_source.id`, visible) + `
