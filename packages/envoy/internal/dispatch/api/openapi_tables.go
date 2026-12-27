@@ -25,10 +25,13 @@ import (
 )
 
 var schemaNames = map[reflect.Type]string{
-	reflect.TypeOf(issueSummary{}):                    "IssueReferenceSummary",
-	reflect.TypeOf(openAskOwner{}):                    "OpenAskItemOwner",
-	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
-	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(issueSummary{}):         "IssueReferenceSummary",
+	reflect.TypeOf(openAskOwner{}):         "OpenAskItemOwner",
+	reflect.TypeOf(myAnswerItemV2{}):       "MyAnswerRow",
+	reflect.TypeOf(page[myAnswerItemV2]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(myAnswerV2{}):           "MyAnswerRowAnswer",
+	reflect.TypeOf(myReplyV2{}):            "MyAnswerRowReply",
+	reflect.TypeOf(myAgreementV2{}):        "MyAnswerAgreement",
 
 	reflect.TypeOf(acceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(acceptedDelivery{}):         "AcceptedMessageDelivery",
@@ -196,7 +199,8 @@ type itemUnion struct {
 }
 
 var itemUnions = map[reflect.Type]itemUnion{
-	reflect.TypeOf(markItemV2{}): {Key: "kind", Arms: markArms},
+	reflect.TypeOf(markItemV2{}):     {Key: "kind", Arms: markArms},
+	reflect.TypeOf(myAnswerItemV2{}): {Key: "kind", Arms: map[string]any{"answer": myAnswerV2{}, "reply": myReplyV2{}}},
 }
 
 var (

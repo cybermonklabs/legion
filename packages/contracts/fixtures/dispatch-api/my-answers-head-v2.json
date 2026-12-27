@@ -24,6 +24,7 @@
       }
     },
     {
+      "agreement": null,
       "answer": {
         "act": {
           "scopes": [
@@ -47,6 +48,7 @@
       "at": "2026-01-01T00:00:02Z",
       "current": true,
       "edited_at": null,
+      "event_id": 2,
       "kind": "answer",
       "owner": {
         "issue": {
@@ -56,9 +58,18 @@
       },
       "question": "Which region?",
       "question_document": "00000000-0000-4000-8000-000000000002",
-      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000005"
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000005",
+      "through_token": {
+        "scopes": [
+          "person",
+          "approve"
+        ],
+        "session": "session-owner-proxy",
+        "token_name": "owner-proxy"
+      }
     },
     {
+      "agreement": null,
       "answer": {
         "at": "2026-01-01T00:00:01Z",
         "selected": [
@@ -73,6 +84,7 @@
       "at": "2026-01-01T00:00:01Z",
       "current": true,
       "edited_at": null,
+      "event_id": 1,
       "kind": "answer",
       "owner": {
         "issue": {
@@ -82,7 +94,8 @@
       },
       "question": "Which transport?",
       "question_document": "00000000-0000-4000-8000-000000000002",
-      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000006"
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000006",
+      "through_token": null
     }
   ],
   "limit": 50,

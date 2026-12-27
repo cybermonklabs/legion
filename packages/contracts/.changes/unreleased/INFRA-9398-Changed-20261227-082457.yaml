@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `MyAnswerRow` of `@legion/contracts/dispatch-api-v2`, the item of `GET /api/v2/me/answers`, is now
+  keyed by `kind`: `MyAnswerRowAnswer` for `answer` and `MyAnswerRowReply` for `reply`. An answer
+  carries three new required members: `event_id`, the id of its `ask.answered` event; `through_token`
+  (`MyAnswerToken`), the personal token it was made through, null for an answer given in the browser;
+  and `agreement` (`MyAnswerAgreement`), the caller's agree mark on it, null where they made none,
+  with `agreed_at`, `change` (`MyAgreementChange`, the first answer the ask took after it, null while
+  it took none) and `through_token` (`MyAgreementToken`, null for a mark made in the browser). A reply
+  carries none of the three. `fixtures/dispatch-api/my-answers-head-v2.json` records the new read.
+time: 2026-12-27T08:24:57Z
+custom:
+  Issue: INFRA-9398

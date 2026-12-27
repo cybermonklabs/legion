@@ -489,12 +489,17 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
 		t.Fatal(err)
 	}
-	v1Only := []string{"project", "root", "event_id", "through_token", "waiting_on_person"}
+	v1Only := []string{"project", "root", "waiting_on_person"}
 	for _, row := range old.Items {
 		for _, property := range v1Only {
 			if _, exists := row[property]; exists {
-				t.Fatalf("frozen v2 answer carries v1-only %s: %s", property, v2.Body)
+				t.Fatalf("a v2 answer carries v1-only %s: %s", property, v2.Body)
 			}
+		}
+		// agreement is v2's alone, and v1 omits the through_token that v2 names null.
+		delete(row, "agreement")
+		if token, named := row["through_token"]; named && token == nil {
+			delete(row, "through_token")
 		}
 	}
 	for _, row := range current.Rows {
@@ -503,7 +508,7 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 		}
 	}
 	if !reflect.DeepEqual(current.Rows, old.Items) || current.Total != old.Total {
-		t.Fatalf("v1's existing properties differ from the frozen v2 row: v1=%s v2=%s", v1.Body, v2.Body)
+		t.Fatalf("v1's rows differ from v2's items in the members both carry: v1=%s v2=%s", v1.Body, v2.Body)
 	}
 	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
 	var read struct {

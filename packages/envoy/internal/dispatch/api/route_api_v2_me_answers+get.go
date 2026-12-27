@@ -1,10 +1,6 @@
 package api
 
-import (
-	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-)
+import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -12,13 +8,14 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightUntilPrivate,
 		Read:  declaredRead("GET /api/v1/me/answers"),
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +
-			"first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current " +
-			"one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to " +
-			"200 (default 50) and offset; {items, total, limit, offset}.",
+			"first: each item is an answer (an ask.answered event's answer, whether it is still the ask's current " +
+			"one, the id of that event, the personal token it was made through, and the caller's agree mark on it) " +
+			"or a reply, keyed by kind, with the ask's question, state, owner and deep link. Needs the person scope. " +
+			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  s.listMyAnswersV2,
 		Resource: "answers", Kind: kindCollection,
 		Query:       myAnswersV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.MyAnswerItem]{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[myAnswerItemV2]{}},
 		List:        listBounds{Default: myAnswersDefaultLimit, Max: myAnswersMaxLimit},
 		OAuthScopes: v2PersonScope,
 		Refusals:    listRefusals(),

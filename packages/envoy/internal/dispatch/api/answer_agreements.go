@@ -253,13 +253,44 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		with page as (
+	rows, total, err := s.queryAgreements(ctx, `
 			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
 			from answer_agreements g
 			where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
 			order by g.agreed_at desc, g.answer_event_id desc
-			limit $3 offset $4
+			limit $3 offset $4`, login, askIDs, limit, offset)
+	if err != nil {
+		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
+	}
+	return model.MyAgreementsResponse{Rows: rows, Total: total, Limit: limit, Offset: offset}, nil
+}
+
+// readAgreementsOn reads the person's agree marks on the answers named by the ids of their
+// ask.answered events, keyed by that id: one read by the table's key, for a page of answers.
+func (s *server) readAgreementsOn(ctx context.Context, login string, answerEvents []int64) (map[int64]model.MyAgreementRow, error) {
+	marks := make(map[int64]model.MyAgreementRow, len(answerEvents))
+	if len(answerEvents) == 0 {
+		return marks, nil
+	}
+	rows, _, err := s.queryAgreements(ctx, `
+			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, 0::bigint as total
+			from answer_agreements g
+			where g.login = $1 and g.answer_event_id = any($2::bigint[])`, login, answerEvents)
+	if err != nil {
+		return nil, fmt.Errorf("read the agree marks on a page of answers: %w", err)
+	}
+	for _, row := range rows {
+		marks[row.AnswerEventID] = row
+	}
+	return marks, nil
+}
+
+// queryAgreements reads the agree marks that page, a select over answer_agreements g, lists, in its
+// order: for each, whether its answer is still its ask's current one, the first answer the ask took
+// after it, and the token it was made through. total is the page's own total column.
+func (s *server) queryAgreements(ctx context.Context, page string, args ...any) ([]model.MyAgreementRow, int, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		with page as (`+page+`
 		)
 		select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 		       a.state, a.answer, `+asks.NodeAnswerColumn("a")+`,
@@ -279,12 +310,13 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 			limit 1
 		) change on true
 		order by g.agreed_at desc, g.answer_event_id desc
-	`, login, askIDs, limit, offset)
+	`, args...)
 	if err != nil {
-		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
+		return nil, 0, err
 	}
 	defer rows.Close()
-	response := model.MyAgreementsResponse{Rows: []model.MyAgreementRow{}, Limit: limit, Offset: offset}
+	marks := []model.MyAgreementRow{}
+	total := 0
 	for rows.Next() {
 		var row model.MyAgreementRow
 		var markedAnswer, askAnswer, nodeAnswer, changedBy []byte
@@ -292,37 +324,37 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 		var changeID *int64
 		var changeAt *time.Time
 		var tokenID, session, tokenName *string
-		var total int64
+		var pageTotal int64
 		if err := rows.Scan(&row.AskID, &row.AnswerEventID, &row.AnswerAt, &row.AgreedAt, &markedAnswer,
-			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &tokenID, &session, &tokenName, &total); err != nil {
-			return model.MyAgreementsResponse{}, fmt.Errorf("scan my agreement: %w", err)
+			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &tokenID, &session, &tokenName, &pageTotal); err != nil {
+			return nil, 0, fmt.Errorf("scan my agreement: %w", err)
 		}
 		row.ThroughToken = agreementToken(tokenID, session, tokenName)
 		markedAt := row.AnswerAt
 		if markedAnswer != nil {
 			var marked model.AskAnswer
 			if err := json.Unmarshal(markedAnswer, &marked); err != nil {
-				return model.MyAgreementsResponse{}, fmt.Errorf("decode the answer event %d records: %w", row.AnswerEventID, err)
+				return nil, 0, fmt.Errorf("decode the answer event %d records: %w", row.AnswerEventID, err)
 			}
 			markedAt = marked.At
 		}
 		ask, err := asks.ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
 		if err != nil {
-			return model.MyAgreementsResponse{}, err
+			return nil, 0, err
 		}
 		row.Current = answerIsCurrent(markedAt, ask)
 		if changeID != nil {
 			change := &model.MyAgreementChange{AnswerEventID: *changeID, At: *changeAt}
 			if err := json.Unmarshal(changedBy, &change.By); err != nil {
-				return model.MyAgreementsResponse{}, fmt.Errorf("decode the actor of answer event %d: %w", *changeID, err)
+				return nil, 0, fmt.Errorf("decode the actor of answer event %d: %w", *changeID, err)
 			}
 			row.Change = change
 		}
-		response.Total = int(total)
-		response.Rows = append(response.Rows, row)
+		total = int(pageTotal)
+		marks = append(marks, row)
 	}
 	if err := rows.Err(); err != nil {
-		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
+		return nil, 0, err
 	}
-	return response, nil
+	return marks, total, nil
 }

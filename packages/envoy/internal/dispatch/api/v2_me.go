@@ -198,6 +198,43 @@ type myAnswersV2Query struct {
 	pageQuery
 }
 
+// myAnswerItemV2 is one item of GET /api/v2/me/answers, keyed by kind: an answer the caller gave
+// (myAnswerV2) or a reply they wrote on an ask (myReplyV2). Only an answer carries its event, the
+// token it was made through and the caller's agree mark on it.
+type myAnswerItemV2 struct {
+	Kind string `json:"kind" enum:"answer,reply"`
+	arm  any
+}
+
+func (item myAnswerItemV2) MarshalJSON() ([]byte, error) {
+	return json.Marshal(item.arm)
+}
+
+// myAnswerV2 is an answer the caller gave: the id of its ask.answered event, which an agree mark
+// names; the personal token it was made through, null for an answer given in the browser; and the
+// caller's agree mark on it, null where they made none.
+type myAnswerV2 struct {
+	displaymodel.MyAnswerItem
+	EventID      int64                `json:"event_id"`
+	ThroughToken *model.MyAnswerToken `json:"through_token"`
+	Agreement    *myAgreementV2       `json:"agreement"`
+}
+
+// myReplyV2 is a reply the caller wrote on an ask.
+type myReplyV2 struct {
+	displaymodel.MyAnswerItem
+}
+
+// myAgreementV2 is the caller's agree mark on one answer: when they made it, the first answer the
+// ask took after that answer, null while it took none, and the agent's act the mark was made
+// through, null on a mark made in the browser. Whether the answer is still current is the
+// answer's own current.
+type myAgreementV2 struct {
+	AgreedAt     time.Time                `json:"agreed_at"`
+	Change       *model.MyAgreementChange `json:"change"`
+	ThroughToken *model.MyAgreementToken  `json:"through_token"`
+}
+
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -210,13 +247,31 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
 		answers.Total = first.Total
 	}
+	var events []int64
+	for _, row := range answers.Rows {
+		if row.Kind == "answer" {
+			events = append(events, *row.EventID)
+		}
+	}
+	var marks map[int64]model.MyAgreementRow
+	if err == nil {
+		marks, err = s.readAgreementsOn(r.Context(), model.CanonicalLogin(caller.ID), events)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index := range answers.Rows {
-		items[index] = answers.Rows[index].MyAnswerItem
+	items := make([]myAnswerItemV2, len(answers.Rows))
+	for index, row := range answers.Rows {
+		if row.Kind != "answer" {
+			items[index] = myAnswerItemV2{Kind: row.Kind, arm: myReplyV2{row.MyAnswerItem}}
+			continue
+		}
+		answer := myAnswerV2{MyAnswerItem: row.MyAnswerItem, EventID: *row.EventID, ThroughToken: row.ThroughToken}
+		if mark, marked := marks[*row.EventID]; marked {
+			answer.Agreement = &myAgreementV2{AgreedAt: mark.AgreedAt, Change: mark.Change, ThroughToken: mark.ThroughToken}
+		}
+		items[index] = myAnswerItemV2{Kind: row.Kind, arm: answer}
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
 }
