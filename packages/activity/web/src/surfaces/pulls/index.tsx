@@ -267,22 +267,9 @@ function HowWeCount() {
   );
 }
 
-function PageHeader({
-  label,
-  first,
-  children,
-}: {
-  label: string;
-  first: PullsList | undefined;
-  children?: ReactNode;
-}) {
+function PageHeader({ first, children }: { first: PullsList | undefined; children?: ReactNode }) {
   return (
     <div className="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 max-[40rem]:mb-2 max-[40rem]:items-center max-[40rem]:justify-start max-[40rem]:gap-x-3">
-      <div className="max-[40rem]:sr-only">
-        <p className="eyebrow">Activity explorer</p>
-        <h1>Pull requests</h1>
-        <p className="text-text-muted">{label}</p>
-      </div>
       {first && <CoverageNotice receipt={first.receipt} />}
       {children}
     </div>
@@ -387,11 +374,10 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
   }, [targetKey]);
 
   const main =
-    "group/pulls mx-auto w-full max-w-screen-2xl px-4 pt-6 pb-8 wrap-anywhere md:px-6 xl:px-8 max-[40rem]:pt-3";
+    "group/pulls w-full wrap-anywhere";
   if (experiments)
     return (
       <main className={main}>
-        <PageHeader label="Pull requests credited to issues in scope" first={undefined} />
         <EmptyState
           label="Pull requests for experiments"
           marks={{ "data-empty": "experiments" }}
@@ -402,10 +388,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
 
   return (
     <main className={main} data-detail={target ? "" : undefined}>
-      <PageHeader
-        label={first?.receipt.label ?? "Pull requests credited to issues in scope"}
-        first={first}
-      >
+      <PageHeader first={first}>
         <div
           className={`flex basis-full flex-wrap items-center gap-x-4 gap-y-1 border-y border-border py-2 max-[40rem]:hidden ${fullRowWhenOpen}`}
         >

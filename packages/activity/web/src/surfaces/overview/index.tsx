@@ -71,7 +71,6 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
   if (!query.data) {
     return (
       <main className="overview">
-        <h1>Overview</h1>
         {query.error ? (
           <LoadError error={query.error} reload={reload} />
         ) : (

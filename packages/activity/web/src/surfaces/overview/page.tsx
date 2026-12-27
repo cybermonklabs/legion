@@ -76,7 +76,6 @@ export function OverviewPage({
 }) {
   const { activity, work, claims, receipt } = overview;
   const scope = receipt.scope;
-  const title = scope.kind === "project" ? `${scope.project} project` : receipt.label;
   const lists = { checkin, receipt, selection, since, observedAt, reload };
   // The one line of gaps, and with it the sentences the production card must not repeat.
   const shown = shownClaims(overview, checkin);
@@ -90,9 +89,7 @@ export function OverviewPage({
     >
       <div className="overview-intro">
         <div>
-          <h1>{title}</h1>
           <p className="overview-muted">
-            Overview ·{" "}
             {scope.kind === "experiments" ? (
               <>
                 <Claimed figure="sessions" claim={claims.sessions} value={activity.linkedSessions}>

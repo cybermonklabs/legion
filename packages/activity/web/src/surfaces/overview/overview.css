@@ -1,7 +1,5 @@
 .overview {
-  width: min(100%, 1440px);
-  margin-inline: auto;
-  padding: 24px clamp(14px, 3.5vw, 48px) 48px;
+  width: 100%;
   color: var(--color-text);
 }
 .overview-intro,
@@ -16,13 +14,6 @@
 .overview-intro {
   justify-content: space-between;
   margin-block-end: 15px;
-}
-.overview h1 {
-  font-size: clamp(1.45rem, 3vw, 2.15rem);
-  font-weight: 680;
-  line-height: 1.15;
-  letter-spacing: -0.025em;
-  overflow-wrap: anywhere;
 }
 .overview-intro p {
   margin-top: 5px;
@@ -66,7 +57,7 @@
 .overview-card {
   background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: 10px;
+  border-radius: 0.5rem;
   min-width: 0;
 }
 .overview-kpi {

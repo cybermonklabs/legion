@@ -61,6 +61,18 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# The stylesheet, font and class strings that the activity prototype uses, so that its pages look
+# like Dispatch's pages.
+filegroup(
+    name = "web_look",
+    srcs = [
+        "web/src/fonts/inter/InterVariable-subset.woff2",
+        "web/src/styles.css",
+        "web/src/theme/shell-classes.ts",
+    ],
+    visibility = ["//packages/activity:__pkg__"],
+)
+
 filegroup(
     name = "web_unit_closure_srcs",
     testonly = True,

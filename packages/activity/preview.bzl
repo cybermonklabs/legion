@@ -14,6 +14,7 @@ def activity_preview_targets():
         "tsconfig.json",
         "vite.config.ts",
         "//packages/design:srcs",
+        "//packages/dispatch:web_look",
     ]
     bun_build(
         name = "preview",

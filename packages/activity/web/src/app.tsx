@@ -2,6 +2,21 @@ import { EmptyState } from "@legion/design/compositions";
 import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, useCallback, useEffect, useState } from "react";
 import {
+  borderDefault,
+  canvasText,
+  railActiveBg,
+  railBg,
+  railBorder,
+  railHoverBg,
+  railMutedText,
+  railSecondaryText,
+  railText,
+  secondaryButtonCompact,
+  surfaceBg,
+  textMutedOnSurface,
+  textPrimaryOnCanvas,
+} from "../../../dispatch/web/src/theme/shell-classes";
+import {
   type Scope,
   type Selection,
   selectionFrom,
@@ -20,6 +35,16 @@ function currentAddress() {
   return readAddress(pathname, search, resolveSurface(pathname)?.queryParameters);
 }
 
+// The name of what the pages show, as the page header and the scope control both say it.
+function scopeLabel(scope: Scope) {
+  return scope.kind === "roots"
+    ? scope.roots.join(" + ")
+    : scope.kind === "project"
+      ? `${scope.project} project`
+      : scope.kind === "experiments"
+        ? `Experiments: ${scope.ids.join(" + ")}`
+        : "All projects";
+}
 function ScopePicker({
   scope,
   commit,
@@ -31,14 +56,7 @@ function ScopePicker({
   const [kind, setKind] = useState(scope.kind);
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
-  const label =
-    scope.kind === "roots"
-      ? scope.roots.join(" + ")
-      : scope.kind === "project"
-        ? `${scope.project} project`
-        : scope.kind === "experiments"
-          ? scope.ids.join(" + ")
-          : "All projects";
+  const label = scopeLabel(scope);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -84,9 +102,8 @@ function ScopePicker({
         setOpen(next);
       }}
     >
-      <PopoverTrigger aria-label={`Scope: ${label}`} className="control scope-trigger">
-        <span className="control-tag">Scope</span> <span className="truncate">{label}</span>{" "}
-        <span aria-hidden="true">⌄</span>
+      <PopoverTrigger aria-label={`Change scope: ${label}`} className={secondaryButtonCompact}>
+        Change scope
       </PopoverTrigger>
       <PopoverPopup align="end" className="picker-popup">
         <form onSubmit={submit}>
@@ -170,13 +187,16 @@ function WindowPicker({
   }
 
   return (
-    <div className="window-picker">
-      <label className="control">
-        <span className="control-tag" aria-hidden="true">
+    <div className="flex flex-none items-center gap-1">
+      <label
+        className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-2 text-xs font-medium sm:min-h-7 ${borderDefault} ${surfaceBg}`}
+      >
+        <span className={textMutedOnSurface} aria-hidden="true">
           Window
         </span>
         <select
           aria-label="Window"
+          className="min-w-0 border-0 bg-transparent"
           value={value}
           onChange={(event) => {
             if (event.target.value === "custom") setOpen(true);
@@ -196,7 +216,7 @@ function WindowPicker({
             setOpen(next);
           }}
         >
-          <PopoverTrigger aria-label="Edit custom dates" className="control edit-window">
+          <PopoverTrigger aria-label="Edit custom dates" className={secondaryButtonCompact}>
             Edit
           </PopoverTrigger>
           <PopoverPopup align="end" className="picker-popup">
@@ -304,82 +324,146 @@ export function App() {
   function hrefFor(path: string) {
     return pageHref(path, address, resolveSurface(path) === surface);
   }
+  const views = surfaces.map((item) => ({
+    item,
+    href: hrefFor(item.path),
+    current: surface === item,
+  }));
   return (
-    <>
-      <header className="shell">
-        <a className="brand" href={hrefFor("/")} onClick={follow}>
-          <svg className="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M5 17V7h3v7h4v3zm8 0V7h6v3h-3v4h3v3z" fill="currentColor" />
-          </svg>
-          <span>
-            Legion <strong>Activity</strong>
-          </span>
+    <div className={`min-h-dvh xl:flex ${canvasText}`}>
+      <aside
+        aria-label="Activity"
+        className={`hidden xl:sticky xl:top-0 xl:flex xl:h-dvh xl:w-72 xl:shrink-0 xl:flex-col xl:border-r xl:p-5 ${railBorder} ${railBg} ${railText}`}
+      >
+        <a className="text-lg font-semibold" href={hrefFor("/")} onClick={follow}>
+          Activity
         </a>
-        <nav className="surface-nav" aria-label="Activity views">
-          {surfaces.map((item) => (
+        <p className={`mt-1 text-sm ${railMutedText}`}>What the agents did, and what holds work</p>
+        <nav aria-label="Activity views" className="mt-6 flex flex-col gap-1">
+          {views.map(({ item, href, current }) => (
             <a
               key={item.path}
-              href={hrefFor(item.path)}
+              href={href}
               onClick={follow}
-              aria-current={surface === item ? "page" : undefined}
+              aria-current={current ? "page" : undefined}
+              className={`rounded-lg px-3 py-2 text-sm font-medium ${
+                current ? railActiveBg : `${railSecondaryText} ${railHoverBg}`
+              }`}
             >
               {item.label}
             </a>
           ))}
         </nav>
         {selection && (
-          <div className="shell-controls">
-            <ScopePicker
-              scope={selection.scope}
-              commit={(values) =>
-                update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
-              }
-            />
-            <WindowPicker
-              window={selection.window}
-              availableWindow={windowRead?.selection === selection ? windowRead.window : undefined}
-              commit={(values) => update(windowKeys, values)}
-            />
-            <Button aria-keyshortcuts="Control+K Meta+K" onClick={() => ask(selection)}>
-              Ask
-            </Button>
-          </div>
+          <button
+            type="button"
+            aria-keyshortcuts="Control+K Meta+K"
+            onClick={() => ask(selection)}
+            className={`mt-4 flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium ${railSecondaryText} ${railHoverBg}`}
+          >
+            Ask a question
+            <kbd className={`text-xs ${railMutedText}`}>Ctrl K</kbd>
+          </button>
         )}
-      </header>
-      <WarmingNotice />
-      {updated && (
-        <div className="load-error" role="status">
-          <span>The app was updated. Reload the page.</span>
-          <Button variant="secondary-compact" onClick={() => location.reload()}>
-            Reload
-          </Button>
+      </aside>
+      <div className="min-w-0 flex-1">
+        <div
+          className={`overflow-x-auto border-b px-2 py-2 xl:hidden ${railBorder} ${railBg} ${railText}`}
+        >
+          <nav aria-label="Activity views" className="flex gap-0.5">
+            {views.map(({ item, href, current }) => (
+              <a
+                key={item.path}
+                href={href}
+                onClick={follow}
+                aria-current={current ? "page" : undefined}
+                className={`whitespace-nowrap rounded-lg px-2 py-1 text-sm font-medium ${
+                  current ? railActiveBg : `${railSecondaryText} ${railHoverBg}`
+                }`}
+              >
+                {item.label}
+              </a>
+            ))}
+          </nav>
         </div>
-      )}
-      {selection && View ? (
-        <View
-          selection={selection}
-          setSelection={(next) =>
-            update([...scopeKeys, ...windowKeys], selectionParams(next), scopeReset(next.scope))
-          }
-          onWindowRead={setWindowRead}
-          queryParameters={address.queryParameters}
-          setQueryParameters={(next) =>
-            update(surface?.queryParameters?.map(({ name }) => name) ?? [], next)
-          }
-          ask={ask}
-        />
-      ) : (
-        <main className="shell-empty">
-          <h1>{address.error ? "Invalid selection" : "Page not found"}</h1>
-          <EmptyState
-            label="Activity view unavailable"
-            message={address.error ?? "This activity view is not registered."}
-          />
-          <a className="text-link" href="/" onClick={follow}>
-            Open Activity
-          </a>
-        </main>
-      )}
+        <div className="px-3.5 pt-3 pb-10 md:px-7 xl:pt-6">
+          {selection && surface && (
+            <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
+              <div className="flex flex-wrap items-center gap-2 md:min-h-12">
+                <h1
+                  className={`shrink-0 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+                  tabIndex={-1}
+                >
+                  {surface.label}
+                </h1>
+                <div className="flex flex-wrap items-center gap-2 md:ml-auto">
+                  <WindowPicker
+                    window={selection.window}
+                    availableWindow={
+                      windowRead?.selection === selection ? windowRead.window : undefined
+                    }
+                    commit={(values) => update(windowKeys, values)}
+                  />
+                  <span className="xl:hidden">
+                    <Button
+                      variant="secondary-compact"
+                      aria-keyshortcuts="Control+K Meta+K"
+                      onClick={() => ask(selection)}
+                    >
+                      Ask
+                    </Button>
+                  </span>
+                </div>
+              </div>
+              <div className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnSurface}`}>
+                <span className="min-w-0 wrap-anywhere">{scopeLabel(selection.scope)}</span>
+                <ScopePicker
+                  scope={selection.scope}
+                  commit={(values) =>
+                    update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
+                  }
+                />
+              </div>
+            </header>
+          )}
+          <WarmingNotice />
+          {updated && (
+            <div className="load-error" role="status">
+              <span>The app was updated. Reload the page.</span>
+              <Button variant="secondary-compact" onClick={() => location.reload()}>
+                Reload
+              </Button>
+            </div>
+          )}
+          {selection && View ? (
+            <View
+              selection={selection}
+              setSelection={(next) =>
+                update([...scopeKeys, ...windowKeys], selectionParams(next), scopeReset(next.scope))
+              }
+              onWindowRead={setWindowRead}
+              queryParameters={address.queryParameters}
+              setQueryParameters={(next) =>
+                update(surface?.queryParameters?.map(({ name }) => name) ?? [], next)
+              }
+              ask={ask}
+            />
+          ) : (
+            <main className="shell-empty">
+              <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+                {address.error ? "Invalid selection" : "Page not found"}
+              </h1>
+              <EmptyState
+                label="Activity view unavailable"
+                message={address.error ?? "This activity view is not registered."}
+              />
+              <a className="text-link" href="/" onClick={follow}>
+                Open Activity
+              </a>
+            </main>
+          )}
+        </div>
+      </div>
       {asking && (
         <AskDrawer
           request={asking.request}
@@ -387,6 +471,6 @@ export function App() {
           onOpenChange={(open) => setAsking((current) => current && { ...current, open })}
         />
       )}
-    </>
+    </div>
   );
 }

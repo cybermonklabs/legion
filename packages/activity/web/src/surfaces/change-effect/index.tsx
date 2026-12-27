@@ -124,14 +124,11 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
       ? cases.data?.rows.find(({ id }) => id === comparison.caseId)?.note
       : undefined;
   return (
-    <main className="mx-auto grid min-w-0 max-w-7xl gap-4 px-4 py-5 sm:px-8 sm:py-7">
-      <header className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight">Change effect</h1>
-        <p className="mt-1 max-w-2xl text-text-muted">
-          Compare the same measure before and after a merge or deployment. The comparison uses the
-          exact repository, not the issue scope or time window in the navigation bar.
-        </p>
-      </header>
+    <main className="grid min-w-0 gap-4">
+      <p className="max-w-2xl text-text-muted">
+        Compare the same measure before and after a merge or deployment. The comparison uses the
+        exact repository, not the scope or the window above.
+      </p>
 
       {cases.data && cases.data.rows.length > 0 && (
         <section>

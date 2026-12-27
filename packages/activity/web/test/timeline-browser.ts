@@ -45,16 +45,18 @@ try {
     "--init-script",
     fileURLToPath(new URL("./timeline-browser-init.js", import.meta.url)),
     "open",
-    `${origin}/${sample}`
+    `${origin}/timeline${sample}`
   );
   // The desktop width that the effort check below names.
   await browser("set", "viewport", "1280", "900");
   await find("h1");
   assert.equal(await evaluate('document.querySelector("h1").textContent'), "Timeline");
   await text("Measure browser activity");
-  // Other surfaces add their own links after it, so only the Timeline's place is fixed here.
-  const nav = await evaluate('[...document.querySelectorAll("nav a")].map(a => a.textContent)');
-  assert.equal(nav[0], "Timeline", `Nav links: ${JSON.stringify(nav)}`);
+  // The menu marks the Timeline as the page shown.
+  const current = await evaluate(
+    '[...document.querySelectorAll("nav a[aria-current=page]")].filter(a => a.offsetParent).map(a => a.textContent)'
+  );
+  assert.deepEqual(current, ["Timeline"], `Current menu links: ${JSON.stringify(current)}`);
   await text("Partial coverage");
   await text("Issues are sorted by active effort in this window, highest first.");
   // The order sentence starts where the table's first column starts, and the line also says,
@@ -347,7 +349,7 @@ try {
   await click("Expand TEST-1");
   await text("Their subagents: unknown.");
   await click("Collapse TEST-1");
-  await click("Scope: TEST-1 + TEST-2");
+  await click("Change scope: TEST-1 + TEST-2");
   await browser("find", "label", "Root issue keys", "fill", "TEST-999");
   await click("Apply scope");
   await text("No issues in this scope");
@@ -428,7 +430,7 @@ try {
 
   await browser("open", `${origin}/timeline${sample}`);
   await text("TEST-1");
-  await click("Scope: TEST-1 + TEST-2");
+  await click("Change scope: TEST-1 + TEST-2");
   await browser("select", "form select", "Experiments");
   await browser("find", "label", "Experiment IDs", "fill", "Trial-A");
   await click("Apply scope");
@@ -474,6 +476,7 @@ try {
     "Summary",
     "Time split",
     "Transcript",
+    "Skills",
   ]);
   await text("experiment-fixture-host");
   await text("experiment-fixture-session");
@@ -491,7 +494,7 @@ try {
     ]
   );
   await click("Close inspector");
-  await click("Scope: Trial-A");
+  await click("Change scope: Experiments: Trial-A");
   await browser("find", "label", "Experiment IDs", "fill", "trial-a");
   await click("Apply scope");
   await text("No experiments in this scope");

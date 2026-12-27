@@ -402,7 +402,7 @@ async function laptop(api: PullsServer) {
     }
   );
   await checkLayout(1280);
-  await click("Scope: DEMO-1");
+  await click("Change scope: DEMO-1");
   await browser("find", "label", "Root issue keys", "fill", "DEMO-3");
   await click("Apply scope");
   await until(`new URLSearchParams(location.search).get('root') === 'DEMO-3'`);

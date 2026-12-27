@@ -1,6 +1,8 @@
-@import "tailwindcss";
-@import "@legion/design/theme.css";
+/* Dispatch's own stylesheet: its fonts, colours and Tailwind theme, so these pages look like
+   Dispatch and can move into it unchanged. */
+@import "../../../dispatch/web/src/styles.css";
 @source "../../../design/src";
+@source "../../../dispatch/web/src/theme/shell-classes.ts";
 
 :root {
   color-scheme: light dark;
@@ -16,14 +18,6 @@
 }
 
 body {
-  margin: 0;
-  color: var(--color-text);
-  background: var(--color-bg);
-  font:
-    400 14px / 1.5 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
@@ -40,63 +34,6 @@ button:disabled {
   cursor: default;
 }
 
-.shell {
-  display: flex;
-  min-height: 62px;
-  align-items: stretch;
-  gap: clamp(12px, 3vw, 40px);
-  padding-inline: clamp(14px, 3.5vw, 52px);
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
-}
-.brand {
-  display: flex;
-  align-items: center;
-  flex: none;
-  gap: 9px;
-  font-size: 15px;
-  white-space: nowrap;
-}
-.brand-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-}
-.brand strong {
-  font-weight: 650;
-}
-.surface-nav {
-  display: flex;
-  align-items: stretch;
-  min-width: 0;
-  gap: 2px;
-  overflow-x: auto;
-}
-.surface-nav a {
-  display: grid;
-  align-items: center;
-  padding-inline: 11px;
-  border-block: 2px solid transparent;
-  color: var(--color-text-muted);
-  white-space: nowrap;
-}
-.surface-nav a[aria-current] {
-  border-bottom-color: var(--color-accent);
-  color: var(--color-text);
-  font-weight: 650;
-}
-.surface-nav a:focus-visible {
-  outline-offset: -3px;
-}
-.shell-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin-inline-start: auto;
-}
 .control {
   display: inline-flex;
   align-items: center;
@@ -159,9 +96,10 @@ button:disabled {
   color: var(--color-danger);
 }
 .warming-notice {
-  margin: 0;
-  padding: 10px clamp(14px, 3.5vw, 52px);
-  border-bottom: 1px solid color-mix(in oklab, var(--color-attention) 50%, var(--color-border));
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklab, var(--color-attention) 50%, var(--color-border));
+  border-radius: 8px;
   background: var(--color-attention-tint);
   color: var(--color-attention-text);
   font-size: 13px;
@@ -181,9 +119,7 @@ button:disabled {
 
 .timeline,
 .shell-empty {
-  width: min(100%, 1600px);
-  margin-inline: auto;
-  padding: 26px clamp(14px, 3.5vw, 52px) 40px;
+  width: 100%;
 }
 .timeline-head {
   display: flex;
@@ -191,24 +127,6 @@ button:disabled {
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 17px;
-}
-.eyebrow {
-  color: var(--color-text-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-h1 {
-  margin: 1px 0 2px;
-  font-size: clamp(27px, 3.2vw, 38px);
-  line-height: 1.12;
-  letter-spacing: -0.035em;
-  font-weight: 680;
-}
-.timeline-subtitle {
-  color: var(--color-text-muted);
-  overflow-wrap: anywhere;
 }
 .coverage {
   position: relative;
@@ -325,7 +243,7 @@ h1 {
 .timeline-card {
   min-width: 0;
   border: 1px solid var(--color-border);
-  border-radius: 10px;
+  border-radius: 0.5rem;
   background: var(--color-surface);
 }
 .loading,

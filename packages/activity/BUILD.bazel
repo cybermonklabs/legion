@@ -106,6 +106,7 @@ _CONFIG = [
     "tsconfig.json",
     "vite.config.ts",
     "//packages/design:srcs",
+    "//packages/dispatch:web_look",
     "//packages/test-fixtures:srcs",
 ]
 

@@ -484,7 +484,7 @@ function TimelineRows({
   const restoreFocus = () =>
     invoker.current?.isConnected
       ? invoker.current
-      : tree.current?.closest("main")?.querySelector<HTMLElement>("h1");
+      : tree.current?.ownerDocument.querySelector<HTMLElement>("h1");
   const panel = inspector && (
     <Inspector
       key={inspector.serial}
@@ -729,18 +729,8 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
 
   return (
     <main className="timeline">
-      <header className="timeline-head">
-        <div>
-          <p className="eyebrow">Activity explorer</p>
-          <h1 tabIndex={-1}>Timeline</h1>
-          <p className="timeline-subtitle">
-            {first?.receipt.label ??
-              (experimentScope
-                ? "Experiments, roles, and sessions"
-                : "Issues, roles, and sessions")}
-          </p>
-        </div>
-        {coverage && (
+      {coverage && (
+        <header className="timeline-head">
           <CoverageNotice
             id="timeline-coverage"
             panelRef={coverageRef}
@@ -748,8 +738,8 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
             selectionIncomplete={selectionIncomplete}
             notices={coverage.notices}
           />
-        )}
-      </header>
+        </header>
+      )}
       {query.isPending && (
         <p className="loading" role="status">
           Loading timeline…
