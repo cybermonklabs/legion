@@ -67,7 +67,7 @@ export interface RecordRuntime {
   readonly confirmed: boolean;
   /** Reads what the journal holds, and takes an older plugin's state over, in one try. */
   open(): Promise<HostRead<RecordView>>;
-  /** Saves that this build ran first here, before a later start finds the journal in use. */
+  /** Saves once that this build ran first here, before a later start finds the journal in use. */
   begin(): Promise<void>;
   view(): Promise<RecordView>;
   save<Kind extends HostRecordKind>(kind: Kind, payload: HostRecordPayloads[Kind]): Promise<void>;
@@ -265,11 +265,26 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     };
   };
 
+  let begun: Promise<void> | undefined;
+  const begin = (): Promise<void> => {
+    begun ??= (async () => {
+      if ((await view()).initialization !== undefined) return;
+      await save("initialization", { firstUpgradedAt: 0, checkpoint: { sources: [] } });
+    })().catch((error: unknown) => {
+      begun = undefined;
+      throw error;
+    });
+    return begun;
+  };
+
   const showCard: RecordRuntime["showCard"] = async (identity, message, sendOptions) => {
     const send = host.sendMessageConfirmed;
     if (journal === undefined || send === undefined) {
       throw new Error("this host confirms no message");
     }
+    // Oh My Pi's first confirmation of a journal can wait for other sessions' writes. A card holds the
+    // model's requests while it waits, and an entry holds none.
+    await begin();
     await reach("before-hand", identity);
     cardsOut.add(identity);
     try {
@@ -294,10 +309,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     binding,
     confirmed: store.capability === "confirmed",
     open: () => takeOverRecords(records, Date.now()),
-    async begin() {
-      if ((await view()).initialization !== undefined) return;
-      await save("initialization", { firstUpgradedAt: 0, checkpoint: { sources: [] } });
-    },
+    begin,
     view,
     save,
     complete,

@@ -54,6 +54,12 @@ restoreEnvironment(["ENVOY_ROLE_TOPICS", "LEGION_HOST_RECORDS_PROOF_DIR"]);
 const HOUR = 60 * 60_000;
 const workDirectory = temporaryDirectories("host-records-");
 
+/** The entry with which a session's records begin, which goes ahead of its first card. */
+const beginsRecords = (row: JournalRow): boolean =>
+  (hostRecordsFromEntry(row) ?? []).some((record) =>
+    Bun.deepMatch({ kind: "initialization" }, record)
+  );
+
 const settlement = (
   host: { readonly settled: (inbox: string) => readonly string[] },
   inbox: string
@@ -240,7 +246,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       const raw = sessionMail("unrecorded");
       const journal = new ConfirmedJournal();
       const killed = await bootRecordedHost("unrecorded-killed", journal);
-      journal.hold((row) => row.type === "custom");
+      journal.hold((row) => row.type === "custom" && !beginsRecords(row));
       killed.relay(1, raw);
       await until(
         "the card in the conversation",
@@ -422,7 +428,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
         );
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("gap", journal);
-      journal.hold((row) => row.type === "custom");
+      journal.hold((row) => row.type === "custom" && !beginsRecords(row));
       const inbox = host.relay(8, sessionMail("after gap"), { gap });
       await until(
         "the gap's notice",
@@ -1978,6 +1984,68 @@ recordsConformance({
       close: async () => undefined,
     };
   },
+});
+
+describe("the first card of a journal", () => {
+  /** Where the journal holds the entry with which this session's records begin. */
+  const begun = (journal: ConfirmedJournal): number =>
+    journal.rows.findIndex((row) =>
+      (hostRecordsFromEntry(row) ?? []).some((record) =>
+        Bun.deepMatch({ kind: "initialization", sessionId: journal.sessionId }, record)
+      )
+    );
+
+  test.each([
+    "a new session with no turn yet",
+    "a session after `/new`",
+    "a fork",
+  ])(
+    "%s saves an entry of its own before its first card",
+    async (start) =>
+      await inRow(async () => {
+      const first = new ConfirmedJournal();
+      const host = await bootRecordedHost("first-card", first);
+      if (start !== "a new session with no turn yet") {
+        const held = host.relay(1, sessionMail("before"));
+        await settlement(host, held);
+        const rows = start === "a fork" ? first.reopened().rows : [];
+        await host.switchTo(new ConfirmedJournal(rows, "ses_first_card"), "new");
+      }
+      const inbox = host.relay(2, sessionMail("first"));
+      await settlement(host, inbox);
+
+      expect(host.settled(inbox)).toEqual(["done"]);
+      const journal = host.journal();
+      const [card, ...others] = journal.cards("words first");
+      expect(others).toEqual([]);
+      expect(begun(journal)).toBeGreaterThanOrEqual(0);
+      expect(begun(journal)).toBeLessThan(journal.rows.findIndex((row) => row === card));
+    })()
+  );
+
+  test(
+    "cards wait, unsent and in order, while that entry cannot be saved",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("first-entry-held", journal);
+      journal.hold(beginsRecords);
+      const inboxes = [1, 2].map((seq) => host.relay(seq, sessionMail(`held-${seq}`)));
+      await until(
+        "the entry to wait for its store",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      expect(host.shown("words held-")).toEqual([]);
+      for (const inbox of inboxes) expect(host.settled(inbox)).toEqual([]);
+
+      journal.release();
+      for (const inbox of inboxes) await settlement(host, inbox);
+      for (const inbox of inboxes) expect(host.settled(inbox)).toEqual(["done"]);
+      expect(
+        host.shown("words held-").map(({ content }) => /words held-\d/.exec(content)?.[0])
+      ).toEqual(["words held-1", "words held-2"]);
+      expect(journal.rows.filter(beginsRecords)).toHaveLength(1);
+    })
+  );
 });
 
 describe("showCard under confirmed request durability", () => {
