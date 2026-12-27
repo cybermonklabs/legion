@@ -222,16 +222,18 @@ func (l *tasksLive) stepsRead() {
 
 func (l *tasksLive) readStepsUntil(holds func(key, out string) error) (string, error) {
 	l.t.Helper()
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
-		out, code := l.reads.steps()
-		wrong := holds(l.key, out)
+	var out string
+	var wrong error
+	testwait.Holds(stepRecordsWait, time.Second, func() bool {
+		var code int
+		out, code = l.reads.steps()
+		wrong = holds(l.key, out)
 		if code != 0 {
 			wrong = fmt.Errorf("`dispatch steps --issue %s` exited %d", l.key, code)
 		}
-		if wrong == nil || time.Now().After(deadline) {
-			return out, wrong
-		}
-	}
+		return wrong == nil
+	})
+	return out, wrong
 }
 
 func exampleTaskLines(state func(task string, place int) string) []string {
@@ -913,10 +915,16 @@ func (l *liveTasksRun) drainUntil(what string, stop func(taskStep) bool) (*stepC
 
 func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held func(queued []string)) (*stepClaimant, taskStep, bool) {
 	l.t.Helper()
-	deadline := time.Now().Add(stepRecordsWait)
+	var agent *stepClaimant
+	var reached taskStep
+	var queued []string
 	var quiet time.Time
-	for !l.done {
-		if got, ok := l.promptOn(); ok {
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		for !l.done {
+			got, ok := l.promptOn()
+			if !ok {
+				break
+			}
 			quiet = time.Time{}
 			step, isStep := taskStepOf(got.prompt)
 			if !isStep {
@@ -926,12 +934,15 @@ func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held 
 			l.take(got.agent, got.prompt, step)
 			l.played[l.key][got.agent.token] = true
 			if stop(step) {
-				return got.agent, step, true
+				agent, reached = got.agent, step
+				return true
 			}
 			l.workStep(got.agent, step)
-			continue
 		}
-		queued := l.queuedWork()
+		if l.done {
+			return true
+		}
+		queued = l.queuedWork()
 		switch {
 		case len(queued) > 0:
 			quiet = time.Time{}
@@ -940,19 +951,18 @@ func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held 
 		case time.Since(quiet) >= liveSettle:
 			l.note("the daemon had no more work for %s while the walk waited for %s: no agent of the issue was given a prompt, and no start, join, launch or delivery of it was on its way, for %s",
 				l.key, what, liveSettle)
-			return nil, taskStep{}, false
+			return true
 		}
-		if time.Now().After(deadline) {
-			l.tasksNow("when the drain for " + what + " ended")
-			if held != nil {
-				held(queued)
-			}
-			l.t.Fatalf("the daemon still held %v of %s after %s, so its work for the issue never drained while the walk waited for %s",
-				queued, l.key, stepRecordsWait, what)
+		return false
+	}) {
+		l.tasksNow("when the drain for " + what + " ended")
+		if held != nil {
+			held(queued)
 		}
-		time.Sleep(100 * time.Millisecond)
+		l.t.Fatalf("the daemon still held %v of %s after %s, so its work for the issue never drained while the walk waited for %s",
+			queued, l.key, stepRecordsWait, what)
 	}
-	return nil, taskStep{}, false
+	return agent, reached, agent != nil
 }
 
 func (l *liveTasksRun) queuedWork() []string {

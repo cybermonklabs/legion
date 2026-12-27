@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -734,25 +735,24 @@ func (j *joinedRun) restartAt(at string) {
 
 func (j *joinedRun) settle(when string) string {
 	j.t.Helper()
-	deadline := time.Now().Add(stepRecordsWait)
 	var quiet time.Time
-	last := ""
-	for {
-		held, unsettled := j.standing(), j.unsettled()
+	var held, last string
+	var unsettled []string
+	if !testwait.Holds(stepRecordsWait, 250*time.Millisecond, func() bool {
+		held, unsettled = j.standing(), j.unsettled()
 		switch {
 		case len(unsettled) > 0 || held != last:
 			last, quiet = held, time.Time{}
 		case quiet.IsZero():
 			quiet = time.Now()
 		case time.Since(quiet) >= liveSettle:
-			return held
+			return true
 		}
-		if time.Now().After(deadline) {
-			j.note("%s, the daemon's work for %s had not settled after %s: %v; it holds %s", when, j.key, stepRecordsWait, unsettled, held)
-			return held
-		}
-		time.Sleep(250 * time.Millisecond)
+		return false
+	}) {
+		j.note("%s, the daemon's work for %s had not settled after %s: %v; it holds %s", when, j.key, stepRecordsWait, unsettled, held)
 	}
+	return held
 }
 
 func (j *joinedRun) unsettled() []string {
@@ -1051,13 +1051,14 @@ func (j *joinedRun) gateOpened() bool {
 
 func (j *joinedRun) gateOnceDrained() bool {
 	j.t.Helper()
-	deadline := time.Now().Add(stepRecordsWait)
+	var opened bool
+	var queued []string
 	var quiet time.Time
-	for {
-		if j.gateOpened() {
+	if !testwait.Holds(stepRecordsWait, time.Second, func() bool {
+		if opened = j.gateOpened(); opened {
 			return true
 		}
-		queued := j.queuedWork()
+		queued = j.queuedWork()
 		switch {
 		case len(queued) > 0:
 			quiet = time.Time{}
@@ -1065,14 +1066,13 @@ func (j *joinedRun) gateOnceDrained() bool {
 			quiet = time.Now()
 		case time.Since(quiet) >= liveSettle:
 			j.note("the merge gate of c still refused once the daemon had held no work of %s on its way for %s", j.key, liveSettle)
-			return false
+			return true
 		}
-		if time.Now().After(deadline) {
-			j.note("the merge gate of c still refused after %s, with %v of %s on its way", stepRecordsWait, queued, j.key)
-			return false
-		}
-		time.Sleep(time.Second)
+		return false
+	}) {
+		j.note("the merge gate of c still refused after %s, with %v of %s on its way", stepRecordsWait, queued, j.key)
 	}
+	return opened
 }
 
 func (j *joinedRun) rolledBack(what string, body func(ctx context.Context, tx pgx.Tx) error) {
