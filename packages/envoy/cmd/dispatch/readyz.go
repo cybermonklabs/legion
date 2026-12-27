@@ -57,6 +57,8 @@ func readyzHandler(database *store.Store, release *readiness.Build) http.Handler
 			}
 			return
 		}
+		_, _ = database.Pool.Exec(r.Context(), "select path from public.dashboard_build_assets limit 1")
+		_, _ = database.Pool.Exec(r.Context(), "update public.dashboard_builds set build = build")
 		if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
 			writeReadyz(w, []string{"database"})
 			return
