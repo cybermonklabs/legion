@@ -819,13 +819,12 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 		t.Fatalf("finish the queued start of the child architect: %v", err)
 	}
 
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
-	h.runtime.ScriptResume(refused, refused, refused)
+	h.runtime.ScriptResume(fake.SpawnResult{Err: architectPromptRefusal()})
 	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: childArchitect.token}); err == nil {
-		t.Fatal("the starts the runtime refused answered no error")
+		t.Fatal("the start the runtime refused for its prompt answered no error")
 	}
 	if state := h.stored(childArchitect.token).State; state != supervise.StateFailed {
-		t.Fatalf("the child architect whose every start was refused is %s, want failed: the case's own premise", state)
+		t.Fatalf("the child architect whose start was refused for its prompt is %s, want failed: the case's own premise; an architect spends no launch budget (R49), so only a refused prompt fails it", state)
 	}
 	if got, want := planner.owed(t), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {
 		t.Fatalf("the child's planner, its architect failed, is told %+v, want %+v", got, want)

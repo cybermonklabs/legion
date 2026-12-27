@@ -508,7 +508,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 }
 
 func TestHolderStatesInTheState(t *testing.T) {
-	f := &slotsFixture{cap: 12}
+	f := &slotsFixture{cap: 11}
 	admitted := slotsBefore(180)
 	implementing := func(key, rank string) record.Issue {
 		return slotsRoot(key, "in_progress", phase.Implementing, rank)
