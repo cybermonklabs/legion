@@ -1,5 +1,5 @@
 kind: Fixed
-body: 'The API test runner retains the corpus-only buffer-read measurement as an expected skip when no restored corpus is supplied. Real buffer-read comparisons still run through search-reads-compare.sh, and unrelated skips or failed measurements remain refused. The bulk writes behind the crossing cases of a search at a past time run without the server role''s 30 s statement timeout, so a slow machine no longer ends a fill while the test''s own deadline still bounds it.'
+body: 'The API test runner retains the corpus-only buffer-read measurement as an expected skip when no restored corpus is supplied. Real buffer-read comparisons still run through search-reads-compare.sh, and unrelated skips or failed measurements remain refused. The bulk writes that fill the databases of the crossing cases of a search at a past time, and of the other cases that share these fills, run without the server role''s 30 s statement timeout, so a slow machine no longer ends a fill while the test''s own deadline still bounds it.'
 time: 2026-12-26T18:31:00Z
 custom:
     Issue: pr12596
