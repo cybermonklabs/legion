@@ -421,7 +421,7 @@ type RequestKind struct {
 	Header, WithoutHeader, SubjectPrefix string
 }
 
-func ReplicaLossRequestKinds(mailboxes []string, routed bool) []RequestKind {
+func ReplicaLossRequestKinds(mailboxes []string, wakeLane string, routed bool) []RequestKind {
 	var kinds []RequestKind
 	add := func(name, subject, data string) {
 		kinds = append(kinds, RequestKind{Name: name, Request: Request{Subject: subject, Data: data}})
@@ -445,7 +445,7 @@ func ReplicaLossRequestKinds(mailboxes []string, routed bool) []RequestKind {
 		add("mailbox-fence get", MessageGet(native.MailboxStream), LastRead(mailboxFence))
 		add("mailbox-fence versions", MessageGet(native.MailboxStream), fmt.Sprintf(`"next_by_subj":%q`, mailboxFence))
 		add("mailbox-fence write", mailboxFence, "{")
-		for _, prefix := range []string{"context.", "authority.", "nonce."} {
+		for _, prefix := range []string{"context.", "authority.", "nonce.", "wake."} {
 			add("state index", StreamInfo(StateStream), IndexRead(StateSubject(prefix+token+".>")))
 		}
 		add("state chunk", "$JS.API.DIRECT.GET."+StateStream, fmt.Sprintf(`"multi_last":[%q`, checkpoint))
@@ -475,6 +475,7 @@ func ReplicaLossRequestKinds(mailboxes []string, routed bool) []RequestKind {
 		}
 		kinds = append(kinds, RequestKind{Name: "mailbox copy", Request: Request{Subject: mailbox}, Header: native.HeaderSourceSeq + ": ", WithoutHeader: native.HeaderMarker + ": "})
 		kinds = append(kinds, RequestKind{Name: "context state write", SubjectPrefix: StateSubject("context." + token + ".")})
+		kinds = append(kinds, RequestKind{Name: "recovery point write", SubjectPrefix: StateSubject("point." + token + ".")})
 		for _, subject := range []string{StateSubject("checkpoint." + token), mailbox} {
 			stream := StateStream
 			if subject == mailbox {
@@ -509,6 +510,7 @@ func ReplicaLossRequestKinds(mailboxes []string, routed bool) []RequestKind {
 	add("source read", MessageGet(bus.Stream), `{"seq":`)
 	add("control pass", store.ControlPassSubject, "{")
 	add("authority pass", native.AuthorityPassSubject, "{")
+	kinds = append(kinds, RequestKind{Name: "wake store", Request: Request{Subject: wakeLane, Data: `{"event_id":`}, Header: jetstream.MsgIDHeader + ": "})
 	if routed {
 		owner, checkpoint, live := StateSubject("owner.router"), StateSubject("checkpoint.router"), LivenessSubject("router")
 		add("router owner index", StreamInfo(StateStream), IndexRead(owner))

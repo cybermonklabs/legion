@@ -184,16 +184,16 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			window := fanouttest.TakeoverWindow(t, exchanges, 0, mailbox, src)
 			fanouttest.LogTakeoverCopy(t, window, renewed, took)
 			labels := fanouttest.DeleteLabels("0", leftover, mailboxFence)
-			fanouttest.LogTakeoverRequests(t, window, fanouttest.ReplicaLossRequestKinds([]string{mailbox}, false), labels...)
+			fanouttest.LogTakeoverRequests(t, window, fanouttest.ReplicaLossRequestKinds([]string{mailbox}, wakeLane(t), false), labels...)
 			if row.want == resumes {
 				fanouttest.RequireTakeoverBranches(t, window, 0, labels...)
 			}
 			complete := fanouttest.ThroughReplacedDelete(t, exchanges, window, mailboxFence)
-			fanouttest.LogTakeoverRequests(t, complete, fanouttest.ReplicaLossRequestKinds([]string{mailbox}, false), labels...)
+			fanouttest.LogTakeoverRequests(t, complete, fanouttest.ReplicaLossRequestKinds([]string{mailbox}, wakeLane(t), false), labels...)
 			fanouttest.RequireTakeoverFenceDeletes(t, complete, 0, labels...)
 			first := fanouttest.TakeoverWindow(t, initial.Exchanges(), 0, mailboxOf(t, sid, ctxN(1)), registration)
 			t.Log("replica A's initial acquisition of partition 0")
-			fanouttest.LogTakeoverRequests(t, first, fanouttest.ReplicaLossRequestKinds([]string{mailboxOf(t, sid, ctxN(1))}, false))
+			fanouttest.LogTakeoverRequests(t, first, fanouttest.ReplicaLossRequestKinds([]string{mailboxOf(t, sid, ctxN(1))}, wakeLane(t), false))
 			fanouttest.RequireTakeoverOrder(t, first, 0)
 			fanouttest.RequireReplacedDeletedAfterTheFirstCopy(t, exchanges, window, mailboxFence)
 			switch {
@@ -266,7 +266,7 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 	for p, sid := range sessions {
 		mailboxSubjects[p] = mailboxOf(t, sid, ctxN(1))
 	}
-	kinds := fanouttest.ReplicaLossRequestKinds(mailboxSubjects, false)
+	kinds := fanouttest.ReplicaLossRequestKinds(mailboxSubjects, wakeLane(t), false)
 	for p, sid := range sessions {
 		w.awaitCopies(t, "after the four-partition takeover", sid, ctxN(1), sources[p])
 	}
