@@ -57,7 +57,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	cfg.now = rig.clock.Now
 	cfg.machineID = machine
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
-	delivery, err := connectSessionDelivery([]string{url}, 0, client, cfg.logger)
+	delivery, err := connectSessionDelivery([]string{url}, 0, client, cfg.logger, heldClient(rig.t)...)
 	if err != nil {
 		rig.t.Fatalf("open listener %s's session delivery: %v", machine, err)
 	}
@@ -139,7 +139,7 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	sent := time.Now()
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 	if b == "" {
 		releaseRoleThrough(t, rig.away, rig.harness.registry, a, role, lateForwardProcess)
