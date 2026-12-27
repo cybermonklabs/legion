@@ -6,7 +6,8 @@ import (
 )
 
 func takeOwnImplStep(claim string) LineStep {
-	return LineStep{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true, Type: TypeImplementation}
+	return LineStep{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true, Type: TypeImplementation,
+		Agent: "impl-" + claim}
 }
 
 func takeOwnState(xPull, mPull string) State {

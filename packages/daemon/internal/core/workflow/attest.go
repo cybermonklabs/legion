@@ -916,15 +916,18 @@ func independentlyAttested(s State, t Task) bool {
 	for _, id := range mergedImplementations(s.Tasks, t) {
 		input, ok := taskOf(s.Tasks, id)
 		authors, known := taskAuthors(s.Tasks, id)
-		if !ok || !known {
+		if !ok {
 			return false
 		}
-		stands := slices.ContainsFunc(s.Evidence, func(a Attestation) bool {
-			agent := attestingAgent(s.Tasks, a)
-			return a.Task == id && agent != "" && !slices.Contains(authors, agent) &&
-				currentAttestationPass(s.Tasks, a, input.PassedHead)
-		})
-		if !stands {
+		var passes []core.AttestedPass
+		for _, a := range s.Evidence {
+			if a.Task != id {
+				continue
+			}
+			passes = append(passes, core.AttestedPass{Agent: attestingAgent(s.Tasks, a),
+				Current: currentAttestationPass(s.Tasks, a, input.PassedHead)})
+		}
+		if !core.IndependentPassStands(authors, known, passes) {
 			return false
 		}
 	}

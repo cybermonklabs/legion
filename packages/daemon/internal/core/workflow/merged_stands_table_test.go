@@ -9,12 +9,13 @@ import (
 )
 
 func msImplStep(claim string) LineStep {
-	return LineStep{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true, Type: TypeImplementation}
+	return LineStep{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true, Type: TypeImplementation,
+		Agent: "impl-" + claim}
 }
 
 var (
-	msReviewStep = LineStep{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true, Type: TypeReview}
-	msTestStep   = LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true, Type: TypeTesting}
+	msReviewStep = LineStep{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true, Type: TypeReview, Agent: "reviewer-1"}
+	msTestStep   = LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true, Type: TypeTesting, Agent: "tester-1"}
 	msMergeStep  = LineStep{Phase: Merging, Role: Merger, Claim: "merger"}
 	msRetroStep  = LineStep{Phase: Retro, Role: Implementer, Claim: "i"}
 

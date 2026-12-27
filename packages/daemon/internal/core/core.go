@@ -72,3 +72,30 @@ const (
 func CurrentAttestationPass(verdict, sourceHead, passedHead, input string, plannedInputs func() []string) bool {
 	return verdict == "pass" && sourceHead == passedHead && slices.Contains(plannedInputs(), input)
 }
+
+// AttestedPass is one pass of an implementation, as either gate reads it: the agent of the step
+// the attestation was made at, empty where that step names none, and whether the pass is current
+// for the head it attests (CurrentAttestationPass).
+type AttestedPass struct {
+	Agent   string
+	Current bool
+}
+
+// IndependentPassStands reports whether an implementation holds a current pass from a named agent
+// that wrote none of it. It is the one decision both the workflow core and the engine ask, and it
+// reads no store and no state: each caller maps its own records into authors and passes.
+//
+// It fails closed. authorsKnown is false where the task has no implementing step, or where one of
+// them names no agent, and then no pass can be read as independent of work whose writers cannot be
+// named. A pass whose step names no agent establishes nobody, so it is no independent pass either.
+func IndependentPassStands(authors []string, authorsKnown bool, passes []AttestedPass) bool {
+	if !authorsKnown {
+		return false
+	}
+	for _, pass := range passes {
+		if pass.Current && pass.Agent != "" && !slices.Contains(authors, pass.Agent) {
+			return true
+		}
+	}
+	return false
+}
