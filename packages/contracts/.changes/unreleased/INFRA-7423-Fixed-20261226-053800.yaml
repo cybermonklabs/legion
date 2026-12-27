@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The `dispatch_artifact_delete` tool description now explains that permanent document removal
+  deletes the artifact row and keeps the document's `doc_room_state` row marked removed, rather
+  than claiming Dispatch keeps no row of the document.
+time: 2026-12-26T05:38:00Z
+custom:
+  Issue: INFRA-7423
