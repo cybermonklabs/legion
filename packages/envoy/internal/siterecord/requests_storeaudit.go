@@ -87,15 +87,17 @@ func registerConnection(conn *nats.Conn, transport Transport) *connection {
 func (c *connection) followRefusal() {
 	statuses := c.conn.StatusChanged(nats.CLOSED, nats.DRAINING_SUBS, nats.DRAINING_PUBS)
 	defer c.conn.RemoveStatusListener(statuses)
+	var fencing sync.WaitGroup
 	for status := c.conn.Status(); status != nats.CLOSED; status = <-statuses {
 		switch status {
 		case nats.DRAINING_SUBS:
-			go c.fenceWhileDraining()
+			fencing.Go(c.fenceWhileDraining)
 		case nats.DRAINING_PUBS:
 			c.refusing.Store(true)
 		}
 	}
 	c.refusing.Store(true)
+	fencing.Wait()
 	dropOpen(c)
 	connections.Lock()
 	defer connections.Unlock()
@@ -719,8 +721,8 @@ func Denied(conn *nats.Conn) {
 // an empty receipt, Closing first waits for it, up to the transport's Timeout. A candidate still
 // without a receipt stays open, and the close drops it. A socket that reads closed is read once more,
 // since a reconnect may have replaced it; a connection still down gets no wait and no fence. A drain
-// takes publishes after this fence, so until it closes each request sent gets a fence of its own,
-// which ends the request only where its flush succeeds.
+// takes publishes after this fence, so the recorder goes on fencing what was sent until the drain
+// closes the connection. A request sent just before the drain's own last flush can still be dropped.
 func Closing(conn *nats.Conn) {
 	if conn == nil || os.Getenv(sitesVariable) == "" {
 		return
@@ -783,8 +785,11 @@ func eligibleCandidates(c *connection, socket any) []*candidate {
 }
 
 func fence(c *connection, batch []*candidate) {
-	if len(batch) > 0 {
-		finishFence(c, batch, c.flush())
+	if len(batch) == 0 {
+		return
+	}
+	if err := c.flush(); err == nil || !c.conn.IsClosed() {
+		finishFence(c, batch, err)
 	}
 }
 
