@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,5 +43,41 @@ func TestAnUnreadMergeStateReachesTheGetAsReadFailedWithItsWriter(t *testing.T) 
 		coldStands(t, read, "k5", atM1, c.m1, "unknown", "read_failed")
 		coldCause(t, read, causeWant{dependency: "a merged pull request",
 			fields: map[string]any{"repo": coldRepo, "earlier_log_id": writer}})
+	})
+}
+
+func TestARefusedMergeStateReachesTheGetWithItsRefusal(t *testing.T) {
+	t.Parallel()
+	const repair = "the-repair-that-read-the-refused-pull-request"
+	const number = 51
+	rig := newColdRig(t)
+	c := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true})
+	ctx, pool := t.Context(), rig.database.Pool
+	if err := delivery.RecordDefaultBranch(ctx, pool, coldRepo, coldBranch, time.Now(), "pull_request"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update pull_request_heads set merge_commit_sha = '' where repo = lower($1) and number = $2
+	`, coldRepo, number); err != nil {
+		t.Fatal(err)
+	}
+	atM1 := rig.recordKeyless(t, c.b, "k5", c.m1)
+	rig.github.mu.Lock()
+	repo := rig.github.repos[coldRepo]
+	repo.pulls = slices.DeleteFunc(repo.pulls, func(pull coldPull) bool { return pull.number == number })
+	rig.github.mu.Unlock()
+	fact := delivery.MissingFact{Kind: delivery.FactPullRequest, Repo: coldRepo, Number: number}
+	if err := delivery.StoreUnread(ctx, pool, fact, delivery.UnreadReadBound, "the-writer", nil); err != nil {
+		t.Fatal(err)
+	}
+	writer := server{deps: rig.server(t, nil).rig.deps}
+	if err := writer.factReads().Resolve(delivery.WithReadID(ctx, repair), fact); !errors.Is(err, delivery.ErrFactRefused) {
+		t.Fatalf("resolve %s: %v, want a refusal", fact, err)
+	}
+	coldReadEach(t, rig, c.b, func(read coldRead) {
+		coldNoSends(t, read)
+		coldStands(t, read, "k5", atM1, c.m1, "unknown", "repository_unreadable")
+		coldCause(t, read, causeWant{dependency: "a merged pull request", errorPart: "GitHub refused",
+			fields: map[string]any{"repo": coldRepo, "number": float64(number), "earlier_log_id": repair}})
 	})
 }
