@@ -27,5 +27,4 @@ body: |-
   and count-filter checks receive their existing design-module dependency.
   The block-index drain helper of the API checks wakes the next pass while work is
   owed, instead of waiting for the 30-second tick.
-  API checks use the recorded JSON field names and the type of each value that a
-  search binds.
+  An API check names the type of each value that a search binds.
