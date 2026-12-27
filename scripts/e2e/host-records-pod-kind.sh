@@ -84,10 +84,10 @@ docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g -p 
   postgres -c max_connections=400 >"$evidence/postgres-container.txt"
 for ((i=0;i<90;i++)); do if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi; sleep 1; done
 docker exec "$pg" pg_isready -U postgres >/dev/null || fail 'isolated PostgreSQL did not become ready'
-pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$pg")
-[ -n "$pg_ip" ] || fail 'the isolated PostgreSQL container has no kind-network address'
-host_ip=$(docker network inspect kind --format '{{(index .IPAM.Config 0).Gateway}}')
-[ -n "$host_ip" ] || fail 'the kind network has no host gateway'
+docker network inspect kind >"$evidence/kind-network.json"
+docker inspect --format '{{json (index .NetworkSettings.Networks "kind")}}' "$pg" >"$evidence/postgres-endpoint.json"
+pg_ip=$(jq -er '.IPAddress | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the isolated PostgreSQL container has no kind-network address'
+host_ip=$(jq -er '.Gateway | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the kind endpoint has no host gateway'
 pg_port=$(docker port "$pg" 5432/tcp)
 pg_port=${pg_port##*:}
 export HOST_RECORDS_PLACEMENT=pod HOST_RECORDS_IMAGE="$image" HOST_RECORDS_ADVERTISE_HOST="$host_ip"
