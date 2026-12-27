@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  When admission grants a slot to a `todo` root, the root's first turn, and every start of its tree, waits until Dispatch takes the root's move to `in_progress`. The write is a status row of its own kind, `admission`. It sends `expected_sequence`, and the read before it must still show the root at `todo`, eligible and with the `legion` label; a read at `in_progress` counts as the write landed. A root a person already started waits on no write.
+  When that check fails, or Dispatch refuses the write, admission releases the grant: it ends every start the grant queued, sets the root back to `todo`, frees its slot for the next issue in the line, and holds the root until Dispatch shows a change to it past the refused reading. That hold lives in memory, so after a restart the daemon tries the write once more.
+  A release that moves children to `todo` writes each of them into its copy of Dispatch at `todo` before it sends its first write, recorded children and ones not yet recorded alike, so a pass during the release holds the parent on those children at `todo`. A refused release write puts the status read before it back into the copy.
+  To roll back to an earlier release, run `packages/daemon/internal/store/admission_write_way_back.sql` for the project before pinning the earlier image (docs/rollbacks): it turns each queued admission row into the ordinary `in_progress` write the earlier release decodes.
+time: 2026-12-27T23:24:25Z
+custom:
+  Issue: INFRA-3570
