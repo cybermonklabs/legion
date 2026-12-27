@@ -216,6 +216,9 @@ go_vet_test = rule(
         "input_labels": attr.string_list(mandatory = True),
         "_variant_inputs": attr.label_list(default = _variant_input_labels, cfg = _variants),
         "_check": attr.label(default = Label("//bazel/go:vet-variant-check.sh"), allow_single_file = True),
+        # The findings above are the lint program's, which the packages' own path to it hides from a
+        # target selection (lint_repository.bzl). This one selects the test when the program changes.
+        "_nogo": attr.label(default = Label("//bazel/go:nogo"), cfg = "exec"),
     },
     test = True,
     doc = "Fails on any nogo finding in a module's packages across the given platforms and build tags.",
