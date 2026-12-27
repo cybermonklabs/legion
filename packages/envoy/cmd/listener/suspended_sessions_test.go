@@ -177,7 +177,7 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 		"missing":              sessionMark(t, markTime(markedAt), markHost("example-devpods"), markTitle("hidden")),
 		"oversized":            refusedSessionMark(t, atBound, strings.Repeat("é", 128), strings.Repeat("é", 129)),
 	})
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{marks: marks.read})
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil, sessionListingOptions{marks: marks.read})
 	const path = "/v1/sessions?include=suspended"
 	check := func(path, body string, want ...string) {
 		t.Helper()
@@ -251,7 +251,7 @@ func TestTheSuspendedListingSaysWhetherItLeftOutAStandingMark(t *testing.T) {
 	ended := sessionMark(t, markProjects("OUT"), markEnded)
 	marks := fakeSessionMarks(t, map[string]string{"asleep": listed})
 	available := true
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil, sessionListingOptions{
 		marks: func(ctx context.Context, ids []string) ([]suspendedRegistration, error) {
 			if !available {
 				return nil, errors.New("marks unavailable")
@@ -296,7 +296,7 @@ func TestTheSuspendedListingSaysWhetherItLeftOutAStandingMark(t *testing.T) {
 	listing("a caller who may not see the mark", filteredQueryAtEdge(t, handler, path, "awake", "OTHER"), "partial")
 	available = false
 	listing("marks that cannot be read", get(path), "partial")
-	off := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{})
+	off := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil, sessionListingOptions{})
 	response := httptest.NewRecorder()
 	off.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 	listing("a listener whose roster lists no marks", response, "")
@@ -308,7 +308,7 @@ func TestDispatchRosterOnlyUsesScopeFromBrokerRegistrations(t *testing.T) {
 	register(t, d, "service", session.SessionEntry{MachineID: "test-machine"})
 	register(t, d, "unscoped", session.SessionEntry{MachineID: "test-machine", BrokerToken: true})
 	register(t, d, "scoped", session.SessionEntry{MachineID: "test-machine", BrokerToken: true, Projects: []string{"OUT"}})
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{dispatchPrincipal: testDispatchPrincipal})
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil, sessionListingOptions{dispatchPrincipal: testDispatchPrincipal})
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal)))
@@ -350,7 +350,7 @@ func TestSuspendedRosterPreservesRegistrationAndSurvivesUnavailableMarks(t *test
 		"session": sessionMark(t, markTime(stamp), markTitle("mark title"), markProjects()),
 	})
 	bucketAvailable := true
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil, sessionListingOptions{
 		marks: func(ctx context.Context, ids []string) ([]suspendedRegistration, error) {
 			if !bucketAvailable {
 				return nil, errors.New("marks unavailable")
@@ -397,7 +397,7 @@ func TestSuspendedRowDoesNotLendMarkScopeToUnknownRegistrationFields(t *testing.
 	marks := fakeSessionMarks(t, map[string]string{
 		"session": sessionMark(t, markTitle("verified-title"), markHost("verified-host"), markProjects("OUT")),
 	})
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil, sessionListingOptions{
 		dispatchPrincipal: testDispatchPrincipal, marks: marks.read,
 	})
 	for _, row := range []struct {
@@ -546,7 +546,7 @@ func TestSol10RosterDoesNotSayCompleteWhenIndexAndReplicaDisagree(t *testing.T) 
 					})
 				},
 			}
-			handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{marks: marks.list})
+			handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil, sessionListingOptions{marks: marks.list})
 			r := httptest.NewRecorder()
 			handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive,suspended", nil))
 			if got := r.Header().Get("Envoy-Suspended-Listing"); got != tc.want {
@@ -595,7 +595,7 @@ func TestASuspendedRowKeepsTheContractsBoundsAndItsVerifiedProjects(t *testing.T
 		"title-past":    refusedSessionMark(t, atBounds, title, title+"é"),
 		"host-past":     refusedSessionMark(t, atBounds, `"host":"`+host+`"`, `"host":"`+host+`h"`),
 	})
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil, sessionListingOptions{
 		dispatchPrincipal: testDispatchPrincipal, marks: marks.read,
 	})
 	list := func(want string) []listenerwire.SessionInfo {
