@@ -189,9 +189,12 @@ def standpoint (c : Closure) (outside? : Option Digest) : Digest :=
 /-- Lake's answer for the module of `a`, and what people read of it: the module that gives it, where one does. Lake's
 own text also says what kind of declaration that is, for which it reads all declarations of that module. A question
 whose name has two kinds of declarer has no answer (`Answerer.ambiguousDeclarer?`), and neither has one whose item holds
-a reference. -/
+a reference.
+
+`Answerer.answer` would also keep the answer, in a table that is copied whole at each insertion once another thread can
+reach it, as all that a server holds can be. The engine asks a question of one module once. -/
 def answerFor (a : Answerer) (q : Question) : BaseIO (Option Digest × String) := do
-  let ans ← a.answer q
+  let ans ← (private% Lake.Build.Usage.Answer Lake.Usage.Answerer.compute) a q
   if let some why := ans.ambiguous? then return (none, why)
   if ans.digest == unvouchedDigest then return (none, "an item under it holds a reference")
   return (some ans.digest, ans.provider?.elim ans.text toString)
