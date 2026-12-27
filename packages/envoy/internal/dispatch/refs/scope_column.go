@@ -145,12 +145,12 @@ func (scope loaderScopeAccess) accessTested(test string) string {
 
 func (scope loaderScopeAccess) askHidden() string {
 	return scope.accessTested(`(k.id is not null and not (` + scope.itemReadable("k") + `)
-		and ` + scope.visible("ask", `k.id::text`) + ` and ` + scope.visible("artifact", documentAddressOf(askScope)) + `)`)
+		and ` + scope.visible("artifact", documentAddressOf(askScope)) + `)`)
 }
 
 func (scope loaderScopeAccess) replyHidden() string {
 	return scope.accessTested(`exists (select 1 from comments scope_reply where scope_reply.id = c.reply_to
-		and not (` + scope.itemReadable("scope_reply") + `) and ` + scope.visible("comment", `scope_reply.id::text`) + `
+		and not (` + scope.itemReadable("scope_reply") + `)
 		and ` + scope.visible("artifact", documentAddressOf(replySelection(`scope_reply.id`))) + `)`)
 }
 
