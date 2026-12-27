@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Two session registry tests check again what they checked before: a registry makes its bucket with the
+  replicas it was opened with, and its cache gate does not answer before the first read has ended.
+time: 2026-12-27T21:55:00Z
+custom:
+    Issue: INFRA-8445
