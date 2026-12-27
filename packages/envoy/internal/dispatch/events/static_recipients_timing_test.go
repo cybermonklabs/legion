@@ -80,6 +80,11 @@ func seedWideThread(t *testing.T, database *store.Store, issue, spec string) str
 // Over the thread's rows alone the planner reads comments whole in a few pages,
 // so a read of comments that runs once for each leaver costs little. This crowd
 // makes that work visible to the budget.
+//
+// The two triggers that mark a comment for the lists showing it take most of the crowd's time and
+// write only tables that the statement does not read, so they stay off in the test's own database.
+// Every trigger that sets a column of comments stays on: over narrower rows the statement gets
+// another plan, and the budget misses that work.
 const (
 	crowdThreads = 1000
 	crowdReplies = 9
@@ -87,7 +92,13 @@ const (
 
 func seedCrowd(t *testing.T, database *store.Store, issue string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		alter table comments disable trigger comments_watermark, disable trigger comments_scope_marks
+	`); err != nil {
+		t.Fatalf("disable the comment list triggers: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
 		with threads as (
 			select r, gen_random_uuid() as id from generate_series(1, $2::integer) r
 		)
