@@ -164,9 +164,12 @@ var (
 // attempt has no receipt, or, of a kind with superseded, its receipt and each later attempt's is
 // the superseded one. So it lists the post from the write's commit until an attempt's receipt
 // decides the post's delivery: once an attempt is taken, the arm of the attempts lists the post,
-// and once one failed, nothing does. Every writer of an attempt commits its new state with its
-// receipt (comment.delivery, message.delivery), an event that names the post. The test is of the
-// attempts, never of the intent, which can settle with no event after another writer's receipt
+// and once a receipt says that one failed, nothing does. Every writer of an attempt but one commits
+// its new state with its receipt (comment.delivery, message.delivery), an event that names the
+// post. The exception is an attempt that the relay ends as failed past its bound, because its rows
+// cannot be read (api's endUnreadableIntent). It has no receipt, so a read as of a bound and a read
+// at a cut go on listing its post, and a read of the attempts' states now does not. The test is of
+// the attempts, never of the intent, which can settle with no event after another writer's receipt
 // (api's settleRelayIntent).
 //
 // As of the event id bound, where it is not empty, the receipts at or below it say which attempts
