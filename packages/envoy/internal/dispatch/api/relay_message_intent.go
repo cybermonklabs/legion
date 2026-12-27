@@ -247,27 +247,8 @@ func (m *messageRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure str
 	if err := lockMessageAttemptTx(ctx, tx, m.intent.PostID, m.intent.Attempt); err != nil {
 		return "", nil, err
 	}
-	var laterRelease bool
-	if err := tx.QueryRow(ctx, messageAttemptLeftToLaterRelease, m.intent.PostID, m.intent.Attempt).Scan(&laterRelease); err != nil {
-		return "", nil, err
-	}
-	if laterRelease {
-		return model.DeliveryStatePending, nil, nil
-	}
-	err = tx.QueryRow(ctx, `
-		with ended as (
-			update message_deliveries
-			set state = 'failed', error = $2, claimed_at = null
-			where message_id = $3 and attempt = $4 and state = 'pending' and `+intentClaimHeldHere("$1")+`
-			returning state, error
-		)
-		select state, error from ended
-		union all
-		select state, error from message_deliveries
-		where message_id = $3 and attempt = $4 and not exists (select 1 from ended)
-	`,
-		m.intent.ID, failure, m.intent.PostID, m.intent.Attempt).Scan(&state, &lastError)
-	return state, lastError, err
+	return endUnreadableAttempt(ctx, tx, messageAttemptLeftToLaterRelease, "message_deliveries",
+		"message_id = $3 and attempt = $4", m.intent.ID, failure, m.intent.PostID, m.intent.Attempt)
 }
 
 func (s *server) prepareMessageIntentSend(

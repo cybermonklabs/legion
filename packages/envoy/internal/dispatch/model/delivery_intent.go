@@ -91,12 +91,17 @@ func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
 	return from.Add(IntentSendWindow)
 }
 
+// DayEnd is IntentMaxRetryAge after intent's commit.
+func (intent DeliveryIntent) DayEnd() time.Time {
+	return intent.CreatedAt.Add(IntentMaxRetryAge)
+}
+
 // RetryDeadline is intent's bound, with attemptCreatedAt its attempt row's creation and now the
-// database's clock as a try reads it: IntentMaxRetryAge after its commit for an intent a relay
-// first tried inside that span, where that comes before its window bound, and its window bound
+// database's clock as a try reads it: the end of its first day (DayEnd) for an intent a relay
+// first tried inside that day, where that comes before its window bound, and its window bound
 // (WindowBound) for any other - a try of an intent whose FirstTriedAt is nil being its first, made
-// now. The relay of a message meant only for a session running now ends it IntentMaxRetryAge after
-// its commit, tried or not (relayAttemptState.deadline in internal/dispatch/api): the longer
+// now. The relay of a message meant only for a session running now ends it at the
+// end of that day, tried or not (relayAttemptState.deadline in internal/dispatch/api): the longer
 // window would send it to a session it no longer concerns. Pending at its bound, an intent settles
 // failed without another send, tried or not. The intent pass's read of a past-bound intent spells
 // this rule in SQL (intentPastBoundOf in internal/dispatch/outbox), without the earlier end of a
@@ -107,7 +112,7 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 	if intent.FirstTriedAt != nil {
 		firstTried = *intent.FirstTriedAt
 	}
-	day := intent.CreatedAt.Add(IntentMaxRetryAge)
+	day := intent.DayEnd()
 	if firstTried.Before(day) && day.Before(window) {
 		return day
 	}

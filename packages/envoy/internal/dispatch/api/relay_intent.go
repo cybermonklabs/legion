@@ -32,7 +32,7 @@ func (s *server) relayIntent(
 	outcome, err := s.tryIntent(ctx, intent, turn, fence)
 	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)
-		if clockErr != nil || now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
+		if clockErr != nil || now.Before(intent.DayEnd()) {
 			return outcome, errors.Join(err, clockErr)
 		}
 		intent.PastBound = true
@@ -210,7 +210,7 @@ type relayAttemptState struct {
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
 	intent.FirstTriedAt = cmp.Or(s.firstTried, intent.FirstTriedAt)
 	bound := intent.RetryDeadline(attemptCreatedAt, now)
-	if day := intent.CreatedAt.Add(model.IntentMaxRetryAge); s.connectedOnly && day.Before(bound) {
+	if day := intent.DayEnd(); s.connectedOnly && day.Before(bound) {
 		return day
 	}
 	return bound
@@ -366,6 +366,31 @@ func (s *server) endUnreadableIntent(
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
+}
+
+func endUnreadableAttempt(
+	ctx context.Context, tx pgx.Tx, laterReleaseRead, table, where, intentID, failure string, key ...any,
+) (state string, lastError *string, err error) {
+	var laterRelease bool
+	if err := tx.QueryRow(ctx, laterReleaseRead, key...).Scan(&laterRelease); err != nil {
+		return "", nil, err
+	}
+	if laterRelease {
+		return model.DeliveryStatePending, nil, nil
+	}
+	err = tx.QueryRow(ctx, `
+		with ended as (
+			update `+table+`
+			set state = 'failed', error = $2, claimed_at = null
+			where `+where+` and state = 'pending' and `+intentClaimHeldHere("$1")+`
+			returning state, error
+		)
+		select state, error from ended
+		union all
+		select state, error from `+table+`
+		where `+where+` and not exists (select 1 from ended)
+	`, append([]any{intentID, failure}, key...)...).Scan(&state, &lastError)
+	return state, lastError, err
 }
 
 func commitSettledIntent(
