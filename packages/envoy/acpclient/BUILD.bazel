@@ -21,10 +21,13 @@ go_test(
     srcs = [
         "acpclient_test.go",
         "kinds_test.go",
+        "live_test.go",
         "rig_test.go",
         "settle_test.go",
+        "surface_test.go",
     ],
     embed = [":acpclient"],
+    race = "on",  # keep: four goroutines around one condition variable and one queue
     deps = [
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",

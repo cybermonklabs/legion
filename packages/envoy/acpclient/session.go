@@ -51,6 +51,10 @@ func (c *Conn) New(ctx context.Context, r acp.NewSessionRequest) (*Session, erro
 // Resume sends session/resume and nothing else. It fails with ErrNotOffered where the agent does
 // not offer it, and with ErrNoSession where the agent does not hold id. A failure is an error: it
 // never becomes Load and never becomes a new session.
+//
+// Where the agent opened the session and only the wait for its updates ended, the session comes
+// back beside that error. The agent holds it open either way, so a caller that threw it away
+// would have to ask again, and an agent that holds one session at a time refuses that.
 func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Session, error) {
 	if c.agent.AgentCapabilities.SessionCapabilities.Resume == nil {
 		return nil, ErrNotOffered
@@ -68,14 +72,12 @@ func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*
 	if err != nil {
 		return nil, reopenError(err)
 	}
-	if err := c.settle(ctx); err != nil {
-		return nil, err
-	}
-	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, nil
+	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
 }
 
 // Load sends session/load and nothing else, also where the agent offers session/resume. A caller
-// that needs the stored updates again uses it. It fails as Resume does.
+// that needs the stored updates again uses it. It fails as Resume does, and keeps the session the
+// same way.
 func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Session, error) {
 	if !c.agent.AgentCapabilities.LoadSession {
 		return nil, ErrNotOffered
@@ -93,10 +95,7 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 	if err != nil {
 		return nil, reopenError(err)
 	}
-	if err := c.settle(ctx); err != nil {
-		return nil, err
-	}
-	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, nil
+	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
 }
 
 // Prompt starts a turn and returns when that turn ends, well or with an error, after the handler
@@ -105,6 +104,11 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 //
 // A cancelled ctx stops the wait and not the turn: the request runs on the connection's own
 // context, so no $/cancel_request follows the caller's ctx to the agent. Cancel stops the turn.
+//
+// The answer is the agent's whenever the turn ended, also beside an error: a ctx that ends during
+// the wait for the handler gives a usable acp.PromptResponse and a non-nil error. A caller tells
+// that apart from a failed turn by the answer's StopReason, which is empty only where no turn
+// ended.
 func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptResponse, error) {
 	r.SessionId = s.id
 
@@ -203,8 +207,9 @@ func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value s
 	return err
 }
 
-// reopenError names what a failed session/resume or session/load means, where the agent said so.
-// Anything else stays as the agent answered it.
+// reopenError names what a failed session/resume, session/load or session/close means, where the
+// agent said so: a method it does not serve, and a session it does not hold, mean the same for
+// all three. Anything else stays as the agent answered it.
 func reopenError(err error) error {
 	switch {
 	case isMethodNotFound(err):
