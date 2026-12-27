@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
@@ -671,6 +673,13 @@ type DocumentToken struct {
 	DeleteCount *int64
 }
 
+type DocumentPublication struct {
+	Issue      string `json:"issue"`
+	ArtifactID string `json:"artifactId"`
+	Version    int    `json:"version"`
+	Writer     string `json:"writer"`
+}
+
 type StaleDocument struct {
 	Current string
 	Err     *Error
@@ -729,6 +738,24 @@ type ExactCloseGuard struct {
 	AskID string `json:"ask_id"`
 	Issue string `json:"issue_key"`
 	Basis string `json:"basis"`
+}
+
+func (g ExactCloseGuard) ValidFor(issue string) bool {
+	id, err := uuid.Parse(g.AskID)
+	if err != nil || id == uuid.Nil || id.String() != g.AskID || g.Issue != issue {
+		return false
+	}
+	decoded, err := hex.DecodeString(g.Basis)
+	return err == nil && len(decoded) == 32 && strings.ToLower(g.Basis) == g.Basis
+}
+
+type ExactCloseBasisRead struct {
+	Issue              string
+	LastSeq            int64
+	State              string
+	FirstGuard         *ExactCloseGuard
+	OtherExactActivity bool
+	Actor              string
 }
 
 const (

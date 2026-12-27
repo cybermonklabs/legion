@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon records the Dispatch sequence and write identity of each done close. A replacement worker uses the issue's event log and the original exact-offer guard to recover a close after a lost reply.
+time: 2026-12-25T04:13:16Z
+custom:
+  Issue: INFRA-9316

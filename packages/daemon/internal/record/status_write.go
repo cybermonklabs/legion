@@ -16,15 +16,24 @@ const (
 var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ReassertStatusRow, HandOverStatusRow, CloseStatusRow, NextChangeStatusRow}
 
 type StatusWrite struct {
-	Kind            StatusRowKind   `json:"kind"`
-	Status          string          `json:"status"`
-	ObservedStatus  string          `json:"observedStatus"`
-	Reason          string          `json:"reason,omitempty"`
-	HandOverTree    string          `json:"handOverTree,omitempty"`
-	HandOverLinger  uint64          `json:"handOverLinger,omitempty"`
-	CloseGeneration uint64          `json:"closeGeneration,omitempty"`
-	ObservedSeq     int64           `json:"observedSeq,omitempty"`
-	ExactClose      *ExactCloseWait `json:"exactClose,omitempty"`
+	Kind              StatusRowKind      `json:"kind"`
+	Status            string             `json:"status"`
+	ObservedStatus    string             `json:"observedStatus"`
+	Reason            string             `json:"reason,omitempty"`
+	HandOverTree      string             `json:"handOverTree,omitempty"`
+	HandOverLinger    uint64             `json:"handOverLinger,omitempty"`
+	CloseGeneration   uint64             `json:"closeGeneration,omitempty"`
+	ObservedSeq       int64              `json:"observedSeq,omitempty"`
+	ExactClose        *ExactCloseWait    `json:"exactClose,omitempty"`
+	Superseded        bool               `json:"superseded,omitempty"`
+	CloseReason       *CloseReason       `json:"closeReason,omitempty"`
+	CloseDisposition  *CloseDisposition  `json:"closeDisposition,omitempty"`
+	CloseWaitEvidence *CloseWaitEvidence `json:"closeWaitEvidence,omitempty"`
+}
+
+type CloseWaitEvidence struct {
+	Generation   uint64                         `json:"generation"`
+	Publications []dispatch.DocumentPublication `json:"publications"`
 }
 
 type ExactCloseWait struct {
@@ -33,6 +42,30 @@ type ExactCloseWait struct {
 	ReasonRefused *dispatch.Error          `json:"reasonRefused,omitempty"`
 	Superseded    bool                     `json:"superseded,omitempty"`
 }
+
+type CloseReason struct {
+	Posted  bool            `json:"posted,omitempty"`
+	Refused *dispatch.Error `json:"refused,omitempty"`
+}
+
+type CloseDispositionKind string
+
+const (
+	CloseObsolete         CloseDispositionKind = "obsolete"
+	CloseLegacy           CloseDispositionKind = "legacy"
+	CloseSupersededLanded CloseDispositionKind = "superseded-landed"
+	CloseRefused          CloseDispositionKind = "refused"
+)
+
+type CloseDisposition struct {
+	Kind    CloseDispositionKind      `json:"kind"`
+	Detail  string                    `json:"detail"`
+	Guard   *dispatch.ExactCloseGuard `json:"guard,omitempty"`
+	WriteID string                    `json:"writeId,omitempty"`
+	Landed  bool                      `json:"landed,omitempty"`
+}
+
+func (d *CloseDisposition) Error() string { return d.Detail }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }
 

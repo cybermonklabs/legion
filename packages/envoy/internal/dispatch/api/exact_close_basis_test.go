@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,6 +41,11 @@ func openExactCloseBasisOffer(t *testing.T, handler http.Handler, issue, questio
 	t.Helper()
 	offer := exactEditTestOffer()
 	offer["question"] = question
+	return createExactCloseBasisOffer(t, handler, issue, offer)
+}
+
+func createExactCloseBasisOffer(t *testing.T, handler http.Handler, issue string, offer map[string]any) exactCloseGuard {
+	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", offer)
 	requireTaken(t, "open the exact offer", response, http.StatusCreated)
 	ask := decodeBody[model.Ask](t, response)
@@ -346,8 +353,34 @@ func TestTheExactCloseBasisReadNamesTheWritesFirstBlocker(t *testing.T) {
 		})
 	})
 
+	t.Run("marked close accepts the basis guard schema", testExactCloseBasisGuardSchema)
 	t.Run("credentials and since", testExactCloseBasisReadAccess)
 	t.Run("answer commits first", testExactCloseBasisReadAfterAnswer)
+	t.Run("basis read holds the lock first", testExactCloseBasisReadBeforeSplit)
+}
+
+func testExactCloseBasisGuardSchema(t *testing.T) {
+	_, document := readOpenAPI(t, apiV2)
+	type property struct {
+		Ref   string     `json:"$ref"`
+		AnyOf []property `json:"anyOf"`
+	}
+	properties := func(name string) map[string]property {
+		t.Helper()
+		var schema struct {
+			Properties map[string]property `json:"properties"`
+		}
+		if err := json.Unmarshal(document.Components.Schemas[name], &schema); err != nil {
+			t.Fatalf("read v2 schema %s: %v", name, err)
+		}
+		return schema.Properties
+	}
+	const guardRef = "#/components/schemas/ExactCloseGuard"
+	writeGuard := properties("IssueStatusWriteInput")["exact_close"]
+	readGuard := properties("ExactCloseBasisResponse")["first_guard"]
+	if writeGuard.Ref != guardRef || !slices.ContainsFunc(readGuard.AnyOf, func(p property) bool { return p.Ref == guardRef }) {
+		t.Fatalf("v2 exact_close schema = %+v and first_guard schema = %+v, want both to use %s", writeGuard, readGuard, guardRef)
+	}
 }
 
 func testExactCloseBasisReadAccess(t *testing.T) {
@@ -370,10 +403,30 @@ func testExactCloseBasisReadAccess(t *testing.T) {
 		response := rig.serve(sharedExactCloseBasisRequest(path))
 		requireExactCloseBasisSnapshot(t, response, public.Key, seq, &guard, false)
 	})
+	t.Run("missing session refusal is declared", func(t *testing.T) {
+		request := sharedExactCloseBasisRequest(path)
+		query := request.URL.Query()
+		query.Del("session")
+		request.URL.RawQuery = query.Encode()
+		response := rig.serve(request)
+		code := responseCode(t, response)
+		if response.Code != http.StatusBadRequest || code != "ACTOR_KIND" {
+			t.Fatalf("shared bearer without a session: got %d %s, want 400 ACTOR_KIND", response.Code, response.Body)
+		}
+		requireExactCloseGuardHidden(t, response, guard)
+		_, document := readOpenAPI(t, apiV2)
+		const route = "/api/v2/issues/{key}/exact-close-basis"
+		if listed := document.Paths[route]["get"].RefusalCodes[code]; listed != float64(response.Code) {
+			t.Fatalf("GET %s answered %d %s but v2 x-refusal-codes lists it at %v", route, response.Code, code, listed)
+		}
+	})
 	t.Run("unproven session", func(t *testing.T) {
 		response := rig.serve(sharedExactCloseBasisRequest(exactCloseBasisPath("v2", public.Key, "an-unproven-worker-session", seq)))
-		requireTaken(t, "the unproven session's read was refused", response, http.StatusForbidden)
+		requireRefused(t, response, http.StatusForbidden, "EXACT_CLOSE_BASIS_FORBIDDEN")
 		requireExactCloseGuardHidden(t, response, guard)
+	})
+	t.Run("authorization precedes owner lock", func(t *testing.T) {
+		testExactCloseBasisAuthorizationBeforeLock(t, rig.deps, guard, seq)
 	})
 	t.Run("proven token naming another session", func(t *testing.T) {
 		response := rig.send(t, provenToken, http.MethodGet, exactCloseBasisPath("v2", public.Key, legionDaemonSessionPrefix+privateTestProject, seq), nil)
@@ -385,7 +438,7 @@ func testExactCloseBasisReadAccess(t *testing.T) {
 		visible := tokenRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+public.Key, nil, personal, "")
 		requireTaken(t, "the personal reader can see the issue", visible, http.StatusOK)
 		response := tokenRequest(t, rig.handler, http.MethodGet, path, nil, personal, "")
-		requireTaken(t, "the personal reader naming the daemon was refused", response, http.StatusForbidden)
+		requireRefused(t, response, http.StatusForbidden, "EXACT_CLOSE_BASIS_FORBIDDEN")
 		requireExactCloseGuardHidden(t, response, guard)
 	})
 	t.Run("v2 only", func(t *testing.T) {
@@ -393,14 +446,16 @@ func testExactCloseBasisReadAccess(t *testing.T) {
 		requireTaken(t, "the v1 route is absent", response, http.StatusNotFound)
 		requireExactCloseGuardHidden(t, response, guard)
 	})
-	for _, tc := range []struct{ name, path string }{
-		{"missing since", "/api/v2/issues/" + public.Key + "/exact-close-basis?session=" + url.QueryEscape(daemon)},
-		{"negative since", exactCloseBasisPath("v2", public.Key, daemon, -1)},
-		{"since beyond last_seq", exactCloseBasisPath("v2", public.Key, daemon, seq+1)},
+	base := "/api/v2/issues/" + public.Key + "/exact-close-basis?session=" + url.QueryEscape(daemon)
+	for _, tc := range []struct{ name, path, code string }{
+		{"missing since", base, "INVALID_QUERY"},
+		{"non-integer since", base + "&since=not-an-integer", "INVALID_QUERY"},
+		{"negative since", exactCloseBasisPath("v2", public.Key, daemon, -1), "INVALID_QUERY"},
+		{"since beyond last_seq", exactCloseBasisPath("v2", public.Key, daemon, seq+1), "POSITION_INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := rig.serve(sharedExactCloseBasisRequest(tc.path))
-			requireTaken(t, "refuse an invalid since value", response, http.StatusBadRequest)
+			requireRefused(t, response, http.StatusBadRequest, tc.code)
 			requireExactCloseGuardHidden(t, response, guard)
 		})
 	}
@@ -420,7 +475,7 @@ func testExactCloseBasisReadAccess(t *testing.T) {
 	}
 	t.Run("wrong-project daemon on a visible issue", func(t *testing.T) {
 		response := rig.send(t, provenToken, http.MethodGet, exactCloseBasisPath("v2", private.Key, daemon, privateSeq), nil)
-		requireTaken(t, "the visible issue's project differs from the daemon's", response, http.StatusForbidden)
+		requireRefused(t, response, http.StatusForbidden, "EXACT_CLOSE_BASIS_FORBIDDEN")
 		requireExactCloseGuardHidden(t, response, privateGuard)
 	})
 	rig.makePrivate(t)
@@ -436,8 +491,25 @@ func testExactCloseBasisReadAccess(t *testing.T) {
 		ordinary := rig.send(t, deniedToken, http.MethodGet, "/api/v2/issues/"+private.Key, nil)
 		requireRefused(t, ordinary, http.StatusNotFound, "ISSUE_NOT_FOUND")
 		missing := privateTestProject + "-999999"
-		hidden := rig.send(t, deniedToken, http.MethodGet, exactCloseBasisPath("v2", private.Key, privateDaemon, privateSeq), nil)
-		absent := rig.send(t, deniedToken, http.MethodGet, exactCloseBasisPath("v2", missing, privateDaemon, privateSeq), nil)
+		handler, waiter := oneConnectionHandler(t, rig.deps)
+		hold := beginGateHold(t, rig.database, "the hidden and absent issue owner locks")
+		ctx := testwait.Context(t)
+		if err := store.LockOwners(ctx, hold.tx, store.IssueOwner(private.Key), store.IssueOwner(missing)); err != nil {
+			t.Fatalf("hold the owner locks for %s and %s: %v", private.Key, missing, err)
+		}
+		holder := hold.tx.Conn().PgConn().PID()
+		readWhileLocked := func(key string) *httptest.ResponseRecorder {
+			t.Helper()
+			path := exactCloseBasisPath("v2", key, privateDaemon, privateSeq)
+			request := rig.caller.presenting(t, http.MethodGet, path, deniedToken, nil).WithContext(ctx)
+			answered := startResultRequest(handler, request)
+			response := observeExactCloseOwnerWait(t, "basis read denied issue sight", hold.tx, key, holder, waiter, answered)
+			if response == nil {
+				t.Fatalf("basis read denied sight of %s queued backend %d behind issue-owner backend %d", key, waiter, holder)
+			}
+			return response
+		}
+		hidden, absent := readWhileLocked(private.Key), readWhileLocked(missing)
 		requireRefused(t, hidden, ordinary.Code, responseCode(t, ordinary))
 		if absent.Code != hidden.Code || strings.ReplaceAll(absent.Body.String(), missing, private.Key) != hidden.Body.String() {
 			t.Errorf("hidden issue answered %d %s and absent issue answered %d %s, want indistinguishable refusals", hidden.Code, hidden.Body, absent.Code, absent.Body)
@@ -446,14 +518,73 @@ func testExactCloseBasisReadAccess(t *testing.T) {
 	})
 }
 
+func testExactCloseBasisAuthorizationBeforeLock(t *testing.T, deps Deps, guard exactCloseGuard, seq int) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	authorizedHandler, authorizedPID := oneConnectionHandler(t, deps)
+	deniedHandler, deniedPID := oneConnectionHandler(t, deps)
+	hold := beginGateHold(t, deps.Store, guard.Issue+"'s owner lock")
+	holder := hold.tx
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(guard.Issue)); err != nil {
+		t.Fatalf("hold %s's owner lock: %v", guard.Issue, err)
+	}
+	holderPID := holder.Conn().PgConn().PID()
+
+	startRead := func(handler http.Handler, session string) <-chan *httptest.ResponseRecorder {
+		path := exactCloseBasisPath("v2", guard.Issue, session, seq)
+		return startResultRequest(handler, sharedExactCloseBasisRequest(path).WithContext(ctx))
+	}
+	authorized := startRead(authorizedHandler, legionDaemonSessionOf(guard.Issue))
+	if response := observeExactCloseOwnerWait(t, "authorized basis read", holder, guard.Issue, holderPID, authorizedPID, authorized); response != nil {
+		t.Fatalf("authorized basis read answered %d %s while backend %d held %s's owner lock",
+			response.Code, response.Body, holderPID, guard.Issue)
+	}
+	t.Logf("authorized basis backend %d waited for %s's owner lock held by backend %d", authorizedPID, guard.Issue, holderPID)
+
+	denied := startRead(deniedHandler, "an-unproven-worker-session")
+	refusal := observeExactCloseOwnerWait(t, "denied basis read", holder, guard.Issue, holderPID, deniedPID, denied)
+	if refusal == nil {
+		t.Errorf("denied basis backend %d waited for %s's owner lock held by backend %d", deniedPID, guard.Issue, holderPID)
+	}
+	hold.release()
+	requireExactCloseBasisSnapshot(t, awaitResponse(t, authorized), guard.Issue, seq, &guard, false)
+	if refusal == nil {
+		refusal = awaitResponse(t, denied)
+	}
+	requireRefused(t, refusal, http.StatusForbidden, "EXACT_CLOSE_BASIS_FORBIDDEN")
+	requireExactCloseGuardHidden(t, refusal, guard)
+}
+
+func observeExactCloseOwnerWait(t *testing.T, request string, q queryer, issue string, holder, waiter uint32, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx := testwait.Context(t)
+	return testwait.Until(t, request+" to wait on the issue-owner lock or answer", func() (*httptest.ResponseRecorder, bool) {
+		select {
+		case response := <-answered:
+			return response, true
+		default:
+		}
+		var waiting bool
+		err := q.QueryRow(ctx, `select exists (select 1 from pg_locks l
+			where not l.granted and `+issueOwnerLockKey+`
+			and $3::int = any(pg_blocking_pids(l.pid)) and l.pid = $4::int)`,
+			store.IssueOwner(issue).LockKey(), int64(store.OwnerLockNamespace), int32(holder), int32(waiter)).Scan(&waiting)
+		if err != nil {
+			t.Fatalf("read whether backend %d waits for %s's owner lock held by backend %d: %v", waiter, issue, holder, err)
+		}
+		return nil, waiting
+	})
+}
+
 func testExactCloseBasisReadAfterAnswer(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	served.deps.ExactEditOffers = true
 	registerExactEditTestProcess(t, database.Pool, served.deps.BuildCommit)
 	createReferenceAPIProject(t, handler, markedStatusWriteProject)
 	issue := fileExactCloseBasisIssue(t, handler, markedStatusWriteProject, "An answer racing the basis read")
 	guard := openExactCloseBasisOffer(t, handler, issue.Key, "How should this release ship?")
 	since := issueLastSeq(t, database, issue.Key)
+	reader, readerPID := oneConnectionHandler(t, deps)
 
 	type heldAnswer struct {
 		pid uint32
@@ -480,12 +611,7 @@ func testExactCloseBasisReadAfterAnswer(t *testing.T) {
 		}
 	})
 	answer := newDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+guard.AskID+"/answer", exactCloseBasisAnswer("No change"), "alice").WithContext(ctx)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, answer)
-		answered <- response
-	}()
+	answered := startResultRequest(handler, answer)
 
 	var held heldAnswer
 	testwait.Until(t, "the answer's transaction to reach commit with the new issue sequence", func() (heldAnswer, bool) {
@@ -499,37 +625,101 @@ func testExactCloseBasisReadAfterAnswer(t *testing.T) {
 		return held, false
 	})
 	read := sharedExactCloseBasisRequest(exactCloseBasisPath("v2", issue.Key, legionDaemonSessionOf(issue.Key), since)).WithContext(t.Context())
-	readBack := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, read)
-		readBack <- response
-	}()
-	var early *httptest.ResponseRecorder
-	testwait.Until(t, "the basis read to wait on the answer's issue-owner lock", func() (bool, bool) {
-		select {
-		case early = <-readBack:
-			return false, true
-		default:
-		}
-		var waiting bool
-		err := database.Pool.QueryRow(t.Context(), `select exists (
-			select from pg_locks where locktype = 'advisory' and not granted
-			and classid::int = $2 and $1::int = any(pg_blocking_pids(pid))
-		)`, int32(held.pid), store.OwnerLockNamespace).Scan(&waiting)
-		if err != nil {
-			t.Fatalf("check which request waits on the answer's backend %d: %v", held.pid, err)
-		}
-		return waiting, waiting
-	})
+	readBack := startResultRequest(reader, read)
+	if response := observeExactCloseOwnerWait(t, "basis read", database.Pool, issue.Key, held.pid, readerPID, readBack); response != nil {
+		t.Fatalf("basis read answered %d %s while the answer was uncommitted", response.Code, response.Body)
+	}
 	allowCommit()
 	requireTaken(t, "commit the no-change answer", awaitResponse(t, answered), http.StatusOK)
-	if early != nil {
-		t.Fatalf("basis read answered %d %s while the answer was uncommitted", early.Code, early.Body)
-	}
 	seq := issueLastSeq(t, database, issue.Key)
 	if seq != held.seq {
 		t.Fatalf("committed last_seq = %d, want the answering transaction's %d", seq, held.seq)
 	}
 	requireExactCloseBasisSnapshot(t, awaitResponse(t, readBack), issue.Key, seq, nil, true)
+}
+
+func testExactCloseBasisReadBeforeSplit(t *testing.T) {
+	gate := storetest.NewStatementGate()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{tracer: gate})
+	served.deps.ExactEditOffers = true
+	registerExactEditTestProcess(t, database.Pool, served.deps.BuildCommit)
+	createReferenceAPIProject(t, handler, markedStatusWriteProject)
+	issue := fileExactCloseBasisIssue(t, handler, markedStatusWriteProject, "A basis read racing Split")
+	approved := readApproval(t, handler, issue.PrimaryArtifactID).Approval
+	if approved == nil || approved.State != "approved" || approved.Version == nil {
+		t.Fatalf("fixture spec has no approved version: %+v", approved)
+	}
+	guard := openExactCloseBasisOffer(t, handler, issue.Key, "How should this release ship?")
+	since := issueLastSeq(t, database, issue.Key)
+	answerHandler, answerPID := oneConnectionHandler(t, deps)
+	readAt := func(since int) *http.Request {
+		path := exactCloseBasisPath("v2", issue.Key, legionDaemonSessionOf(issue.Key), since)
+		return sharedExactCloseBasisRequest(path).WithContext(t.Context())
+	}
+
+	parked := make(chan uint32, 1)
+	release := make(chan struct{})
+	allowRead := sync.OnceFunc(func() { close(release) })
+	defer allowRead()
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return len(query.Args) == 1 && query.Args[0] == issue.Key &&
+			strings.HasPrefix(query.SQL, "select a.id::text, a.options from asks a")
+	}, func(ctx context.Context, conn *pgx.Conn) {
+		parked <- conn.PgConn().PID()
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+	readBack := startResultRequest(handler, readAt(since))
+	reader := testwait.Until(t, "the basis read to reach its first-blocker query", func() (uint32, bool) {
+		select {
+		case pid := <-parked:
+			return pid, true
+		case response := <-readBack:
+			t.Fatalf("basis read answered %d %s before its first-blocker query", response.Code, response.Body)
+		default:
+		}
+		return 0, false
+	})
+	answer := newDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+guard.AskID+"/answer", exactCloseBasisAnswer("Split"), "alice").WithContext(t.Context())
+	answered := startResultRequest(answerHandler, answer)
+	if response := observeExactCloseOwnerWait(t, "Split answer", database.Pool, issue.Key, reader, answerPID, answered); response != nil {
+		t.Fatalf("Split answered %d %s while the basis reader's backend %d was parked", response.Code, response.Body, reader)
+	}
+	t.Logf("Split backend %d waited for %s's owner lock held by the basis reader's backend %d", answerPID, issue.Key, reader)
+	allowRead()
+	requireExactCloseBasisSnapshot(t, awaitResponse(t, readBack), issue.Key, since, &guard, false)
+	requireTaken(t, "apply Split", awaitResponse(t, answered), http.StatusOK)
+	splitSeq := issueLastSeq(t, database, issue.Key)
+	if splitSeq <= since {
+		t.Fatalf("Split left %s at last_seq %d, want an advance from %d", issue.Key, splitSeq, since)
+	}
+	now := readApproval(t, handler, issue.PrimaryArtifactID)
+	if current := now.Approval; current == nil || current.State != "approved" ||
+		current.Version == nil || *current.Version != *approved.Version+1 || deref(current.AskID) != guard.AskID {
+		t.Fatalf("after Split, spec approval = %s, want version %d approved through ask %s", describeApproval(now), *approved.Version+1, guard.AskID)
+	}
+	if old := readOfferCloseBasis(t, handler, guard.AskID, "obsolete"); old != guard {
+		t.Fatalf("the obsolete offer's guard changed from %+v to %+v", guard, old)
+	}
+	requireExactCloseBasisSnapshot(t, awaitResponse(t, startResultRequest(handler, readAt(since))), issue.Key, splitSeq, nil, true)
+
+	later := createExactCloseBasisOffer(t, handler, issue.Key, map[string]any{
+		"question": "Should the separate releases ship in phases?",
+		"kind":     "exact_edit",
+		"actor":    sessionActor(),
+		"options": []model.AskOption{
+			{Label: "Phase", ExactEdit: &model.AskExactEdit{Replacements: []model.AskExactReplacement{
+				{BlockID: "release", Before: "Ship separately.", After: "Ship in phases."},
+			}}},
+			{Label: "No change"},
+		},
+	})
+	laterSeq := issueLastSeq(t, database, issue.Key)
+	if laterSeq <= splitSeq || later.AskID == guard.AskID || later.Basis == guard.Basis {
+		t.Fatalf("later offer = %+v at %d, want a new guard and sequence after %+v at %d", later, laterSeq, guard, splitSeq)
+	}
+	requireExactCloseBasisSnapshot(t, awaitResponse(t, startResultRequest(handler, readAt(since))), issue.Key, laterSeq, &later, true)
+	requireExactCloseBasisSnapshot(t, awaitResponse(t, startResultRequest(handler, readAt(splitSeq))), issue.Key, laterSeq, &later, false)
 }

@@ -18,8 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +
 			"caller's own that the write stores on its own issue event, so the caller can tell that event from " +
-			"any other write's. The body is {status, expected_sequence, write_id, actor}, a bearer naming its " +
-			"session in actor. status, expected_sequence and write_id are required: a body without one of them, " +
+			"any other write's. The body takes status, expected_sequence, write_id, actor and optional exact_close. A bearer " +
+			"names its session in actor. status, expected_sequence and write_id are required: a body without one of them, " +
 			"or whose write_id is no UUID (36 characters, version 1 to 8, the RFC 9562 variant), is " +
 			"400 STATUS_WRITE_INPUT and writes nothing. The write is fenced: 409 ISSUE_CHANGED when the issue's " +
 			"last event is no longer expected_sequence. The issue.updated (issue.closed for a close) that the write " +

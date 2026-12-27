@@ -77,7 +77,7 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		payload = record.HandOverStatusWrite("todo", "in_progress", root, 3)
 		shown.Labels = []string{"repo:x"}
 	case record.CloseStatusRow:
-		payload = record.CloseStatusWrite("done", "in_progress", "", 0)
+		payload = record.CloseStatusWrite("backlog", "in_progress", "", 1)
 	case record.NextChangeStatusRow:
 		payload = record.NextChangeStatusWrite("todo", "testing")
 		shown.Status = "testing"

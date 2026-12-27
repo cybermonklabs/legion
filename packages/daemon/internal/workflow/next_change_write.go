@@ -33,6 +33,23 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 		}
 		return false, nil
 	}
+	if id.ExactBasis != "" {
+		if fact.Status != record.DoneStatus || fact.WriteSeq <= id.ReadSeq {
+			return false, nil
+		}
+		if fact.Type == "issue.closed" && fact.WriteSeq == fact.Seq && (id.MatchedSeq == 0 || id.MatchedSeq == fact.Seq) {
+			if !applied {
+				if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+					return false, err
+				}
+			}
+			e.logOnCommit(ctx, "workflow: the marked close causes no status reaction", "issue", issue.Key, "write", id.WriteID, "seq", fact.Seq)
+			return true, e.store.MatchStatusWrite(ctx, tx, id.WriteID, fact.WriteSeq)
+		}
+		if fact.Type != "" || id.MatchedSeq != fact.WriteSeq {
+			return false, nil
+		}
+	}
 	switch {
 	case id.MatchedSeq == 0 && !applied:
 		if err := e.recordOwnWrite(ctx, tx, issue, fact); err != nil {

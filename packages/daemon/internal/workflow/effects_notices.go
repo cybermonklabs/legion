@@ -19,7 +19,11 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 		return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: reason})
 	}
 	if record.OutOfWorkflow(status) {
-		return e.enqueue(ctx, tx, issue.Key, record.CloseStatusWrite(status, issue.Status, "", issue.Generation))
+		close := record.CloseStatusWrite(status, issue.Status, "", issue.Generation)
+		if status == record.DoneStatus {
+			close.ObservedSeq = issue.LastDispatchSeq
+		}
+		return e.enqueue(ctx, tx, issue.Key, close)
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.Status, reason))
 }

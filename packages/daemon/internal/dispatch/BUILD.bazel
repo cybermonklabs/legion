@@ -24,6 +24,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 

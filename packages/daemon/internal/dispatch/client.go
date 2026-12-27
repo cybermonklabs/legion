@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlsalert"
 
@@ -366,6 +367,52 @@ func (c *HTTPClient) ExactCloseState(ctx context.Context, guard ExactCloseGuard)
 	return response.Close.State, nil
 }
 
+func (c *HTTPClient) ExactCloseBasis(ctx context.Context, issue string, since int64) (ExactCloseBasisRead, error) {
+	session := c.actor(issue).ID
+	query := url.Values{"session": {session}, "since": {strconv.FormatInt(since, 10)}}
+	var response struct {
+		Issue              string          `json:"issue_key"`
+		LastSeq            *int64          `json:"last_seq"`
+		State              string          `json:"state"`
+		FirstGuard         json.RawMessage `json:"first_guard"`
+		OtherExactActivity *bool           `json:"other_exact_activity"`
+	}
+	path := "/api/v2/issues/" + url.PathEscape(issue) + "/exact-close-basis?" + query.Encode()
+	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
+		return ExactCloseBasisRead{}, err
+	}
+	switch {
+	case issue == "" || response.Issue != issue:
+		return ExactCloseBasisRead{}, fmt.Errorf("Dispatch exact-close basis has issue_key %q, want %q", response.Issue, issue)
+	case response.LastSeq == nil || *response.LastSeq < 0 || *response.LastSeq < since:
+		return ExactCloseBasisRead{}, fmt.Errorf("Dispatch exact-close basis has no valid last_seq at or after %d", since)
+	case response.OtherExactActivity == nil:
+		return ExactCloseBasisRead{}, errors.New("Dispatch exact-close basis has no other_exact_activity Boolean")
+	case response.FirstGuard == nil:
+		return ExactCloseBasisRead{}, errors.New("Dispatch exact-close basis omits first_guard")
+	}
+	var guard *ExactCloseGuard
+	if err := json.Unmarshal(response.FirstGuard, &guard); err != nil {
+		return ExactCloseBasisRead{}, fmt.Errorf("read Dispatch exact-close basis first_guard: %w", err)
+	}
+	switch response.State {
+	case "none":
+		if guard != nil {
+			return ExactCloseBasisRead{}, errors.New("Dispatch exact-close basis state none has a first_guard")
+		}
+	case "offer":
+		if guard == nil || !guard.ValidFor(issue) {
+			return ExactCloseBasisRead{}, errors.New("Dispatch exact-close basis state offer has no valid first_guard for its issue")
+		}
+	case "unavailable":
+		return ExactCloseBasisRead{}, errors.New("Dispatch exact-close basis is unavailable")
+	default:
+		return ExactCloseBasisRead{}, fmt.Errorf("Dispatch exact-close basis has unknown state %q", response.State)
+	}
+	return ExactCloseBasisRead{Issue: response.Issue, LastSeq: *response.LastSeq, State: response.State,
+		FirstGuard: guard, OtherExactActivity: *response.OtherExactActivity, Actor: session}, nil
+}
+
 func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string, guard *ExactCloseGuard) (Issue, error) {
 	var response issueResponse
 	write := daemonWrite{Status: status, ExpectedSequence: issue.LastSeq, ExactClose: guard, Actor: c.actor(issue.Key)}
@@ -396,6 +443,14 @@ func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWr
 }
 
 func (c *HTTPClient) SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error) {
+	return c.setStatusMarked(ctx, issue, status, writeID, keyRound, nil)
+}
+
+func (c *HTTPClient) CloseMarkedAtExactBasis(ctx context.Context, issue Issue, guard ExactCloseGuard, writeID string, keyRound int) (Issue, error) {
+	return c.setStatusMarked(ctx, issue, "done_with_exact_basis", writeID, keyRound, &guard)
+}
+
+func (c *HTTPClient) setStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int, guard *ExactCloseGuard) (Issue, error) {
 	var response issueResponse
 	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue.Key)+"/status-writes",
 		statusWriteKey(writeID, issue.LastSeq, keyRound), markedStatusWrite{
@@ -403,6 +458,7 @@ func (c *HTTPClient) SetStatusMarked(ctx context.Context, issue Issue, status, w
 			ExpectedSequence: issue.LastSeq,
 			WriteID:          writeID,
 			Actor:            c.actor(issue.Key),
+			ExactClose:       guard,
 		}, &response); err != nil {
 		return Issue{}, err
 	}
@@ -599,21 +655,7 @@ func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (Docum
 // a *StaleDocument carrying it, so the caller can write again over what stands now. Every other
 // refusal is Dispatch's *Error, as every route's is.
 func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (string, error) {
-	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key), DeleteCount: over.DeleteCount}
-	if over.Token != "" {
-		upload.Precondition = &uploadPrecondition{Document: over.Token}
-	}
-	payload, err := c.call(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", upload)
-	var refusal *Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == preconditionFailed {
-		var stale struct {
-			Current struct {
-				Document string `json:"document"`
-			} `json:"current"`
-		}
-		_ = json.Unmarshal(payload, &stale)
-		return "", &StaleDocument{Current: stale.Current.Document, Err: refusal}
-	}
+	payload, err := c.uploadArtifactOver(ctx, key, name, content, over)
 	if err != nil {
 		return "", err
 	}
@@ -629,6 +671,59 @@ func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content 
 		return "", fmt.Errorf("upload Dispatch document %s of %s: the answer names no slug", name, key)
 	}
 	return response.Artifact.Slug, nil
+}
+
+func (c *HTTPClient) UploadIssueDocumentOver(ctx context.Context, key, name, content string, over DocumentToken) (string, *DocumentPublication, error) {
+	payload, err := c.uploadArtifactOver(ctx, key, name, content, over)
+	if err != nil {
+		return "", nil, err
+	}
+	var response struct {
+		Artifact struct {
+			ID      string `json:"id"`
+			Issue   string `json:"issue_key"`
+			Name    string `json:"name"`
+			Slug    string `json:"slug"`
+			Kind    string `json:"kind"`
+			Role    string `json:"role"`
+			Primary *bool  `json:"primary"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	if err := json.Unmarshal(payload, &response); err != nil {
+		return "", nil, fmt.Errorf("decode the published document %s of %s: %w", name, key, err)
+	}
+	a := response.Artifact
+	if a.Slug == "" {
+		return "", nil, fmt.Errorf("upload Dispatch document %s of %s: the answer names no slug", name, key)
+	}
+	id, err := uuid.Parse(a.ID)
+	if err != nil || id == uuid.Nil || a.Issue != key || a.Name != name || a.Kind != "doc" || a.Role != "" ||
+		a.Primary == nil || *a.Primary || response.Version.Number <= 0 {
+		return a.Slug, nil, nil
+	}
+	return a.Slug, &DocumentPublication{Issue: key, ArtifactID: a.ID, Version: response.Version.Number, Writer: c.actor(key).ID}, nil
+}
+
+func (c *HTTPClient) uploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) ([]byte, error) {
+	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key), DeleteCount: over.DeleteCount}
+	if over.Token != "" {
+		upload.Precondition = &uploadPrecondition{Document: over.Token}
+	}
+	payload, err := c.call(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", upload)
+	var refusal *Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == preconditionFailed {
+		var stale struct {
+			Current struct {
+				Document string `json:"document"`
+			} `json:"current"`
+		}
+		_ = json.Unmarshal(payload, &stale)
+		return nil, &StaleDocument{Current: stale.Current.Document, Err: refusal}
+	}
+	return payload, err
 }
 
 const preconditionFailed = "PRECONDITION_FAILED"

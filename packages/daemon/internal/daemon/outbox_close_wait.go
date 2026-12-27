@@ -58,12 +58,13 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 	default:
 		over = read
 	}
-	err = r.uploadCloseWait(ctx, row, content, over)
+	finalWait := shown.Closed != nil && issue.Status == record.DoneStatus
+	publication, err := r.uploadCloseWait(ctx, row, content, over, finalWait)
 	var stale *dispatch.StaleDocument
 	if errors.As(err, &stale) && stale.Current != "" {
 		r.log.Warn(closeWaitEditReplaced, "row", row.ID, "issue", row.Issue, "read", over.Token, "standing", stale.Current)
 		over.Token = stale.Current
-		err = r.uploadCloseWait(ctx, row, content, over)
+		publication, err = r.uploadCloseWait(ctx, row, content, over, finalWait)
 	}
 	var refusal *dispatch.Error
 	if errors.As(err, &refusal) && refusal.Code == dispatch.DocumentDeletedSinceRead {
@@ -73,7 +74,7 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 		} else {
 			r.log.Warn(closeWaitReadAgain, "row", row.ID, "issue", row.Issue, "read", over.Token, "standing", again.Token)
 			over = again
-			err = r.uploadCloseWait(ctx, row, content, over)
+			publication, err = r.uploadCloseWait(ctx, row, content, over, finalWait)
 		}
 	}
 	if err != nil {
@@ -83,26 +84,44 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 		}
 		return r.closeWaitFailed(row, err)
 	}
-	if len(shown.Withdrawn) == 0 && shown.Ended == nil {
+	clear := len(shown.Withdrawn) != 0 || shown.Ended != nil
+	if publication == nil && !clear {
 		return nil
 	}
-	if err := store.TransactScoped(ctx, r.pool, "clear what close-wait.md showed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.ClearWaitShown(ctx, tx, row.Issue, shown)
+	if err := store.TransactScoped(ctx, r.pool, "record what close-wait.md showed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if publication != nil {
+			if err := r.records.KeepCloseWaitPublication(ctx, tx, row, issue.Generation, *publication); err != nil {
+				return err
+			}
+		}
+		if clear {
+			return r.records.ClearWaitShown(ctx, tx, row.Issue, shown)
+		}
+		return nil
 	}); err != nil {
-		return fmt.Errorf("take what close-wait.md of %s showed once out of its stored wait: %w", row.Issue, err)
+		return fmt.Errorf("record the published close wait of %s: %w", row.Issue, err)
 	}
 	return nil
 }
 
-func (r *outbox) uploadCloseWait(ctx context.Context, row record.OutboxRow, content string, over dispatch.DocumentToken) error {
-	slug, err := r.dispatch.UploadArtifactOver(ctx, row.Issue, record.CloseWaitDocumentName, content, over)
+func (r *outbox) uploadCloseWait(ctx context.Context, row record.OutboxRow, content string, over dispatch.DocumentToken, finalWait bool) (*dispatch.DocumentPublication, error) {
+	var slug string
+	var publication *dispatch.DocumentPublication
+	var err error
+	if client, ok := r.dispatch.(interface {
+		UploadIssueDocumentOver(context.Context, string, string, string, dispatch.DocumentToken) (string, *dispatch.DocumentPublication, error)
+	}); ok && finalWait {
+		slug, publication, err = client.UploadIssueDocumentOver(ctx, row.Issue, record.CloseWaitDocumentName, content, over)
+	} else {
+		slug, err = r.dispatch.UploadArtifactOver(ctx, row.Issue, record.CloseWaitDocumentName, content, over)
+	}
 	if err != nil {
-		return fmt.Errorf("write %s of %s: %w", record.CloseWaitDocumentName, row.Issue, err)
+		return nil, fmt.Errorf("write %s of %s: %w", record.CloseWaitDocumentName, row.Issue, err)
 	}
 	if slug != record.CloseWaitDocumentSlug {
-		return &closeWaitUnfiled{issue: row.Issue, slug: slug}
+		return nil, &closeWaitUnfiled{issue: row.Issue, slug: slug}
 	}
-	return nil
+	return publication, nil
 }
 
 type closeWaitUnfiled struct {

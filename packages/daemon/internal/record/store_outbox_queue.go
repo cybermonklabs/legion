@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -199,15 +200,66 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	return owed, nil
 }
 
+func (s *Postgres) KeepCloseWaitPublication(ctx context.Context, tx pgx.Tx, publish OutboxRow, generation uint64, document dispatch.DocumentPublication) error {
+	if err := treelock.RequireIssues(ctx, tx, publish.Issue); err != nil {
+		return err
+	}
+	if document.Issue != publish.Issue || document.ArtifactID == "" || document.Version <= 0 || document.Writer == "" {
+		return fmt.Errorf("invalid close-wait publication for outbox row %d", publish.ID)
+	}
+	encoded, err := json.Marshal([]dispatch.DocumentPublication{document})
+	if err != nil {
+		return err
+	}
+	var publisher int64
+	err = tx.QueryRow(ctx, `select id from outbox where id = $1 and issue = $2 and kind = 'close_wait_publish'
+		and `+heldUnder("$3")+` for update`, publish.ID, publish.Issue, publish.LeaseToken).Scan(&publisher)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("keep the close-wait publication of %s: %w", publish.Issue, ErrOutboxLeaseLost)
+	}
+	if err != nil {
+		return fmt.Errorf("lock close-wait publish row %d: %w", publish.ID, err)
+	}
+	_, err = tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{closeWaitEvidence}',
+		jsonb_build_object('generation', $4::bigint, 'publications',
+			coalesce(payload #> '{closeWaitEvidence,publications}', '[]'::jsonb) || $5::jsonb))
+		where issue = $1 and kind = $2 and id > $3 and lease_token = ''
+			and payload->>'kind' = 'close' and payload->>'status' = 'done' and not payload ? 'closeDisposition'
+			and payload->'closeGeneration' = to_jsonb($4::bigint)
+			and not coalesce(payload #> '{closeWaitEvidence,publications}', '[]'::jsonb) @> $5::jsonb`,
+		publish.Issue, string(OutboxKindDispatchStatus), publisher, int64(generation), string(encoded))
+	if err != nil {
+		return fmt.Errorf("keep the close-wait version for the queued close of %s: %w", publish.Issue, err)
+	}
+	return nil
+}
+
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
+	// Cancellation must see identities committed while it was waiting for these rows.
+	rows, err := tx.Query(ctx, `select id from outbox where kind = $1 and issue = $2 order by id for update`,
+		string(OutboxKindDispatchStatus), issue)
+	if err != nil {
+		return fmt.Errorf("lock the queued status writes of %s: %w", issue, err)
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("lock the queued status writes of %s: %w", issue, err)
+	}
 	if _, err := tx.Exec(ctx, `with pending as materialized (
-		select id, payload ? 'exactClose' as held from outbox where kind = $1 and issue = $2 for update
+		select o.id, o.payload ? 'exactClose' as held,
+			o.payload ? 'exactClose' or o.payload ? 'closeDisposition' or (
+				o.payload->>'kind' = 'close' and o.payload->>'status' = 'done'
+				and exists (select 1 from status_write_ids w where w.outbox_row = o.id and w.issue = o.issue)
+			) as retained
+		from outbox o where o.id = any($1::bigint[])
 	), superseded as (
-		update outbox o set payload = jsonb_set(o.payload, '{exactClose,superseded}', 'true'),
-			lease_token = '', lease_until = null from pending p where o.id = p.id and p.held
+		update outbox o set payload = case when p.held
+				then jsonb_set(o.payload, '{exactClose,superseded}', 'true')
+				else jsonb_set(o.payload, '{superseded}', 'true') end,
+			lease_token = '', lease_until = null from pending p where o.id = p.id and p.retained
 	)
-	delete from outbox o using pending p where o.id = p.id and not p.held`,
-		string(OutboxKindDispatchStatus), issue); err != nil {
+	delete from outbox o using pending p where o.id = p.id and p.retained is not true`,
+		locked); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
 	return nil

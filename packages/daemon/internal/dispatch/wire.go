@@ -306,10 +306,11 @@ type daemonWrite struct {
 }
 
 type markedStatusWrite struct {
-	Status           string `json:"status"`
-	ExpectedSequence int64  `json:"expected_sequence"`
-	WriteID          string `json:"write_id"`
-	Actor            actor  `json:"actor"`
+	Status           string           `json:"status"`
+	ExpectedSequence int64            `json:"expected_sequence"`
+	WriteID          string           `json:"write_id"`
+	Actor            actor            `json:"actor"`
+	ExactClose       *ExactCloseGuard `json:"exact_close,omitempty"`
 }
 
 type artifactUpload struct {

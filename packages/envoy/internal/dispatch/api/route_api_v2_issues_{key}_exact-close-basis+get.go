@@ -12,7 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "Read the close basis under the issue's write lock. The issue's own project daemon uses its proven session, " +
-			"or names its session with the shared agent token. since is required, from zero through the issue's locked last_seq. " +
+			"or names its session with the shared agent token. A bearer without a proven or named session gets 400 ACTOR_KIND. " +
+			"since is required, from zero through the issue's locked last_seq. A later position gets 400 POSITION_INVALID. " +
 			"The answer names the issue key, that sequence, and its state (none, offer, or unavailable). Only offer carries a first_guard, " +
 			"the same first blocker as a marked close at that sequence. other_exact_activity reports exact-offer activity after since " +
 			"through last_seq apart from opening that first blocker. An incomplete or unclassifiable history or an unreadable first " +
@@ -27,6 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, actingSessionMismatchRefusal,
+			{Condition: apicode.ActorSessionRequired, Code: apicode.ActorKind},
 			{Condition: apicode.PositionMalformed, Code: apicode.PositionInvalid},
 			{Condition: apicode.ExactCloseBasisReaderNotPermitted, Code: apicode.ExactCloseBasisForbidden},
 		},

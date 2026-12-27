@@ -24,7 +24,9 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.enqueue(ctx, tx, root.Key, record.CloseStatusWrite("done", root.Status, fact.Message(), root.Generation)); err != nil {
+	close := record.CloseStatusWrite(record.DoneStatus, root.Status, fact.Message(), root.Generation)
+	close.ObservedSeq = root.LastDispatchSeq
+	if err := e.enqueue(ctx, tx, root.Key, close); err != nil {
 		return intake.Result{}, err
 	}
 	root.Status = "done"

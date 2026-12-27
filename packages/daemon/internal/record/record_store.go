@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -680,6 +681,8 @@ type Store interface {
 
 	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
 	HoldExactClose(ctx context.Context, tx pgx.Tx, row OutboxRow, wait ExactCloseWait, nextAt time.Time, reason string) error
+	KeepCloseReason(ctx context.Context, tx pgx.Tx, row OutboxRow, reason CloseReason) error
+	HoldCloseDisposition(ctx context.Context, tx pgx.Tx, row OutboxRow, disposition CloseDisposition, nextAt time.Time) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)
@@ -701,6 +704,8 @@ type Store interface {
 	MatchStatusWrite(ctx context.Context, tx pgx.Tx, writeID string, seq int64) error
 
 	BumpStatusWriteKey(ctx context.Context, tx pgx.Tx, row int64, leaseToken string) (bool, error)
+	BumpExactCloseKey(ctx context.Context, tx pgx.Tx, id StatusWriteID, leaseToken string) (bool, error)
+	KeepCloseWaitPublication(ctx context.Context, tx pgx.Tx, publish OutboxRow, generation uint64, document dispatch.DocumentPublication) error
 
 	OpenStatusWrites(ctx context.Context, tx pgx.Tx, issue string, seq int64) (bool, error)
 

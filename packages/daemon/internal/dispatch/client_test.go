@@ -30,6 +30,54 @@ import (
 
 const dispatchToken = "dispatch-test-token"
 
+func TestExactCloseBasisRequiresACompleteCompatibleAnswer(t *testing.T) {
+	const valid = `{"issue_key":"LEGION-7","last_seq":12,"state":"none","first_guard":null,"other_exact_activity":false}`
+	for _, tc := range []struct {
+		name, reply             string
+		status                  int
+		wantOffer, wantActivity bool
+		wantError               string
+	}{
+		{name: "none", reply: valid},
+		{name: "offer", reply: `{"issue_key":"LEGION-7","last_seq":12,"state":"offer","first_guard":{"issue_key":"LEGION-7","ask_id":"1d05f1b7-8f8a-44cb-9cce-e68e3cc61ada","basis":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"other_exact_activity":true}`, wantOffer: true, wantActivity: true},
+		{name: "omitted guard", reply: strings.Replace(valid, `"first_guard":null,`, "", 1), wantError: "first_guard"},
+		{name: "omitted activity", reply: strings.Replace(valid, `,"other_exact_activity":false`, "", 1), wantError: "other_exact_activity"},
+		{name: "null activity", reply: strings.Replace(valid, `false`, `null`, 1), wantError: "other_exact_activity"},
+		{name: "string activity", reply: strings.Replace(valid, `false`, `"false"`, 1), wantError: "other_exact_activity"},
+		{name: "wrong issue", reply: strings.Replace(valid, `"LEGION-7"`, `"LEGION-8"`, 1), wantError: "issue_key"},
+		{name: "head behind since", reply: strings.Replace(valid, `"last_seq":12`, `"last_seq":10`, 1), wantError: "last_seq"},
+		{name: "offer without a guard", reply: strings.Replace(valid, `"none"`, `"offer"`, 1), wantError: "first_guard"},
+		{name: "unavailable", reply: strings.Replace(valid, `"none"`, `"unavailable"`, 1), wantError: "unavailable"},
+		{name: "no route", status: http.StatusNotFound, reply: `{"code":"NO_ROUTE","error":"no route for GET"}`, wantError: "NO_ROUTE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/LEGION-7/exact-close-basis" ||
+					r.URL.RawQuery != "session=legion-daemon%3ALEGION&since=11" {
+					t.Errorf("unexpected basis request %s %s", r.Method, r.URL)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+				_, _ = io.WriteString(w, tc.reply)
+			}))
+			t.Cleanup(server.Close)
+			got, err := New(server.URL, 0, nil).ExactCloseBasis(t.Context(), "LEGION-7", 11)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("basis error = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil || got.Issue != "LEGION-7" || got.LastSeq != 12 || got.Actor != "legion-daemon:LEGION" ||
+				(got.FirstGuard != nil) != tc.wantOffer || got.OtherExactActivity != tc.wantActivity {
+				t.Fatalf("basis = %+v, error %v", got, err)
+			}
+		})
+	}
+}
+
 func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 	for _, tc := range []struct {
 		name                                 string

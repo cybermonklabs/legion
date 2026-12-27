@@ -79,7 +79,7 @@ func (e *Engine) markedTodoWitness(ctx context.Context, tx pgx.Tx, issue record.
 		return nil, nil
 	}
 	id, err := e.store.StatusWriteByID(ctx, tx, change.WriteID)
-	if err != nil || id == nil || id.Issue != issue.Key || id.ReadSeq >= change.Seq || id.MatchedSeq != 0 && id.MatchedSeq != change.Seq {
+	if err != nil || id == nil || id.ExactBasis != "" || id.Issue != issue.Key || id.ReadSeq >= change.Seq || id.MatchedSeq != 0 && id.MatchedSeq != change.Seq {
 		return nil, err
 	}
 	return id, nil

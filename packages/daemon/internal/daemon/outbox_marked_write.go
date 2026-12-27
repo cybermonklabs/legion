@@ -24,14 +24,14 @@ const (
 	writeDead
 )
 
-type nextChangeWrite struct {
+type markedStatusAttempt struct {
 	r     *outbox
 	rule  statusRowRule
 	id    *record.StatusWriteID
 	patch bool
 }
 
-func (w *nextChangeWrite) send(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+func (w *markedStatusAttempt) send(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
 	if w.id == nil {
 		proceed, err := w.first(ctx, row, payload, &read)
 		if err != nil || !proceed {
@@ -49,12 +49,12 @@ func (w *nextChangeWrite) send(ctx context.Context, row record.OutboxRow, payloa
 		kept, err = w.r.records.PutStatusWriteAttempt(ctx, tx, attempt, row.LeaseToken)
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("keep the identity of %s's next change todo write %s at sequence %d before sending it: %w",
-			row.Issue, attempt.WriteID, attempt.ReadSeq, err)
+		return false, fmt.Errorf("keep the identity of %s's %s write %s at sequence %d before sending it: %w",
+			row.Issue, payload.Kind, attempt.WriteID, attempt.ReadSeq, err)
 	}
 	if !kept {
 		w.r.log.Info("outbox next change's todo finished without writing: its row was dropped, or another lane leased it, before its marked write",
-			"row", row.ID, "issue", row.Issue, "write_id", attempt.WriteID, "seq", attempt.ReadSeq)
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "write_id", attempt.WriteID, "seq", attempt.ReadSeq)
 		return false, nil
 	}
 	w.id = &attempt
@@ -74,14 +74,10 @@ func (w *nextChangeWrite) send(ctx context.Context, row record.OutboxRow, payloa
 	return w.answer(ctx, row, payload, read, err)
 }
 
-func (w *nextChangeWrite) first(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read *dispatch.Issue) (bool, error) {
-	var id *record.StatusWriteID
-	if err := store.TransactWith(ctx, w.r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		id, err = w.r.records.StatusWriteOfRow(ctx, tx, row.ID)
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read the identity of %s's next change todo write, outbox row %d: %w", row.Issue, row.ID, err)
+func (w *markedStatusAttempt) first(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read *dispatch.Issue) (bool, error) {
+	id, err := w.identity(ctx, row)
+	if err != nil {
+		return false, err
 	}
 	if id == nil {
 		w.id = &record.StatusWriteID{WriteID: uuid.NewString(), Issue: row.Issue, OutboxRow: row.ID}
@@ -103,11 +99,11 @@ func (w *nextChangeWrite) first(ctx context.Context, row record.OutboxRow, paylo
 	}
 }
 
-func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue, err error) (bool, error) {
+func (w *markedStatusAttempt) answer(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue, err error) (bool, error) {
 	if dispatch.NoRouteAtV2(err) {
 		w.patch = true
 		w.r.log.Info("outbox next change's todo met a Dispatch that does not serve the marked status write; the row writes on PATCH, with no UUID, for the rest of this run",
-			"row", row.ID, "issue", row.Issue, "write_id", w.id.WriteID, "seq", read.LastSeq)
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "write_id", w.id.WriteID, "seq", read.LastSeq)
 		return w.settle(ctx, row, func() (bool, error) { return w.r.patchStatus(ctx, row, payload, read) })
 	}
 	switch dispatch.VerdictOf(err) {
@@ -163,7 +159,7 @@ func markedUnlanded(err error) bool {
 	return dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code != dispatch.IdempotencyKeyReused
 }
 
-func (w *nextChangeWrite) settle(ctx context.Context, row record.OutboxRow, onOpen func() (bool, error)) (bool, error) {
+func (w *markedStatusAttempt) settle(ctx context.Context, row record.OutboxRow, onOpen func() (bool, error)) (bool, error) {
 	outcome, err := w.recover(ctx, row, w.id.ReadSeq)
 	switch {
 	case err != nil:
@@ -177,7 +173,7 @@ func (w *nextChangeWrite) settle(ctx context.Context, row record.OutboxRow, onOp
 	}
 }
 
-func (w *nextChangeWrite) recover(ctx context.Context, row record.OutboxRow, after int64) (writeOutcome, error) {
+func (w *markedStatusAttempt) recover(ctx context.Context, row record.OutboxRow, after int64) (writeOutcome, error) {
 	if w.id.MatchedSeq != 0 {
 		w.landed(row)
 		return writeLanded, nil
@@ -204,7 +200,13 @@ func (w *nextChangeWrite) recover(ctx context.Context, row record.OutboxRow, aft
 	return writeOpen, nil
 }
 
-func (w *nextChangeWrite) landed(row record.OutboxRow) {
+func (w *markedStatusAttempt) landed(row record.OutboxRow) {
 	w.r.log.Info("outbox next change's todo found its marked write landed and writes nothing more",
-		"row", row.ID, "issue", row.Issue, "write_id", w.id.WriteID, "seq", w.id.ReadSeq)
+		"row", row.ID, "kind", row.Kind, "issue", row.Issue, "write_id", w.id.WriteID, "seq", w.id.ReadSeq)
+}
+
+func (w *markedStatusAttempt) identity(ctx context.Context, row record.OutboxRow) (*record.StatusWriteID, error) {
+	return store.ReadOnly(ctx, w.r.pool, "read the outbox status write identity", func(ctx context.Context, tx pgx.Tx) (*record.StatusWriteID, error) {
+		return w.r.records.StatusWriteOfRow(ctx, tx, row.ID)
+	})
 }

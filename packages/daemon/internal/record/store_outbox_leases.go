@@ -221,6 +221,43 @@ func (s *Postgres) HoldExactClose(ctx context.Context, tx pgx.Tx, row OutboxRow,
 	return nil
 }
 
+func (s *Postgres) KeepCloseReason(ctx context.Context, tx pgx.Tx, row OutboxRow, reason CloseReason) error {
+	value, err := json.Marshal(reason)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{closeReason}', $3::jsonb)
+		where id = $1 and `+heldUnder("$2")+` and not payload ? 'closeReason'
+		and payload->>'kind' = 'close' and payload->>'status' = 'done'`,
+		row.ID, row.LeaseToken, value)
+	if err != nil {
+		return fmt.Errorf("keep the reason of close row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("keep the reason of close row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+func (s *Postgres) HoldCloseDisposition(ctx context.Context, tx pgx.Tx, row OutboxRow, disposition CloseDisposition, nextAt time.Time) error {
+	value, err := json.Marshal(disposition)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `update outbox
+		set payload = case when payload ? 'closeDisposition' then payload else jsonb_set(payload, '{closeDisposition}', $3::jsonb) end,
+		    next_at = $4, last_error = $5, attempts = attempts + 1, lease_token = '', lease_until = null
+		where id = $1 and `+heldUnder("$2")+` and payload->>'kind' = 'close' and payload->>'status' = 'done'`,
+		row.ID, row.LeaseToken, value, nextAt, storetext.FarSideError(disposition.Detail))
+	if err != nil {
+		return fmt.Errorf("hold the disposition of close row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("hold the disposition of close row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
 func (s *Postgres) StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error) {
 	var text string
 	err := tx.QueryRow(ctx, `select last_error from core_start_errors

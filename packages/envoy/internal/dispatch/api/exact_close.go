@@ -73,27 +73,17 @@ func (s *server) readIssueExactCloseBasis(r *http.Request, since int) (exactClos
 		return exactCloseBasisResponse{}, err
 	}
 	defer tx.Rollback(ctx)
+	if _, _, err := s.readExactCloseBasisPosition(r, tx, issue); err != nil {
+		return exactCloseBasisResponse{}, err
+	}
 	if err := lockPatchOwners(ctx, tx, issue); err != nil {
 		return exactCloseBasisResponse{}, err
 	}
-	_, viewer, err := snapshotViewerOf(ctx, tx)
+	viewer, lastSeq, err := s.readExactCloseBasisPosition(r, tx, issue)
 	if err != nil {
 		return exactCloseBasisResponse{}, err
 	}
-	answer := exactCloseBasisResponse{Issue: issue, State: "unavailable"}
-	var project string
-	var sees bool
-	err = tx.QueryRow(ctx, `select i.project_key, i.last_seq, `+access.IssueProjectClause("i.key", "$2")+`
-		from issues i where i.key = $1`, issue, access.VisibilityArgument(viewer)).Scan(&project, &answer.LastSeq, &sees)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !sees {
-		return exactCloseBasisResponse{}, errorf(apicode.IssueNotFound, "issue not found")
-	}
-	if err != nil {
-		return exactCloseBasisResponse{}, fmt.Errorf("read the issue's close sequence: %w", err)
-	}
-	if err := s.authorizeExactCloseBasis(r, issue, project); err != nil {
-		return exactCloseBasisResponse{}, err
-	}
+	answer := exactCloseBasisResponse{Issue: issue, LastSeq: lastSeq, State: "unavailable"}
 	if since > answer.LastSeq {
 		return exactCloseBasisResponse{}, errorf(apicode.PositionInvalid, "since must be at or before last_seq %d", answer.LastSeq)
 	}
@@ -105,6 +95,7 @@ func (s *server) readIssueExactCloseBasis(r *http.Request, since int) (exactClos
 	var guard *exactCloseGuard
 	var openingID int64
 	if first != nil {
+		var sees bool
 		err := tx.QueryRow(ctx, sightAskStatement, first.id, access.VisibilityArgument(viewer)).Scan(&sees)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !sees {
 			return answer, nil
@@ -143,6 +134,29 @@ func (s *server) readIssueExactCloseBasis(r *http.Request, since int) (exactClos
 		answer.OtherExactActivity = activity
 	}
 	return answer, nil
+}
+
+func (s *server) readExactCloseBasisPosition(r *http.Request, tx pgx.Tx, issue string) (model.Viewer, int, error) {
+	ctx := r.Context()
+	_, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return model.Viewer{}, 0, err
+	}
+	var project string
+	var sequence int
+	var sees bool
+	err = tx.QueryRow(ctx, `select i.project_key, i.last_seq, `+access.IssueProjectClause("i.key", "$2")+`
+		from issues i where i.key = $1`, issue, access.VisibilityArgument(viewer)).Scan(&project, &sequence, &sees)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !sees {
+		return model.Viewer{}, 0, errorf(apicode.IssueNotFound, "issue not found")
+	}
+	if err != nil {
+		return model.Viewer{}, 0, fmt.Errorf("read the issue's close sequence: %w", err)
+	}
+	if err := s.authorizeExactCloseBasis(r, issue, project); err != nil {
+		return model.Viewer{}, 0, err
+	}
+	return viewer, sequence, nil
 }
 
 func (s *server) authorizeExactCloseBasis(r *http.Request, issue, project string) error {

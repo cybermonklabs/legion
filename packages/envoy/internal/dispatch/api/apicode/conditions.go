@@ -319,6 +319,8 @@ var (
 	// ActingSessionMismatch is a request naming, in its body's actor or its session parameter, a
 	// session other than the one its credential proved.
 	ActingSessionMismatch = Condition{"acting session other than the one the credential proved"}
+	// ActorSessionRequired is a bearer request with neither a proven session nor a named session.
+	ActorSessionRequired = Condition{"bearer caller without a proven or named session"}
 	// ReplyNotTheRecipient is a delivery reply from a cookie caller, from a session the attempt is
 	// not for, or naming neither or both of body and error.
 	ReplyNotTheRecipient = Condition{"reply from a caller that may not answer the attempt"}
