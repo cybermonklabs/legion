@@ -668,7 +668,7 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	r := newPartCIGateRig(t)
 	before := len(r.gitHubRequests())
 	claims := &gateOpenHeads{repo: r.repo, number: 70}
-	body, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, &ciGate{}, nil, claims)
+	body, _, err := r.served.serverIssueChecks(t.Context(), r.issue, headCommit, &ciGate{}, claims)
 	if err != nil {
 		t.Fatalf("read at head: %v", err)
 	}

@@ -500,6 +500,12 @@ func fieldsOf(ctx context.Context, tx pgx.Tx, node graphstore.NodeKey, supplied 
 		if err != nil {
 			return nil, refuse(InputInvalid, "check field %s: %v", name, err)
 		}
+		if name == "ci_check" {
+			encoded = strings.TrimSpace(encoded)
+			if encoded == "" {
+				return nil, refuse(InputInvalid, "ci_check must name a job. To remove it, set it to null.")
+			}
+		}
 		fields[name] = &encoded
 	}
 	bytes := 0

@@ -60,22 +60,22 @@ func resultGraphReader(ctx context.Context) model.Actor {
 }
 
 func graphCheckForResults(node model.GraphNode) (displaymodel.CheckBlock, error) {
+	attrs := docs.CheckAttributes{
+		When: node.Fields["when"], Run: node.Fields["run"], NegativeControl: node.Fields["negative_control"],
+		CICheck: node.Fields["ci_check"], CIRepo: node.Fields["ci_repo"], Subject: node.Fields["subject"], Program: node.Fields["program"],
+	}.Canonical()
 	check := displaymodel.CheckBlock{
 		BlockID: node.ID, Ref: node.Ref, IssueKey: deref(node.IssueKey), Text: node.Text,
-		When: node.Fields["when"], Surface: node.Fields["surface"], Run: node.Fields["run"],
-		NegativeControl: node.Fields["negative_control"], Serves: node.Serves,
-		CICheck: node.Fields["ci_check"], CIRepo: node.Fields["ci_repo"],
-		Subject: node.Fields["subject"], Program: node.Fields["program"],
-	}
-	if check.When == "" {
-		check.When = docs.CheckWhenBeforeMerge
+		When: attrs.When, Surface: node.Fields["surface"], Run: attrs.Run,
+		NegativeControl: attrs.NegativeControl, Serves: node.Serves,
+		CICheck: attrs.CICheck, CIRepo: attrs.CIRepo, Subject: attrs.Subject, Program: attrs.Program,
 	}
 	check.Branches = strings.Fields(node.Fields["branches"])
 	definition, err := json.Marshal(struct {
 		Text, Surface, Revision string
 		Attributes              docs.CheckAttributes
 		Branches                []string
-	}{check.Text, check.Surface, node.Revision, docs.CheckAttributesOfBlock(check), check.Branches})
+	}{check.Text, check.Surface, node.Revision, attrs, check.Branches})
 	if err != nil {
 		return displaymodel.CheckBlock{}, err
 	}

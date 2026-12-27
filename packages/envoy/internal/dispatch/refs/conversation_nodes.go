@@ -22,19 +22,24 @@ func conversationIssueSQL(kind, id string) string {
 	return `(select owner.to_id from (` + CurrentFarEndSQL(kind, id, graphstore.TupleOfIssue) + `) owner where owner.to_kind='issue')`
 }
 
-func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+// A credential is resolved inside the same snapshot as the protected rows.
+// Internal readers and already-bound requests supply a viewer instead.
+func graphReadScope(who model.Actor, param string) (string, []byte, error) {
+	if who.Credential != nil {
+		argument, err := access.CredentialArgument(who)
+		return access.ResolveArgumentSQL(param), argument, err
+	}
 	var viewer model.Viewer
 	if who.Viewer != nil {
 		viewer = *who.Viewer
 	}
-	viewerSQL, argument := "$5::jsonb", access.VisibilityArgument(viewer)
-	if who.Credential != nil {
-		var err error
-		argument, err = access.CredentialArgument(who)
-		if err != nil {
-			return err
-		}
-		viewerSQL = access.ResolveArgumentSQL("$5")
+	return param + "::jsonb", access.VisibilityArgument(viewer), nil
+}
+
+func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	viewerSQL, argument, err := graphReadScope(who, "$5")
+	if err != nil {
+		return err
 	}
 	filter := ""
 	if kind == BlockNodeKind {
@@ -44,6 +49,11 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 	select held.id, held.made_by, held.made_at, held.state, held.visibility,
 		coalesce(held.project_key,''), `+conversationIssueSQL(`held.kind`, `held.id`)+`,
 		coalesce(heads.last_transaction_id::text,''), `+conversationTextSQL(`held`, `$4`)+`,
+		case revision.writer_kind
+			when 'person' then jsonb_build_object('kind','user','id',revision.person_id)
+			when 'session' then jsonb_build_object('kind','session','id',revision.session_id)
+			when 'service' then jsonb_build_object('kind','service','id',revision.service)
+		end, heads.last_changed_at,
 		parent.to_kind,parent.to_id,(parent_row.project_key is null or
 			`+access.ProjectClause("parent_row.project_key", "viewer.arg")+`), coalesce((select jsonb_agg(
 			jsonb_build_object('kind',related.to_kind,'id',related.to_id,'removed',served.state='gone')
@@ -55,6 +65,7 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 			and `+access.ProjectClause("served.project_key", "viewer.arg")+`
 			and `+VisibleRow(`served`, `$4`)+`),'[]'::jsonb)
 	from graph_nodes held cross join viewer left join graph_node_heads heads on heads.kind=held.kind and heads.id=held.id
+	left join graph_transactions revision on revision.id=heads.last_transaction_id
 	left join lateral (`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`) parent on true
 	left join graph_nodes parent_row on parent_row.kind=parent.to_kind and parent_row.id=parent.to_id
 	where `+heldNodesWhere(kind)+filter+` and `+access.ProjectClause("held.project_key", "viewer.arg")+
@@ -65,8 +76,9 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 	var loaded []resolvedNode
 	for rows.Next() {
 		node := model.GraphNode{Kind: kind}
-		var madeBy []byte
+		var madeBy, changedBy []byte
 		var madeAt time.Time
+		var changedAt *time.Time
 		var body string
 		var pKind, pID *string
 		var parentVisible bool
@@ -75,12 +87,12 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 			Removed  bool
 		}
 		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &node.Project,
-			&node.IssueKey, &node.Revision, &body, &pKind, &pID, &parentVisible, &serves); err != nil {
+			&node.IssueKey, &node.Revision, &body, &changedBy, &changedAt, &pKind, &pID, &parentVisible, &serves); err != nil {
 			rows.Close()
 			return err
 		}
 		node.Ref = conversationReference(kind, node.ID)
-		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
+		if err := setMadeAndChanged(&node, madeBy, madeAt, changedBy, changedAt, storedActor); err != nil {
 			rows.Close()
 			return err
 		}
@@ -379,6 +391,24 @@ type ConversationRead struct {
 	Ancestors   bool
 }
 
+// ConversationNodesByID resolves the page's typed rows under the caller's
+// transaction and project grants. A hidden or missing row has no entry.
+func ConversationNodesByID(ctx context.Context, q store.Queryer, who model.Actor, targets []Target) (map[Target]model.GraphNode, error) {
+	resolved, err := resolveTargets(ctx, q, who, true, targets)
+	if err != nil {
+		return nil, err
+	}
+	nodes := make(map[Target]model.GraphNode, len(resolved))
+	for key, held := range resolved {
+		if !graphstore.IsConversationNode(held.Kind) && (held.Kind != BlockNodeKind || held.Fields["type"] != graphstore.CriterionSupertag) {
+			continue
+		}
+		held.Text = held.text
+		nodes[Target{Kind: key[0], ID: key[1]}] = held.GraphNode
+	}
+	return nodes, nil
+}
+
 func ReadConversationPage(ctx context.Context, q store.Queryer, who model.Actor, issue string, read ConversationRead) (ConversationPage, error) {
 	var projects []string
 	all := false
@@ -419,20 +449,18 @@ func ReadConversationPage(ctx context.Context, q store.Queryer, who model.Actor,
 	if err := rows.Err(); err != nil {
 		return ConversationPage{}, err
 	}
-	resolved, err := resolveTargets(ctx, q, who, true, targets)
+	resolved, err := ConversationNodesByID(ctx, q, who, targets)
 	if err != nil {
 		return ConversationPage{}, err
 	}
 	page := ConversationPage{Nodes: []model.GraphNode{}}
 	remaining, last := conversationPageBytes-256, ""
 	for _, target := range targets {
-		held, ok := resolved[[2]string{target.Kind, target.ID}]
+		item, ok := resolved[target]
 		if !ok {
 			last = target.ID
 			continue
 		}
-		held.Text = held.text
-		item := held.GraphNode
 		encoded, err := json.Marshal(item)
 		if err != nil {
 			return ConversationPage{}, err

@@ -92,7 +92,7 @@ type downRunMode string
 
 const (
 	downInOneTransaction    downRunMode = "one transaction"
-	downOutsideATransaction downRunMode = "concurrent drop"
+	downOutsideATransaction downRunMode = "concurrent index operation"
 	downOwnTransaction      downRunMode = "file-owned transaction"
 )
 
@@ -104,9 +104,10 @@ func downRunModeOf(name, text string) (downRunMode, error) {
 	own := false
 	for i, raw := range statements {
 		node := raw.GetStmt()
-		if drop := node.GetDropStmt(); drop.GetConcurrent() {
-			if len(statements) != 1 || drop.GetRemoveType() != pg_query.ObjectType_OBJECT_INDEX {
-				return "", fmt.Errorf("%s must contain only its concurrent index drop", name)
+		drop := node.GetDropStmt()
+		if drop.GetConcurrent() || node.GetIndexStmt().GetConcurrent() {
+			if len(statements) != 1 || drop != nil && drop.GetRemoveType() != pg_query.ObjectType_OBJECT_INDEX {
+				return "", fmt.Errorf("%s must contain only its concurrent index operation", name)
 			}
 			return downOutsideATransaction, nil
 		}
@@ -244,7 +245,7 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
+	t.Logf("parsed down-file modes: ordinary=%d concurrent-index=%d file-owned=%d; files with top-level LOCK TABLE=%d",
 		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
 	ranges := downRanges(migrations, 8)
 	if len(ranges) == 0 {
@@ -417,6 +418,7 @@ func TestDownFilesUseTheirOperatorTransactionMode(t *testing.T) {
 		{"file-owned transaction", "begin; alter table down_mode_probe drop column b; commit", downOwnTransaction, false, false, true},
 		{"file-owned late failure", "begin; alter table down_mode_probe drop column b; select 1/0; commit", downOwnTransaction, true, true, true},
 		{"concurrent index drop", "drop index concurrently if exists down_mode_probe_idx", downOutsideATransaction, false, true, false},
+		{"concurrent index creation", "create index concurrently down_mode_probe_restored on down_mode_probe (b)", downOutsideATransaction, false, true, true},
 		{"comment-only no-op", "-- BEGIN; DROP INDEX CONCURRENTLY; LOCK TABLE;\n", downInOneTransaction, false, true, true},
 		{"quoted words and DO body", "select 'BEGIN; DROP INDEX CONCURRENTLY'; do $$ begin lock table down_mode_probe in access exclusive mode; end; $$", downInOneTransaction, false, true, true},
 	} {
@@ -453,6 +455,12 @@ func TestDownFilesUseTheirOperatorTransactionMode(t *testing.T) {
 				to_regclass('down_mode_probe_idx') is not null`).Scan(&column, &index); err != nil {
 				t.Fatal(err)
 			}
+			if tc.mode == downOutsideATransaction && tc.index {
+				var valid bool
+				if err := store.Pool.QueryRow(ctx, `select indisvalid from pg_index where indexrelid='down_mode_probe_restored'::regclass`).Scan(&valid); err != nil || !valid {
+					t.Fatalf("restored index valid=%t, err=%v", valid, err)
+				}
+			}
 			if column != tc.column || index != tc.index {
 				t.Fatalf("column present=%t, index present=%t; want %t, %t", column, index, tc.column, tc.index)
 			}
@@ -476,6 +484,8 @@ func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
 		"begin; commit and chain",
 		"begin; drop index concurrently if exists probe; commit",
 		"drop index concurrently if exists probe; select 1",
+		"begin; create index concurrently probe on down_mode_probe(a); commit",
+		"create index concurrently probe on down_mode_probe(a); select 1",
 	} {
 		t.Run(text, func(t *testing.T) {
 			t.Parallel()

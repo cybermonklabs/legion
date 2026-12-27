@@ -57,7 +57,14 @@ func CheckAttributesOf(node *pmdoc.Node) CheckAttributes {
 }
 
 func CheckAttributesOfBlock(check displaymodel.CheckBlock) CheckAttributes {
-	when := check.When
+	return CheckAttributes{
+		When: check.When, Run: check.Run, NegativeControl: check.NegativeControl,
+		CICheck: check.CICheck, CIRepo: check.CIRepo, Subject: check.Subject, Program: check.Program,
+	}.Canonical()
+}
+
+func (check CheckAttributes) Canonical() CheckAttributes {
+	when := strings.TrimSpace(check.When)
 	if when == "" {
 		when = CheckWhenBeforeMerge
 	}
@@ -216,7 +223,7 @@ func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
 }
 
 func ValidateNodeCheck(ctx context.Context, tx pgx.Tx, id, priorCI string, attrs CheckAttributes) error {
-	changes := []introducedCICheck{{blockID: id, check: attrs, held: priorCI}}
+	changes := []introducedCICheck{{blockID: id, check: attrs.Canonical(), held: strings.TrimSpace(priorCI)}}
 	if err := refuseCICheckText(changes); err != nil {
 		return err
 	}

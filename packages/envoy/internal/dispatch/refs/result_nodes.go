@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -29,8 +30,13 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 	if !allowsResultNodes(ctx) {
 		return nil
 	}
+	viewerSQL, argument, err := graphReadScope(who, "$3")
+	if err != nil {
+		return err
+	}
 	storedJoin, storedColumns := storedNode(ResultNodeKind, "r.id::text")
 	rows, err := q.Query(ctx, `
+		with viewer as materialized (select `+viewerSQL+` as arg)
 		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
 		       case when r.check_artifact_id is null then r.check_block_id end,
 		       r.actor, r.created_at, `+storedColumns+`
@@ -39,9 +45,10 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 		`+storedJoin+`
 		where r.id::text = any($1)
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
+		  and `+access.ProjectClause("i.project_key", "(select arg from viewer)")+`
 		  and (r.check_artifact_id is not null or `+VisibleKind("check", "r.check_block_id", "$2")+`)
 		  and `+VisibleKind("issue", "r.check_issue_key", "$2"),
-		ids, VisibilityArg(who))
+		ids, VisibilityArg(who), argument)
 	if err != nil {
 		return fmt.Errorf("load result nodes: %w", err)
 	}

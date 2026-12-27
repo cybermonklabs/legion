@@ -625,7 +625,6 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := resultsView{
-		reader:        resultGraphReader(r.Context()),
 		standing:      len(standing) == 1,
 		noComparisons: len(comparisons) == 1,
 		check:         query.Get("check"),
@@ -641,7 +640,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecksView(r.Context(), issueKey, at, nil, trees, nil, view)
+	body, _, err := s.requestIssueChecks(r, issueKey, at, trees, view)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -653,18 +652,25 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, error) {
-	return s.readIssueChecksView(ctx, issueKey, at, gate, trees, claims, resultsView{reader: model.Actor{Viewer: model.ServerViewer}})
+func (s *server) requestIssueChecks(r *http.Request, issueKey, at string, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		return issueCheckResults{}, nil, err
+	}
+	return s.readIssueChecks(r.Context(), model.Actor{Viewer: &viewer}, issueKey, at, nil, trees, nil, view)
+}
+
+func (s *server) serverIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, error) {
+	return s.readIssueChecks(ctx, model.Actor{Viewer: model.ServerViewer}, issueKey, at, gate, nil, claims, resultsView{})
 }
 
 type resultsView struct {
-	reader        model.Actor
 	standing      bool
 	check         string
 	noComparisons bool
 }
 
-func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads, view resultsView) (issueCheckResults, *comparisonReader, error) {
+func (s *server) readIssueChecks(ctx context.Context, actor model.Actor, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -697,7 +703,7 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 		}
 	}
 	if !atCut {
-		authored, err := graphChecksForResults(ctx, s.deps.Store.Pool, view.reader, issueKey)
+		authored, err := graphChecksForResults(ctx, s.deps.Store.Pool, actor, issueKey)
 		if err != nil {
 			return issueCheckResults{}, nil, err
 		}
@@ -1026,6 +1032,9 @@ func isCIResultCheck(ctx context.Context, q queryer, check resolvedCheck) (bool,
 		return false, nil
 	}
 	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
+	if err == nil && check.ArtifactID == "" && rule != "" {
+		return false, ciResultRefusal(check.BlockID, check.Attributes.CICheck, rule)
+	}
 	return rule == "" && err == nil, err
 }
 

@@ -262,7 +262,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" && len(inputs.graph) == 0 {
 		return read, nil
 	}
-	results, reader, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
+	results, reader, err := s.serverIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil)
 	if err != nil {
 		read.refusal = err
 		return read, nil
