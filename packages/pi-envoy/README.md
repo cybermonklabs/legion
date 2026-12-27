@@ -220,6 +220,9 @@ or given up; on a confirming host, Oh My Pi holds model requests that would act 
 message, tells the person which store does not answer, keeps their prompt to send once the store
 answers, and lets an abort end the turn.
 It answers `nak` when the host leaves the frame unwritten and unsettled outside a store outage.
+When the relay closes, it answers `nak` for each open frame at once, except where a confirming host
+took a card and has not said what became of it: such a frame waits for that, at most 30 seconds or
+until the process ends, so that its message cannot come back and show twice.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.
@@ -327,6 +330,8 @@ and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
 started, and each message of a person, a shell command too, that Dispatch has not been asked to
 accept yet, as while the session's records cannot be read.
+A shell command whose start is being saved does not run either: once the store answers, its person
+is told that it was not run. A command that already runs goes on.
 A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is not withdrawn,
 since Stop cannot know yet whether Dispatch accepts it. If Dispatch accepts it, it reaches the
 host after the stop, and the stopped answer does not name it.
@@ -358,7 +363,8 @@ Direct-message bodies cannot be edited, so that stored classification stays vali
 acceptance; the frame's text alone never exempts model input from the bound.
 You can send a new message immediately after Stop, even while a withdrawn picture load finishes.
 
-On a host without the withdrawal operation, Stop only aborts, as before.
+On a host without the withdrawal operation, Stop only aborts, and keeps such a shell command from
+its start.
 Its queued Send can start another turn, and its queued follow-up waits for the next turn.
 
 ## The live view after a restart

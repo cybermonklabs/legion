@@ -285,6 +285,8 @@ export class UnwrittenFrames {
     for (const pending of [this.#cards, this.#turns]) {
       for (const [key, frame] of pending) {
         if (frame.sessionID === sessionID) continue;
+        // Oh My Pi can still write a card that it took, so only its receipt ends that frame.
+        if ("taken" in frame && frame.taken) continue;
         pending.delete(key);
         frame.claim.release();
       }

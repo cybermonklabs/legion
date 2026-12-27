@@ -27,6 +27,7 @@ claude-envoy is the same design for Claude Code.
 - The session receives only from its durable consumer's relay subject, and answers `done` only after its durable effect and append-only host record (`envoy-host-record`) are committed in the original journal.
   The parent session receives a card only through its own relay; a task subagent receives only the topics it follows through that relay.
   If the relay closes while a parent card is prepared, the frame goes back and a later relay of that session shows it.
+  Once a confirming host has taken the card, the frame is not answered before the card's receipt settles, for at most 30 seconds after the close: a message that went back earlier could show again while its first card is still on its way into the transcript.
   On a host that exposes `sendMessageConfirmed` and `appendEntryConfirmed`, every card and host record waits for confirmed storage before answering `done`, and storage outages keep frames pending with `progress` rather than failing or giving up while the host holds acting model requests and tells the person which store does not answer.
   Older hosts without those calls use the same projection and repeat matcher in unconfirmed mode and do not advertise durable gap confirmation.
   Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.

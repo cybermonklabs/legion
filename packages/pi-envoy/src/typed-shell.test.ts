@@ -35,6 +35,7 @@ import {
   shellCommandMovedReport,
   shellCommandReport,
   shellCommandShutdownReport,
+  shellCommandStoppedReport,
   shellCommandWithheldReport,
 } from "./typed-shell";
 
@@ -738,6 +739,7 @@ describe("the texts a command becomes", () => {
       const busy = shellCommandBusyReport(sent, "sleep 600");
       const shutdown = shellCommandShutdownReport(sent);
       const moved = shellCommandMovedReport(sent);
+      const stopped = shellCommandStoppedReport(sent);
       expect(report).toBe(`${sent}\n\n\`\`\`\none.txt\n\`\`\``);
       expect(busy).toBe(
         `${sent}\n\nThe command was not run: this session is still running !sleep 600.`
@@ -746,13 +748,18 @@ describe("the texts a command becomes", () => {
       expect(moved).toBe(
         `${sent}\n\nThe command was not run: this session is no longer the one open here.`
       );
+      expect(stopped).toBe(
+        `${sent}\n\nThe command was not run: the session was stopped before the command started.`
+      );
       expect(isShellCommandReport(report, sent)).toBe(true);
       expect(isShellCommandReport(busy, sent)).toBe(true);
       expect(isShellCommandReport(shutdown, sent)).toBe(true);
       expect(isShellCommandReport(moved, sent)).toBe(true);
+      expect(isShellCommandReport(stopped, sent)).toBe(true);
       expect(completedShellOutput(busy, sent)).toBeUndefined();
       expect(completedShellOutput(shutdown, sent)).toBeUndefined();
       expect(completedShellOutput(moved, sent)).toBeUndefined();
+      expect(completedShellOutput(stopped, sent)).toBeUndefined();
     }
     expect(shellCommandFrom("! ls")).toBe("ls");
     expect(shellCommandFrom("!ls\t")).toBe("ls");

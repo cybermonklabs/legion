@@ -353,12 +353,23 @@ export class RecordedDispatch {
   }
 }
 
+/** One card that the host took. Its row and its receipt come only when the test says so. */
+export interface HeldReceipt {
+  /** Writes the card into the conversation, by default the one that it was sent to. */
+  record(into?: ConfirmedJournal): Promise<void>;
+  /** Says that the row is stored. */
+  resolve(): void;
+  reject(): void;
+}
+
 export interface RecordedHostOptions {
   /** False for a host whose Oh My Pi has neither confirmation call. */
   readonly confirms?: boolean;
   readonly cwd?: string;
   readonly dispatch?: RecordedDispatch;
   readonly followedAtListener?: readonly string[];
+  /** What the listener waits for before it answers that the session ended. */
+  readonly leaving?: Promise<void>;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
 }
@@ -407,6 +418,7 @@ export async function bootRecordedHost(
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
     if (answered !== undefined) return answered;
+    if (init?.method === "DELETE") await options.leaving;
     const body = JSON.parse(init?.body?.toString() ?? "{}") as {
       readonly delivery?: { readonly confirmed_gap?: unknown };
       readonly dir?: string;
@@ -459,6 +471,7 @@ export async function bootRecordedHost(
   let busy = false;
   let inboxes = 0;
   const queued: QueuedInput[] = [];
+  let receipts: HeldReceipt[] | undefined;
   const intervals: (() => void)[] = [];
   const typed: { readonly text: string; readonly tag: string | undefined }[] = [];
 
@@ -524,6 +537,24 @@ export async function bootRecordedHost(
     const durable = Promise.withResolvers<EntryReference>();
     for (const receipt of [admitted.promise, durable.promise]) receipt.catch(() => undefined);
     const { binding } = sendOptions;
+    if (receipts !== undefined) {
+      const sentTo = journal;
+      let stored: EntryReference | undefined;
+      admitted.resolve();
+      receipts.push({
+        record: async (into = sentTo) => {
+          const row = into.append("custom_message", { ...message });
+          stored = await into.confirm(into.reference(into.binding(), row.id));
+          await insert(message, sendOptions, row);
+        },
+        resolve: () => {
+          if (stored === undefined) throw new Error("no row of this card was stored");
+          durable.resolve(stored);
+        },
+        reject: () => durable.reject(new Error("the host gave the card up")),
+      });
+      return { admitted: admitted.promise, durable: durable.promise };
+    }
     const store = async (): Promise<void> => {
       try {
         journal.requireBinding(binding);
@@ -697,6 +728,16 @@ export async function bootRecordedHost(
       for (const interval of intervals) interval();
       await settle();
     },
+    /** From here on each card's receipt stays open until the test settles it. */
+    holdReceipts: (): readonly HeldReceipt[] => {
+      receipts ??= [];
+      return receipts;
+    },
+    takeReceipts: (): void => {
+      receipts = undefined;
+    },
+    /** Ends the session while its journal can still be written, as a stop that nobody killed does. */
+    shutDown: stop,
     kill: async (): Promise<void> => {
       journal.leave();
       await stop();

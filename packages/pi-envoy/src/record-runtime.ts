@@ -23,7 +23,7 @@ import type {
   RecordView,
 } from "@legion/envoy-client/host/records";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type { MessageReceipt, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
   cardDetails,
   createEntryRecords,
@@ -41,6 +41,11 @@ const STORE_RETRY_MS = 250;
 const ROW_WAIT_FIRST_MS = 25;
 const ROW_WAIT_MS = 1_000;
 const OUTAGE_LINE_MS = 60_000;
+/**
+ * How long a card can go on after its relay closed, so that a store that never answers does not hold
+ * its frame for ever. One try of Oh My Pi to store a row ends within this time.
+ */
+const CARD_WAIT_MS = 30_000;
 
 type ConfirmedSend = NonNullable<PiApi["sendMessageConfirmed"]>;
 export type CardMessage = Parameters<ConfirmedSend>[0];
@@ -87,6 +92,11 @@ export interface RecordRuntime {
   /** Notes a row that came after its message was told as not known. The outcome stays. */
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
+  /** Whether Oh My Pi took the card of this message and has not said what became of it. */
+  cardOut(identity: HandledIdentity): boolean;
+  /** Ends every wait but those for the cards that are out, which end by themselves or by their limit. */
+  leave(): void;
+  /** Ends every wait at once. */
   close(): void;
 }
 
@@ -113,24 +123,29 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const { signal } = lifetime;
   let outage: { readonly reason: string; readonly at: number } | undefined;
 
-  const untilClosed = <T>(work: Promise<T>): Promise<T> => {
+  /** Outlasts `lifetime` for the cards that Oh My Pi took before the records closed. */
+  const cards = new AbortController();
+  /** The messages whose cards Oh My Pi took and has not answered for. */
+  const cardsOut = new Set<HandledIdentity>();
+
+  const untilClosed = <T>(work: Promise<T>, closed: AbortSignal = signal): Promise<T> => {
     const { promise, resolve, reject } = Promise.withResolvers<T>();
-    const stop = (): void => reject(signal.reason);
-    if (signal.aborted) stop();
-    else signal.addEventListener("abort", stop, { once: true });
-    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+    const stop = (): void => reject(closed.reason);
+    if (closed.aborted) stop();
+    else closed.addEventListener("abort", stop, { once: true });
+    void work.then(resolve, reject).finally(() => closed.removeEventListener("abort", stop));
     return promise;
   };
-  const pause = async (ms: number): Promise<void> => {
+  const pause = async (ms: number, closed?: AbortSignal): Promise<void> => {
     const { promise, resolve } = Promise.withResolvers<void>();
     const timer = setTimeout(resolve, ms);
     try {
-      await untilClosed(promise);
+      await untilClosed(promise, closed);
     } finally {
       clearTimeout(timer);
     }
   };
-  const waitOut = async (reason: string): Promise<void> => {
+  const waitOut = async (reason: string, closed?: AbortSignal): Promise<void> => {
     if (!records.isOpen()) throw new RecordsClosedError();
     const now = Date.now();
     if (outage?.reason !== reason || now - outage.at >= OUTAGE_LINE_MS) {
@@ -140,16 +155,17 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         sessionID: binding.sessionId,
       });
     }
-    await pause(STORE_RETRY_MS);
+    await pause(STORE_RETRY_MS, closed);
   };
   /** Asks until the journal answers. Only the session's own end stops it. */
   const settled = async <Answer extends { readonly kind: string }>(
-    ask: () => Promise<Answer | Unavailable>
+    ask: () => Promise<Answer | Unavailable>,
+    closed?: AbortSignal
   ): Promise<Answer> => {
     for (;;) {
-      const answer = await untilClosed(ask());
+      const answer = await untilClosed(ask(), closed);
       if (!isUnavailable(answer)) return answer;
-      await waitOut(answer.reason);
+      await waitOut(answer.reason, closed);
     }
   };
 
@@ -173,25 +189,31 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       outcome,
     } as CompletionPayload);
 
-  const shown = async (identity: HandledIdentity): Promise<HandledOutcome | undefined> => {
+  const shown = async (
+    identity: HandledIdentity,
+    closed?: AbortSignal
+  ): Promise<HandledOutcome | undefined> => {
     for (;;) {
-      const row = await settled(() => store.findRow(binding, identity));
+      const row = await settled(() => store.findRow(binding, identity), closed);
       if (row.kind !== "found") return undefined;
       if (store.capability !== "confirmed") {
         return { kind: "conversation", shown: true, row: row.value, writtenAt: Date.now() };
       }
-      const confirmed = await settled(() => store.confirmRow(binding, row.value));
+      const confirmed = await settled(() => store.confirmRow(binding, row.value), closed);
       if (confirmed.kind === "found") {
         return { kind: "conversation", shown: true, effect: confirmed.value };
       }
     }
   };
 
-  const awaitRow = async (identity: HandledIdentity): Promise<HandledOutcome> => {
+  const awaitRow = async (
+    identity: HandledIdentity,
+    closed?: AbortSignal
+  ): Promise<HandledOutcome> => {
     for (let wait = ROW_WAIT_FIRST_MS; ; wait = Math.min(wait * 2, ROW_WAIT_MS)) {
-      const row = await shown(identity);
+      const row = await shown(identity, closed);
       if (row !== undefined) return row;
-      await pause(wait);
+      await pause(wait, closed);
     }
   };
 
@@ -202,34 +224,34 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     );
   };
 
-  const showCard: RecordRuntime["showCard"] = async (identity, message, sendOptions) => {
-    const send = host.sendMessageConfirmed;
-    if (journal === undefined || send === undefined) {
-      throw new Error("this host confirms no message");
-    }
-    await reach("before-hand", identity);
-    const receipt = send(message, { ...sendOptions, binding: journal });
-    await untilClosed(receipt.admitted);
+  /** What became of a card that Oh My Pi took, which a close of the relay does not decide. */
+  const cardOutcome = async (
+    identity: HandledIdentity,
+    receipt: MessageReceipt
+  ): Promise<HandledOutcome> => {
+    const closed = cards.signal;
+    await untilClosed(receipt.admitted, closed);
     let stored: Awaited<typeof receipt.durable> | undefined;
     let durableError: unknown;
     try {
-      stored = await untilClosed(receipt.durable);
+      stored = await untilClosed(receipt.durable, closed);
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (closed.aborted) throw error;
       durableError = error;
     }
     if (durableError !== undefined) {
       // A queued card withdrawn on abort or journal switch never enters the journal; rethrow so
       // the relay releases the frame instead of waiting for a row that will never appear.
-      const existing = await shown(identity);
+      const existing = await shown(identity, closed);
       if (existing !== undefined) return existing;
       throw durableError;
     }
     const row = stored === undefined ? undefined : await records.rowOf(stored.entryId);
-    if (row?.kind !== "found") return awaitRow(identity);
+    if (row?.kind !== "found") return awaitRow(identity, closed);
     await settled(
       async () =>
-        (await hostRecordsProof("after-confirmRow", { binding, identity, row: row.value })) ?? row
+        (await hostRecordsProof("after-confirmRow", { binding, identity, row: row.value })) ?? row,
+      closed
     );
     return {
       kind: "conversation",
@@ -241,6 +263,20 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         confirmedAt: Date.now(),
       },
     };
+  };
+
+  const showCard: RecordRuntime["showCard"] = async (identity, message, sendOptions) => {
+    const send = host.sendMessageConfirmed;
+    if (journal === undefined || send === undefined) {
+      throw new Error("this host confirms no message");
+    }
+    await reach("before-hand", identity);
+    cardsOut.add(identity);
+    try {
+      return await cardOutcome(identity, send(message, { ...sendOptions, binding: journal }));
+    } finally {
+      cardsOut.delete(identity);
+    }
   };
 
   const coordinator = createDeliveryCoordinator({ records: store, awaitRetry: waitOut });
@@ -266,9 +302,20 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     save,
     complete,
     deliver(request) {
-      const ended =
+      const closing =
         request.signal === undefined ? signal : AbortSignal.any([signal, request.signal]);
-      return coordinator.deliver({ ...request, binding, signal: ended });
+      const delivery = new AbortController();
+      const end = (): void => {
+        const last = cardsOut.has(request.identity) ? cards.signal : closing;
+        if (last.aborted) delivery.abort(last.reason);
+        else last.addEventListener("abort", () => delivery.abort(last.reason), { once: true });
+      };
+      if (closing.aborted) end();
+      else closing.addEventListener("abort", end, { once: true });
+      const work = coordinator.deliver({ ...request, binding, signal: delivery.signal });
+      const settle = (): void => closing.removeEventListener("abort", end);
+      void work.effect.then(settle, settle);
+      return work;
     },
     reach,
     showCard,
@@ -366,6 +413,14 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       }
     },
     branchMoved: records.branchMoved,
-    close: () => lifetime.abort(new RecordsClosedError()),
+    cardOut: (identity) => cardsOut.has(identity),
+    leave() {
+      lifetime.abort(new RecordsClosedError());
+      setTimeout(() => cards.abort(new RecordsClosedError()), CARD_WAIT_MS).unref();
+    },
+    close() {
+      lifetime.abort(new RecordsClosedError());
+      cards.abort(new RecordsClosedError());
+    },
   };
 }

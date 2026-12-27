@@ -588,8 +588,9 @@ export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
 const COMMAND_RESULT_NOT_KNOWN =
   "its result is not known. The session stopped before it recorded one, or the command was sent before this session kept that record, so it does not run again. Send it as a new message to run it."
 
-const STOP_NOT_SAVED =
-  "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send a new attempt to run it."
+/** A later attempt of a command whose start is on record never runs, so a command goes as a new message. */
+const stopNotSaved = (command: boolean): string =>
+  `This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send ${command ? "it as a new message" : "a new attempt"} to run it.`
 
 export function createClaudeRecordDelivery(
   input: ClaudeRecordDeliveryOptions,
@@ -664,7 +665,7 @@ export function createClaudeRecordDelivery(
                 return true
               },
               leftOut: () => {
-                notKnown = tell(candidate, { error: STOP_NOT_SAVED })
+                notKnown = tell(candidate, { error: stopNotSaved(candidate.body.startsWith("/")) })
                 notKnown.catch(() => undefined)
               },
               state: "waiting",

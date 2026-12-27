@@ -396,6 +396,7 @@ import {
   shellCommandMovedReport,
   shellCommandReport,
   shellCommandShutdownReport,
+  shellCommandStoppedReport,
   shellCommandWithheldReport,
 } from "../src/typed-shell";
 import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
@@ -868,8 +869,9 @@ function commandNotKnownReply(state: CommandReceipt["state"] | undefined): strin
 const STOPPED_NOT_KNOWN =
   "Oh My Pi already had this message when it was stopped. Its outcome is not known. Send a new attempt to try again.";
 
-const WITHDRAWAL_NOT_SAVED =
-  "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send a new attempt to run it.";
+/** A later attempt of a command whose start is on record never runs, so a command goes as a new message. */
+const withdrawalNotSaved = (command: boolean): string =>
+  `This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send ${command ? "it as a new message" : "a new attempt"} to run it.`;
 
 const WRITTEN_WAIT_MS = 1_000;
 
@@ -1537,7 +1539,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const placed = await records.shown(identity);
         if (placed !== undefined) return placed;
       }
-      const error = withdrawn ? WITHDRAWAL_NOT_SAVED : STOPPED_NOT_KNOWN;
+      const error = withdrawn
+        ? withdrawalNotSaved(commandKind(delivery.body) !== undefined)
+        : STOPPED_NOT_KNOWN;
       await postDispatchReply(delivery, { error }, stopped);
       return { kind: "stop-not-known", shown: false, answer: records.answered(delivery) };
     },
@@ -1590,7 +1594,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const runningShellCommands = new Map<
     string,
-    { readonly command: string; readonly finished: Promise<void>; stop: () => void }
+    {
+      readonly command: string;
+      readonly finished: Promise<void>;
+      /** Keeps a command from its start. One that has started goes on. */
+      readonly stopStart: () => void;
+      stop: () => void;
+    }
   >();
 
   const postTypedInputReply = async (
@@ -1828,10 +1838,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       const cwd = sessionDirectory || process.cwd();
       const finished = Promise.withResolvers<void>();
-      const claim = { command, finished: finished.promise, stop: () => {} };
+      let started = false;
+      let stopped = false;
+      const claim = {
+        command,
+        finished: finished.promise,
+        stopStart: () => {
+          stopped = true;
+        },
+        stop: () => {},
+      };
       runningShellCommands.set(session, claim);
       let report: string;
-      let started = false;
       try {
         markCommand(receipt, "shell-launching");
         await owner.records
@@ -1840,7 +1858,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           .catch((error: unknown) => {
             if (closed() === undefined) throw error;
           });
-        const late = closed();
+        const late = closed() ?? (stopped ? shellCommandStoppedReport(line) : undefined);
         if (late !== undefined) return await refuse(late, "not_sent");
         const result = await runShellCommand(command, {
           cwd,
@@ -2488,7 +2506,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
+  const deliver = async (owner: Relay, relayed: ConsumerFrame, open: OpenFrame): Promise<void> => {
     const session = owner.sessionID;
     const rendered = renderFrame(relayed.data, session, relayed.subject);
     const eventID = rendered.envelope?.event_id;
@@ -2519,6 +2537,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     }
     const identity = frameIdentity(session, rendered, relayed);
+    open.identity = identity;
     const placed = Promise.withResolvers<void>();
     const admitted = Promise.withResolvers<void>();
     const effect = Promise.withResolvers<HandledOutcome>();
@@ -2565,8 +2584,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         admitted.resolve();
         effect.resolve(outcome);
         // A command can end while the session stops, after its relay closed and before its
-        // journal does.
-        if (stoppedRelay === owner && transcriptSessionID() === session) {
+        // journal does. A kept card's delivery outlasts the relay and saves its own outcome.
+        if (open.kept !== true && stoppedRelay === owner && transcriptSessionID() === session) {
           void owner.records.complete(identity, outcome).catch(() => undefined);
         }
       },
@@ -3569,6 +3588,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     await ledger.followedChanged([...pending], exactShortKeys);
   };
 
+  /** A frame that the relay has not answered. */
+  interface OpenFrame {
+    readonly frame: ConsumerFrame;
+    readonly answered: Promise<void>;
+    identity?: HandledIdentity;
+    /** Oh My Pi still held the frame's card when the relay closed. */
+    kept?: true;
+  }
+
   interface Relay {
     readonly sessionID: string;
     readonly delivery: ConsumerDelivery;
@@ -3580,6 +3608,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     readonly waitingHandoffs: Map<FrameClaim, (() => void) | undefined>;
     readonly pendingCommands: Map<string, PendingCommandHandoff>;
     readonly pendingInputs: Map<FrameClaim, PendingDispatchInput>;
+    readonly frames: Set<OpenFrame>;
     /** The person's messages that wait for the session's records, each of which a Stop reaches. */
     readonly heldInputs: Map<FrameClaim, PendingDispatchInput>;
     /** The deliveries that a frame began, by which a second frame of the same message is known. */
@@ -3599,12 +3628,38 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch");
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
 
-  const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
+  const deliverRelayed = async (
+    delivery: ConsumerDelivery,
+    relayed: ConsumerFrame
+  ): Promise<void> => {
     const owner = relay;
     if (owner?.delivery !== delivery || !relayOpen(owner)) {
-      frame.nak(closedRelayRefusal());
+      relayed.nak(closedRelayRefusal());
       return;
     }
+    const answered = Promise.withResolvers<void>();
+    const answer = (send: () => void): void => {
+      owner.frames.delete(open);
+      send();
+      answered.resolve();
+    };
+    const frame: ConsumerFrame = {
+      ...relayed,
+      done: () => answer(relayed.done),
+      nak: (refusal) => answer(() => relayed.nak(refusal)),
+    };
+    const open: OpenFrame = { frame, answered: answered.promise };
+    owner.frames.add(open);
+    try {
+      await routeRelayed(owner, open);
+    } catch (error) {
+      owner.frames.delete(open);
+      throw error;
+    }
+  };
+
+  const routeRelayed = async (owner: Relay, open: OpenFrame): Promise<void> => {
+    const { frame } = open;
     await underWay(owner.sessionID, async () => {
       const subject = legacyTwin(frame.subject) ?? frame.subject;
       const agentPrefix = legacyAgentSubject("");
@@ -3701,18 +3756,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         if (childrenSettled !== undefined) {
           try {
-            await deliver(owner, {
-              ...frame,
-              done: () => {
-                void childrenSettled.then(() => {
-                  frame.done();
-                  if (relayOpen(owner)) owner.delivery.persist();
-                });
+            await deliver(
+              owner,
+              {
+                ...frame,
+                done: () => {
+                  void childrenSettled.then(() => {
+                    frame.done();
+                    if (relayOpen(owner)) owner.delivery.persist();
+                  });
+                },
+                nak: (refusal) => {
+                  void childrenSettled.then(() => frame.nak(refusal));
+                },
               },
-              nak: (refusal) => {
-                void childrenSettled.then(() => frame.nak(refusal));
-              },
-            });
+              open
+            );
           } catch (error) {
             await childrenSettled;
             throw error;
@@ -3720,7 +3779,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return;
         }
       }
-      await deliver(owner, frame);
+      await deliver(owner, frame, open);
     });
   };
   let compatibilityLogged = false;
@@ -3808,6 +3867,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       waitingHandoffs: new Map(),
       pendingCommands: new Map(),
       pendingInputs: new Map(),
+      frames: new Set(),
       heldInputs: new Map(),
       works: new WeakSet(),
       subscription: undefined,
@@ -3860,9 +3920,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     owner.waitingHandoffs.clear();
     for (const input of owner.pendingInputs.values()) input.claim.release();
-    owner.delivery.close(closedRelayRefusal());
+    const refusal = closedRelayRefusal();
+    const kept = [...owner.frames].filter(
+      ({ identity }) => identity !== undefined && owner.records.cardOut(identity)
+    );
+    for (const open of kept) open.kept = true;
+    if (kept.length === 0) owner.delivery.close(refusal);
+    else {
+      // Oh My Pi can still write these cards, so a message that went back now could show twice.
+      for (const open of owner.frames) if (open.kept !== true) open.frame.nak(refusal);
+      void Promise.all(kept.map(({ answered }) => answered)).then(() =>
+        owner.delivery.close(refusal)
+      );
+    }
     owner.closing.abort(new Error("the relay closed"));
-    if (!shuttingDown) owner.records.close();
+    if (!shuttingDown) {
+      if (kept.length === 0) owner.records.close();
+      else owner.records.leave();
+    }
     const subscription = owner.subscription;
     owner.subscription = undefined;
     subscription?.unsubscribe();
@@ -4801,6 +4876,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const withdrawal = withdrawForStop(context, turn);
     try {
       const pending = abort.call(context);
+      runningShellCommands.get(session)?.stopStart();
       const saved = finishStopWithdrawal(turn, withdrawal, true);
       if (withdrawal.removed.length > 0) stop.saving = saved;
       const ended = stop.phase === "ended";

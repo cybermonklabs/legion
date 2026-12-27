@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, jest, setSystemTime, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderInbound } from "@legion/envoy-client/delivery";
@@ -25,6 +25,7 @@ import {
   RECORDED_SESSION,
   RECORDED_STREAM,
   RecordedDispatch,
+  type RecordedHostOptions,
   sessionMail,
 } from "../test/confirmed-host";
 import {
@@ -36,10 +37,11 @@ import {
   useExtensionHarness,
 } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
-import { attemptsIn, withdrawnIn } from "../test/stored-records";
+import { attemptsIn, completionsIn, withdrawnIn } from "../test/stored-records";
 import { cardDetails, createEntryRecords, type RecordHost } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
 import { createRecordRuntime } from "./record-runtime";
+import { HOST_SHUTDOWN_HANDLER_MS } from "./session-shutdown";
 
 useExtensionHarness();
 restoreEnvironment(["ENVOY_ROLE_TOPICS", "LEGION_HOST_RECORDS_PROOF_DIR"]);
@@ -1015,6 +1017,91 @@ describe("a Stop says only what it knows", () => {
   );
 
   test(
+    "a shell command whose start is being saved is not run after a Stop, and its person is told that it was not sent",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const runs = join(cwd, "runs");
+      const raw = personMail({ body: "!echo run >> runs" });
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-command-starting", journal, { cwd });
+      await host.startTurn();
+      journal.hold((row) => names(row, '"state":"started"'));
+      const inbox = host.relay(1, raw);
+      await until(
+        "the start of the command to be on its way to the store",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      expect(withdrawn()).toEqual([]);
+      expect(host.settled(inbox)).toEqual([]);
+      expect(host.dispatch.replies).toEqual([]);
+
+      journal.hold((row) => names(row, '"kind":"completion"'));
+      await until(
+        "the person to be told once the store answers",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      const killed = journal.reopened();
+      journal.release();
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(existsSync(runs)).toBe(false);
+      expect(recorded(journal)).toBe("refused");
+      expect(host.dispatch.replies.map(({ body }) => body)).toEqual([
+        expect.objectContaining({
+          attempt: 1,
+          body: expect.stringContaining("The command was not run"),
+          command_outcome: "not_sent",
+        }),
+      ]);
+      const kept = journal.reopened();
+      await host.kill();
+
+      for (const [label, left] of [
+        ["saved", kept],
+        ["killed", killed],
+      ] as const) {
+        const dispatch = new RecordedDispatch(host.dispatch);
+        const restarted = await bootRecordedHost(`stop-command-${label}`, left, { cwd, dispatch });
+        const again = restarted.relay(1, raw, { delivered: 2 });
+        await settlement(restarted, again);
+        expect(restarted.settled(again)).toEqual(["done"]);
+        expect(existsSync(runs)).toBe(false);
+        await restarted.kill();
+      }
+    })
+  );
+
+  test(
+    "a shell command that runs when a Stop comes goes on, and its person gets its result",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const runs = join(cwd, "runs");
+      const body = "!echo run >> runs; while [ ! -f go ]; do sleep 0.01; done";
+      const host = await bootRecordedHost("stop-command-running", new ConfirmedJournal(), { cwd });
+      await host.startTurn();
+      const inbox = host.relay(1, personMail({ body }));
+      await until(
+        "the command to run",
+        rowProbe(() => existsSync(runs) && readFileSync(runs, "utf8") === "run\n")
+      );
+
+      await host.pressStop();
+      await host.abortTurn();
+      expect(host.settled(inbox)).toEqual([]);
+      writeFileSync(join(cwd, "go"), "");
+      await settlement(host, inbox);
+      expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+    })
+  );
+
+  test(
     "a message the harness already had is told as not known and stays away, until a Retry shows it once",
     inRow(async () => {
       const raw = personMail();
@@ -1050,6 +1137,163 @@ describe("a Stop says only what it knows", () => {
       await settlement(host, retry);
       expect(host.settled(retry)).toEqual(["done"]);
       expect(typedRows(journal)).toHaveLength(1);
+    })
+  );
+});
+
+describe("a relay that closes while Oh My Pi still holds a card", () => {
+  const CARD = "words held card";
+
+  /** Hands the host one card and keeps its receipt open. */
+  async function heldCard(label: string, options?: RecordedHostOptions) {
+    const journal = new ConfirmedJournal();
+    const host = await bootRecordedHost(label, journal, options);
+    const receipts = host.holdReceipts();
+    const raw = sessionMail("held card");
+    const inbox = host.relay(1, raw);
+    await until(
+      "the host to take the card",
+      rowProbe(() => receipts.length > 0)
+    );
+    const [receipt] = receipts;
+    if (receipt === undefined) throw new Error("the host took no card");
+    return { host, inbox, journal, raw, receipt };
+  }
+
+  test(
+    "answers for the card only once its receipt says that it is stored, and for each other frame at once",
+    inRow(async () => {
+      const { host, inbox, journal, raw, receipt } = await heldCard("card-switch-stored");
+      const step = refuseStep("before-hand");
+      const other = host.relay(2, personMail());
+      await until(
+        "the other message to wait",
+        rowProbe(() => step.asked() > 0)
+      );
+      await receipt.record();
+
+      await host.switchTo(new ConfirmedJournal([], "ses_after_new"), "new");
+      expect(host.settled(other)).toEqual(["nak"]);
+      expect(host.settled(inbox)).toEqual([]);
+
+      step.clear();
+      receipt.resolve();
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["nak"]);
+
+      await host.switchTo(journal.reopened(), "resume");
+      const again = host.relay(1, raw, { delivered: 2 });
+      await settlement(host, again);
+      expect(host.settled(again)).toEqual(["done"]);
+      expect(host.shown(CARD)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "answers for a card that went on into the next conversation only once its receipt is rejected",
+    inRow(async () => {
+      const { host, inbox, receipt } = await heldCard("card-switch-sibling");
+      const sibling = new ConfirmedJournal([], "ses_sibling");
+      await host.switchTo(sibling, "new");
+      expect(host.settled(inbox)).toEqual([]);
+      await receipt.record(sibling);
+      await settle();
+      expect(host.settled(inbox)).toEqual([]);
+
+      receipt.reject();
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["nak"]);
+      expect(host.shown(CARD)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "gives a card back once its receipt is rejected without a row, and a later relay shows it once",
+    inRow(async () => {
+      const { host, inbox, journal, raw, receipt } = await heldCard("card-switch-rejected");
+      await host.switchTo(new ConfirmedJournal([], "ses_after_new"), "new");
+      expect(host.settled(inbox)).toEqual([]);
+      receipt.reject();
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["nak"]);
+      expect(host.shown(CARD)).toEqual([]);
+
+      host.takeReceipts();
+      await host.switchTo(journal.reopened(), "resume");
+      const again = host.relay(1, raw, { delivered: 2 });
+      await settlement(host, again);
+      expect(host.settled(again)).toEqual(["done"]);
+      expect(host.shown(CARD)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "gives a card back when its receipt has not settled in the time that Oh My Pi gives a store",
+    inRow(async () => {
+      const { host, inbox } = await heldCard("card-switch-silent");
+      jest.useFakeTimers();
+      try {
+        await host.switchTo(new ConfirmedJournal([], "ses_after_new"), "new");
+        jest.advanceTimersByTime(29_999);
+        await settle();
+        expect(host.settled(inbox)).toEqual([]);
+        jest.advanceTimersByTime(1);
+        await settle();
+        expect(host.settled(inbox)).toEqual(["nak"]);
+        expect(host.shown(CARD)).toEqual([]);
+      } finally {
+        jest.useRealTimers();
+      }
+    })
+  );
+
+  test.each([
+    ["is stored", "done", true, "resolve"],
+    ["is rejected with its row in the conversation", "done", true, "reject"],
+    ["is rejected without a row", "nak", false, "reject"],
+  ] as const)(
+    "at a shutdown, a card whose receipt %s ends its frame with %s",
+    async (_, answer, stored, settles) =>
+      await inRow(async () => {
+        const leaving = Promise.withResolvers<void>();
+        const { host, inbox, journal, receipt } = await heldCard(
+          `card-shutdown-${settles}-${stored}`,
+          { leaving: leaving.promise }
+        );
+        const ended = host.shutDown();
+        await settle();
+        expect(host.settled(inbox)).toEqual([]);
+
+        if (stored) await receipt.record();
+        receipt[settles]();
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual([answer]);
+        expect(host.shown(CARD)).toHaveLength(stored ? 1 : 0);
+        expect(completionsIn(journal.reopened().rows).map(({ outcome }) => outcome.kind)).toEqual(
+          stored ? ["conversation"] : []
+        );
+        leaving.resolve();
+        await ended;
+      })()
+  );
+
+  test(
+    "a shutdown does not outlast its deadline for a receipt that never settles, and the next start shows the card once",
+    inRow(async () => {
+      const { host, inbox, journal, raw } = await heldCard("card-shutdown-silent", {
+        leaving: new Promise(() => undefined),
+      });
+      const began = performance.now();
+      await host.shutDown();
+      expect(performance.now() - began).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
+      expect(host.settled(inbox)).toEqual([]);
+      expect(host.shown(CARD)).toEqual([]);
+
+      const restarted = await bootRecordedHost("card-shutdown-next", journal.reopened());
+      const again = restarted.relay(1, raw, { delivered: 2 });
+      await settlement(restarted, again);
+      expect(restarted.settled(again)).toEqual(["done"]);
+      expect(restarted.shown(CARD)).toHaveLength(1);
     })
   );
 });
