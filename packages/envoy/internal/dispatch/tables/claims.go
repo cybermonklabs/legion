@@ -2,6 +2,8 @@ package tables
 
 import (
 	"io/fs"
+	"maps"
+	"path"
 	"slices"
 	"strings"
 )
@@ -44,6 +46,16 @@ func (s *Set) ModuleClaims() []ModuleClaim {
 
 func (s *Set) NotePaths(id string) []string {
 	return slices.Clone(s.notePaths[id])
+}
+
+// NoteClaiming returns the note that claims dir itself, or "" where no note does.
+func (s *Set) NoteClaiming(dir string) string {
+	for _, id := range slices.Sorted(maps.Keys(s.notePaths)) {
+		if slices.ContainsFunc(s.notePaths[id], func(claim string) bool { return path.Clean(claim) == dir }) {
+			return id
+		}
+	}
+	return ""
 }
 
 func (s *Set) TreePackages() ([]Package, error) {

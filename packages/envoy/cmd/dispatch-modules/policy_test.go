@@ -45,12 +45,12 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 		}
 		importer, _ := tables.EnvoyRel(path.Dir(file))
 		for _, imp := range imports {
-			rules, err := pol.Refusals(file, imp)
+			rules, err := pol.Refusals(file, imp.path)
 			if err != nil {
 				t.Errorf("%s: %v", file, err)
 			}
 			for _, rule := range rules {
-				key := refusedPair{importer, baselineName(repo.modulePath, imp), rule}
+				key := refusedPair{importer, baselineName(repo.modulePath, imp.path), rule}
 				refused[key] = append(refused[key], file)
 			}
 		}
@@ -114,7 +114,6 @@ func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 	t.Parallel()
 	imports := func(paths ...string) string {
@@ -198,17 +197,17 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 		for _, imp := range found {
 			var want []string
 			for _, r := range rules {
-				if r.refuses(file, imp) {
+				if r.refuses(file, imp.path) {
 					want = append(want, r.name)
 				}
 			}
 			slices.Sort(want)
-			got, err := pol.Refusals(file, imp)
+			got, err := pol.Refusals(file, imp.path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(got, want) {
-				t.Errorf("Refusals(%s, %s) = %v, and write's rules refuse it by %v", file, imp, got, want)
+				t.Errorf("Refusals(%s, %s) = %v, and write's rules refuse it by %v", file, imp.path, got, want)
 			}
 			for _, rule := range want {
 				refusing[rule] = true
@@ -219,5 +218,117 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 		if !refusing[kind] {
 			t.Errorf("write's rules refuse no import over the fixture by %s; want a fixture that refuses by each kind of rule", kind)
 		}
+	}
+}
+
+func TestRefusalExplanationDoesNotInferLibRestrictionFromMissingHolder(t *testing.T) {
+	t.Parallel()
+	file := dispatchDir + "/text/text.go"
+	root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
+		"lib": {nil, []string{dispatchDir + "/text"}},
+	}, map[string]string{
+		file: "package text\n",
+		tables.EnvoyTree + "/internal/unclaimed/p.go": "package unclaimed\n",
+	}))
+	fsys := os.DirFS(root)
+	set, err := tables.ReadModules(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := newPolicy(set, fsys, fixtureMod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, imported := range []string{fixtureMod + "/internal/unclaimed", "example.com/external", "fmt"} {
+		t.Run(imported, func(t *testing.T) {
+			refused, err := pol.Refusals(file, imported)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(refused, orderPrefix+"lib") {
+				t.Fatalf("Refusals(%q, %q) = %v; want no module-order refusal", file, imported, refused)
+			}
+			explanation := pol.explainRefusal(file, orderPrefix+"lib", imported)
+			if explanation.ownership != nil {
+				t.Fatal(explanation.ownership)
+			}
+			if !strings.Contains(explanation.why, "denied by this rule's import list") {
+				t.Errorf("the explanation is %q; want the rule's import list rather than an inferred import category", explanation.why)
+			}
+			for _, invented := range []string{"pgx", "net/http", "depends_on"} {
+				if strings.Contains(explanation.why+" "+explanation.fix, invented) {
+					t.Errorf("the explanation is %q, fix %q; an empty holder does not establish %q", explanation.why, explanation.fix, invented)
+				}
+			}
+		})
+	}
+}
+
+func TestDependencyAdviceRequiresAValidOrder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, from, to string
+		modules        []tables.Module
+		allowed        bool
+	}{
+		{
+			name: "an independent module", from: "zza", to: "zzb", allowed: true,
+			modules: []tables.Module{{ID: "zza"}, {ID: "zzb"}},
+		},
+		{
+			name: "an edge closing a cycle", from: "zza", to: "zzb",
+			modules: []tables.Module{{ID: "zza"}, {ID: "zzb", DependsOn: []string{"dispatch-zza"}}},
+		},
+		{
+			name: "a second cycle with the same representative", from: "zza", to: "zzc",
+			modules: []tables.Module{
+				{ID: "zza", DependsOn: []string{"dispatch-zzb"}},
+				{ID: "zzb", DependsOn: []string{"dispatch-zza"}},
+				{ID: "zzc", DependsOn: []string{"dispatch-zza"}},
+			},
+		},
+		{
+			name: "the second cycle after repairing the first", from: "zza", to: "zzc",
+			modules: []tables.Module{
+				{ID: "zza", DependsOn: []string{"dispatch-zzb"}},
+				{ID: "zzb"},
+				{ID: "zzc", DependsOn: []string{"dispatch-zza"}},
+			},
+		},
+		{
+			name: "an unrelated edge while the order is invalid", from: "zzc", to: "zzd",
+			modules: []tables.Module{
+				{ID: "zza", DependsOn: []string{"dispatch-zzb"}},
+				{ID: "zzb", DependsOn: []string{"dispatch-zza"}},
+				{ID: "zzc"},
+				{ID: "zzd"},
+			},
+		},
+		{
+			name: "lib cannot take a module edge", from: "lib", to: "zza",
+			modules: []tables.Module{{ID: "lib"}, {ID: "zza"}},
+		},
+		{
+			name: "platform cannot take another module", from: "platform", to: "zza",
+			modules: []tables.Module{{ID: "platform"}, {ID: "zza"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			set := &tables.Set{Modules: tc.modules}
+			before := make(map[string][]string, len(tc.modules))
+			for _, module := range tc.modules {
+				before[module.ID] = slices.Clone(module.DependsOn)
+			}
+			problems := set.EdgeProblems(tc.from, tc.to)
+			if got := len(problems) == 0; got != tc.allowed {
+				t.Errorf("EdgeProblems(%q, %q) = %v; advice allowed = %v, want %v", tc.from, tc.to, problems, got, tc.allowed)
+			}
+			for _, module := range set.Modules {
+				if !slices.Equal(module.DependsOn, before[module.ID]) {
+					t.Errorf("trying the edge changed %s dependencies to %v; want %v", module.ID, module.DependsOn, before[module.ID])
+				}
+			}
+		})
 	}
 }
