@@ -2852,14 +2852,15 @@ func landedHead(t *testing.T, r *rig, c *contextClient) catchuptest.StoredHead {
 	return h
 }
 
-// headMarked fails t unless the head key of context cid of rigSession holds a TTL deletion marker.
-func headMarked(t *testing.T, r *rig, cid string) {
+// headMarked fails t unless the head key of context cid of rigSession holds a TTL deletion marker,
+// and answers the marker.
+func headMarked(t *testing.T, r *rig, cid string) bus.SubjectMessage {
 	t.Helper()
 	key, err := native.ContextHeadKey(rigSession, cid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	collectionDeleted(t, r, key, "72h")
+	return collectionDeleted(t, r, key, "72h")
 }
 
 // dropContextRecords deletes from ENVOY_NOTIFICATIONS every record of a head subject and of the sync

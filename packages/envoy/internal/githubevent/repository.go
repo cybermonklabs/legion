@@ -1,7 +1,6 @@
 // Package githubevent reads the repository a GitHub event itself names from its stored envelope,
-// by the exact keys the session's plugin reads, and holds the one reader of a frame's top-level
-// fields under that read. The edge listener's relay, fan-out and catch-up decide a GitHub event by
-// this one read: a subject writes a dot in a name as an underscore
+// by the exact keys the session's plugin reads. The edge listener's relay and catch-up decide a
+// GitHub event by this one read: a subject writes a dot in a name as an underscore
 // (contracts.SanitizeSubjectSegment), so acme/a.b and acme/a_b publish on one subject, and only
 // the event's own repository tells them apart.
 package githubevent

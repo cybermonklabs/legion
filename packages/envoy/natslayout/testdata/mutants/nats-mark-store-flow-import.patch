@@ -5,12 +5,12 @@
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -258,7 +258,7 @@
- 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
+@@ -261,7 +261,7 @@
  		}
+ 		b.service(holder(listenerwire.LegacyRelayRetirementStream), ClientsAccount, listenerwire.LegacyRelayRetirementDirectGetSubject(), Response{})
  		withoutClientFlow := append(catchupStores(), contextStream, deliveries, bodies, topology.ControlStream,
--			kvStream+native.MarksBucket, kvStream+native.EndsBucket)
-+			kvStream+native.MarksBucket)
+-			listenerwire.LegacyRelayRetirementStream, kvStream+native.MarksBucket, kvStream+native.EndsBucket)
++			listenerwire.LegacyRelayRetirementStream, kvStream+native.MarksBucket)
  		for _, st := range table {
  			if !slices.Contains(withoutClientFlow, st.stream) {
  				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})

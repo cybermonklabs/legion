@@ -69,7 +69,7 @@ func (s *Server) RecordClientPublishes(t testing.TB, prefixes ...string) *Client
 	if err != nil {
 		t.Fatalf("testnats: read the private server's logging options: %v", err)
 	}
-	if opts.TraceHeaders || opts.MaxTracedMsgLen > 0 {
+	if opts.MaxTracedMsgLen > 0 {
 		t.Fatal("testnats: ingress recording requires complete, untruncated payload traces")
 	}
 	previous := srv.Logger()

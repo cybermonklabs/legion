@@ -802,7 +802,7 @@ func fallbackSyncRow() refusalRow {
 					t.Fatalf("the pass ended with %v, want it to go on after the refused fallback sync", err)
 				}
 				collectionDeleted(t, r, provedText, "72h")
-				headMarked(t, r, proved)
+				marker := headMarked(t, r, proved)
 				if shape.changed || shape.own {
 					if msg := collectionPresent(t, r, native.ContextSyncKey); msg.Sequence != changedTo(seam) {
 						t.Fatalf("h.sync is at %d, want the sync found at %d and no second sync", msg.Sequence, changedTo(seam))
@@ -819,6 +819,7 @@ func fallbackSyncRow() refusalRow {
 				if shape.unready {
 					seam.guard.release()
 				}
+				r.writer.Landed(rigSession, proved, marker.Sequence)
 				dropContextRecords(t, r)
 				collectionPass(t, passCollector(a))
 				if msg := collectionPresent(t, r, native.ContextSyncKey); expectedOf(msg) != "0" {

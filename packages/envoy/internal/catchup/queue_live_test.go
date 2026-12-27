@@ -1469,6 +1469,7 @@ func TestALateStopOfServingKeepsTheConsumptionsTheNextServingTook(t *testing.T) 
 	var armed, watching atomic.Bool
 	dropping, release := make(chan struct{}, 1), make(chan struct{})
 	settled := make(chan bool, 4)
+	var startup atomic.Int32
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
 		WorkDropping: func(ctx context.Context) {
 			if !armed.CompareAndSwap(true, false) {
@@ -1483,9 +1484,15 @@ func TestALateStopOfServingKeepsTheConsumptionsTheNextServingTook(t *testing.T) 
 		WorkSettled: func(_ context.Context, running bool) {
 			if watching.Load() {
 				settled <- running
+			} else {
+				startup.Add(1)
 			}
 		},
 	}})
+	testwait.Until(t, "both starts of the consumptions as the replica comes up, its own and its registration's, to settle", func() (int32, bool) {
+		n := startup.Load()
+		return n, n >= 2
+	})
 	watching.Store(true)
 	armed.Store(true)
 	catchup.SetReplyPrefixForTest(a.service, false)

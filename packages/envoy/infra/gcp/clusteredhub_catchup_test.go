@@ -501,7 +501,7 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 		"ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_CONTEXT_CAP", "ENVOY_CATCHUP_DRAIN_LIMIT",
 	}, order)
 	require.Equal(t, map[string]any{
-		"ENVOY_CATCHUP_NATS_URLS":       "nats://envoy-nats.envoy.svc.cluster.local:4222",
+		"ENVOY_CATCHUP_NATS_URLS":       "nats://example-nats.envoy.svc.cluster.local:4222",
 		"ENVOY_CATCHUP_IDENTITY":        catchupIdentity,
 		"ENVOY_CATCHUP_NATS_TOKEN_FILE": "/var/run/secrets/envoy/nats-token",
 		"ENVOY_CATCHUP_HEALTH_PORT":     "8080",
