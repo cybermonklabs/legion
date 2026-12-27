@@ -44,70 +44,19 @@ func logPath(dir string, session uuid.UUID, call string) string {
 	return filepath.Join(sessionDir(dir, session), call+".log")
 }
 
-func lockDirs(dirs ...string) ([]*os.File, error) {
-	var locks []*os.File
-	var infos []os.FileInfo
-	for _, dir := range dirs {
-		info, err := os.Stat(dir)
-		if err != nil {
-			_ = closeLocks(locks)
-			return nil, fmt.Errorf("executor: %w", err)
-		}
-		alreadyHeld := false
-		for _, held := range infos {
-			alreadyHeld = alreadyHeld || os.SameFile(info, held)
-		}
-		if alreadyHeld {
-			continue
-		}
-		lock, err := lockDir(dir)
-		if err != nil {
-			_ = closeLocks(locks)
-			return nil, err
-		}
-		locks, infos = append(locks, lock), append(infos, info)
-	}
-	return locks, nil
-}
-
-func lockDir(dir string) (*os.File, error) {
-	path := filepath.Join(dir, ".lock")
-	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+func lockDirs(dirs ...string) ([]lockedDirectory, error) {
+	prepared, err := openPreparedDirs(dirs...)
 	if err != nil {
-		return nil, fmt.Errorf("executor: %w", err)
-	}
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = lock.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, fmt.Errorf("%w: %s", ErrDirHeld, dir)
+			return nil, fmt.Errorf("%w: %w", ErrDirHeld, err)
 		}
-		return nil, fmt.Errorf("executor: lock %s: %w", dir, err)
+		return nil, err
 	}
-	info, err := lock.Stat()
-	if err == nil {
-		var current os.FileInfo
-		current, err = os.Stat(path)
-		if err == nil && !os.SameFile(info, current) {
-			err = ErrDirHeld
-		}
-	}
+	locked, err := prepared.Transfer()
 	if err != nil {
-		_ = lock.Close()
-		return nil, fmt.Errorf("executor: lock %s: %w", dir, err)
+		return nil, errors.Join(err, prepared.Close())
 	}
-	return lock, nil
-}
-
-func closeLocks(locks []*os.File) (err error) {
-	for _, lock := range locks {
-		conn, connErr := lock.SyscallConn()
-		var unlockErr error
-		if connErr == nil {
-			connErr = conn.Control(func(fd uintptr) { unlockErr = unix.Flock(int(fd), unix.LOCK_UN) })
-		}
-		err = errors.Join(err, connErr, unlockErr, lock.Close())
-	}
-	return err
+	return locked, nil
 }
 
 func visitSessionFiles(dir string, visit func(uuid.UUID, string) error) error {
@@ -204,7 +153,7 @@ func RemoveRetired(recordDir, outputDir string) error {
 	if err != nil {
 		return err
 	}
-	defer closeLocks(locks)
+	defer closePreparedDirs(locks)
 	record, output := dirs[0], dirs[1]
 	if record != "" {
 		if err := visitSessionFiles(record, func(sid uuid.UUID, name string) error {

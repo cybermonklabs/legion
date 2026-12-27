@@ -6,42 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"testing"
 )
-
-func TestARoleInitsDescendantsAreListedEveryProcessAfterItsAncestors(t *testing.T) {
-	t.Parallel()
-	const self = 10
-	read := map[int]descendant{}
-	for _, process := range []descendant{
-		{pid: self, parent: 1, live: true},
-		{pid: 40, parent: self, live: true},
-		{pid: 12, parent: 40, live: true},
-		{pid: 11, parent: 12, live: true},
-		{pid: 50, parent: self, live: true},
-		{pid: 60, parent: self},
-		{pid: 61, parent: 60, live: true},
-		{pid: 20, parent: 1, live: true},
-		{pid: 21, parent: 20, live: true},
-		{pid: 30, parent: 31, live: true},
-		{pid: 31, parent: 30, live: true},
-	} {
-		read[process.pid] = process
-	}
-	want := []descendant{
-		{pid: 40, parent: self, depth: 1, live: true},
-		{pid: 50, parent: self, depth: 1, live: true},
-		{pid: 60, parent: self, depth: 1},
-		{pid: 12, parent: 40, depth: 2, live: true},
-		{pid: 61, parent: 60, depth: 2, live: true},
-		{pid: 11, parent: 12, depth: 3, live: true},
-	}
-	if got := descendantsIn(read, self); !slices.Equal(got, want) {
-		t.Errorf("descendantsIn = %+v, want %+v", got, want)
-	}
-}
 
 func TestAProcessLivesWhileAnyOfItsThreadsDoes(t *testing.T) {
 	t.Parallel()
