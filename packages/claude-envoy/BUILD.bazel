@@ -46,6 +46,7 @@ _RELEASE_SCRIPTS = [
 _TEST_DATA = _BUILD_DATA + _ROOT_FILES + _RELEASE_SCRIPTS + [
     "//:.github/actions/private-names-packed-plugin/action.yml",
     "//packages/contracts:reads_claude_envoy",
+    "//packages/daemon/internal/claudelaunch:reads_claude_envoy",
     "//packages/envoy-client:test_support",
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",
@@ -140,6 +141,7 @@ _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 _ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
 
 _ARTIFACT_TESTS = [
+    "tests/build-codex-role.test.ts",
     "tests/build-out.test.ts",
     "tests/dist-fresh.test.ts",
     "tests/legion-plugin-fresh.test.ts",

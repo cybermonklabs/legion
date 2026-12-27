@@ -881,6 +881,17 @@ Each role loads its own row.
 The release builds `legion/` with the bundle and packs it into the published package.
 A standalone Claude Code session does not load it.
 
+`legion/roles/<role>/codex` holds the same row for the Codex CLI, which reads no plugin of
+Claude Code's: `agents/<agent>.toml` is each `packages/pi-legion/agents/` definition as a Codex
+agent role file, with its `name`, its `description` and its prompt as `developer_instructions`,
+and `skills/<skill>` is every skill of the row, from all three sources together, with the
+`SKILL.md` transform the Codex plugin uses (`codexSkill` in `scripts/build.ts`).
+Codex discovers an agent role only in the `agents` directory of a configuration layer and a skill
+only in a skill root, so a claim's own `CODEX_HOME` takes this directory and the published
+`@sjawhar/codex-envoy` package carries neither.
+Codex has no per-role tool list and no per-role skill list, so the build drops each definition's
+`tools` and `model` and names its `autoloadSkills` at the end of `developer_instructions`.
+
 ## The bundle
 
 The marketplace installs this package from npm, as `@sjawhar/claude-envoy`, into Claude

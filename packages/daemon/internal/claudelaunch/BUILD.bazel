@@ -29,3 +29,10 @@ go_test(
         "//packages/daemon/internal/paneuser",
     ],
 )
+
+# keep
+filegroup(
+    name = "reads_claude_envoy",
+    srcs = ["settings.go"],
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
