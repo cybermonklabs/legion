@@ -1,5 +1,15 @@
 // Command test-selectors answers, for each question on its standard input, how go test reads a
 // selector and which names it takes: one line of JSON each.
+//
+// The testing package's own matcher splits, rewrites and checks the pattern, through RunBenchmarks.
+// It asks its matchString about every element of the pattern before it asks about a name, and about
+// a top-level name it asks each alternative's first element alone. The matchString here answers no
+// match, so every alternative is asked and no benchmark runs.
+//
+// A | separates two names of an anchored list, ^(A|B)$, where the text before it is a whole
+// expression and a ( after that text would open a group: it stands outside a character class, an
+// escape and a quoted text. A list that holds a group or a flag is one alternative, since either
+// reaches past a |.
 package main
 
 import (
@@ -65,10 +75,6 @@ func answer(in io.Reader, out io.Writer) error {
 	}
 }
 
-// readSelector has testing's own matcher split, rewrite and check pattern. The matcher asks its
-// matchString about every element of the pattern before it asks about a name, and about a
-// top-level name it asks each alternative's first element alone. matchString answers no match, so
-// every alternative is asked and no benchmark runs.
 func readSelector(pattern string, names []string) (Selector, error) {
 	const name = "BenchmarkName"
 	read := Selector{Alternatives: []Alternative{}}
@@ -119,8 +125,6 @@ func readSelector(pattern string, names []string) (Selector, error) {
 	return read, nil
 }
 
-// listed is the names of an anchored list, ^(A|B)$, that holds no group or flag, or pattern alone:
-// a group or a flag reaches past a | inside it.
 func listed(pattern string) []string {
 	names, opens := strings.CutPrefix(pattern, "^(")
 	names, closes := strings.CutSuffix(names, ")$")
@@ -138,8 +142,6 @@ func listed(pattern string) []string {
 	return append(each, names[start:])
 }
 
-// separates reports whether a | after before stands outside a character class, an escape and a
-// quoted text: before is a whole expression, and a ( after it would open a group.
 func separates(before string) bool {
 	_, whole := syntax.Parse(before, syntax.Perl)
 	_, group := syntax.Parse(before+"(", syntax.Perl)

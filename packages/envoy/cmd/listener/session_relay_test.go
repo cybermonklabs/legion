@@ -3549,6 +3549,21 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	awaitAcked(t, rig.consumers, sessionID, frames[1].seq)
 }
 
+// A message stored while the publish and send routes took any expires_at still goes to its
+// recipient: the listener ends a stored message it cannot decode with no retry and no notice.
+func TestDecodeStoredEnvelopeTakesAnExpiryTheRoutesNowRefuse(t *testing.T) {
+	t.Parallel()
+	const past = 1 << 53
+	body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1","expires_at":9007199254740992}`)
+	var item contracts.Envelope
+	if err := decodeStoredEnvelope(body, &item); err != nil {
+		t.Fatalf("decodeStoredEnvelope = %v; want the stored message", err)
+	}
+	if item.ExpiresAt == nil || *item.ExpiresAt != past {
+		t.Fatalf("the stored message expires at %v, want %d", item.ExpiresAt, past)
+	}
+}
+
 func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {
 	t.Parallel()
 	for _, member := range []string{`"Format":"x"`, `"FORMAT":0`, `"fOrMaT":null`} {

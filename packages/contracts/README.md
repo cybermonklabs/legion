@@ -159,7 +159,9 @@ The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generat
 `statedSender(body)` and `native.StatedSender(body)` return `sender.session_id`, unchanged, only from a supported envelope as the generated `EnvelopeSchema` reads it.
 They return the empty string for any other body and for an envelope with no sender.
 Fan-out and the role service hash that string, so a message must give one sender in both languages.
-In Go one generated reader, `native.ReadEnvelope`, serves both `StatedSender` and `DecodeEnvelope`, and `Envelope.Validate`, the check of a message before it is sent, passes none that it refuses.
+In Go one generated reader, `native.ReadEnvelope`, serves both `StatedSender` and `DecodeEnvelope`.
+`Envelope.ValidateSend`, the check of a new message, passes none that this reader refuses.
+`Envelope.Validate` holds none of the integer bounds, so the live listener still delivers a message that was stored before a send held them.
 A body that is not UTF-8 is no envelope, and a sender with no UTF-8 encoding gives the empty string.
 `statedSender` takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate.
 An envelope's sender id remains any envelope text that is not blank, not a native session-id token.

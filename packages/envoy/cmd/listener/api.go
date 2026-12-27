@@ -603,7 +603,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
 		record.item = &item
-		if err := item.Validate(); err != nil {
+		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
@@ -1163,7 +1163,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 		}
 		record.item = &item
-		if err := item.Validate(); err != nil {
+		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}

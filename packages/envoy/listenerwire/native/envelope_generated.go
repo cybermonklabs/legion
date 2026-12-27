@@ -271,8 +271,6 @@ func jsObjectMembers(raw json.RawMessage) (map[string]jsMember, bool) {
 	return members, true
 }
 
-// strconv stops counting an exponent near 10,000, so it misreads a number whose digits cancel a longer
-// one. The point moves to the first digit that counts, which leaves the exponent the number's size.
 func jsNumber(raw json.RawMessage) (float64, bool) {
 	if len(raw) == 0 || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
 		return 0, false
@@ -281,9 +279,9 @@ func jsNumber(raw json.RawMessage) (float64, bool) {
 	unsigned := strings.TrimPrefix(number, "-")
 	whole, fraction, _ := strings.Cut(unsigned, ".")
 	digits := strings.TrimLeft(whole+fraction, "0")
-	shift, _ := strconv.Atoi(exponent)
-	shift = max(min(shift, math.MaxInt32), math.MinInt32) + len(digits) - len(fraction)
-	value, err := strconv.ParseFloat(number[:len(number)-len(unsigned)]+"0."+digits+"e"+strconv.Itoa(shift), 64)
+	shift, _ := strconv.ParseInt(exponent, 10, 64)
+	shift = max(min(shift, math.MaxInt32), math.MinInt32) + int64(len(digits)-len(fraction))
+	value, err := strconv.ParseFloat(number[:len(number)-len(unsigned)]+"0."+digits+"e"+strconv.FormatInt(shift, 10), 64)
 	return value, err == nil
 }
 

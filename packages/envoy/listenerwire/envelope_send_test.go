@@ -7,10 +7,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestValidatePassesNoEnvelopeThatAReaderRefuses gives each bounded field its values at and past
-// each bound. A sender checks a message with Validate, so a value it passes and DecodeEnvelope
-// refuses is a message every reader refuses for good, and the sender learns of it from a dead letter.
-func TestValidatePassesNoEnvelopeThatAReaderRefuses(t *testing.T) {
+// TestASendPassesNoEnvelopeThatAReaderRefuses gives each bounded field its values at and past each
+// bound. A sender checks a message with ValidateSend, so a value it passes and DecodeEnvelope
+// refuses is a message every reader refuses for good, and the sender learns of it from a dead
+// letter. Validate takes each, since the live listener drops a stored message that fails it.
+func TestASendPassesNoEnvelopeThatAReaderRefuses(t *testing.T) {
 	t.Parallel()
 	const most = 1<<53 - 1
 	epoch := func(value int64) func(*listenerwire.Envelope) {
@@ -73,9 +74,20 @@ func TestValidatePassesNoEnvelopeThatAReaderRefuses(t *testing.T) {
 			if _, err := listenerwire.DecodeEnvelope(body); (err == nil) != row.valid {
 				t.Errorf("DecodeEnvelope(%s) = %v, want taken %v", body, err, row.valid)
 			}
-			if err := env.Validate(); (err == nil) != row.valid {
-				t.Errorf("Validate() = %v, want valid %v", err, row.valid)
+			if err := env.ValidateSend(); (err == nil) != row.valid {
+				t.Errorf("ValidateSend() = %v, want valid %v", err, row.valid)
+			}
+			if err := env.Validate(); err != nil {
+				t.Errorf("Validate() = %v, want the stored message taken", err)
 			}
 		})
 	}
+	t.Run("a new message with no topic", func(t *testing.T) {
+		t.Parallel()
+		if err := (listenerwire.Envelope{
+			EventID: "event", Source: "agent", SourceEventID: "source", DedupeKey: "dedupe", IssuedAt: 1, PayloadSummary: "message", TraceID: "trace",
+		}).ValidateSend(); err == nil {
+			t.Error("ValidateSend() = nil, want each refusal of Validate")
+		}
+	})
 }

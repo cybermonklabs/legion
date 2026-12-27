@@ -1735,23 +1735,25 @@ function objectChecks(key: string, prop: Prop) {
     if (!nestedProp) throw new Error(`missing property for required field ${key}.${nestedKey}`);
     return check(`${access}.${name(nestedKey)}`, `${key}.${nestedKey}`, nestedProp, 2);
   });
-  const required = new Set(prop.required ?? []);
-  for (const [nestedKey, nestedProp] of Object.entries(prop.properties)) {
-    const bounds = boundCheck(
-      `${access}.${name(nestedKey)}`,
-      `${key}.${nestedKey}`,
-      nestedProp,
-      !required.has(nestedKey),
-      2
-    );
-    if (bounds) checks.push(bounds);
-  }
   if (!checks.length) return "";
   return `\tif ${access} != nil {\n${checks.join("\n")}\n\t}`;
 }
 
-/** The check that a value which is set is within the bounds the schema gives its readers. */
-function boundCheck(access: string, path: string, prop: Prop, pointer: boolean, depth = 1) {
+function boundChecks(owner: string, path: string, schema: Pick<Prop, "properties" | "required">) {
+  const required = new Set(schema.required ?? []);
+  return Object.entries(schema.properties ?? {}).flatMap(([key, prop]): string[] => {
+    const access = `${owner}.${name(key)}`;
+    if (prop.type !== "object" || !prop.properties) {
+      return [boundCheck(access, path + key, prop, !required.has(key), path ? 2 : 1)].filter(
+        Boolean
+      );
+    }
+    const nested = boundChecks(access, `${key}.`, prop);
+    return nested.length ? [`\tif ${access} != nil {\n${nested.join("\n")}\n\t}`] : [];
+  });
+}
+
+function boundCheck(access: string, path: string, prop: Prop, pointer: boolean, depth: number) {
   if (prop["x-go-type"]) return "";
   const indent = "\t".repeat(depth);
   const refuse = (test: string, why: string) =>
@@ -1825,10 +1827,6 @@ function renderEnvelope(schema: Schema) {
       ];
     })
     .join("\n");
-  const boundChecks = keys
-    .map((key) => boundCheck(`e.${name(key)}`, key, schema.properties[key], !req.has(key)))
-    .filter(Boolean)
-    .join("\n");
   const propertyChecks = keys
     .map((key) => valueChecks(key, schema.properties[key], !req.has(key)))
     .filter(Boolean)
@@ -1838,14 +1836,7 @@ function renderEnvelope(schema: Schema) {
     .map((key) => objectChecks(key, schema.properties[key]))
     .filter(Boolean)
     .join("\n");
-  const validate = [
-    checks,
-    optionalStringChecks,
-    boundChecks,
-    propertyChecks,
-    nestedChecks,
-    "\treturn nil",
-  ]
+  const validate = [checks, optionalStringChecks, propertyChecks, nestedChecks, "\treturn nil"]
     .filter(Boolean)
     .join("\n");
   const nested = objects
@@ -1869,6 +1860,17 @@ ${keys
 
 func (e Envelope) Validate() error {
 ${validate}
+}
+
+// ValidateSend is Validate and each bound that DecodeEnvelope and the TypeScript readers hold, so a
+// new message that passes it is one they take. Validate alone takes a message that was stored
+// before the bounds held.
+func (e Envelope) ValidateSend() error {
+	if err := e.Validate(); err != nil {
+		return err
+	}
+${boundChecks("e", "", schema).join("\n")}
+	return nil
 }`;
 }
 

@@ -1388,8 +1388,12 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 			t.Errorf("the notice of the copy whose event_id is %s names the source_event_id %q, want %q", copied.what, got.envelope.SourceEventID, want)
 		}
 	}
-	if letter, _ := letterOf("white space alone", "", `" \t "`, ""); letter.record.NoticeSubject != "" || letter.record.NoticeNonce != "" {
+	letter, digest := letterOf("white space alone", "", `" \t "`, "")
+	if letter.record.NoticeSubject != "" || letter.record.NoticeNonce != "" {
 		t.Errorf("the dead letter of the copy whose event_id is white space alone is %+v, want one with no notice subject or nonce", letter.record)
+	}
+	if notices := r.notices(letterNotice, c.letterKey(digest)); len(notices) != 0 {
+		t.Errorf("the sender's notice lane holds %d notices of the copy whose event_id is white space alone, want none", len(notices))
 	}
 }
 

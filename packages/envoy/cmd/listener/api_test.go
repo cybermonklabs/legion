@@ -527,6 +527,35 @@ func TestMessageHandlersRejectInvalidEnums(t *testing.T) {
 	}
 }
 
+// Every reader of a stored message refuses an expires_at past 2^53 - 1 for good, so a route that
+// takes one stores a message that nobody reads.
+func TestMessageHandlersRefuseAnExpiryNoReaderTakes(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	for _, route := range []struct {
+		path    string
+		target  string
+		handler http.HandlerFunc
+	}{
+		{"/v1/messages/send", `"target_session":"ses_target"`, sendHandler(state, logging.New("test"))},
+		{"/v1/messages/publish", `"topic":"notifications.team.example-team"`, publishHandler(state, logging.New("test"))},
+	} {
+		for expiresAt, want := range map[int64]int{1<<53 - 1: http.StatusOK, 1 << 53: http.StatusBadRequest} {
+			body := fmt.Sprintf(`{%s,"message":"hello","expires_at":%d}`, route.target, expiresAt)
+			recorder := httptest.NewRecorder()
+			route.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, route.path, strings.NewReader(body)))
+			if recorder.Code != want {
+				t.Errorf("%s with expires_at %d answers %d, want %d: %s", route.path, expiresAt, recorder.Code, want, recorder.Body.String())
+			}
+			if want == http.StatusBadRequest && !strings.Contains(recorder.Body.String(), "expires_at") {
+				t.Errorf("%s refuses expires_at %d with %s, want the field named", route.path, expiresAt, recorder.Body.String())
+			}
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestMessageHandlersRejectBlankMessage(t *testing.T) {
 	t.Parallel()

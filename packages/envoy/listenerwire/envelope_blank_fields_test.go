@@ -12,7 +12,7 @@ import (
 // TestTheEnvelopeReadersTakeTheSharedBlankFieldVectors reads
 // packages/contracts/fixtures/envelope-blank-fields.json, which the TypeScript readers run too: a
 // text field that two readers judge apart is a copy one of them refuses and the other hands a host
-// with no text. Validate judges a message before it is sent, and DecodeEnvelope a stored one.
+// with no text. Validate judges a typed message, and DecodeEnvelope a stored one.
 func TestTheEnvelopeReadersTakeTheSharedBlankFieldVectors(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "envelope-blank-fields.json"))

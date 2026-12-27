@@ -345,7 +345,7 @@ func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []b
 // names subject as its topic: a reader of the stream takes a message's topic from the envelope it
 // holds. Stored refuses a body it cannot make, ReasonEnvelope.
 func EnvelopeBody(subject string, env listenerwire.Envelope) ([]byte, error) {
-	if err := env.Validate(); err != nil {
+	if err := env.ValidateSend(); err != nil {
 		return nil, fmt.Errorf("the envelope does not validate: %w", err)
 	}
 	if env.Topic != subject {
