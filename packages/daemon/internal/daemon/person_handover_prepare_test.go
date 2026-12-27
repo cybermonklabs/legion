@@ -103,6 +103,8 @@ func TestPrepareIssueDecidesTheLabelOfAnUnrecordedTriageRootFromItsRowAndReadsNo
 			row: row("triage", true, 1, 2, "session"), reads: 1, want: dispatch.LabelForController},
 		{name: "a label whose setter Dispatch does not know", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
 			row: row("triage", true, 1, 0, ""), reads: 1, want: dispatch.LabelForController},
+		{name: "a person's label whose last status move Dispatch does not know", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
+			row: row("triage", true, 0, 2, "user"), reads: 1, want: dispatch.LabelForController},
 		{name: "a Dispatch that serves no facts", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
 			row: row("triage", true, 0, 0, ""), reads: 1, want: dispatch.LabelForController},
 		{name: "an unlabelled triage root", event: func(i intake.DispatchIssue) intake.DispatchIssue { i.HandedOver = false; return i },
