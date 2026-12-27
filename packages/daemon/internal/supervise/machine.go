@@ -2082,6 +2082,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
 		}
+		if runtime.HarnessRecoveryFrom(launching) != nil {
+			m.claim.BootTokenHash, m.claim.CapabilityHash = nil, nil
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+			m.recordStartFailure(starting, err)
+			return m.failLaunch(ctx, err, fmt.Sprintf("the previous harness could not resume its recorded session: %v", err))
+		}
 		if errors.Is(err, errForgetUnwritten) {
 			return m.tryUnwritten(starting, l, err)
 		}

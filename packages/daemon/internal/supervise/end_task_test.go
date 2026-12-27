@@ -122,6 +122,23 @@ func TestOnlyAnExplicitHarnessPrecommitRefusalRestoresTheServingGeneration(t *te
 
 func TestLateHarnessFailureResumesTheSameSessionWithANewBootToken(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"available", nil},
+		{"transcript unavailable", runtime.ErrSessionFileMissing},
+		{"credential refused", errors.New("credential refused")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkLateHarnessRecovery(t, tc.err)
+		})
+	}
+}
+
+func checkLateHarnessRecovery(t *testing.T, recoveryFault error) {
+	t.Helper()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	gen := h.generation()
@@ -146,10 +163,11 @@ func TestLateHarnessFailureResumesTheSameSessionWithANewBootToken(t *testing.T) 
 		if runtime.HarnessRecoveryFrom(ctx) != failure {
 			t.Fatal("the retry lost the executable held by the previous launcher")
 		}
-		return nil
+		return recoveryFault
 	}
 	starts, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
-	if err := h.m.launchNow(h.ctx, false, false, false, endStalePlugin); err != nil {
+	err := h.m.launchNow(h.ctx, false, false, false, endStalePlugin)
+	if !errors.Is(err, recoveryFault) {
 		t.Fatal(err)
 	}
 	h.wantCalls("Spawn", starts)
@@ -161,6 +179,13 @@ func TestLateHarnessFailureResumesTheSameSessionWithANewBootToken(t *testing.T) 
 		t.Fatal("the recovery reused the failed credentials, changed generation order or abandoned the session")
 	}
 	for _, after := range []Claim{h.claim(), h.store.load(h.token)} {
+		if recoveryFault != nil {
+			if after.Session != before.Session || after.SessionFile != before.SessionFile || after.Locator != nil ||
+				after.State != StateFailed || len(after.BootTokenHash) != 0 || len(after.CapabilityHash) != 0 {
+				t.Fatal("a refused recovery changed the session or left a launch credential active")
+			}
+			continue
+		}
 		if after.Session != before.Session || after.SessionFile != before.SessionFile || after.Locator == nil ||
 			after.Generation != recovered.Generation || string(after.BootTokenHash) != string(HashBootToken(recovered.BootToken)) {
 			t.Fatal("the recorded generation does not resume the serving session with its new credentials")
