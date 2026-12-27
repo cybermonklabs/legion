@@ -60,9 +60,10 @@ func newMarkFamilyWithheldCounter(met *metrics.Registry) *metrics.Counter {
 // owedRefilters are the sessions whose consumer filter this listener owes a confirmed repair: each
 // session whose row the cleanup cleans, whatever its machine, and each whose relay withheld a
 // private frame. An obligation outlives its row's cleaning, so a later pass completes it with no
-// heartbeat or registration. Each carries a sequence, so a repair discharges only the obligation it
-// read, and one owed again while that repair ran stays for the next pass. The mutex is held for no
-// store or consumer call.
+// heartbeat or registration, unless the row is missing: the repair then waits for the session's next
+// registration. Each carries a sequence, so a repair discharges only the obligation it read, and one
+// owed again while that repair ran stays for the next pass. The mutex is held for no store or consumer
+// call.
 type owedRefilters struct {
 	mu   sync.Mutex
 	seq  uint64

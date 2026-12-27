@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -26,12 +27,13 @@ func (w *zeroWorld) requireKeysKept(t *testing.T, want ...string) {
 	})
 }
 
-// tombstoneValue is a tombstone copy of sid's record ended by (a) at n.
+// tombstoneValue is a tombstone copy of sid's record ended by (a) at n, its keep passed, so a sweep
+// would purge it.
 func tombstoneValue(t *testing.T, n uint64) []byte {
 	t.Helper()
 	value, err := native.EncodeMarkCopy(native.MarkCopy{Tombstone: &native.MarkTombstone{
 		Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 1, Case: native.MarkEndCaseA, N: n,
-		DeletedAt: plantedAt, Version: 2, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
+		DeletedAt: plantedAt.Add(-scan.DefaultTombstoneKeep), Version: 2, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
 	}})
 	if err != nil {
 		t.Fatalf("encode a tombstone: %v", err)

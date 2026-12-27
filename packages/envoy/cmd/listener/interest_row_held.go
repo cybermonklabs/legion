@@ -60,7 +60,7 @@ func repairWriter(after string) string { return "repair after " + after }
 
 var (
 	interestRowHeldWriters = []string{filterAfterRestart, filterAfterUnsubscribe, filterAfterUnansweredRegistration,
-		filterAfterTakeover, repairWriter(repairAfterRegistration), repairWriter(repairAfterDelete), repairWriter(repairAfterCreate)}
+		filterAfterTakeover, filterAfterMarkCleanup, repairWriter(repairAfterRegistration), repairWriter(repairAfterDelete), repairWriter(repairAfterCreate)}
 	interestRowHeldCauses = []string{rowAbsent, rowUndecodable}
 )
 
