@@ -1,8 +1,10 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -17,7 +19,8 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactUploadRefusals(", a markdown document, as JSON content or a text/markdown file") +
 			" No event is appended. A caller whose credential proves a session of its own uploads only into that " +
 			"session: any other session_id is 403 SESSION_SCOPE; a session_id that is no session id is 400 " +
-			"INVALID_SESSION_ID. Each version belongs to its own writer, and the current file belongs to the " +
+			"INVALID_SESSION_ID. A limited member who names a session that they may not see gets 404 NOT_FOUND, as for " +
+			"one that does not exist, before the file is read. Each version belongs to its own writer, and the current file belongs to the " +
 			"latest version's writer. A hidden same-name file is not replaced: the upload creates the caller's " +
 			"own file at the next free slug and returns none of the hidden file's versions.",
 		Handler:  s.uploadAgentArtifactV2,
@@ -29,6 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeSession, SessionPath: "session_id",
 		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
-		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal),
+		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal,
+			apicode.Refusal{Condition: apicode.ConversationOutOfReach, Code: apicode.NotFound}),
 	}
 })

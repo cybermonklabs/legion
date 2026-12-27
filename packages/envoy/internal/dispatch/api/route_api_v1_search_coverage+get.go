@@ -21,8 +21,8 @@ var _ = declareRoute(routeDecl{
 		"text by the configured identity. failed counts dead entries that are not current. lacking counts the "+
 		"rest. oldest_lacking_seconds is the age of the oldest lacking entry, or null if none lacks a vector. "+
 		"For a window kind, the indexer defines which windows exist and the report counts those rows. With no "+
-		"configured embedder, nothing counts as current. While no project is private, the caller is not a "+
-		"restricted member and no comment or ask is reserved for its author, the report reads kept counts "+
+		"configured embedder, nothing counts as current. While no project is private and the caller is not a "+
+		"restricted member, the report reads kept counts "+
 		"derived from the counted rows. In every other case it counts the rows that the caller may read, so a "+
 		"row hidden from the caller changes no count and no age. The session count comes from "+
 		"route_roster, which stores the listener's session list, and holds the listed sessions that the caller "+

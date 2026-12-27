@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,9 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -283,159 +280,22 @@ func requireKeywordProtectionSearch(t *testing.T, f accessFixture, login, kind s
 	}
 }
 
-func TestIndexedKeywordCandidatesKeepCanonicalPersonParties(t *testing.T) {
-	t.Parallel()
-	f := newAccessFixture(t, testServerOptions{})
-	const session, stranger = "keyword-owned-conversation", "keyword-stranger@example.com"
-	seedMember(t, f.database, f.deps, stranger, "restricted", "")
-	seedExec(t, f.database, "an unplaced conversation", `insert into agent_sessions (id) values ($1)`, session)
-	var file string
-	if err := f.database.Pool.QueryRow(t.Context(), `
-		insert into artifacts (session_id, slug, name, kind, created_by)
-		values ($1, 'keyword-notes', 'keyword-notes.txt', 'doc', jsonb_build_object('kind', 'user', 'id', $2::text)) returning id::text`, session, accessRestricted).Scan(&file); err != nil {
-		t.Fatal(err)
-	}
-	seedExec(t, f.database, "the person's conversation file version", `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		values ($1::uuid, 1, 'A personal field notebook.', jsonb_build_array(jsonb_build_object('kind', 'user', 'id', $2::text)))`, file, accessRestricted)
-	own, other := uuid.NewString(), uuid.NewString()
-	seedExec(t, f.database, "different credentials' matching words on one conversation file", `
-		insert into asks (id, artifact_id, author, question) values
-		($1::uuid, $3::uuid, jsonb_build_object('kind', 'user', 'id', $4::text), 'Where is the astrolabium survey kept?'),
-		($2::uuid, $3::uuid, jsonb_build_object('kind', 'session', 'id', $5::text), 'When does the astrolabium survey begin?')`, own, other, file, accessRestricted, session)
-	var project *string
-	var owner string
-	var parties []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, owner, parties from asks where id = $1::uuid`, own).Scan(&project, &owner, &parties); err != nil ||
-		project != nil || owner != "person:"+accessRestricted || !slices.Equal(parties, []string{"person:" + accessRestricted}) {
-		t.Fatalf("person's ask project %v, owner %q, parties %v: %v; want no project and the canonical person party", project, owner, parties, err)
-	}
-	drainSearchItems(t, t.Context(), f.database)
-	requests := storetest.Request(t, f.database)
-	all := []string{own, other}
-	slices.Sort(all)
-	for _, tc := range []struct {
-		name   string
-		viewer store.Viewer
-		want   []string
-	}{
-		{"person party", store.Viewer{Person: accessRestricted}, []string{own}},
-		{"unrelated person", store.Viewer{Person: stranger}, nil},
-		{"unrelated person naming the session", store.Viewer{Person: stranger, Session: session}, nil},
-		{"session name alone", store.Viewer{Session: session}, nil},
-		{"full member", store.Viewer{Person: accessFull, Open: true}, all},
-		{"no viewer", store.Viewer{}, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) { requireKeywordProtectionRows(t, requests, tc.viewer, "ask", tc.want) })
-	}
-	requireKeywordProtectionIndexes(t, f.database, model.Viewer{Person: accessRestricted}, "ask")
-	for _, tc := range []struct {
-		login string
-		want  []string
-	}{{accessRestricted, []string{own}}, {stranger, nil}, {accessFull, all}} {
-		t.Run("mounted as "+tc.login, func(t *testing.T) { requireKeywordProtectionSearch(t, f, tc.login, "ask", tc.want) })
-	}
-}
-
-const (
-	quotedConversationSession = "quoted-conversation-writer"
-	quotedConversationFile    = "quoted-notes.txt"
-)
-
-type quotedConversation struct {
-	fixture                accessFixture
-	file                   string
-	sourceToken, homeToken string
-}
-
-func newQuotedConversation(t *testing.T, f accessFixture, home, source string) quotedConversation {
-	t.Helper()
-	const writer = "quoted-writer@example.com"
-	seedExec(t, f.database, "the writing session's immutable project", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, quotedConversationSession, home)
-	seedExec(t, f.database, "the conversation file's own session", `insert into agent_sessions (id, person) values ($1, $2)`, agentSession, writer)
-	seedMember(t, f.database, f.deps, writer, "full", "")
-	uploaded := multipartRequest(t, f.handler, "/api/v1/agents/"+agentSession+"/artifacts",
-		map[string]string{"name": quotedConversationFile}, quotedConversationFile, "text/plain", []byte("A conversation file."), writer)
-	requireTaken(t, "upload the conversation file", uploaded, http.StatusCreated)
-	for _, project := range []string{home, source} {
-		seedMember(t, f.database, f.deps, writer, "restricted", project)
-	}
-	mint := func(project string) string {
-		t.Helper()
-		minted := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
-			"name": "writer of " + project, "scopes": []string{model.ScopePerson}, "projects": []string{project},
-		}, writer)
-		requireTaken(t, "mint the writer of "+project, minted, http.StatusCreated)
-		return decodeBody[agentTokenResponse](t, minted).Token
-	}
-	return quotedConversation{fixture: f, file: decodeBody[artifactUploadResponse](t, uploaded).Artifact.ID, sourceToken: mint(source), homeToken: mint(home)}
-}
-
-func (c quotedConversation) post(t *testing.T, token, kind string, input map[string]any) string {
-	t.Helper()
-	input["actor"] = model.Actor{Kind: "session", ID: quotedConversationSession}
-	return createdID(t, agentRequest(t, c.fixture.handler, http.MethodPost, "/api/v1/artifacts/"+c.file+"/"+kind, input, token))
-}
-
-func (c quotedConversation) replace(t *testing.T, post string, input map[string]any) {
-	t.Helper()
-	input["actor"] = model.Actor{Kind: "session", ID: quotedConversationSession}
-	replaced := agentRequest(t, c.fixture.handler, http.MethodPatch, "/api/v1/"+post, input, "agent-token")
-	requireTaken(t, "replace "+post+" under the session's own project", replaced, http.StatusOK)
-}
-
-func (c quotedConversation) placeFile(t *testing.T) {
-	t.Helper()
-	body, contentType, err := apitest.MultipartUpload(map[string]string{
-		"name": quotedConversationFile, "actor": `{"kind":"session","id":"` + agentSession + `"}`,
-	}, quotedConversationFile, "text/plain", []byte("A conversation file for its project's readers."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentSession+"/artifacts", body)
-	request.Header.Set("Content-Type", contentType)
-	request.Header.Set("Authorization", "Bearer "+c.homeToken)
-	response := httptest.NewRecorder()
-	c.fixture.handler.ServeHTTP(response, request)
-	requireTaken(t, "upload the file's version for its project's readers", response, http.StatusCreated)
-	if placed := decodeBody[artifactUploadResponse](t, response); placed.Artifact.ID != c.file || placed.Version.Number != 2 {
-		t.Fatalf("placed file %s at version %d; want version 2 of %s", placed.Artifact.ID, placed.Version.Number, c.file)
-	}
-}
-
 func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	t.Parallel()
-	f := newAccessFixture(t, testServerOptions{files: filestest.NewMemory()})
-	f.project(t, "KEYHOME")
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, "KEYHOME")
 	f.project(t, "KEYSOURCE")
-	conversation := newQuotedConversation(t, f, "KEYHOME", "KEYSOURCE")
-	source := conversation.post(t, conversation.sourceToken, "comments", map[string]any{"body": "The astrolabium survey instrument is ready."})
-	reply := conversation.post(t, "agent-token", "comments", map[string]any{
-		"body": "The astrolabium survey passage is acknowledged.", "reply_to": source, "reply_to_block": "b1", "quote": "astrolabium",
-	})
-	drainSearchItems(t, t.Context(), f.database)
-	requireProjects := func(want string) (indexed string) {
-		t.Helper()
-		var written, searched, home string
-		var targets []string
-		if err := f.database.Pool.QueryRow(t.Context(), `
-			select source.project_key, item.subject_project, item.text, reply.project_key, reply.target_project_keys
-			from comments source
-			join search_items item on item.kind = 'comment' and item.id = source.id::text
-			join comments reply on reply.id = $2::uuid
-			where source.id = $1::uuid`, source, reply).Scan(&written, &searched, &indexed, &home, &targets); err != nil ||
-			written != want || searched != want || home != "KEYHOME" || !slices.Equal(targets, []string{"KEYSOURCE"}) {
-			t.Fatalf("source project %q, its search row %q, copied reply home %q, targets %v: %v; want the source and its search row in %s, and the reply in KEYHOME with KEYSOURCE",
-				written, searched, home, targets, err, want)
-		}
-		return indexed
+	source := createIssueMessage(t, f.handler, issue, map[string]any{"body": "The astrolabium survey instrument is ready."}, accessOwner).ID
+	reply := uuid.NewString()
+	seedExec(t, f.database, "a stored message that holds another project's words", `
+		insert into messages (id, issue_key, author, body, copied_project_keys)
+		values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'The astrolabium survey passage is acknowledged.', array['KEYSOURCE'])`,
+		reply, issue, accessOwner)
+	var home string
+	var targets []string
+	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply).Scan(&home, &targets); err != nil || home != "KEYHOME" || !slices.Equal(targets, []string{"KEYSOURCE"}) {
+		t.Fatalf("stored-only copied reply home %q, targets %v: %v; want KEYHOME and KEYSOURCE, though no request writes this cross-project issue message", home, targets, err)
 	}
-	before := requireProjects("KEYSOURCE")
-	conversation.replace(t, "comments/"+source, map[string]any{"body": "The astrolabium survey instrument is ready today."})
-	if after := requireProjects("KEYHOME"); after != before {
-		t.Fatalf("the source's search row was rebuilt from %q to %q, so its project does not show propagation", before, after)
-	}
-	conversation.placeFile(t)
 	f.makePrivate(t, "KEYHOME")
 	f.makePrivate(t, "KEYSOURCE")
 	const homeOnly, sourceOnly, both = "keyword-home@example.com", "keyword-source@example.com", "keyword-both@example.com"
@@ -466,13 +326,13 @@ func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
 		{"owner of both projects", store.Viewer{Person: accessOwner, Sees: []string{"KEYHOME", "KEYSOURCE"}, Open: true}, all},
 		{"no viewer", store.Viewer{}, nil},
 	} {
-		t.Run(tc.name, func(t *testing.T) { requireKeywordProtectionRows(t, requests, tc.viewer, "comment", tc.want) })
+		t.Run(tc.name, func(t *testing.T) { requireKeywordProtectionRows(t, requests, tc.viewer, "message", tc.want) })
 	}
-	requireKeywordProtectionIndexes(t, f.database, model.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, "comment")
+	requireKeywordProtectionIndexes(t, f.database, model.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, "message")
 	for _, tc := range []struct {
 		login string
 		want  []string
 	}{{homeOnly, []string{source}}, {sourceOnly, nil}, {both, all}, {accessFull, nil}, {accessOwner, all}} {
-		t.Run("mounted as "+tc.login, func(t *testing.T) { requireKeywordProtectionSearch(t, f, tc.login, "comment", tc.want) })
+		t.Run("mounted as "+tc.login, func(t *testing.T) { requireKeywordProtectionSearch(t, f, tc.login, "message", tc.want) })
 	}
 }

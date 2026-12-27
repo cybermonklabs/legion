@@ -765,7 +765,7 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 		return nil, false
 	}
 	ownEvery := mapMeta.OwnsEveryQuestion()
-	if !ownEvery && (!mapMeta.SeesEveryProject || !mapMeta.AnswersEveryQuestion()) {
+	if !ownEvery && !mapMeta.SeesEveryProject {
 		return nil, true
 	}
 	state := &questionMapTagState{

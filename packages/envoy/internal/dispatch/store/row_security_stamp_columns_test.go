@@ -14,13 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// stampedTables leaves out comment_list_marks, comment_watermarks and search_term_queue, whose hand-written stamps
-// run on every update.
 func stampedTables() []string {
 	var names []string
 	for name, table := range RowSecurityClasses {
-		if table.installed() && len(table.CustomKeyColumns) == 0 && !table.RetainedComment && name != "search_term_queue" &&
-			(len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.HasTargets() || table.Reader) {
+		if table.installed() && len(table.CustomKeyColumns) == 0 &&
+			(len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.HasTargets()) {
 			names = append(names, name)
 		}
 	}
@@ -45,8 +43,8 @@ const (
 	unusedID = "93000000-0000-4000-8000-00000000000d"
 )
 
-// seedStampSources drops the checks and foreign keys first. They judge a whole row, so they would refuse most writes of
-// one column alone, and the proof is about the triggers, which stay.
+// seedStampSources drops the checks and foreign keys first, and stops the two guards of the comment lists. They judge a
+// whole row, so they would refuse most writes of one column alone, and the proof is about the stamps.
 func seedStampSources(t *testing.T, database *Store) {
 	t.Helper()
 	seedContentProjects(t, database)
@@ -58,7 +56,9 @@ begin
     where connamespace = 'public'::regnamespace and conrelid <> 0 and contype in ('c', 'f') and conparentid = 0 loop
     execute format('alter table %s drop constraint if exists %I cascade', held.relation, held.conname);
   end loop;
-end $$`)
+end $$;
+alter table comment_list_marks disable trigger comment_list_marks_guard;
+alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	// first_at can cross the completed-history boundary only when the fixture has a finite one, and a copied row has keys
 	// only when it names a stored source.
 	for _, statement := range []string{
@@ -107,9 +107,6 @@ end $$`)
 			t.Errorf("copy a row of %s into SEEDB: %v", row.table, err)
 		}
 	}
-	for _, kind := range []string{"ask", "comment"} {
-		plant(t, database, "graph_nodes", map[string]any{"kind": kind, "id": unusedID, "visibility": "author", "made_by": map[string]any{"kind": "user", "id": "erin"}})
-	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
 	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
 }
@@ -149,12 +146,9 @@ var stampStates = map[string][]string{
 		`issue_key = null, author = '{"kind":"user","id":"carol"}'`,
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
 	},
-	"comments": {
-		`issue_key = null, author = '{"kind":"user","id":"carol"}'`,
-		`issue_key = null, artifact_id = '` + sessionFile + `'`,
-		`reply_to = '` + movedComment + `', replies_to_quote = null, replies_to_block = null`,
-	},
-	"asks":                    {`issue_key = null, author = '{"kind":"user","id":"carol"}'`},
+	"comments":                {`issue_key = null`},
+	"comment_watermarks":      {`issue_key = null`},
+	"asks":                    {`issue_key = null`},
 	"artifacts":               {fileOfASession + `, created_by = '{"kind":"user","id":"dave","project":"SEEDB"}'`, fileOfASession + ` then id = '` + movedHandoff + `'`},
 	"artifact_reviews":        {`artifact_id = '` + sessionFile + `'`},
 	"artifact_versions":       {`artifact_id = '` + sessionFile + `'`},
@@ -231,6 +225,10 @@ var stampUnmoved = map[string]string{
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
+	"search_term_queue.artifact_id":         copiedOnce,
+	"search_term_queue.issue_key":           copiedOnce,
+	"search_term_queue.item_id":             copiedOnce,
+	"search_term_queue.kind":                copiedOnce,
 }
 
 type stampColumn struct {

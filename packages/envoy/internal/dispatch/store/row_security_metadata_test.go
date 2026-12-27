@@ -181,7 +181,7 @@ func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	classes := contentSQLRegistry()
 	database := openTestStore(t)
 	ctx := context.Background()
-	for _, parent := range []string{"issues", "graph_nodes", "comments"} {
+	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {
 		statement, err := classes.propagateSQL(parent, contentSQLTables())
 		if err != nil {
 			t.Fatal(err)
@@ -193,14 +193,11 @@ func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 		}
 	}
 	seedRowSecurityFile(t, database)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'names a session')`, rowSecuritySource, rowSecurityFile)
-	changeRow(t, database, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, 'session:recipient', 'btw', 'recipient')`, rowSecuritySource)
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_mentions t`), `{"project_key":"ALPHA"}`)
-	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityEditSource, rowSecuritySource)
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t`), `{"project_key":"BETA"}`)
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_mentions t`), `{"project_key":"BETA"}`)
+	changeRow(t, database, rowSecurityInsertRetirement, rowSecurityFile)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, rowSecurityReadRetirement), rowSecurityAlphaRetirement)
+	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityNewVersion, rowSecurityFile)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from artifacts t`), rowSecurityMovedFile)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, rowSecurityReadRetirement), rowSecurityBetaRetirement)
 }
 
 func TestCanonicalFillScheduleContainsEachTableOnce(t *testing.T) {
@@ -221,6 +218,66 @@ func TestCanonicalFillScheduleContainsEachTableOnce(t *testing.T) {
 	}
 	if !seen["search_records"] || !seen["search_opened_hits"] || !seen["messages"] || !seen["agent_sessions_keys"] {
 		t.Fatalf("active content fills missing: %v", seen)
+	}
+}
+
+func TestTheGraphsTuplesAreFilledAfterEveryOtherTable(t *testing.T) {
+	t.Parallel()
+	joined := maps.Clone(RowSecurityClasses)
+	for name, table := range joined {
+		if table.Surface != "" {
+			table.Unkeyed, table.Activated = false, true
+			joined[name] = table
+		}
+	}
+	for name, table := range map[string]RowSecurityTable{"graph_nodes": joined["graph_nodes"], "graph_tuples": joined["graph_tuples"]} {
+		if !table.installed() {
+			t.Fatalf("%s is not installed in the joined list, so the test proves nothing", name)
+		}
+	}
+	fills := joined.keyFills()
+	if last := fills[len(fills)-1].table; last != "graph_tuples" {
+		t.Errorf("the last fill is %s, want graph_tuples", last)
+	}
+	if at := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == "graph_tuples" }); at != len(fills)-1 {
+		t.Errorf("graph_tuples is filled at place %d of %d: a table that is filled earlier takes its keys from it", at, len(fills))
+	}
+}
+
+// copiesFilledTooEarly are the copy edges of classes whose source is filled after the copy. Such a copy keeps no keys for
+// good: a later change of the source's keys does not reach it, and its own fill has ended by then.
+func copiesFilledTooEarly(classes RowSecurityList) []string {
+	place := map[string]int{}
+	for index, fill := range classes.keyFills() {
+		place[fill.table] = index
+	}
+	var early []string
+	for _, name := range slices.Sorted(maps.Keys(classes)) {
+		at, filled := place[name]
+		if !filled {
+			continue
+		}
+		for _, source := range classes[name].edges() {
+			from, sourceFilled := place[source.Table]
+			if source.Copy && sourceFilled && source.Table != name && from > at {
+				early = append(early, name+" before "+source.Table)
+			}
+		}
+	}
+	return slices.Compact(early)
+}
+
+func TestEachCopiedTableIsFilledBeforeItsCopy(t *testing.T) {
+	t.Parallel()
+	if early := copiesFilledTooEarly(RowSecurityClasses); len(early) != 0 {
+		t.Errorf("filled before the table that they copy from: %v", early)
+	}
+	copies := func(from string) RowSecurityTable {
+		return RowSecurityTable{Class: RowSecurityLink, Parents: []RowSecurityParent{{Table: from, On: "p.id = t.id", Copy: true}}}
+	}
+	loop := RowSecurityList{"first": copies("second"), "second": copies("third"), "third": copies("first")}
+	if early := copiesFilledTooEarly(loop); !slices.Equal(early, []string{"third before first"}) {
+		t.Errorf("a loop of three copies gives %v, want its one edge that stands the wrong way round", early)
 	}
 }
 

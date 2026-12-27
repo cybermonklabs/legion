@@ -52,7 +52,7 @@ func TestRowSecurityTargetPredicateEvaluatesStoredTargets(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			classes := RowSecurityList{
 				"targets": {Class: RowSecurityLink, EachTarget: shape.each, Unkeyed: true, TargetOnly: true},
-				"content": {Class: RowSecurityLink, EachTarget: shape.each, Owner: "'deployment'", Reader: true},
+				"content": {Class: RowSecurityLink, EachTarget: shape.each, Owner: "'deployment'"},
 			}
 			targetOnly, err := RowSecurityTargetPredicate(classes, "targets", `stored "target`, viewer)
 			if err != nil {
@@ -74,7 +74,7 @@ func TestRowSecurityTargetPredicateEvaluatesStoredTargets(t *testing.T) {
 				exists(select from targets as "stored ""target" where ` + ordinary + `),
 				exists(select from (
 					select targets.*, 'ALPHA'::text project_key, null::text owner,
-						'{}'::text[] parties, null::text reader_person from targets
+						'{}'::text[] parties from targets
 				) as "stored ""target" where ` + full + `)`
 			for viewerIndex, reader := range viewers {
 				t.Run(reader.name, func(t *testing.T) {
@@ -101,10 +101,10 @@ func TestRowSecurityTargetPredicateEvaluatesStoredTargets(t *testing.T) {
 	}
 }
 
-func TestRowSecurityTargetPredicateLeavesHomeAndReaderChecksToTheCaller(t *testing.T) {
+func TestRowSecurityTargetPredicateLeavesHomeChecksToTheCaller(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
-	classes := RowSecurityList{"content": {Class: RowSecurityLink, Owner: "'deployment'", Reader: true}}
+	classes := RowSecurityList{"content": {Class: RowSecurityLink, Owner: "'deployment'"}}
 	viewer := RowSecurityViewer{Projects: "'{ALPHA}'::text[]", Open: "false", Parties: "'{person:reader}'::text[]"}
 	target, err := RowSecurityTargetPredicate(classes, "content", "t", viewer)
 	if err != nil {
@@ -119,24 +119,21 @@ func TestRowSecurityTargetPredicateLeavesHomeAndReaderChecksToTheCaller(t *testi
 		project any
 		owner   any
 		parties []string
-		reader  any
 		want    bool
 	}{
-		{"allowed-home", "ALPHA", nil, nil, nil, true},
-		{"hidden-home", "BETA", nil, nil, nil, false},
-		{"missing-home", nil, nil, nil, nil, false},
-		{"owned-home", nil, "person:writer", []string{"person:reader"}, nil, true},
-		{"unrelated-owner", nil, "person:writer", []string{"person:other"}, nil, false},
-		{"party-without-owner", nil, nil, []string{"person:reader"}, nil, false},
-		{"allowed-reader", "ALPHA", nil, nil, "reader", true},
-		{"hidden-reader", "ALPHA", nil, nil, "other", false},
+		{"allowed-home", "ALPHA", nil, nil, true},
+		{"hidden-home", "BETA", nil, nil, false},
+		{"missing-home", nil, nil, nil, false},
+		{"owned-home", nil, "person:writer", []string{"person:reader"}, true},
+		{"unrelated-owner", nil, "person:writer", []string{"person:other"}, false},
+		{"party-without-owner", nil, nil, []string{"person:reader"}, false},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			var targetRead, fullRead bool
 			err := database.Pool.QueryRow(t.Context(), `select (`+target+`), (`+full+`) is true
-				from (select $1::text project_key, $2::text owner, $3::text[] parties, $4::text reader_person,
+				from (select $1::text project_key, $2::text owner, $3::text[] parties,
 					'ALPHA'::text target_project_key, false target_owner_required, '{}'::text[] target_parties) t`,
-				fixture.project, fixture.owner, fixture.parties, fixture.reader).Scan(&targetRead, &fullRead)
+				fixture.project, fixture.owner, fixture.parties).Scan(&targetRead, &fullRead)
 			if err != nil {
 				t.Fatal(err)
 			}

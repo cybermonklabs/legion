@@ -153,7 +153,8 @@ func expandSearchCandidateStatements(t testing.TB, ctx context.Context, q search
 			if labels := strings.Count(inner, searchProjectLabel); labels != 1 {
 				t.Fatalf("the %s candidate statement tests the project label %d times, want once:\n%s", mode, labels, inner)
 			}
-			inner = strings.Replace(inner, searchProjectLabel, label, 1)
+			// PostgreSQL gives a parameter that nothing names no type, so the replacement names the searched projects too.
+			inner = strings.Replace(inner, searchProjectLabel, "(("+label+") and $3 is not null)", 1)
 		}
 		bindings := []string{args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[11], args[12], args[13], args[10]}
 		bound := bindSearchStatement(settleSearchIDs(inner, args[12]), bindings)

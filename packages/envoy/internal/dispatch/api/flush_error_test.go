@@ -21,9 +21,6 @@ func (w *failingFlushWriter) FlushError() error { return w.err }
 // http.NewResponseController(w).Flush() through each of the ResponseWriter wrappers of
 // internal/dispatch. The code rule flusherror (internal/lint/flusherror) reports a writer that
 // flushes with no FlushError; each writer that has one gets a case here.
-//
-// Base verdict: fails at the base commit (none of its seven writers implements FlushError, so
-// http.NewResponseController(w).Flush() calls Flush() and returns nil).
 func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 	t.Parallel()
 	sentinel := errors.New("flush failed on the connection")

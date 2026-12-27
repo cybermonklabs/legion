@@ -374,13 +374,11 @@ func TestStepRecordedBlanksUnreadablePullRequest(t *testing.T) {
 		return out
 	}
 
-	// While no project is private, bob is an everyRow viewer (Open && !AnyPrivate) and keeps both repo and pull_request.
 	allPublicFields := readStepFields(t, "bob")
 	if got := allPublicFields[unstoredPRID]; got["repo"] != "acme/widgets" || got["pull_request"] != float64(99) {
 		t.Errorf("everyRow reader before private project = repo:%v pr:%v, want acme/widgets / 99", got["repo"], got["pull_request"])
 	}
 
-	// Once a project is private, viewerSeesEveryRow is false and step.recorded blanks unreadable pull requests to null.
 	rig.makePrivate(t)
 	settleServed(t, rig.served)
 
@@ -403,7 +401,6 @@ func TestStepRecordedBlanksUnreadablePullRequest(t *testing.T) {
 		t.Fatalf("stored pull_request mutated to %d (%v), want 99", storedNumber, err)
 	}
 
-	// Control: once PR #99 is present in delivery_pull_requests (readable by dispatch_app), bob sees pull_request = 99.
 	seedExec(t, rig.database, "stored pull request 99 control", `
 		insert into delivery_pull_requests (repo, number, title, url, author, created_at)
 		values ('acme/widgets', 99, 'Now visible PR', 'https://github.com/acme/widgets/pull/99', 'alice', now())

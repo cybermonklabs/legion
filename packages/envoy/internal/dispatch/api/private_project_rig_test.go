@@ -107,17 +107,20 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 }
 
 const (
-	privateTestProject = "PRIV"
-	scopedToken        = "a-token-naming-its-own-project"
-	namingToken        = "a-token-naming-the-private-project"
-	missingIssue       = "NONE-1"
-	missingProject     = "NONE"
-	missingResult      = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
+	privateTestProject   = "PRIV"
+	secondPrivateProject = "PRIVTWO"
+	scopedToken          = "a-token-naming-its-own-project"
+	namingToken          = "a-token-naming-the-private-project"
+	missingIssue         = "NONE-1"
+	missingProject       = "NONE"
+	missingResult        = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
 )
 
 type privateProjectRig struct {
 	*brokerTokenRig
 	caller *brokerCaller
+	// alsoPrivate are the projects that makePrivate makes private beside privateTestProject.
+	alsoPrivate []string
 }
 
 func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
@@ -154,11 +157,13 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
-	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
-		t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", privateTestProject, err)
+	for _, project := range append([]string{privateTestProject}, rig.alsoPrivate...) {
+		if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, project, brokerTestPerson, by); err != nil {
+			t.Fatalf("give %s to %s: %v", project, brokerTestPerson, err)
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, project, model.ProjectPrivate, by); err != nil {
+			t.Fatalf("make %s private: %v", project, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the visibility write: %v", err)

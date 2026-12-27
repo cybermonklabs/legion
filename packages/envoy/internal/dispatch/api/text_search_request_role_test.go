@@ -293,9 +293,18 @@ func TestARelatedCheckCountsItsWordsWithinItsAllowanceBehindAFullQueue(t *testin
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), `insert into search_term_queue (kind, item_id, issue_key, old_search, project_key, target_project_keys, target_owner_required, target_parties)
-			select 'comment', gen_random_uuid(), 'HOME-2', (select to_tsvector('english', string_agg('filler' || (n * 7 + w * 13) % 5000, ' ')) from generate_series(1, 80) w),
-				'HOME', case when n % 10 = 0 then array['VAULT'] else '{}'::text[] end, false, '{}' from generate_series(1, $1::integer) n`, queued)
+		_, err := tx.Exec(t.Context(), `with hidden as (
+				insert into messages (issue_key, author, body, project_key, target_project_keys, target_owner_required, target_parties)
+				select 'HOME-2', $2::jsonb, 'A reply that quotes VAULT.', 'HOME', array['VAULT'], false, '{}' from generate_series(1, $1::integer / 10)
+				returning id
+			), written as (
+				select 'message' as kind, id from hidden
+				union all
+				select 'comment', gen_random_uuid() from generate_series(1, $1::integer - $1::integer / 10)
+			)
+			insert into search_term_queue (kind, item_id, issue_key, old_search, project_key)
+			select kind, id, 'HOME-2', (select to_tsvector('english', string_agg('filler' || (n * 7 + w * 13) % 5000, ' ')) from generate_series(1, 80) w), 'HOME'
+			from (select kind, id, row_number() over () as n from written) numbered`, queued, wordsAuthor)
 		return err
 	}); err != nil {
 		t.Fatal(err)

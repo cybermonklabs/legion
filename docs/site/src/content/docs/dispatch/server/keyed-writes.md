@@ -95,13 +95,22 @@ Each item below names a status and code, then its meaning.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
-  The first reversal receipt includes only rows whose issue and changed parent or blocker links the signed-in owner can see.
-  Omitting a row from the receipt does not change how reversal runs.
+  The reversal receipt lists only the changes whose issue, changed parent and changed blocker links the signed-in owner can see.
+  Reversal does not undo the other changes, and `unavailable` counts them.
+  If every change of the run is such a change, reversal is refused `409 GOING_PLAN_CHANGED`.
   Before replaying a successful reversal, Dispatch checks that the person still owns the run and can see those targets for each row in the saved receipt.
   If all rows still pass, Dispatch replays the receipt unchanged, including an empty receipt.
   If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
   The replay checks leave the key and the original write unchanged.
   A handler whose refusal can quote a row outside its path, such as another project's session, document or issue, records that row once with `noteRefusalItem` ([`refusal_items.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/refusal_items.go)), where it has resolved the row and the caller may see it, so that a repeat does not give the refusal's text to a caller who can no longer read the row.
+
+  A caller who sees every row gets the stored answer by the rules above.
+  For any other caller, Dispatch checks the answer against what the caller can see now:
+  where the caller cannot see the row that the write made or changed, it answers `404`, as for a row that does not exist, or `403 PROJECT_SCOPE` to a credential that names one project;
+  in any other answer it leaves out or replaces what the caller cannot see, and then sends no `Location`, `Link` or `ETag`;
+  and a stored refusal that quotes a hidden row keeps its status, headers and `code`, with an `error` that says the saved refusal cannot be shown.
+  So such a `404` or `403` does not say that the first request wrote nothing.
+
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
 
 - The first status with `ANSWER_NOT_KEPT`

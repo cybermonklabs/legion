@@ -3309,7 +3309,7 @@ Times the coverage counts' fill and recount (`CountsDeps.fill` and `CountsDeps.r
 the recount in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
 and judges them against the bounds the counts loop holds them to:
 four times the fill at the largest scale must stay within `coverageFillTimeout`, and four times the longest whole recount there within `coverageRecountTimeout`.
-The route reads the kept counts only when every project is public, its caller is unrestricted and no comment or ask is author-only; otherwise it counts the caller's visible rows.
+The route reads the kept counts only when every project is public and its caller is unrestricted; otherwise it counts the caller's visible rows.
 The test times that filtered count in each state and fails if it exceeds `coverageStatementTimeout` at production's size or smaller.
 It runs `TestCoverageStatementScale` (`internal/dispatch/embedqueue`), which builds a synthetic corpus in a database of its own at each scale:
 `testdata/coverage_corpus.sql`, production's counts and proportions of 2026-11-17 times the scale

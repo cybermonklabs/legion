@@ -95,7 +95,12 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
+		read, err := s.sessionToRead(r.Context(), session)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, read, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
@@ -178,7 +183,12 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
+	read, err := s.sessionToRead(r.Context(), session)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, viewer, read, after, horizon, since, commandOutcomes)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
 		writeError(w, r, apicode.AnswersCursorStale,
 			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")

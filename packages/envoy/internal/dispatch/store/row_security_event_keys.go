@@ -93,7 +93,12 @@ func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(eventKeyHeader)
 	for _, read := range eventKeyReads {
-		sql.WriteString(requestReadSQL(read.function, read.parameters, read.arguments, "table (id bigint)", "",
+		// PostgreSQL would plan the search for an array of names again on each call, and a read at a cut calls once a row.
+		plan := ""
+		if strings.HasPrefix(read.arguments, "text[]") {
+			plan = "\nset plan_cache_mode = force_generic_plan"
+		}
+		sql.WriteString(requestReadSQL(read.function, read.parameters, read.arguments, "table (id bigint)", plan,
 			fmt.Sprintf(read.body, readable)))
 	}
 	return sql.String(), nil

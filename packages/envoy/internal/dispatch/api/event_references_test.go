@@ -218,18 +218,13 @@ func TestUnknownEventReferencesUseOneCurrentRequestRoleRead(t *testing.T) {
 	queries := &eventReferenceQueries{}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: queries})
 	issue := rig.issue(t, brokerTestProject, "Visible page owner", nil)
+	hidden := rig.issue(t, privateTestProject, "Private question's issue", nil)
 	document := createProjectDocument(t, rig.handler, brokerTestProject, "Public question document", "# Public\n")
 	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
-	for index, author := range []string{"alice", "bob", "alice"} {
-		var reader any
-		if index == 2 {
-			reader = "alice"
-		}
-		if _, err := rig.database.Pool.Exec(t.Context(), `insert into asks (id, artifact_id, author, question, reader_person)
-			values ($1::uuid, $2::uuid, jsonb_build_object('kind', 'user', 'id', $3::text), 'Which?', $4)`, ids[index], document.ID, author, reader); err != nil {
-			t.Fatal(err)
-		}
-	}
+	seedExec(t, rig.database, "two questions on the public document and one in the private project", `insert into asks (id, artifact_id, issue_key, author, question)
+		values ($1::uuid, $4::uuid, null, '{"kind":"user","id":"alice"}', 'Which?'),
+		       ($2::uuid, $4::uuid, null, '{"kind":"user","id":"bob"}', 'Which?'),
+		       ($3::uuid, null, $5, '{"kind":"user","id":"alice"}', 'Which?')`, ids[0], ids[1], ids[2], document.ID, hidden)
 	rig.makePrivate(t)
 	viewer := model.Viewer{Open: true, Person: "bob", Sees: []string{brokerTestProject}, AnyPrivate: true}
 	makeEvent := func(references []model.ChangedReference) model.Event {
@@ -242,7 +237,7 @@ func TestUnknownEventReferencesUseOneCurrentRequestRoleRead(t *testing.T) {
 	events := []model.Event{makeEvent([]model.ChangedReference{
 		{Kind: "ask", ID: ids[0], ArtifactID: &document.ID},
 		{Kind: "ask", ID: ids[1], ArtifactID: &document.ID},
-		{Kind: "ask", ID: ids[2], IssueKey: &issue, Project: new("")},
+		{Kind: "ask", ID: ids[2], IssueKey: &hidden, Project: new("")},
 	})}
 	queries.take()
 	reads, err := rig.served.eventReferenceReader(store.WithSystemWork(t.Context()), viewer, len(events), func(index int) model.Event { return events[index] })
@@ -250,7 +245,7 @@ func TestUnknownEventReferencesUseOneCurrentRequestRoleRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reads("ask", ids[0]) || !reads("ask", ids[1]) || reads("ask", ids[2]) || queries.take() != 1 {
-		t.Fatal("one request-role lookup must keep public-document asks and reject the reserved ask")
+		t.Fatal("one request-role lookup must keep public-document asks and reject the private project's ask")
 	}
 	for _, page := range [][]model.Event{{makeEvent(nil)}, {makeEvent([]model.ChangedReference{{Kind: "issue", ID: issue}})}} {
 		if _, err := rig.served.eventReferenceReader(t.Context(), viewer, len(page), func(index int) model.Event { return page[index] }); err != nil {
@@ -265,11 +260,11 @@ func TestUnknownEventReferencesUseOneCurrentRequestRoleRead(t *testing.T) {
 	if _, err := rig.served.eventReferenceReader(t.Context(), all, len(events), func(index int) model.Event { return events[index] }); err != nil || queries.take() != 0 {
 		t.Fatalf("all-public compatibility made a lookup: %v", err)
 	}
-	owner := viewer
-	owner.Person = "alice"
-	reads, err = rig.served.eventReferenceReader(t.Context(), owner, len(events), func(index int) model.Event { return events[index] })
+	member := viewer
+	member.Sees = []string{brokerTestProject, privateTestProject}
+	reads, err = rig.served.eventReferenceReader(t.Context(), member, len(events), func(index int) model.Event { return events[index] })
 	if err != nil || !reads("ask", ids[2]) {
-		t.Fatalf("the recorded reader lost the reserved ask: %v", err)
+		t.Fatalf("a member of the private project lost its ask: %v", err)
 	}
 }
 
@@ -297,18 +292,9 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 			t.Fatal(err)
 		}
 	}
-	publicAsk, ownAsk, otherAsk, reserved := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	for _, ask := range []struct {
-		id, document, author string
-		reader               any
-	}{
-		{publicAsk, public.ID, "alice", nil}, {ownAsk, ownFile, "alice", nil}, {otherAsk, otherFile, "bob", nil}, {reserved, public.ID, "alice", "alice"},
-	} {
-		if _, err := rig.database.Pool.Exec(t.Context(), `insert into asks (id, artifact_id, author, question, reader_person)
-			values ($1::uuid, $2::uuid, jsonb_build_object('kind','user','id',$3::text), 'Which?', $4)`, ask.id, ask.document, ask.author, ask.reader); err != nil {
-			t.Fatal(err)
-		}
-	}
+	publicAsk := uuid.NewString()
+	seedExec(t, rig.database, "a question on the public document", `insert into asks (id, artifact_id, author, question)
+		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Which?')`, publicAsk, public.ID)
 	tx, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -317,9 +303,8 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 	event, err := rig.deps.Events.Append(t.Context(), tx, issueOwner(issue).event("message.created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{
 		"body": "Guess PRIV-1", "references_changed": []model.ChangedReference{
 			{Kind: "ask", ID: publicAsk, ArtifactID: &public.ID},
-			{Kind: "ask", ID: ownAsk, ArtifactID: &ownFile},
-			{Kind: "ask", ID: otherAsk, ArtifactID: &otherFile},
-			{Kind: "ask", ID: reserved, IssueKey: &issue, Project: new("")},
+			{Kind: "artifact", ID: ownFile, Ref: "dispatch://agent/session-alice/artifact/reference-alice", Project: new("")},
+			{Kind: "artifact", ID: otherFile, Ref: "dispatch://agent/session-bob/artifact/reference-bob", Project: new("")},
 			{Kind: "artifact", ID: hiddenFile, Ref: "dispatch://agent/session-carol/artifact/reference-carol", Project: new("")},
 		},
 	}))
@@ -366,7 +351,7 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 	rig.makePrivate(t)
 	for _, version := range []string{"v1", "v2"} {
 		named := read(version, "bob")
-		if !namesReference(named, "ask", publicAsk) || namesReference(named, "ask", reserved) || namesReference(named, "artifact", hiddenFile) {
+		if !namesReference(named, "ask", publicAsk) || !namesReference(named, "artifact", ownFile) || !namesReference(named, "artifact", otherFile) || namesReference(named, "artifact", hiddenFile) {
 			t.Fatalf("full member references = %+v", named)
 		}
 	}
@@ -377,7 +362,7 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 	seedMember(t, rig.database, rig.deps, "alice", "restricted", "")
 	for _, version := range []string{"v1", "v2"} {
 		named := read(version, "alice")
-		if !namesReference(named, "ask", ownAsk) || !namesReference(named, "ask", reserved) || namesReference(named, "ask", otherAsk) || namesReference(named, "artifact", hiddenFile) {
+		if !namesReference(named, "ask", publicAsk) || !namesReference(named, "artifact", ownFile) || namesReference(named, "artifact", otherFile) || namesReference(named, "artifact", hiddenFile) {
 			t.Fatalf("limited member references = %+v", named)
 		}
 	}
@@ -463,6 +448,24 @@ func appendReferenceCacheEvent(t *testing.T, rig *privateProjectRig, issue strin
 	return event
 }
 
+// writeConversationFileFrom adds a version of a conversation's file that bob writes from project, which decides who
+// may read the file from then on.
+func writeConversationFileFrom(t *testing.T, rig *privateProjectRig, artifact, project string) {
+	t.Helper()
+	actor := model.Actor{Kind: "user", ID: "bob"}
+	if project != "" {
+		actor.Project = &project
+	}
+	by, err := json.Marshal(actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, rig.database, "replace the conversation file's current writer", `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		select $1::uuid, max(number) + 1, convert_to('Replacement file bytes', 'UTF8'), 'text/plain', 22::bigint, repeat('0', 64),
+			jsonb_build_array($2::jsonb) from artifact_versions where artifact_id = $1::uuid`, artifact, by)
+}
+
 func TestIssueEventCachesRecheckCurrentReferenceProtection(t *testing.T) {
 	t.Parallel()
 	queries := &eventReferenceCacheQueries{}
@@ -471,7 +474,9 @@ func TestIssueEventCachesRecheckCurrentReferenceProtection(t *testing.T) {
 	for _, login := range []string{"bob", "carol"} {
 		seedMember(t, rig.database, rig.deps, login, "full", "")
 	}
-	document := createProjectDocument(t, rig.handler, brokerTestProject, "Current ask reference", "# Current\n")
+	const askProject = "ASKED"
+	createReferenceAPIProject(t, rig.handler, askProject)
+	document := createProjectDocument(t, rig.handler, askProject, "Current ask reference", "# Current\n")
 	ask := uuid.NewString()
 	seedExec(t, rig.database, "a current-reader ask", `insert into asks (id, artifact_id, author, question)
 		values ($1::uuid, $2::uuid, '{"kind":"user","id":"bob"}', 'Which?')`, ask, document.ID)
@@ -576,26 +581,15 @@ func TestIssueEventCachesRecheckCurrentReferenceProtection(t *testing.T) {
 			}
 		}
 	}
-	seedExec(t, rig.database, "reserve the referenced ask", `update asks set reader_person = 'bob' where id = $1::uuid`, ask)
+	seedExec(t, rig.database, "make the ask's project private", `update projects set visibility = 'private', owner = 'bob' where key = $1`, askProject)
 	check(false)
-	seedExec(t, rig.database, "restore the referenced ask", `update asks set reader_person = null where id = $1::uuid`, ask)
+	seedExec(t, rig.database, "make the ask's project public again", `update projects set visibility = 'public' where key = $1`, askProject)
 	check(true)
 	for _, writer := range []struct {
 		project string
 		visible bool
 	}{{privateTestProject, false}, {"", true}} {
-		actor := model.Actor{Kind: "user", ID: "bob"}
-		if writer.project != "" {
-			actor.Project = &writer.project
-		}
-		by, err := json.Marshal(actor)
-		if err != nil {
-			t.Fatal(err)
-		}
-		seedExec(t, rig.database, "replace the conversation file's current writer", `
-			insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-			select $1::uuid, max(number) + 1, convert_to('Replacement file bytes', 'UTF8'), 'text/plain', 22::bigint, repeat('0', 64),
-				jsonb_build_array($2::jsonb) from artifact_versions where artifact_id = $1::uuid`, file.Artifact.ID, by)
+		writeConversationFileFrom(t, rig, file.Artifact.ID, writer.project)
 		if got := issueLastSeq(t, rig.database, issue); got != sequence {
 			t.Fatalf("current file writer changed parent last_seq from %d to %d", sequence, got)
 		}
@@ -633,35 +627,30 @@ func TestIssueEventCachesRecheckCurrentReferenceProtection(t *testing.T) {
 func TestIssueEventReferenceRevocationAfterThePageRead(t *testing.T) {
 	t.Parallel()
 	queries := &eventReferenceCacheQueries{}
-	rig := newPrivateProjectRig(t, testServerOptions{tracer: queries})
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: queries, files: filestest.NewMemory()})
 	issue := rig.issue(t, brokerTestProject, "Late reference revocation", nil)
-	document := createProjectDocument(t, rig.handler, brokerTestProject, "Late ask reference", "# Late\n")
-	ask := uuid.NewString()
-	seedExec(t, rig.database, "a late-revoked ask", `insert into asks (id, artifact_id, author, question)
-		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Which?')`, ask, document.ID)
-	event := appendReferenceCacheEvent(t, rig, issue, []model.ChangedReference{{Kind: "ask", ID: ask, Project: new("")}})
+	file := uploadConversationFile(t, rig, "bob", "late-reference.txt", "A file whose next version is private.").Artifact.ID
+	event := appendReferenceCacheEvent(t, rig, issue, []model.ChangedReference{{Kind: "artifact", ID: file, Project: new("")}})
 	sequence := issueLastSeq(t, rig.database, issue)
 	rig.makePrivate(t)
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
-	queries.revoke = func() {
-		seedExec(t, rig.database, "revoke the ask after event rows were read", `update asks set reader_person = 'alice' where id = $1::uuid`, ask)
-	}
+	queries.revoke = func() { writeConversationFileFrom(t, rig, file, privateTestProject) }
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			path := "/api/" + version + "/issues/" + issue + "/events"
-			seedExec(t, rig.database, "restore the ask before warming the feed", `update asks set reader_person = null where id = $1::uuid`, ask)
+			writeConversationFileFrom(t, rig, file, "")
 			warm := listRead(t, rig.handler, path, listReadOptions{login: "bob"})
-			requireReferenceEvent(t, warm, event, ask, "", "", true, false)
+			requireReferenceEvent(t, warm, event, "", file, "", false, true)
 			tag := listETagOf(t, warm, "visible late-revoke page")
 			queries.take()
 			queries.armed.Store(true)
 			response := listRead(t, rig.handler, path, listReadOptions{login: "bob", etag: tag})
-			requireReferenceEvent(t, response, event, ask, "", "", false, false)
+			requireReferenceEvent(t, response, event, "", file, "", false, false)
 			if queries.armed.Load() || queries.take() != 1 {
 				t.Fatal("late revocation must run before the page's single current-reference lookup")
 			}
 			if got := issueLastSeq(t, rig.database, issue); got != sequence {
-				t.Fatalf("late ask revocation changed parent last_seq from %d to %d", sequence, got)
+				t.Fatalf("late revocation of the file changed parent last_seq from %d to %d", sequence, got)
 			}
 		})
 	}

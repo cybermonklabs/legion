@@ -247,15 +247,13 @@ type statePoint struct {
 
 // coverageScalePoint is what one scale measured: the corpus's items (every covered kind's, as the
 // report counts them), the builds of the window indexes, in coverageWindowIndexes' order, the
-// fill, each state's point, in scaleStates' order, and the filtered count once a tenth of the
-// comments and asks are reserved, when it checks each of their windows by its source.
+// fill, and each state's point, in scaleStates' order.
 type coverageScalePoint struct {
-	scale    coverageScale
-	items    int64
-	builds   []windowIndexBuild
-	fill     countsRun
-	states   []statePoint
-	reserved time.Duration
+	scale  coverageScale
+	items  int64
+	builds []windowIndexBuild
+	fill   countsRun
+	states []statePoint
 }
 
 // TestCoverageStatementScale times the coverage counts' fill and recount, the statements of the
@@ -564,51 +562,17 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		}
 		point.states = append(point.states, measured)
 	}
-	reservedState := scaleStates[len(scaleStates)-1]
-	reservedStage := "scale " + scale.text + ", state " + reservedState.name + ", with a tenth of the comments and asks reserved"
-	reserveCorpusItems(t, database)
-	point.reserved = timeFilteredCount(t, database, reservedStage, reservedState.identity)
-	t.Logf("%s: the filtered count took %s", reservedStage, inMilliseconds(point.reserved))
 	recounts := make([]string, len(scaleStates))
 	for i, state := range scaleStates {
 		recounts[i] = "state " + state.name + " recount " + point.states[i].recount.String() + ", filtered count " + inMilliseconds(point.states[i].filtered)
 	}
-	fmt.Printf("coverage-scale: scale %s, %d items: fill %s; %s; filtered count with a tenth of the comments and asks reserved %s\n",
-		scale.text, point.items, point.fill, strings.Join(recounts, "; "), inMilliseconds(point.reserved))
+	fmt.Printf("coverage-scale: scale %s, %d items: fill %s; %s\n", scale.text, point.items, point.fill, strings.Join(recounts, "; "))
 	return point
 }
 
 // filteredCountProjects is how many projects the caller of the timed filtered count sees. The
 // corpus's own comes last, so row security compares every counted row with each of them.
 const filteredCountProjects = 50
-
-// reserveCorpusItems gives each comment and ask that owns a window of the corpus its row and its
-// node, and reserves every tenth for the caller that timeFilteredCount reads as. So the filtered
-// count checks the source of each of their windows beside many reserved items, and the caller still
-// reads every one, which keeps main's answer the right one.
-func reserveCorpusItems(t *testing.T, database *store.Store) {
-	t.Helper()
-	owners := func(kind string) string {
-		return `(select owner.id, row_number() over (order by owner.id) % 10 = 0 as reserved
-			from (select distinct split_part(split_part(id, '#', 1), '/', 2) as id from embeddings where kind = '` + kind + `') owner) item`
-	}
-	for _, item := range []struct{ kind, window, table, text string }{
-		{"comment", "comment_block", "comments", "body"}, {"ask", "ask_part", "asks", "question"},
-	} {
-		withTableTriggersOff(t, database, item.table, func(q querier) {
-			mustExec(t, q, `insert into `+item.table+` (id, issue_key, author, `+item.text+`, reader_person)
-				select item.id::uuid, 'CORPUS-1', '{"kind":"user","id":"corpus"}', 'An item of the corpus', case when item.reserved then 'corpus' end
-				from `+owners(item.window))
-		})
-		withTableTriggersOff(t, database, "graph_nodes", func(q querier) {
-			mustExec(t, q, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				select '`+item.kind+`', item.id, '`+item.kind+`', case when item.reserved then 'author' else 'project' end, 'live', now(), '{"kind":"user","id":"corpus"}', 0
-				from `+owners(item.window))
-		})
-		mustMaintain(t, database.Pool, `analyze `+item.table)
-	}
-	mustMaintain(t, database.Pool, `analyze graph_nodes`)
-}
 
 // timeFilteredCount answers how long the filtered count takes for a caller who sees every project,
 // read after main's statement has read the same rows in the same snapshot, whose answer it must
@@ -625,14 +589,12 @@ func timeFilteredCount(t *testing.T, database *store.Store, stage, identity stri
 	}
 	viewer.Sees = append(viewer.Sees, "CORPUS")
 	var took time.Duration
-	sourceRows := sourceRowsRead(t, tx)
 	got, _ := callerRowsOf(t, tx, viewer, identity, func(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
 		started := time.Now()
 		report, err := readFilteredCoverage(ctx, tx, identity)
 		took = time.Since(started)
 		return report, err
 	})
-	t.Logf("%s: the filtered count read %d source rows and index entries of comments, asks and graph_nodes", stage, sourceRowsRead(t, tx)-sourceRows)
 	if !slices.Equal(got, want) {
 		t.Errorf("%s: the filtered count differs from main's statement:\n  %s\nmain's:\n  %s", stage, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
@@ -1097,10 +1059,6 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 			largest.scale.text, inMilliseconds(4*longest), longestState, recountBound))
 	}
 	for _, point := range points {
-		if point.scale.value <= 1 && point.reserved > coverageStatementTimeout {
-			failures = append(failures, fmt.Sprintf("the filtered count at scale %s with a tenth of the comments and asks reserved, %s, passes coverageStatementTimeout, %v",
-				point.scale.text, inMilliseconds(point.reserved), coverageStatementTimeout))
-		}
 		for i, state := range scaleStates {
 			if filtered := point.states[i].filtered; point.scale.value <= 1 && filtered > coverageStatementTimeout {
 				failures = append(failures, fmt.Sprintf("the filtered count at scale %s, %s in state %s, passes coverageStatementTimeout, %v",

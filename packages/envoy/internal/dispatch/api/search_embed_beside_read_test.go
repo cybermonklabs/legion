@@ -98,7 +98,13 @@ func (r *bm25ReadTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx
 }
 
 func (r *bm25ReadTracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if r.armed.Load() && data.Err == nil && isBM25CountSQL(data.SQL) {
+	if !r.armed.Load() || data.Err != nil {
+		return
+	}
+	switch {
+	case isBM25ReadSQL(data.SQL):
+		r.once.Do(func() { close(r.answered) })
+	case isBM25CountSQL(data.SQL):
 		r.countOnce.Do(func() { close(r.counted) })
 	}
 }
@@ -240,7 +246,7 @@ func heldReadSearch(t *testing.T) heldBM25Read {
 	t.Helper()
 	trace := &statementTrace{}
 	embedder := newGatedQueryEmbedder("sextant", nil)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: batchStatementTrace{trace}, clock: clocktest.Held()})
 	endSearchStatementsAt(t, served, time.Hour)
 	served.searchFallbackBudget = pastTheRun
 	createInteractionIssue(t, handler, "HELDREAD", "Sextant calibration", "The sextant drifts by a degree.")

@@ -110,9 +110,6 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
 	}
-	if entry.Reader {
-		metadata.CopyColumns = append(metadata.CopyColumns, "copied_reader_people")
-	}
 	if !entry.Keyed() {
 		metadata.Placement = RowSecurityPlacement{
 			RowProject:         "null::text",
@@ -132,15 +129,6 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		if table == "going_request_sources" || table == "going_request_posts" || table == "going_events" {
 			metadata.Complete = "(" + metadata.Complete + ") and (copied_project_keys is not null and array_position(copied_project_keys, null) is null)"
 		}
-	}
-	if entry.RetainedComment {
-		if complete, found := RowSecurityRetainedCommentComplete(table); found {
-			metadata.Complete = complete
-		}
-	}
-	if table == "search_term_queue" && entry.Class == RowSecurityLink && entry.EachTarget && entry.Reader {
-		metadata.Complete = "(" + metadata.Complete + ") and (" + searchTermQueueCompleteSQL() + ")"
-		metadata.CopyColumns = nil
 	}
 	expected, err := classes.keysOfRow(table, false)
 	if err != nil {

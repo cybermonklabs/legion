@@ -160,7 +160,7 @@ func (target artifactTarget) atSlug(slug, table string) (where string, args []an
 	refKey := target.refPrefix() + "/" + slug
 	switch {
 	case target.Session != "":
-		return table + `.ref_key = $1 and ` + table + `.session_id = $2` + inConversationSQL(table, "$2"), []any{refKey, target.Session}
+		return table + `.ref_key = $1 and ` + table + `.session_id = $2`, []any{refKey, target.Session}
 	case target.IssueKey != nil:
 		return table + `.ref_key = $1 and ` + table + `.issue_key = $2`, []any{refKey, *target.IssueKey}
 	}
@@ -2566,14 +2566,32 @@ const artifactAtSlugSelect = `
 		select ` + docs.ArtifactColumns + `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where `
 
-func (s *server) loadArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
+func shownArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (pgx.Row, error) {
 	where, args := target.atSlug(slug, "artifacts")
-	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
+	if target.Session != "" {
+		shown, err := conversationFilesSQL(ctx, q, target.Session, "artifacts.id")
+		if err != nil {
+			return nil, err
+		}
+		where += shown
+	}
+	return q.QueryRow(ctx, artifactAtSlugSelect+where, args...), nil
+}
+
+func (s *server) loadArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
+	row, err := shownArtifactAtSlug(ctx, q, target, slug)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	return s.loadArtifactRow(ctx, q, row)
 }
 
 func loadArtifactRowAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.atSlug(slug, "artifacts")
-	return scanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
+	row, err := shownArtifactAtSlug(ctx, q, target, slug)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	return scanArtifactOrNotFound(row)
 }
 
 func (s *server) loadArtifactRow(ctx context.Context, q queryer, row pgx.Row) (model.Artifact, error) {
@@ -2648,7 +2666,11 @@ func (s *server) findArtifactByNameOrSlug(ctx context.Context, q queryer, target
 
 func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactTarget, name string) (model.Artifact, error) {
 	if target.Session != "" {
-		artifact, err := docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
+		shown, err := conversationFilesSQL(ctx, q, target.Session, "artifacts.id")
+		if err != nil {
+			return model.Artifact{}, err
+		}
+		artifact, err := docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL(shown), target.Session, name))
 		if err == nil {
 			noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
 		}

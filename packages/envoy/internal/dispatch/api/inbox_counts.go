@@ -179,5 +179,21 @@ func (s *server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: sessionAskCounts(asks, login, s.clock().Now())})
+	counts := sessionAskCounts(asks, login, s.clock().Now())
+	ids := make([]string, len(counts))
+	for index, count := range counts {
+		ids[index] = count.SessionID
+	}
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	seen, err := s.projectVisibleSessions(r.Context(), ids, viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	counts = slices.DeleteFunc(counts, func(count sessionAskCount) bool { return !seen[count.SessionID] })
+	WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: counts})
 }

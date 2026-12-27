@@ -37,7 +37,6 @@ The three share one module, which pins their dependency versions, and one image;
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   Everybody who sees every row shares one kept list, which the warm-up at the start builds, any other full member shares one with whoever sees the same projects, and a limited member's list is their own.
-  A kept row that names a document reserved for its author is read again for each reader, and while a comment or an ask is reserved for its author each person builds their own list.
   One exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   A process also keeps its boot's keyword ranking in memory, so two processes can rank differently during a move to BM25.
@@ -77,7 +76,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
-  The fill of stored rows' keys (`store.FillKeys`) and the copy of a moved key to the rows below it (`store.CopyKeys`) are made from that list, so a table states where its project comes from once.
+  The fill of stored rows' keys (`store.FillKeys`) and the triggers that stamp a row and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
   A fill commits its progress with each batch while the server holds the fill's process-wide lease.
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
   Migration registration selects installed contracts for fills and child propagation; it does not establish catalog completeness or permit a project to become private.
@@ -89,7 +88,6 @@ The three share one module, which pins their dependency versions, and one image;
   A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
   The store's lock order writes an item's graph node before the item, so the item's insert passes its keys to that node (`RowSecurityParent.Late`).
   Every edge to a parent without a foreign key either says so or is judged in `row_security_late_parents_test.go`.
-  A row takes its keys only when every row that can reserve it for one person has keys of its own, or a full member could read it first.
   A stamp locks each source before a separate read, so a wait for a protection change cannot retain the snapshot from before that change.
   The server's background fill runs under a pause and a pace that a direct `store.FillKeys` does not have.
   An operator owns the pause, one row of `key_fill_control`, which starts set on a database that already held rows; a paused fill never reads as done.
@@ -98,7 +96,9 @@ The three share one module, which pins their dependency versions, and one image;
   Projectless rows admit full members and their recorded person parties.
   A conversation file's current text follows its newest version, while older versions keep their own protection.
   A file whose writer's credential names no project takes the project of the conversation's session only if the writer may see that session, or if the writer set no viewer, as an earlier build does.
-  A file from a writer who may not see the session has no project, stays out of the lists that the session and its readers get, and is answered as one to an unknown session; `writer_origin` keeps that decision for every later stamp.
+  A file from a writer who may not see the session keeps its writer's own project, or has none, and is answered as one to an unknown session.
+  The session and its readers do not get it in their lists, and a reader who may not see the session gets only such files.
+  `writer_origin` keeps that decision for every later stamp, and `messages.recipient_decided` keeps the same for messages.
   Stored quotes, events, deliveries and keyed answers retain the source protection copied with their words.
   A readable document or event redacts hidden writer identities in its response without changing stored attribution, version membership or event identity.
   A carried check result retains the selected source result's protection with its copied evidence.
@@ -110,7 +110,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A filing retains its filing session's project and requires each referenced issue's project; a dependency requires both endpoint projects.
   Task-progress stamps with no issue remain inert and unresolved rather than receiving fabricated ownership.
   Protection-only maintenance preserves role-holder claims and daemon proof.
-  Retained comment invalidations and queued old search vectors keep source facts captured before deletion, independently of their output protection columns.
+  Queued old search vectors keep source facts captured before deletion, independently of their output protection columns.
   A queued search row with unfilled protection is hidden from request roles, and an update without a captured source preserves its existing protection.
   Document revisions become deployment-owned only after an actual artifact deletion records that identity; an unknown source remains incomplete and counted.
   Revision maintenance observes actual deletion events before invalidating dependent rows, regardless of deletion order within a statement.
@@ -121,6 +121,11 @@ The three share one module, which pins their dependency versions, and one image;
   Stored plan landings retain the protection of the plan text and targets they copied.
   Reversal checks detect hidden later writes without exposing their actors or text.
 
+- A run copies words only from a source whose keys are stored.
+  `store.FillSources` first gives an unfilled source its keys, after the rows it takes them from, each in a transaction of its own before the copy's.
+  A source that still has none ends the try with an error that can be tried again; a session that has no row even then is named by its id alone.
+  A row's first keys do not pass to rows of its own table that have none, because one transaction would have to stamp a whole chain of answers; the table's fill reaches them.
+
 - Search applies stored project, party, item and copied-target protection before limiting indexed keyword or vector candidates.
   Global search-record filter completeness is checked against authoritative projects, not the request's filtered project rows.
   A search record keeps the project that its session had when the record was written, and no later placement of the session changes it.
@@ -129,12 +134,12 @@ The three share one module, which pins their dependency versions, and one image;
   Reader-specific counts and validators include person-level restrictions.
   Shared display-tree cache reads accept exact version/hash/mode keys derived from already-authorized text; request SQL cannot read the cache table directly.
   Priority and issue-resolved fill completion reads (`Store.PriorityMembersFillDone`, `Store.PriorityMembersFieldsFillDone`, `Store.PriorityMembersOrderFillDone` and `Store.IssueResolvedFillDone`) read only the four completion flags through `public.dispatch_priority_fills_done()`, leaving `priority_members_fill`, `priority_members_fields_fill`, `priority_members_order_fill` and `issue_resolved_fill` closed to direct request SQL.
-  The search coverage report reads the kept totals over every project only while no project is private, the caller is not a limited member and no comment or ask is reserved for its author, and it decides that in the totals' own snapshot.
-  In every other case row security filters each counted row, for a caller who sees every project too, and an item reserved by its `graph_nodes` row is left out before a key fill reaches its windows.
+  The search coverage report reads the kept totals over every project only while no project is private and the caller is not a limited member, and it decides that in the totals' own snapshot.
+  In every other case row security filters each counted row, for a caller who sees every project too.
   Related-item, duplicate and past-time text searches of `asks`, `comments`, `document_search`, `issues`, `messages` and `search_text_versions` read their GIN indexes through owner-run functions generated from `RowSecurityPredicate` (`internal/dispatch/store/row_security_text_search.go`).
   Each returns keys alone (plus rank when limited), applies the policy before any limit, lets unfilled rows pass a project filter for the joining statement to decide, and omits status comments that may name hidden issues for readers who do not see every project.
   They do not use `dispatch_search_items`, because it returns at most 100,001 rows, leaves out status comments for a reader who does not see every project, holds no past version of a text, and can be behind a write until its queue is drained.
-  Related-item word counts run `main`'s statement unchanged while no project is private, no member is restricted and no ask or comment is reserved.
+  Related-item word counts read the kept counts alone while no project is private and no member is restricted.
   Otherwise one owner-run function (`dispatch_search_term_counts`) subtracts hidden current and queued contributions from the kept counts, using partial indexes on rows restricted beyond their own project.
   The related-item check and the near-copy check each make that choice and read the counts in one repeatable-read snapshot, under the caller's grants in that snapshot, so a project that becomes private meanwhile changes neither.
 
@@ -147,7 +152,7 @@ The three share one module, which pins their dependency versions, and one image;
   The count and the reads of the hits run as the request, in the same transaction.
 
 - An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
-  A limited member's personal token can place an unplaced session only while that person alone has used it.
+  A limited member's personal token can place an unplaced session only while that person alone has used it, and after the session's first use only where the complete history of its use proves that.
   Dispatch tries to record each use before its request writes content, in a transaction that PostgreSQL ends within five seconds.
   A failed record refuses the request unless the database confirms that no project is private or preparing to become private and no member is restricted.
   The first session-owner tie waits at most 200 ms for a lock; a known-public request may continue without that tie, but does not cache the skipped work.
@@ -158,10 +163,9 @@ The three share one module, which pins their dependency versions, and one image;
   An independent worker drains marks every second, after finite fills end and while the fill is paused; private projects, preparations and limited members disable its pace.
   `KeyFillsDone` checks the operator's unpaused control, every finite fill's completion and the absence of stored-key repair marks in one database statement.
   Every row of a table whose canonical `RowSecurityClasses` entry sets `Owes` prevents completion, regardless of its date or state; `RowSecurityOwedTables` exposes those names in sorted order for operator counts.
-  Each branch declares only the repair tables it installs, so completion never depends on a sibling branch's absent table.
   Stored reader parties use a session's person only when a server-owned history-completion row exists, the session began at or after its cutoff, and no earlier-use mark is set.
   The completion table is empty until the deployment's session-history transition enables it; existing thread and explicit-person readers remain independent of that gate.
-  Historical transcript restrictions are copied before the reader switch, and a permanent earlier-use mark survives retirement of the old session tables.
+  An earlier-use mark on a session is permanent.
   Two database triggers record in `session_reached_projects` each project a person loses when their grant is removed or the project changes owner, for every session tied to them, because an earlier build that still serves hides those sessions by that record and this build's code neither writes nor reads it.
   They are dropped no later than that table, since a trigger left behind would make those changes fail.
   That session-use record never changes the session-owner ties that address deliveries.
@@ -171,6 +175,9 @@ The three share one module, which pins their dependency versions, and one image;
   `writer_origin` keeps that decision, so a project created later under that key takes none of those rows.
 
 - A carried check result takes the protection of every earlier pass of the same check at the commit it was carried from, by an edge of `check_results` to itself (`carriedPass` in `internal/dispatch/store/row_security_classes.go`).
+
+- A write that changes a document's keys, such as a move, waits for a running write of the embedder to that document's windows; an edit that changes no key does not.
+  Both take the windows in the order of their kind and id.
 
 - A row that an earlier build wrote has no keys until the key fill has reached it, and the fill starts paused on a database that holds rows.
   Until then a full member who sees every project reads and writes such a row as before the keys existed, and a limited member does not see it.

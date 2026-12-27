@@ -512,7 +512,8 @@ func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillR
 	var committed int64
 	for _, batch := range run.batches {
 		committed += batch.rows
-		if batch.took >= p.limit {
+		// The server ends a transaction past its limit. This clock also holds the commit and its answer.
+		if batch.took >= p.limit+p.limit/10 {
 			t.Errorf("a transaction of the fill %s on %s committed %d rows after %s, past its limit of %s", fill.progress, fill.over, batch.rows, batch.took, p.limit)
 		}
 	}
@@ -593,11 +594,6 @@ func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run ke
 				return err
 			}
 		}
-		if fixture.after != "" {
-			if _, err := tx.Exec(ctx, fixture.after); err != nil {
-				return err
-			}
-		}
 		return nil
 	})
 	if err != nil {
@@ -623,8 +619,6 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("agent_sessions", `t.caller_kind = 'session' and p.id = t.caller_id`)
 	case "search_opened_hits":
 		source("search_records", `p.id = t.search_id`)
-	case "search_term_queue":
-		source("search_term_queue_sources", `p.id = t.id`)
 	default:
 		for _, held := range RowSecurityClasses.stampSources(fill.over) {
 			source(held.Table, held.On)
@@ -655,11 +649,6 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 		statement = `select count(*) from public.session_titles t where exists (select from public.events e
 			where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = t.session_id and e.created_at = t.titled_at
 				and e.actor -> 'origin' ->> 'session_title' = t.title and t.writer_actor is distinct from e.actor)`
-	case "comment_list_mark_sources":
-		statement = `select count(*) from public.comments t where not exists (select from public.comment_list_mark_sources s
-			where s.comment_id = t.id and s.issue_key is not distinct from t.issue_key and s.artifact_id is not distinct from t.artifact_id
-				and (s.project_key, s.owner, s.parties, s.target_project_keys, s.target_owner_required, s.target_parties, s.reader_person)
-					is not distinct from (t.project_key, t.owner, t.parties, t.target_project_keys, t.target_owner_required, t.target_parties, t.reader_person))`
 	default:
 		metadata := rowSecurityMetadataOf(t, fill.table)
 		stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))

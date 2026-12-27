@@ -53,7 +53,7 @@ func newSeenSessionsRig(t *testing.T, tracer pgx.QueryTracer, intercepts ...func
 	listener, _ := newBroadcastListener(t, `[{"session_id":"`+seenLiveOnly+`"},{"session_id":"`+seenHiddenLive+`"}]`, intercepts...)
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), envoyURL: listener.URL, tracer: tracer})
 	for _, reader := range followerReaders {
-		seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
+		rig.seedReader(t, reader)
 	}
 	seedExec(t, rig.database, "the sessions of both projects", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, $5), ($3, $4, true, $5), ($6, $4, true, $5)`,

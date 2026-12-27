@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -78,39 +77,37 @@ const mainBlockReferencesStatement = `
 	`
 
 type anchoredPosts struct {
-	table, issue, file, author, reader, anchor, copied string
-	count                                              int
+	table, author, anchor, copied string
+	count                         int
 }
 
-func (posts anchoredPosts) write(t *testing.T, database *store.Store) {
+func (posts anchoredPosts) write(t *testing.T, database *store.Store, issue string) {
 	t.Helper()
 	text, column, value := "body", "", ""
-	arguments := []any{posts.issue, posts.file, posts.author, posts.anchor, posts.reader, posts.count}
+	arguments := []any{issue, posts.author, posts.anchor, posts.count}
 	if posts.table == "asks" {
-		text, column, value = "question", ", block_artifact_id", ", nullif($7, '')::uuid"
+		text, column, value = "question", ", block_artifact_id", ", nullif($5, '')::uuid"
 		arguments = append(arguments, posts.copied)
 	}
-	seedExec(t, database, fmt.Sprintf("%+v", posts), `insert into `+posts.table+` (issue_key, artifact_id, author, `+text+`, anchor, reader_person`+column+`)
-		select nullif($1, ''), nullif($2, '')::uuid, jsonb_build_object('kind', 'user', 'id', $3::text), 'An anchored post.', $4::jsonb, nullif($5, '')`+value+`
-		from generate_series(1, $6::int)`, arguments...)
+	seedExec(t, database, fmt.Sprintf("%+v", posts), `insert into `+posts.table+` (issue_key, author, `+text+`, anchor`+column+`)
+		select $1, jsonb_build_object('kind', 'user', 'id', $2::text), 'An anchored post.', $3::jsonb`+value+`
+		from generate_series(1, $4::int)`, arguments...)
 }
 
-func TestBlockCountsHoldOnlyTheAnchoredPostsTheirReaderReads(t *testing.T) {
+// TestBlockCountsAreMainsForEveryFormOfAnchor: the counts find an anchor by its document in an index, so an anchor that
+// names a document in another spelling, no block or an empty one has to count, or not count, as it did in main's
+// statement, for every reader of the document.
+func TestBlockCountsAreMainsForEveryFormOfAnchor(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
-	for _, person := range []string{"bob", "dave"} {
-		seedMember(t, rig.database, rig.deps, person, "full", "")
-	}
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	seedMember(t, rig.database, rig.deps, "carol", "restricted", brokerTestProject)
 	issue := rig.issue(t, brokerTestProject, "Counted blocks", map[string]any{"spec": "Introduction.\n\nTarget passage.\n"})
-	elsewhere := rig.issue(t, brokerTestProject, "Another home", nil)
-	hidden := rig.issue(t, privateTestProject, "A private home", nil)
 	var spec string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, issue).Scan(&spec); err != nil {
 		t.Fatal(err)
 	}
 	other := createIssueDocument(t, rig.handler, issue, "notes.md", "# Notes\n").ID
-	file := uploadConversationFile(t, rig, "alice", "notes.txt", "A conversation's file.").Artifact.ID
 	blocks := decodeBody[[]blockWithReferences](t, rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+spec+"/blocks", nil))
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %#v, want introduction and target", blocks)
@@ -122,39 +119,25 @@ func TestBlockCountsHoldOnlyTheAnchoredPostsTheirReaderReads(t *testing.T) {
 	}
 	passage := at(spec, fmt.Sprintf("%q", target))
 	for _, posts := range []anchoredPosts{
-		{table: "comments", issue: issue, author: "alice", anchor: passage, count: 1},
-		{table: "comments", issue: elsewhere, author: "alice", anchor: passage, count: 1},
-		{table: "comments", issue: hidden, author: "alice", anchor: passage, count: 1},
-		{table: "comments", issue: issue, author: "dave", reader: "dave", anchor: passage, count: 2},
-		{table: "asks", issue: issue, author: "alice", anchor: passage, count: 1},
-		{table: "asks", issue: issue, author: "alice", anchor: passage, copied: other, count: 1},
-		{table: "asks", issue: elsewhere, author: "alice", anchor: passage, count: 1},
-		{table: "asks", issue: hidden, author: "alice", anchor: passage, count: 2},
-		{table: "asks", issue: issue, author: "dave", reader: "dave", anchor: passage, count: 1},
+		{table: "comments", author: "alice", anchor: passage, count: 3},
+		{table: "asks", author: "alice", anchor: passage, count: 1},
+		{table: "asks", author: "alice", anchor: passage, copied: other, count: 1},
 
-		{table: "comments", issue: issue, author: "alice", anchor: at(file, "7"), count: 1},
-		{table: "comments", issue: issue, author: "alice", anchor: at(spec, `""`), count: 1},
-		{table: "comments", issue: issue, author: "alice", anchor: at(spec, "null"), count: 1},
-		{table: "comments", issue: issue, author: "alice", anchor: fmt.Sprintf(`{"artifact_id":%q}`, spec), count: 1},
-		{table: "comments", issue: issue, author: "alice", anchor: "null", count: 1},
-		{table: "comments", issue: issue, author: "alice", anchor: at(strings.ToUpper(spec), fmt.Sprintf("%q", target)), count: 1},
-		{table: "comments", issue: issue, author: "alice", anchor: at(other, fmt.Sprintf("%q", target)), count: 1},
-		{table: "asks", issue: issue, author: "alice", anchor: at("not-a-document", fmt.Sprintf("%q", target)), copied: spec, count: 1},
-		{table: "asks", issue: issue, author: "alice", anchor: at(other, fmt.Sprintf("%q", target)), copied: spec, count: 1},
-		{table: "asks", issue: issue, author: "alice", anchor: at(strings.ToUpper(spec), fmt.Sprintf("%q", target)), copied: spec, count: 1},
-		{table: "asks", issue: issue, author: "alice", anchor: at(spec, `""`), count: 1},
-		{table: "asks", issue: issue, author: "alice", anchor: at(spec, "null"), count: 1},
-		{table: "asks", issue: issue, author: "alice", anchor: fmt.Sprintf(`{"artifact_id":%q}`, spec), count: 1},
-		{table: "asks", issue: issue, author: "alice", anchor: "null", count: 1},
-
-		{table: "comments", file: file, author: "alice", anchor: at(file, `"passage"`), count: 1},
-		{table: "comments", file: file, author: "bob", anchor: at(file, `"passage"`), count: 2},
-		{table: "comments", file: file, author: "dave", reader: "dave", anchor: at(file, `"passage"`), count: 1},
-		{table: "comments", issue: issue, author: "alice", anchor: at(file, `"passage"`), count: 1},
-		{table: "asks", file: file, author: "alice", anchor: at(file, `"passage"`), count: 2},
-		{table: "asks", file: file, author: "bob", anchor: at(file, `"passage"`), count: 1},
+		{table: "comments", author: "alice", anchor: at(spec, `""`), count: 1},
+		{table: "comments", author: "alice", anchor: at(spec, "null"), count: 1},
+		{table: "comments", author: "alice", anchor: fmt.Sprintf(`{"artifact_id":%q}`, spec), count: 1},
+		{table: "comments", author: "alice", anchor: "null", count: 1},
+		{table: "comments", author: "alice", anchor: at(strings.ToUpper(spec), fmt.Sprintf("%q", target)), count: 1},
+		{table: "comments", author: "alice", anchor: at(other, fmt.Sprintf("%q", target)), count: 1},
+		{table: "asks", author: "alice", anchor: at("not-a-document", fmt.Sprintf("%q", target)), copied: spec, count: 1},
+		{table: "asks", author: "alice", anchor: at(other, fmt.Sprintf("%q", target)), copied: spec, count: 1},
+		{table: "asks", author: "alice", anchor: at(strings.ToUpper(spec), fmt.Sprintf("%q", target)), copied: spec, count: 1},
+		{table: "asks", author: "alice", anchor: at(spec, `""`), count: 1},
+		{table: "asks", author: "alice", anchor: at(spec, "null"), count: 1},
+		{table: "asks", author: "alice", anchor: fmt.Sprintf(`{"artifact_id":%q}`, spec), count: 1},
+		{table: "asks", author: "alice", anchor: "null", count: 1},
 	} {
-		posts.write(t, rig.database)
+		posts.write(t, rig.database, issue)
 	}
 	rig.makePrivate(t)
 
@@ -188,37 +171,24 @@ func TestBlockCountsHoldOnlyTheAnchoredPostsTheirReaderReads(t *testing.T) {
 			return nil
 		}},
 	}
-	numbered := model.BlockReferences{Comments: 1}
+	want := model.BlockReferences{Comments: 3, Asks: 2}
+	rows, err := rig.database.Pool.Query(t.Context(), mainBlockReferencesStatement, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := scanBlockReferences(rows); err != nil || !maps.Equal(got, map[string]model.BlockReferences{target: want}) {
+		t.Fatalf("main's statement counts %v (%v), want %v on the target alone", got, err, want)
+	}
 	for _, reader := range []struct {
-		name, document, block string
-		viewer                store.Viewer
-		want                  model.BlockReferences
+		name   string
+		viewer store.Viewer
 	}{
-		{"a member of the private project", spec, target, store.Viewer{Sees: []string{brokerTestProject, privateTestProject}, Person: "alice", Open: true}, model.BlockReferences{Comments: 3, Asks: 5}},
-		{"a full member outside it", spec, target, store.Viewer{Sees: []string{brokerTestProject}, Person: "bob", Open: true}, model.BlockReferences{Comments: 2, Asks: 3}},
-		{"a limited member", spec, target, store.Viewer{Sees: []string{brokerTestProject}, Person: "carol"}, model.BlockReferences{Comments: 2, Asks: 3}},
-		{"the reader of the reserved posts", spec, target, store.Viewer{Sees: []string{brokerTestProject}, Person: "dave", Open: true}, model.BlockReferences{Comments: 4, Asks: 4}},
-		{"a limited writer of the conversation", file, "passage", store.Viewer{Person: "alice"}, model.BlockReferences{Comments: 1, Asks: 2}},
-		{"a limited writer who sees the issue too", file, "passage", store.Viewer{Sees: []string{brokerTestProject}, Person: "bob"}, model.BlockReferences{Comments: 3, Asks: 1}},
-		{"a full member who wrote none", file, "passage", store.Viewer{Sees: []string{brokerTestProject}, Person: "erin", Open: true}, model.BlockReferences{Comments: 4, Asks: 3}},
+		{"a full member outside the private project", store.Viewer{Sees: []string{brokerTestProject}, Person: "bob", Open: true}},
+		{"a limited member", store.Viewer{Sees: []string{brokerTestProject}, Person: "carol"}},
 	} {
-		want := map[string]model.BlockReferences{reader.block: reader.want}
-		if reader.document == file && len(reader.viewer.Sees) > 0 {
-			want["7"] = numbered
-		}
 		ctx := store.WithViewer(t.Context(), reader.viewer)
-		if got, err := rig.served.blockReferences(ctx, reader.document); err != nil || !maps.Equal(got, want) {
-			t.Errorf("%s counts %v (%v), want %v", reader.name, got, err, want)
-		}
-		rows, err := rig.served.deps.Store.Pool.Query(ctx, mainBlockReferencesStatement, reader.document)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, err := scanBlockReferences(rows); err != nil || !maps.Equal(got, want) {
-			t.Errorf("%s counts %v (%v) with main's statement under the policies, want %v", reader.name, got, err, want)
-		}
-		if reader.document != spec {
-			continue
+		if got, err := rig.served.blockReferences(ctx, spec); err != nil || !maps.Equal(got, map[string]model.BlockReferences{target: want}) {
+			t.Errorf("%s counts %v (%v), want %v on the target alone", reader.name, got, err, want)
 		}
 		for _, surface := range surfaces {
 			response := dispatchRequest(t, rig.handler, http.MethodGet, surface.path, nil, reader.viewer.Person)
@@ -229,18 +199,10 @@ func TestBlockCountsHoldOnlyTheAnchoredPostsTheirReaderReads(t *testing.T) {
 					got = model.BlockReferences{Comments: block.References.Comments, Asks: block.References.Asks}
 				}
 			}
-			if got != reader.want {
-				t.Errorf("%s reads %+v on the target at %s, want %+v", reader.name, got, surface.path, reader.want)
+			if got != want {
+				t.Errorf("%s reads %+v on the target at %s, want %+v", reader.name, got, surface.path, want)
 			}
 		}
-	}
-	rows, err := rig.database.Pool.Query(t.Context(), mainBlockReferencesStatement, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	every := map[string]model.BlockReferences{target: {Comments: 5, Asks: 6}}
-	if got, err := scanBlockReferences(rows); err != nil || !maps.Equal(got, every) {
-		t.Errorf("the owner counts %v (%v), want %v, or no post is hidden from a reader above", got, err, every)
 	}
 }
 

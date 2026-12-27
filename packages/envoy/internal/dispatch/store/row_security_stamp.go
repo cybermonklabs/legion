@@ -9,14 +9,6 @@ import (
 
 func (l RowSecurityList) stampSQL(name string) (string, error) {
 	table := l[name]
-	if table.RetainedComment {
-		if sql, found, err := RowSecurityRetainedCommentStampSQL(name); found || err != nil {
-			return sql, err
-		}
-	}
-	if name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
-		return searchTermQueueStampSQL(), nil
-	}
 	cache, err := newStampSourceCache(l, name)
 	if err != nil {
 		return "", err
@@ -50,7 +42,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), unfilled)
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
-		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\n  new.copied_reader_people := null;\nend if;\n")
+		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
 	}
 	sessions, err := l.stampSessionSteps(name)
 	if err != nil {
@@ -82,9 +74,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		}
 		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  new.writer_origin := null;\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nelse\n  new.writer_origin := old.writer_origin;\nend if;\n%st := new;\nif tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then\n  select * into recorded_writer from %s;\nend if;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n%send if;\n", actor, actor, actor, decision, writer, recipient)
 	}
-	if name == "asks" || name == "comments" || name == "messages" {
-		fmt.Fprintf(&body, "if replacing then new.previous_project_key := old.%s; new.previous_parties := old.parties; end if;\n", table.KeyColumn())
-	}
 	body.WriteString("t := new;\n")
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
@@ -92,12 +81,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if pending := l.everyProjectCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
 		capture = " or copy_pending"
-	}
-	if table.Reader {
-		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing%s then\n  new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all %s) readers where person is not null order by person);\nend if;\nt := new;\n", capture, l.readerRowsFrom(name, true, cache))
-		if name == "request_keys" {
-			fmt.Fprintf(&body, "if replacing then new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all %s) readers where person is not null order by person); end if;\nt := new;\n", l.readerRowsFrom(name, true, cache))
-		}
 	}
 	if table.HasTargets() {
 		copied, err := l.targetRowsFrom(name, true, cache)
@@ -134,7 +117,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
 		}
 	}
-	fmt.Fprintf(&body, "if tg_op = 'INSERT' or was_unfilled or replacing then\n%selse\n%sselect * into k from (%s) expected;\nend if;\n", fresh, retained.String(), keys)
+	if kept := "select * into k from (" + keys + ") expected;\n"; fresh == kept && retained.Len() == 0 {
+		body.WriteString(fresh)
+	} else {
+		fmt.Fprintf(&body, "if tg_op = 'INSERT' or was_unfilled or replacing then\n%selse\n%s%send if;\n", fresh, retained.String(), kept)
+	}
 	for _, column := range l.KeyColumns(name) {
 		fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
 	}
@@ -238,12 +225,8 @@ func (l RowSecurityList) stampSources(name string) []stampSource {
 			add(stampSource{RowSecurityParent: parent, live: !parent.Copy, copied: parent.Copy, reversed: parent.Copy && recopiesEveryStamp(name)})
 		}
 	}
-	switch name {
-	case "messages":
+	if name == "messages" {
 		add(stampSource{RowSecurityParent: rowOf("messages", "p.id = t.in_reply_to"), reversed: true})
-	case "comments":
-		add(stampSource{RowSecurityParent: rowOf("comments", "p.id = t.reply_to"), reversed: true})
-		add(stampSource{RowSecurityParent: rowOf("asks", "p.id = t.ask_id"), reversed: true})
 	}
 	return sources
 }
@@ -340,10 +323,10 @@ func (l RowSecurityList) replacedColumns(name string) ([]string, error) {
 
 var replacedContent = map[string][]string{
 	"messages":                    {"author", "body", "issue_key", "target", "in_reply_to", "replies_to_quote", "replies_to_block"},
-	"comments":                    {"author", "body", "issue_key", "artifact_id", "answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
-	"asks":                        {"author", "question", "options", "issue_key", "artifact_id"},
+	"comments":                    {"issue_key", "artifact_id"},
+	"asks":                        {"issue_key", "artifact_id"},
 	"events":                      {"actor", "payload", "type", "issue_key", "artifact_id", "project_key"},
-	"artifact_versions":           {"authors", "markdown", "sha256", "artifact_id", "number"},
+	"artifact_versions":           {"authors", "artifact_id", "number"},
 	"artifacts":                   {"created_by", "name", "session_id", "project_key", "issue_key"},
 	"session_titles":              {"title", "titled_at", "writer_actor"},
 	"broadcasts":                  {"author", "body"},

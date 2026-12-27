@@ -34,15 +34,28 @@ type followerReader struct {
 	seesUnknown          bool
 }
 
+// followerReaders are the readers who may not see privateTestProject. The last one may see another
+// private project, so a rule that asks only whether a reader sees some private project fails.
 var followerReaders = []followerReader{
 	{login: "bob@example.com", kind: "full", seesUnknown: true},
 	{login: "carol@example.com", kind: "restricted", project: brokerTestProject},
+	{login: "erin@example.com", kind: "full", project: secondPrivateProject, seesUnknown: true},
+}
+
+func (rig *privateProjectRig) seedReader(t *testing.T, reader followerReader) {
+	t.Helper()
+	if reader.project == secondPrivateProject {
+		requireTaken(t, "create "+secondPrivateProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+			map[string]any{"key": secondPrivateProject, "name": secondPrivateProject}), http.StatusCreated)
+		rig.alsoPrivate = append(rig.alsoPrivate, secondPrivateProject)
+	}
+	seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
 }
 
 func newFollowerRig(t *testing.T, reader followerReader) *privateProjectRig {
 	t.Helper()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
-	seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
+	rig.seedReader(t, reader)
 	seedExec(t, rig.database, "the sessions of both projects", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, $5), ($3, $4, true, $5), ($6, $4, true, $5)`,
 		hiddenFollower, privateTestProject, shownFollower, brokerTestProject, brokerTestPerson, brokerTestSession)
