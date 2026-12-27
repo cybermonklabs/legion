@@ -265,8 +265,9 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   function bindPattern(name, value, unread, bind) {
     if (ts.isIdentifier(name) && redeclared(symbol(name))) {
       const root = value.split(".")[0];
-      if (root === "bun" || root === computedBun) transformAt(name);
-      else if (root === "*" || root === "unknown" || roots.has(root) || mockRoots.has(root))
+      const passesBun = root === "bun" || root === computedBun || value === globalObject;
+      if (passesBun) transformAt(name);
+      if (passesBun || root === "*" || root === "unknown" || roots.has(root) || mockRoots.has(root))
         unread.set(name, "a Bun registration bound to a name declared more than once is UNKNOWN");
       return;
     }

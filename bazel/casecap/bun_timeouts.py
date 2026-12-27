@@ -38,7 +38,9 @@ DISCOVERY = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
 CHAIN_ROUNDS = 6
 CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--conditions", "--"))
-VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed", "--define", "-d"))
+VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed", "--define", "-d", "-r", "--require", "--import"))
+# Bun's names for `--preload`.
+PRELOAD_FLAGS = frozenset(("--preload", "-r", "--require", "--import"))
 _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
 _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
@@ -104,7 +106,7 @@ def track_words(words):
             value = next(args, "")
         if flag == "--path-ignore-patterns":
             excludes.append(value)
-        elif flag == "--preload":
+        elif flag in PRELOAD_FLAGS:
             preloads.append(value)
         elif not word.startswith("-"):
             includes.append(word.lstrip("./"))
