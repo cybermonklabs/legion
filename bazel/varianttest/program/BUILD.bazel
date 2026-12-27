@@ -21,6 +21,7 @@ go_binary(
     name = "program_with_linkopts",
     embed = [":program_lib"],
     gc_linkopts = ["-w"],
+    tags = ["manual"],
     visibility = ["//bazel/varianttest:__pkg__"],
 )
 
@@ -29,5 +30,6 @@ go_binary(
     name = "program_static",
     embed = [":program_lib"],
     static = "on",
+    tags = ["manual"],
     visibility = ["//bazel/varianttest:__pkg__"],
 )
