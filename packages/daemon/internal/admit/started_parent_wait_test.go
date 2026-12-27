@@ -554,9 +554,11 @@ func TestAChildsNextChangeLeavesAStartedParentWorkingAndAChildThatNeverFinishedS
 	for _, tc := range []struct {
 		name      string
 		delivered bool
+		bareDone  bool
 	}{
 		{name: "a delivered child's next change", delivered: true},
 		{name: "control: a child that never finished, its copy row advanced"},
+		{name: "a bare done child whose copy row shows it reopened before any route", bareDone: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -567,6 +569,12 @@ func TestAChildsNextChangeLeavesAStartedParentWorkingAndAChildThatNeverFinishedS
 			seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
 			spMember(t, pool, admission, tc.delivered)
+			if tc.bareDone {
+				child := issue(t, pool, spChild)
+				child.Phase, child.Status, child.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
+				putIssue(t, pool, child)
+				spMirror(t, pool, spChild, "todo", spParent, 3)
+			}
 
 			spPass(t, pool, admission)
 
@@ -580,8 +588,9 @@ func TestAChildsNextChangeLeavesAStartedParentWorkingAndAChildThatNeverFinishedS
 				return
 			}
 			if got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Implementing {
-				t.Fatalf("the parent beside a child that never finished = phase %s, held start %+v; want awaiting_children holding implementing: "+
-					"a later copy row never turns a child that never finished into a next change, and the children-first rule acts on it",
+				t.Fatalf("the parent beside a child that never finished or is only bare done = phase %s, held start %+v; want awaiting_children "+
+					"holding implementing: a later copy row never turns such a child into a next change, since neither a bare done nor a set "+
+					"of passing attestations proves delivery (the owner's ruling of 2026-12-27 19:58:01Z), and the children-first rule acts on it",
 					got.Phase, got.ChildrenWait)
 			}
 			if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Generation: 1,
