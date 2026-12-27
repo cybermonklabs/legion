@@ -56,6 +56,9 @@ func (c Config) Backends() []runtime.Backend {
 	return backends
 }
 
+const codexNoCredential = "%s: Codex has no credential: set model_key_command to the command that prints one, or %s"
+
+// CheckCodex refuses a deployment that puts a role on Codex and leaves out what Codex needs, its gateway credential included.
 func (c Config) CheckCodex() error {
 	roles := c.RolesOn(runtime.BackendCodex)
 	if len(roles) == 0 {
@@ -74,12 +77,16 @@ func (c Config) CheckCodex() error {
 		if err := c.CheckKubernetesCodexIdentity(); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
-		if !codexGatewayProjection(block.Pod) {
-			return fmt.Errorf("%s: Kubernetes Codex needs a rotating service account token projected at %s", where, runtime.CodexPodTokenFile)
+		if c.ModelKeyCommand == "" && !codexGatewayProjection(block.Pod) {
+			return fmt.Errorf(codexNoCredential, where, "have a rotating service account token projected at "+runtime.CodexPodTokenFile)
 		}
 	case c.Runtime.Tmux != nil:
 		env = c.Runtime.Tmux.PaneEnv
-		if path := env[runtime.CodexTokenFileVariable]; !filepath.IsAbs(path) || path != filepath.Clean(path) {
+		path := env[runtime.CodexTokenFileVariable]
+		if c.ModelKeyCommand == "" && path == "" {
+			return fmt.Errorf(codexNoCredential, where, "name the file that holds one in runtime.tmux.pane_env."+runtime.CodexTokenFileVariable)
+		}
+		if path != "" && (!filepath.IsAbs(path) || path != filepath.Clean(path)) {
 			return fmt.Errorf("%s: runtime.tmux.pane_env.%s must name the gateway token file by a clean absolute path", where, runtime.CodexTokenFileVariable)
 		}
 	}

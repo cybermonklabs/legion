@@ -1417,16 +1417,16 @@ rules, the MCP document and Claude Code's own variables — are one package,
 The daemon names no model for Claude Code under either runtime: `ANTHROPIC_MODEL`, and
 `ANTHROPIC_BASE_URL` for a gateway, go in `runtime.tmux.pane_env` or `runtime.kubernetes.pod.env`.
 Its credential comes from one of two keys, and the daemon refuses a file that puts a role on
-`claude` and names neither. `claude_api_key_command` is a shell command that prints the credential
-(`cat /etc/legion/providers/anthropic`), which reaches the Claude Code roles alone. `provider_keys`
+`claude` and names neither. `model_key_command` is a shell command that prints the credential
+(`cat /etc/legion/providers/anthropic`), which reaches the Claude Code and Codex roles alone. `provider_keys`
 (for example `ANTHROPIC_API_KEY: <secretsd key>`) is exported by the shim into `legion
 claude-bridge`'s environment, which Claude Code inherits, and into every Oh My Pi role's as well.
 Name one of the two (`docs/kubernetes/configuration.md`, "Configuration", says what Claude Code
 does with both).
 
 The daemon owns the role's `settings.json` under both runtimes. It writes the file whole before each
-launch and each resume, with `claude_api_key_command` as its `apiKeyHelper`, so a file an operator
-puts there does not outlive the next launch: move its `apiKeyHelper` to `claude_api_key_command` and
+launch and each resume, with `model_key_command` as its `apiKeyHelper`, so a file an operator
+puts there does not outlive the next launch: move its `apiKeyHelper` to `model_key_command` and
 its `model` to `ANTHROPIC_MODEL`.
 
 ### How a harness plugs in
@@ -1458,12 +1458,16 @@ Set the role's entry of `worker_backends` to `codex`.
 Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
 The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
 The Codex launcher refuses a different provider prefix or unknown effort.
-The Kubernetes worker requires a dedicated projected gateway volume mounted at `/var/run/operator`, with its rotating credential at `token`.
-Enable `dispatch_token_broker: true` and configure the role pod's broker exchange identity. The Codex role launch checks that the running pod holds both projections.
-Its native provider reloads the token on refresh and after a gateway authentication refusal.
+Its gateway credential comes from `model_key_command`, a shell command that prints it, or from a token file, and the daemon refuses a deployment that gives neither.
+With both, the command signs Codex in.
+Codex runs the command or reads the file again every 5 minutes and after a gateway authentication refusal, and ends a command that takes longer than 30 seconds.
+In a pod the token file is a dedicated projected gateway volume mounted at `/var/run/operator`, with its rotating credential at `token`.
+On tmux it is the file the pane's `LEGION_CODEX_TOKEN_FILE` names by its absolute path.
+Codex's shell tools are denied the token file.
+They can run `model_key_command` themselves, and read any other file it names ([Configuration](kubernetes/configuration.md#configuration)).
+Enable `dispatch_token_broker: true` and configure the role pod's broker exchange identity. The Codex role launch checks that the running pod holds that projection, and the gateway's where the deployment has one.
 
 On tmux, the daemon resolves the native CLI through `LEGION_CODEX_PATH` or `PATH`.
-Set the tmux pane's `LEGION_CODEX_TOKEN_FILE` to the absolute path of its gateway credential file.
 Enable `dispatch_token_broker: true` so the worker can trade credentials under the thread it registers. See [What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is).
 A broker-only tmux daemon configured with Codex and Oh My Pi writes no shared Dispatch token file. Panes that share a Unix account can still read any old copies that account can access.
 The daemon resolves the Codex Envoy package through `LEGION_CODEX_PLUGIN_DIR` and the Legion role server under `LEGION_CLAUDE_PLUGIN_DIR`.

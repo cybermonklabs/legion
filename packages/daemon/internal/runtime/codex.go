@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -34,6 +36,7 @@ const (
 	CodexTokenFileVariable     = "LEGION_CODEX_TOKEN_FILE"
 	CodexPodTokenFile          = "/var/run/operator/token"
 	CodexRepositoryVariable    = "LEGION_CODEX_REPOSITORY"
+	CodexRoleFilesVariable     = "LEGION_CODEX_PLUGIN_ROLE_DIR"
 	CodexRoleEntry             = "legion/codex-role-server.js"
 )
 
@@ -45,7 +48,7 @@ var CodexRuntimeVariables = []string{
 	"LEGION_CODEX_LAUNCH_LOCK_FD",
 	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable,
 	CodexWorkDirectoryVariable,
-	CodexRepositoryVariable,
+	CodexRepositoryVariable, CodexRoleFilesVariable,
 	"LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY", "LEGION_CODEX_PANE_RECEIPT",
 }
 
@@ -141,7 +144,18 @@ func (i CodexInstall) Validate() error {
 			return fmt.Errorf("Codex worker is missing the %s", asset.name)
 		}
 	}
+	for _, row := range BundleRows {
+		for _, kind := range []string{"agents", "skills"} {
+			if info, err := os.Stat(filepath.Join(i.roleFiles(row), kind)); err != nil || !info.IsDir() {
+				return fmt.Errorf("Codex worker is missing the %s's Codex %s", row, kind)
+			}
+		}
+	}
 	return nil
+}
+
+func (i CodexInstall) roleFiles(role claim.Role) string {
+	return filepath.Join(filepath.Dir(i.RoleEntry), "roles", string(BundleRow(role)), "codex")
 }
 
 func CodexInstallFromEnv(env []string) CodexInstall {
@@ -169,6 +183,7 @@ func (i CodexInstall) Environment(home, prompt string, spec SpawnSpec) []string 
 		CodexPluginVariable + "=" + i.Plugin,
 		CodexRoleEntryVariable + "=" + i.RoleEntry,
 		CodexRepositoryVariable + "=" + spec.Repository.StringOrEmpty(),
+		CodexRoleFilesVariable + "=" + i.roleFiles(spec.Role),
 	}
 }
 
@@ -177,10 +192,11 @@ const codexMarketplace = `{"name":"legion","plugins":[{"name":"codex-envoy","pol
 const codexStartup = `set -eu
 umask 077
 fail() { printf '%s\n' "$1" >&2; exit 1; }
-[ -f "$3" ] && [ -s "$3" ] && [ -r "$3" ] || fail 'Codex worker needs a readable gateway credential file'
+[ -z "$3" ] || { [ -f "$3" ] && [ -s "$3" ] && [ -r "$3" ]; } || fail 'Codex worker needs a readable gateway credential file'
 [ -x "$LEGION_CODEX_BINARY" ] && [ -x "$LEGION_CODEX_BUN" ] && [ -r "$LEGION_CODEX_ROLE_ENTRY" ] &&
   [ -r "$LEGION_CODEX_PLUGIN_DIR/.codex-plugin/plugin.json" ] && [ -r "$LEGION_CODEX_PLUGIN_DIR/hooks/hooks.json" ] &&
-  [ -r "$LEGION_CODEX_PLUGIN_DIR/dist/envoy-channel.js" ] || fail 'Codex worker bundle is incomplete'
+  [ -r "$LEGION_CODEX_PLUGIN_DIR/dist/envoy-channel.js" ] &&
+  [ -d "$LEGION_CODEX_PLUGIN_ROLE_DIR/agents" ] && [ -d "$LEGION_CODEX_PLUGIN_ROLE_DIR/skills" ] || fail 'Codex worker bundle is incomplete'
 [ -s "$LEGION_CODEX_PROMPT_FILE" ] || fail 'Codex worker cannot read its launch prompt'
 [ "$(realpath -m -- "$CODEX_HOME")" = "$CODEX_HOME" ] || fail 'Codex launch home has a symbolic link in its path'
 [ ! -e "$LEGION_CODEX_THREAD_FILE" ] && [ ! -L "$LEGION_CODEX_THREAD_FILE" ] || fail 'This Codex launch already has a thread marker'
@@ -224,6 +240,9 @@ while [ "$git_index" -lt "$git_count" ]; do
 done
 printf ']\n' >> "$config"
 mv -fT -- "$config" "$CODEX_HOME/config.toml"
+rm -rf -- "$CODEX_HOME/agents" "$CODEX_HOME/skills"
+cp -R -- "$LEGION_CODEX_PLUGIN_ROLE_DIR/agents" "$LEGION_CODEX_PLUGIN_ROLE_DIR/skills" "$CODEX_HOME/"
+chmod -R u+w -- "$CODEX_HOME/agents" "$CODEX_HOME/skills"
 market=$(mktemp -d "$CODEX_HOME/marketplace.XXXXXX")
 mkdir -p -- "$market/.agents/plugins" "$market/plugins/codex-envoy" "$market/bin"
 cp -R -- "$LEGION_CODEX_PLUGIN_DIR/." "$market/plugins/codex-envoy/"
@@ -252,7 +271,27 @@ func CodexRoleArgs(entry string, args ...string) []string {
 	return append([]string{"--no-env-file", "--config=/dev/null", entry}, args...)
 }
 
-func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt, tokenFile string, writableRoots ...string) []string {
+// CodexCredential is where a Codex role's credential for its model gateway comes from.
+type CodexCredential struct {
+	// Command is the shell command that prints the credential, and signs Codex in wherever it is set.
+	// Codex runs it in the role's environment and from /, since a relative path in it would otherwise name a file of the worker's checkout.
+	Command string
+	// TokenFile is the file that holds the credential, and signs Codex in where Command is empty.
+	// Wherever it is set, the launch refuses a file it cannot read and the worker's shell is denied the file.
+	TokenFile string
+}
+
+const codexKeyCommandTimeout = 30 * time.Second
+
+func (c CodexCredential) providerAuth() string {
+	if c.Command == "" {
+		return fmt.Sprintf("command = \"/bin/cat\"\nargs = [%s]\n", codexTOMLString(c.TokenFile))
+	}
+	return fmt.Sprintf("command = \"/bin/sh\"\nargs = [\"-c\", %s]\ncwd = \"/\"\ntimeout_ms = %d\n",
+		codexTOMLString(c.Command), codexKeyCommandTimeout.Milliseconds())
+}
+
+func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt string, credential CodexCredential, writableRoots ...string) []string {
 	var roots strings.Builder
 	for _, root := range writableRoots {
 		fmt.Fprintf(&roots, "%s = true\n", codexTOMLString(root))
@@ -278,6 +317,8 @@ use_legacy_landlock = false
 enabled = true
 wait_agent_enabled = true
 non_code_mode_only = false
+[agents]
+max_concurrent_threads_per_session = 5
 [permissions.legion_worker]
 extends = ":workspace"
 [permissions.legion_worker.network]
@@ -291,9 +332,7 @@ base_url = %s
 wire_api = "responses"
 requires_openai_auth = false
 [model_providers.legion.auth]
-command = "/bin/cat"
-args = [%s]
-refresh_interval_ms = 300000
+%srefresh_interval_ms = 300000
 [mcp_servers.legion]
 command = %s
 args = [%s]
@@ -312,16 +351,17 @@ env_vars = [
   "LEGION_LEAK_CHECKER_BYTECODE_SHA256", "LEGION_PRIVATE_NAME_RULES_FILE",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
 `, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base),
-		codexTOMLString(tokenFile), codexTOMLString(i.Bun), strings.Join(roleArgs, ", "))
-	return []string{"/bin/sh", "-c", codexStartup, "legion-codex", config, codexMarketplace, tokenFile, legion, "codex-bridge", "--", i.Binary, "app-server"}
+		credential.providerAuth(), codexTOMLString(i.Bun), strings.Join(roleArgs, ", "))
+	return []string{"/bin/sh", "-c", codexStartup, "legion-codex", config, codexMarketplace, credential.TokenFile, legion, "codex-bridge", "--", i.Binary, "app-server"}
 }
 
-// CodexShellGatewayVariable identifies the gateway file or projection hidden from the worker shell.
+// CodexShellGatewayVariable names the gateway file or projection hidden from the worker shell, and is empty where a command prints the credential and no file holds it.
 const CodexShellGatewayVariable = "LEGION_CODEX_SHELL_GATEWAY_PATH"
 
 const CodexWorkingCopyDirectory = ".legion-working-copy"
 
 // CodexShellPolicy stores the worker and side-question profiles before native startup.
+// An empty gatewayPath denies the shell every other private path and no gateway file.
 func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]string, error) {
 	if !filepath.IsAbs(home) {
 		return nil, errors.New("Codex shell protection requires an absolute Codex home")
@@ -347,7 +387,11 @@ func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]st
 	}
 	paths := make(map[string]bool)
 	var masks []string
-	for _, path := range []string{privateDir, bootTokenFile, gatewayPath, receipts} {
+	private := []string{privateDir, bootTokenFile, receipts}
+	if gatewayPath != "" {
+		private = append(private, gatewayPath)
+	}
+	for _, path := range private {
 		if !filepath.IsAbs(path) {
 			return nil, errors.New("Codex shell protection requires absolute private directory, boot token and gateway paths")
 		}

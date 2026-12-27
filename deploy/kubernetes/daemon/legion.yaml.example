@@ -348,12 +348,16 @@ github_apps:
 #                                      # environment. Legion names no model for it: put ANTHROPIC_MODEL,
 #                                      # and ANTHROPIC_BASE_URL for a gateway, in
 #                                      # runtime.kubernetes.pod.env, and its credential in
-#                                      # claude_api_key_command (below) or as ANTHROPIC_API_KEY in
-#                                      # provider_keys. A file that names neither is refused
-# claude_api_key_command: cat /var/run/model-key/key # the shell command that prints the credential of
-#                                      # every role on claude, never the credential itself. Claude Code
-#                                      # runs it in the role's own environment, keeps what it printed
-#                                      # for 5 minutes and then runs it again
+#                                      # model_key_command (below) or as ANTHROPIC_API_KEY in
+#                                      # provider_keys. A file that names neither is refused.
+#                                      # codex takes LEGION_CODEX_BASE_URL and LEGION_CODEX_MODEL
+#                                      # there, and its credential from model_key_command or from a
+#                                      # service account token projected at /var/run/operator/token
+# model_key_command: cat /var/run/model-key/key # the shell command that prints the model credential of
+#                                      # every role on claude or codex, never the credential itself.
+#                                      # Each program runs it in the role's own environment, keeps what
+#                                      # it printed for 5 minutes and then runs it again. A codex
+#                                      # role's shell tools can run it too, and read the file it names
 # role_config_files:                   # Oh My Pi overlays one role names and no other: here a model
 #   implementer: [/etc/legion-operator-roles/fallback.yml] # fallback chain (retry.modelFallback and
 #   tester: [/etc/legion-operator-roles/fallback.yml]      # retry.fallbackChains) for the roles whose

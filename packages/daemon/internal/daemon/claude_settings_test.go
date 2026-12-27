@@ -13,16 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 )
 
-func TestTheDeploymentsClaudeKeyCommandReachesBothRuntimes(t *testing.T) {
+func TestTheDeploymentsModelKeyCommandReachesBothRuntimes(t *testing.T) {
 	t.Parallel()
 	const command = "cat /run/model-key"
 	t.Run("kubernetes", func(t *testing.T) {
 		t.Parallel()
-		cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}, ClaudeAPIKeyCommand: command}
+		cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}, ModelKeyCommand: command}
 		k := config.Kubernetes{IssueVolume: "20Gi", Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache()}
 		opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-		if err != nil || opts.ClaudeSettings.APIKeyCommand != command {
-			t.Errorf("the pods' Claude Code settings are %+v (%v), want the key command %q", opts.ClaudeSettings, err, command)
+		if err != nil || opts.ClaudeSettings.APIKeyCommand != command || opts.ModelKeyCommand != command {
+			t.Errorf("the pods' Claude Code settings are %+v and their Codex key command %q (%v), want the key command %q in both",
+				opts.ClaudeSettings, opts.ModelKeyCommand, err, command)
 		}
 	})
 	t.Run("tmux", func(t *testing.T) {
@@ -39,7 +40,7 @@ func TestTheDeploymentsClaudeKeyCommandReachesBothRuntimes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		read, err := resolveClaude(config.Config{ClaudeAPIKeyCommand: command},
+		read, err := resolveClaude(config.Config{ModelKeyCommand: command},
 			lookup(map[string]string{"PATH": onPath, "LEGION_CLAUDE_PLUGIN_DIR": plugin}), nil)
 		if err != nil {
 			t.Fatal(err)

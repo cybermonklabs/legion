@@ -160,6 +160,7 @@ type Options struct {
 	Setup                                    []string
 	Plugins                                  *runtime.PluginInstall
 	ClaudeSettings                           claudelaunch.Settings
+	ModelKeyCommand                          string
 	TestPostgres                             bool
 	TestPostgresDisk                         *resource.Quantity
 	MemoryGuard                              *shimwire.LauncherMemoryGuard

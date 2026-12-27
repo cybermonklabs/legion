@@ -19,8 +19,9 @@ A fact passes through one pipeline:
   A claim-wide lock stays held by the bridge and native app server until both stop.
   After interrupted registration, the bridge can resume the recorded thread or retry an empty home.
   It saves an interrupted first rollout write outside the sessions directory before retrying.
-  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts.
+  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token file where the deployment has one, and the retained phase receipts.
   The parent role service and model provider read their credentials outside that shell sandbox.
+  Where `model_key_command` signs the model provider in, the sandbox does not keep the model credential from the shell tools: they have the role's environment and the network, so they can run the command.
   Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable.
   The same native filesystem restrictions apply to each process and its descendants.
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.

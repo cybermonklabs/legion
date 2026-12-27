@@ -1924,6 +1924,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.claim.SessionRun.WorkerImage = image
 	}
+	m.claim.SessionRun.recordStart(m.claim.Session, r.Session, m.deps.Clock.Now())
 	m.claim.Session, m.claim.SessionFile = r.Session, r.SessionFile
 	m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, m.claim.SessionRun.Profile, runtime.LegacyRoleProfile)
 	m.registeredPods.add(locatorPod(m.claim.Locator))

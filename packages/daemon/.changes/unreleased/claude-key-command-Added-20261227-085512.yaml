@@ -1,11 +1,15 @@
 kind: Added
 body: |-
-  `claude_api_key_command` in `legion.yaml` names the shell command that prints the Anthropic
-  credential of every role on Claude Code. Legion writes it as `apiKeyHelper` in the role's Claude
-  Code `settings.json`, under both runtimes, and Claude Code runs it again every 5 minutes. So a
-  deployment that mints a short-lived gateway token, or mounts one that rotates, can run a role on
-  Claude Code. The key holds a command and never the credential itself, and a value that is one
-  word and no program's name or absolute path is refused.
+  `model_key_command` in `legion.yaml` names the shell command that prints the model credential of
+  every role on Claude Code or Codex. Legion writes it as `apiKeyHelper` in a Claude Code role's
+  `settings.json` and as the provider's sign-in command in a Codex role's `config.toml`, under both
+  runtimes, and each program runs it again every 5 minutes. So a deployment that mints a short-lived
+  gateway token can run a role on either program, and a Codex role no longer needs a token file: the
+  loader refuses a file that puts a role on `codex` and gives neither. The key holds a command and
+  never the credential itself, and a value that is one word and no program's name or absolute path
+  is refused. A Codex role's shell tools can run the command themselves; where the credential is a
+  file, the token file at `/var/run/operator/token` or in `LEGION_CODEX_TOKEN_FILE` stays hidden
+  from them.
 time: 2026-12-27T08:55:12Z
 custom:
   Issue: INFRA-8609

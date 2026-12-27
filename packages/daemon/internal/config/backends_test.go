@@ -22,7 +22,7 @@ func TestWorkerBackendsDefaultEveryRoleToOmp(t *testing.T) {
 }
 
 func TestWorkerBackendsPutAnyRoleOnAnyBackend(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile+claudeKeyLine+"worker_backends: {architect: claude, controller: claude, prober: claude, planner: omp}\n"), noEnv)
+	cfg, err := Load(writeConfigFile(t, minimalFile+modelKeyLine+"worker_backends: {architect: claude, controller: claude, prober: claude, planner: omp}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestWorkerBackendsPutAnyRoleOnAnyBackend(t *testing.T) {
 }
 
 func TestTheDeploymentCarriesTheBackendOfARoleAPlanDefines(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile+claudeKeyLine+"worker_backends: {prober: claude}\n"), noEnv)
+	cfg, err := Load(writeConfigFile(t, minimalFile+modelKeyLine+"worker_backends: {prober: claude}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestTheDeploymentCarriesTheBackendOfARoleAPlanDefines(t *testing.T) {
 }
 
 func TestWorkerBackendsChooseClaudePerRole(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile+claudeKeyLine+"worker_backends: {implementer: claude, planner: omp, architect: omp}\n"), noEnv)
+	cfg, err := Load(writeConfigFile(t, minimalFile+modelKeyLine+"worker_backends: {implementer: claude, planner: omp, architect: omp}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -65,22 +65,60 @@ func TestWorkerBackendsChooseClaudePerRole(t *testing.T) {
 	}
 }
 
+var codexDeployments = map[string]struct{ config, projection, missing string }{
+	"tmux": {
+		minimalFile + "runtime:\n  tmux:\n    pane_env:\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n      LEGION_CODEX_MODEL: codex-example\n",
+		"      LEGION_CODEX_TOKEN_FILE: /var/run/operator/token\n",
+		"name the file that holds one in runtime.tmux.pane_env.LEGION_CODEX_TOKEN_FILE",
+	},
+	"kubernetes": {
+		brokeredCodexKubernetes + "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}\n" +
+			"    pod:\n      env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}\n",
+		"      volumes: [{name: gateway, projected: {sources: [{service_account_token: {audience: model.example, path: token}}]}}]\n" +
+			"      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]\n",
+		"have a rotating service account token projected at /var/run/operator/token",
+	},
+}
+
+func TestARoleOnCodexNeedsACredentialSource(t *testing.T) {
+	const onCodex = "worker_backends: {tester: codex, implementer: codex}\n"
+	for name, deployment := range codexDeployments {
+		want := "worker_backends.implementer, worker_backends.tester: Codex has no credential: " +
+			"set model_key_command to the command that prints one, or " + deployment.missing
+		for _, tc := range []struct{ name, body, want string }{
+			{"neither source", onCodex, want},
+			{"another program's key", onCodex + "provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_TESTS}\n", want},
+			{"the key command", onCodex + modelKeyLine, ""},
+			{"the token file", deployment.projection + onCodex, ""},
+			{"both", deployment.projection + onCodex + modelKeyLine, ""},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				_, err := LoadForValidation(writeConfigFile(t, deployment.config+tc.body), noEnv)
+				if (err == nil) != (tc.want == "") || err != nil && err.Error() != tc.want {
+					t.Errorf("load = %v, want %q", err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestACodexTokenFileIsCheckedBesideAKeyCommand(t *testing.T) {
+	for _, path := range []string{"tokens/gateway", "/var/run/operator/../token"} {
+		for name, command := range map[string]string{"alone": "", "beside the key command": modelKeyLine} {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				_, err := LoadForValidation(writeConfigFile(t, codexDeployments["tmux"].config+
+					"      LEGION_CODEX_TOKEN_FILE: "+path+"\nworker_backends: {implementer: codex}\n"+command), noEnv)
+				if err == nil || !strings.Contains(err.Error(), "runtime.tmux.pane_env.LEGION_CODEX_TOKEN_FILE must name the gateway token file by a clean absolute path") {
+					t.Errorf("load with the token file %q = %v, want its path refused", path, err)
+				}
+			})
+		}
+	}
+}
+
 func TestCodexImplementerConfigOnBothRuntimes(t *testing.T) {
 	const selected = "worker_backends: {implementer: codex}\n"
-	for name, fixture := range map[string]struct{ config, projection, missing string }{
-		"tmux": {
-			minimalFile + "runtime:\n  tmux:\n    pane_env:\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n      LEGION_CODEX_MODEL: codex-example\n",
-			"      LEGION_CODEX_TOKEN_FILE: /var/run/operator/token\n",
-			"LEGION_CODEX_TOKEN_FILE",
-		},
-		"kubernetes": {
-			brokeredCodexKubernetes + "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}\n" +
-				"    pod:\n      env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}\n",
-			"      volumes: [{name: gateway, projected: {sources: [{service_account_token: {audience: model.example, path: token}}]}}]\n" +
-				"      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]\n",
-			"rotating service account token",
-		},
-	} {
+	for name, fixture := range codexDeployments {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, fixture.config+fixture.projection+selected), noEnv)
 			if err != nil {
@@ -127,7 +165,7 @@ func TestKubernetesCodexRequiresItsOwnBrokerIdentity(t *testing.T) {
 			selected, "Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential"},
 		{"gateway projection has no stable mount", brokeredCodexKubernetes, selected,
 			"rotating service account token projected"},
-		{"legacy Claude with shared bearer", kubernetesFile, claudeKeyLine + "worker_backends: {implementer: claude}\n", ""},
+		{"legacy Claude with shared bearer", kubernetesFile, modelKeyLine + "worker_backends: {implementer: claude}\n", ""},
 		{"legacy Oh My Pi with shared bearer", kubernetesFile, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -201,7 +239,7 @@ func TestBackendsAreTheBackendsInUse(t *testing.T) {
 		{"a role of a plan on claude", "worker_backends: {prober: claude}\n", []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(writeConfigFile(t, minimalFile+claudeKeyLine+tc.line), noEnv)
+			cfg, err := Load(writeConfigFile(t, minimalFile+modelKeyLine+tc.line), noEnv)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}

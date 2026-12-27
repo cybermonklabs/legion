@@ -99,12 +99,49 @@ func TestCodexShellProfilesHideTheRetainedPhaseNewsDirectory(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, profile := range []string{"legion_shell", "legion_side", "legion_working_copy"} {
-				_, rest, found := strings.Cut(string(config), "[permissions."+profile+"]\n")
-				policy, _, _ := strings.Cut(rest, "\n[")
-				if !found || !strings.Contains(policy, denied) {
+				if policy := codexShellProfile(string(config), profile); !strings.Contains(policy, denied) {
 					t.Fatalf("the stored %s profile did not deny the receipt directory: %s", profile, config)
 				}
 			}
 		})
+	}
+}
+
+func codexShellProfile(config, name string) string {
+	_, rest, _ := strings.Cut(config, "[permissions."+name+"]\n")
+	policy, _, _ := strings.Cut(rest, "\n[")
+	return policy
+}
+
+func TestCodexShellProfilesDenyEveryOtherPathWhereNoFileHoldsTheCredential(t *testing.T) {
+	t.Parallel()
+	home, private, secrets := t.TempDir(), t.TempDir(), t.TempDir()
+	configFile, boot := filepath.Join(home, "config.toml"), filepath.Join(secrets, "boot")
+	for _, path := range []string{configFile, boot} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runtime.CodexShellPolicy(home, private, "", ""); err == nil {
+		t.Fatal("the worker's shell was protected with no boot token to deny it")
+	}
+	args, err := runtime.CodexShellPolicy(home, private, boot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{private, boot, filepath.Join(home, ".legion-phase-news")} {
+		denied := fmt.Sprintf(`%q = "deny"`, path)
+		if !strings.Contains(strings.Join(args, "\n"), denied) {
+			t.Errorf("the native shell configuration allowed %s: %v", path, args)
+		}
+		for _, profile := range []string{"legion_shell", "legion_side", "legion_working_copy"} {
+			if !strings.Contains(codexShellProfile(string(config), profile), denied) {
+				t.Errorf("the stored %s profile did not deny %s: %s", profile, path, config)
+			}
+		}
 	}
 }

@@ -74,6 +74,9 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, err
 	}
+	if err := config.CheckControllerTerminal(cfg.Backend); err != nil {
+		return 0, err
+	}
 	operatorToken, err := config.ReadPrivateSecretPointer("operator_token_file", cfg.OperatorTokenFile)
 	if err != nil {
 		return 0, err
@@ -158,7 +161,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	fmt.Fprintf(stderr, "[legion] checking the controller's Oh My Pi (%s) in %s before the daemon mints a capability\n",
 		omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation), controllerDir)
 	answer, err := probeAndMint(ctx, cfg.DaemonURL, daemon.ControllerProbe{
-		Omp: invocation, Prefix: cfg.OmpLaunchPrefix, Env: env, WorkDir: controllerDir, Stdin: os.Stdin, Stderr: attempts,
+		Backend: cfg.Backend, Omp: invocation, Prefix: cfg.OmpLaunchPrefix, Env: env, WorkDir: controllerDir, Stdin: os.Stdin, Stderr: attempts,
 		Contract: api.DaemonAPIVersion(), Log: slog.New(slog.NewTextHandler(stderr, redact.HandlerOptions(nil))),
 	}, operatorToken)
 	if err != nil {

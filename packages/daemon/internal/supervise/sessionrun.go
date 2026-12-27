@@ -22,7 +22,7 @@ const controllerSessionEnds = 2
 const (
 	sessionReplacedLine    = "supervise: the controller's session ended two launches in a row before it finished a turn; this launch starts a fresh session in its place"
 	sessionAgedOutLine     = "supervise: the controller's session is older than controller_session_max_age_hours; this relaunch starts a fresh session in its place"
-	sessionUnagedLine      = "supervise: the controller's session id is no UUIDv7, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
+	sessionUnagedLine      = "supervise: the controller's session was recorded before the daemon recorded when a session starts, and its id carries no time, so controller_session_max_age_hours cannot read its age; its relaunches resume it until it registers again"
 	sessionNotReplacedLine = "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced, and the keeper retries it with its waits"
 	freshSessionReadyLine  = "supervise: the controller's fresh session is ready in place of the session it replaced"
 )
@@ -37,6 +37,7 @@ type SessionRun struct {
 	Ends          int             `json:"ends,omitempty"`
 	Endings       []string        `json:"endings,omitempty"`
 	TurnFinished  bool            `json:"turnFinished,omitempty"`
+	Started       time.Time       `json:"started,omitempty"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
@@ -47,8 +48,19 @@ func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexHomeGeneration = 0
 }
 
+func (s *SessionRun) recordStart(recorded, session string, now time.Time) {
+	if session == "" || (recorded == session && !s.Started.IsZero()) {
+		return
+	}
+	if started, ok := sessionStartFromID(session); ok {
+		s.Started = started
+		return
+	}
+	s.Started = now
+}
+
 func (c *Claim) authorizeFreshCodexLaunch() bool {
-	if c.Role != claim.RoleImplementer || c.SessionRun.CodexFreshGeneration > c.Generation {
+	if c.SessionRun.CodexFreshGeneration > c.Generation {
 		return false
 	}
 	c.SessionRun.resetCodexHome(c.Generation + 1)
@@ -124,7 +136,7 @@ func (m *Machine) replaceAgedSession(ctx context.Context, exempt bool) {
 	if maxAge <= 0 || exempt || m.claim.Role != claim.RoleController || old == "" {
 		return
 	}
-	started, ok := sessionStarted(old)
+	started, ok := m.claim.sessionStart()
 	if !ok {
 		if m.unagedSession != old {
 			m.unagedSession = old
@@ -147,7 +159,14 @@ func (m *Machine) replaceAgedSession(ctx context.Context, exempt bool) {
 	m.forgetSession(why)
 }
 
-func sessionStarted(id string) (time.Time, bool) {
+func (c *Claim) sessionStart() (time.Time, bool) {
+	if started := c.SessionRun.Started; !started.IsZero() {
+		return started, true
+	}
+	return sessionStartFromID(c.Session)
+}
+
+func sessionStartFromID(id string) (time.Time, bool) {
 	parsed, err := uuid.Parse(id)
 	if err != nil || parsed.Version() != 7 {
 		return time.Time{}, false

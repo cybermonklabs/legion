@@ -109,7 +109,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 			for _, role := range f.Tmux.Claude {
 				backends[string(role)] = string(runtime.BackendClaude)
 			}
-			file["worker_backends"], file["claude_api_key_command"] = backends, f.Tmux.ClaudeKeyCommand
+			file["worker_backends"], file["model_key_command"] = backends, f.Tmux.ClaudeKeyCommand
 		}
 	case f.Kubernetes != nil:
 		k := f.Kubernetes

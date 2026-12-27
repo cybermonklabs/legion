@@ -423,8 +423,8 @@ So the deployment gives it a model, an endpoint and a credential of its own.
 Secret, …`).
 The credential comes from one of two places, and the loader refuses a file that puts a role on `claude` and names neither:
 
-- `claude_api_key_command` is a shell command that prints the credential, such as `cat <a file a pod volume mounts>` or a command that mints a token.
-  It reaches the Claude Code roles alone.
+- `model_key_command` is a shell command that prints the credential, such as `cat <a file a pod volume mounts>` or a command that mints a token.
+  It reaches the Claude Code and Codex roles, and no Oh My Pi role.
   Claude Code runs it in the role's own environment, so it may read a variable of `pod.env`, and sends what it prints as both `X-Api-Key` and `Authorization: Bearer`.
   The key holds the command and never the credential: the loader refuses a value of one word that is neither a program's name nor an absolute path.
 
@@ -442,6 +442,24 @@ It holds the command as `apiKeyHelper`, and two entries of `env`, which outrank 
   Claude Code also runs the command again, and waits for it, when the credential is a JWT that has expired and when the endpoint answers 401.
 
 - `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`, 65536 for every role: Claude Code cuts a longer tool description, and the architect's `legion` tool is longer than the 16384 characters it keeps by default.
+
+**A Codex role's model route is the operator's too.**
+`LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL` go in `runtime.kubernetes.pod.env`.
+The credential comes from one of two places, and the loader refuses a file that puts a role on `codex` and gives neither:
+
+- `model_key_command`, the key a Claude Code role reads.
+  Legion writes it in the role's `config.toml` as the command that signs its model provider in.
+  Codex runs it with `/bin/sh` in the role's own environment and from `/`, so name each file in it by its absolute path.
+  Codex sends what it prints as `Authorization: Bearer`, keeps it for 5 minutes, runs the command again after a 401, and ends a run that takes longer than 30 seconds.
+
+- A rotating service account token projected at `/var/run/operator/token`.
+  Codex reads the file again on the same schedule, and the role's shell tools are denied its directory.
+
+With both, the command signs Codex in, and the shell tools are still denied that directory.
+
+Nothing keeps a Codex role from the credential a `model_key_command` prints.
+Its shell tools have the role's environment and the network, so they can run the command themselves, and they can read any file the command names outside `/var/run/operator`.
+Where the credential is a file, project it at `/var/run/operator/token`.
 
 `setup` is the deployment's setup command, an argv run for every role
 — each workflow role in its own namespaces of an issue pod, and the controller in its container under `controller: daemon` — before each start of that role's Oh My Pi:
@@ -515,7 +533,7 @@ It refuses `omp_invocation` and `omp_launch_prefix`: every pod runs the worker i
 A `worker_backends` entry that puts a role on `claude` is accepted here as it is under tmux:
 the worker image carries the claude-envoy plugin and Claude Code's pin, and such a role's pod installs the pinned Claude Code at launch, verifies it, and runs `legion claude-bridge -- <that
 claude> -p …` in place of Oh My Pi, its launch failing loudly when the fetch fails or does not verify (the image's contents in [Worker image](worker-image.md#worker-image)).
-What an operator supplies for such a role is its model route (`claude_api_key_command` or `provider_keys`, and `pod.env`, above).
+What an operator supplies for such a role is its model route (`model_key_command` or `provider_keys`, and `pod.env`, above).
 Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
 `advertise_host` when the file sets one, `bind` otherwise.
 `bind` and the host of each of those URLs and of `agent_secrets.url` must be ASCII.

@@ -1193,6 +1193,50 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
+func TestControllerStartRunsTheConfiguredProgramOrRefusesItByName(t *testing.T) {
+	lines := func(backend string) []string {
+		return []string{
+			"project: " + legiontest.ControllerProject,
+			"daemon_url: DAEMON_URL",
+			"operator_token_file: ./operator-token",
+			"envoy_url: http://envoy.test:9020",
+			"nats_urls: [nats://a:4222]",
+			"backend: " + backend,
+		}
+	}
+	written := func(c *operatorMachine, d *legiontest.ControllerDaemon, backend string) {
+		c.write("controller.yaml", strings.ReplaceAll(strings.Join(lines(backend), "\n"), "DAEMON_URL", d.URL)+"\n", 0o600)
+	}
+	for _, tc := range []struct {
+		backend, want string
+	}{
+		{"claude", "Claude Code has no terminal launch"},
+		{"codex", "Codex has no terminal launch"},
+	} {
+		t.Run(tc.backend, func(t *testing.T) {
+			d := legiontest.NewControllerDaemon(t)
+			c := newControllerStart(t, d, controllerOptions{lines: lines(tc.backend)})
+			written(c, d, tc.backend)
+			c.refused(tc.want)
+			c.refused("The daemon can run the controller on")
+			c.wantNoSecretRequest()
+			c.wantNothingLaunchedOrWritten(c.defaultDir)
+		})
+	}
+	t.Run("omp", func(t *testing.T) {
+		d := legiontest.NewControllerDaemon(t)
+		c := newControllerStart(t, d, controllerOptions{lines: lines("omp")})
+		written(c, d, "omp")
+		if code, _, errb := c.run(); code != 0 {
+			t.Fatalf("legion controller start on the configured Oh My Pi = %d, stderr %q; want 0", code, errb)
+		}
+		if !c.launched() {
+			t.Fatal("the configured Oh My Pi was not launched")
+		}
+	})
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartHoldsTheCopyOhMyPiLoadsToTheContract(t *testing.T) {
 	t.Run("the loaded copy speaks the contract; the profile's own does not", func(t *testing.T) {
 		d := legiontest.NewControllerDaemon(t)

@@ -1620,8 +1620,10 @@ What each part is for:
   and runs `legion claude-bridge -- claude -p …` with it in place of Oh My Pi; a fetch that fails
   or does not verify fails that launch, and the pod needs to reach the npm registry. Give that
   role its model route yourself, as you do Oh My Pi's: the command that prints its key in
-  `claude_api_key_command`, and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`. The repository's
-  `docs/deployment.md` ("A role on Claude Code") and `docs/kubernetes/configuration.md` cover the rest.
+  `model_key_command`, and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`. A Codex role takes
+  `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL` there, and its key from the same command or from
+  a token file. The repository's `docs/deployment.md` ("A role on Claude Code", "A role on Codex")
+  and `docs/kubernetes/configuration.md` cover the rest.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 

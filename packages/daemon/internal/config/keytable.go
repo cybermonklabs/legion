@@ -181,9 +181,9 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readLaunchPrefix, func(f *fileConfig, v []string) { f.OmpLaunchPrefix = v }),
 		},
 		{
-			Name: "claude_api_key_command", Default: "Claude Code reads its credential from `ANTHROPIC_API_KEY` of `provider_keys`", RequiredBy: "when `worker_backends` puts a role on `claude` and `provider_keys` names no `ANTHROPIC_API_KEY`",
-			Description: "The shell command whose standard output is the Anthropic credential of every role on Claude Code. Legion writes it as the `apiKeyHelper` of the role's Claude Code `settings.json` before each launch and each resume, with an interval of 5 minutes after which Claude Code runs it again. Claude Code runs it in the role's own environment, so it may read a variable of `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`. It names a command and never a credential: a value of one word is refused unless it is a program's name or absolute path.",
-			Read:        reads(readKeyCommand, func(f *fileConfig, v *string) { f.ClaudeAPIKeyCommand = v }),
+			Name: "model_key_command", Default: "Claude Code reads its credential from `ANTHROPIC_API_KEY` of `provider_keys`, and Codex from its token file", RequiredBy: "when `worker_backends` puts a role on `claude` and `provider_keys` names no `ANTHROPIC_API_KEY`, or puts a role on `codex` that has no token file",
+			Description: "The shell command whose standard output is the model credential of every role on Claude Code or Codex. Legion writes it as the `apiKeyHelper` of a Claude Code role's `settings.json`, and in a Codex role's `config.toml` as the command that signs its model provider in, in place of its token file. Each program keeps what the command printed for 5 minutes, then runs it again. Codex ends a run that takes longer than 30 seconds. Each program runs the command in the role's own environment, so it may read a variable of `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`; name each file in it by its absolute path. A Codex role's shell tools can run the command too, and can read a file the command names unless it is the role's token file. It names a command and never a credential: a value of one word is refused unless it is a program's name or absolute path.",
+			Read:        reads(readKeyCommand, func(f *fileConfig, v *string) { f.ModelKeyCommand = v }),
 		},
 		{
 			Name: "operator_token_file", Default: "none: the boot refuses a daemon that names no operator token", RequiredBy: "yes",
@@ -322,7 +322,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The program each role runs: a key names any role — one of Legion's own, the controller, or a role an issue's plan defines — and its value the program. A role no key names runs Oh My Pi (`omp`). Claude Code is `claude` and Codex is `codex`. Codex needs its Responses gateway configured with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. A Codex issue pod needs a microVM with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`.",
+			Description: "The program each role runs: a key names any role — one of Legion's own, the controller, or a role an issue's plan defines — and its value the program. A role no key names runs Oh My Pi (`omp`). Claude Code is `claude` and Codex is `codex`. Codex needs its Responses gateway configured with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`, and a credential for it: `model_key_command`, or a token file. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. In a pod the file is a rotating service account token projected at `/var/run/operator/token`. A Codex issue pod needs a microVM with `keep_volume: true`.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{

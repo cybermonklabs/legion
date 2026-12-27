@@ -50,6 +50,7 @@ It carries:
 
 - Codex CLI at `/opt/legion/codex/bin/codex`, installed from the npm archive named by `.codex-pin` and verified against its integrity.
   The image carries the Codex Envoy and Dispatch plugin under `/opt/legion/codex-envoy` and the separate Legion role server under `/opt/legion/claude-envoy/legion/codex-role-server.js`.
+  Beside the role server, `roles/<role>/codex` holds the agents and skills each launch and resume puts in the role's Codex home, in place of those already there.
   A derived image that serves Codex workers needs these paths and Bun.
   [Native Codex worker replacement](../../scripts/e2e/docs/codex-worker-release.md) checks the packages and the retained native thread on a replacement pod.
 

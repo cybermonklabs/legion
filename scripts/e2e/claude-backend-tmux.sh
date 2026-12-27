@@ -363,7 +363,7 @@ write_legion_config() {
   {
     scratch_legion_config
     printf 'worker_backends:\n  implementer: claude\n'
-    printf 'claude_api_key_command: %s\n' "$(jq -n --arg command "cat $work/claude-model-key" '$command')"
+    printf 'model_key_command: %s\n' "$(jq -n --arg command "cat $work/claude-model-key" '$command')"
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
   } >"$work/legion.yaml"

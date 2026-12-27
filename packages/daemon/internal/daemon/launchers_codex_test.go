@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -51,6 +52,10 @@ func TestCodexTmuxBootRefusesMissingExecutableAndBundle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := resolveLaunchers(cfg, lookup, getenv, false); err == nil || !strings.Contains(err.Error(), "missing the architect's Codex agents") {
+		t.Fatalf("boot with a bundle that holds no role's agents: %v", err)
+	}
+	writeCodexRows(t, role)
 	if _, err := resolveLaunchers(cfg, lookup, getenv, false); err == nil || !strings.Contains(err.Error(), "LEGION_CODEX_TOKEN_FILE") {
 		t.Fatalf("boot with no gateway token file under the daemon user: %v", err)
 	}
@@ -68,6 +73,17 @@ func TestCodexTmuxBootRefusesMissingExecutableAndBundle(t *testing.T) {
 	}
 	if boot.newRuntime == nil {
 		t.Fatal("normal boot did not install the tmux runtime")
+	}
+}
+
+func writeCodexRows(t *testing.T, bundle string) {
+	t.Helper()
+	for _, row := range runtime.BundleRows {
+		for _, kind := range []string{"agents", "skills"} {
+			if err := os.MkdirAll(filepath.Join(bundle, "legion", "roles", string(row), "codex", kind), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -93,6 +109,7 @@ func codexTmuxBoot(t *testing.T) (config.Config, func(string) (string, bool), fu
 			t.Fatal(err)
 		}
 	}
+	writeCodexRows(t, role)
 	env := map[string]string{
 		"PATH": dir, "LEGION_BUN_PATH": "/bin/true",
 		"LEGION_CODEX_PLUGIN_DIR": plugin, "LEGION_CLAUDE_PLUGIN_DIR": role,
@@ -119,6 +136,53 @@ func TestTheCodexLaunchIsResolvedForEveryRoleOnCodex(t *testing.T) {
 			launchers, err := resolveLaunchers(cfg, lookup, getenv, false)
 			if err != nil || launchers[runtime.BackendCodex].launcher == nil {
 				t.Fatalf("resolveLaunchers with %v on codex: %v", tc.backends, err)
+			}
+		})
+	}
+}
+
+func TestACodexPaneNeedsTheKeyCommandOrATokenFile(t *testing.T) {
+	const command = "print-gateway-key --audience example"
+	for _, tc := range []struct {
+		name, command string
+		tokenFile     func(present string) string
+		refusals      []string
+	}{
+		{"the key command alone", command, func(string) string { return "" }, nil},
+		{"the token file alone", "", func(present string) string { return present }, nil},
+		{"both", command, func(present string) string { return present }, nil},
+		{"neither", "", func(string) string { return "" }, []string{"model_key_command", "LEGION_CODEX_TOKEN_FILE"}},
+		{"the key command beside a token file that is not there", command, func(present string) string { return present + "-absent" },
+			[]string{"LEGION_CODEX_TOKEN_FILE", "no such file"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, lookup, getenv := codexTmuxBoot(t)
+			cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}
+			cfg.ModelKeyCommand = tc.command
+			env := cfg.Runtime.Tmux.PaneEnv
+			tokenFile := tc.tokenFile(env["LEGION_CODEX_TOKEN_FILE"])
+			env["LEGION_CODEX_TOKEN_FILE"] = tokenFile
+			launchers, err := resolveLaunchers(cfg, lookup, getenv, false)
+			if len(tc.refusals) > 0 {
+				for _, want := range tc.refusals {
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("resolveLaunchers = %v, want a refusal naming %s", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := runtime.SpawnSpec{Claim: "legion-omp-legion-43-implementer", Role: claim.RoleImplementer, Backend: runtime.BackendCodex, Generation: 1}
+			pane, _, err := launchers[runtime.BackendCodex].launcher.Launch(spec, tmux.Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion"}, "/state/p.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for part, want := range map[string]bool{command: tc.command != "", env["LEGION_CODEX_TOKEN_FILE"]: true} {
+				if strings.Contains(pane, part) != want {
+					t.Errorf("the pane's command names %q: %t, want %t", part, !want, want)
+				}
 			}
 		})
 	}

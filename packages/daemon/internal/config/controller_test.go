@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func controllerFile(t *testing.T, body string) string {
@@ -34,6 +36,7 @@ nats_urls: [nats://a:4222, nats://b:4222, nats://a:4222]
 nats_nkey_seed_file: secrets/legion-pane.nk
 dispatch_url: https://d.test/
 dispatch_token_file: ~/dispatch-token
+backend: claude
 instructions: ./instructions.md
 omp_invocation: mise x github:sjawhar/oh-my-pi@1 -- omp
 omp_launch_prefix: [secrets, ANTHROPIC_API_KEY, --]
@@ -58,6 +61,7 @@ state_dir: ./state
 		InstructionsPath:  filepath.Join(dir, "instructions.md"),
 		OmpInvocation:     "mise x github:sjawhar/oh-my-pi@1 -- omp",
 		OmpLaunchPrefix:   []string{"secrets", "ANTHROPIC_API_KEY", "--"},
+		Backend:           runtime.BackendClaude,
 		StateDir:          filepath.Join(dir, "state"),
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -113,7 +117,9 @@ func TestLoadControllerRefuses(t *testing.T) {
 	}{
 		{"a file that is not a mapping", "- a\n- b\n", "controller.yaml must be a mapping"},
 		{"an unknown key", requiredControllerKeys + "runtime: kubernetes\n",
-			`unknown key "runtime" in the controller configuration; legion controller start reads only project, daemon_url, operator_token_file, envoy_url, envoy_token_file, nats_urls, nats_nkey_seed_file, dispatch_url, dispatch_token_file, dispatch_token_broker, instructions, omp_invocation, omp_launch_prefix, state_dir — see deploy/kubernetes/daemon/controller.yaml.example`},
+			`unknown key "runtime" in the controller configuration; legion controller start reads only project, daemon_url, operator_token_file, envoy_url, envoy_token_file, nats_urls, nats_nkey_seed_file, dispatch_url, dispatch_token_file, dispatch_token_broker, instructions, backend, omp_invocation, omp_launch_prefix, state_dir — see deploy/kubernetes/daemon/controller.yaml.example`},
+		{"a backend that is no program", requiredControllerKeys + "backend: pi\n",
+			`backend in the controller configuration: backend "pi" is not one of claude, codex, omp`},
 		{"no project", without("project"), "project is required in the controller configuration"},
 		{"no daemon_url", without("daemon_url"), "daemon_url is required in the controller configuration"},
 		{"no operator_token_file", without("operator_token_file"), "operator_token_file is required in the controller configuration"},

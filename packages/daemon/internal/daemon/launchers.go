@@ -143,8 +143,8 @@ func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ fu
 		return launchReads{}, err
 	}
 	env := cfg.Runtime.Tmux.PaneEnv
-	tokenFile := codexGatewayTokenFile(cfg)
-	if cfg.Runtime.Tmux.PaneUser == "" {
+	credential := runtime.CodexCredential{Command: cfg.ModelKeyCommand, TokenFile: codexGatewayTokenFile(cfg)}
+	if tokenFile := credential.TokenFile; tokenFile != "" && cfg.Runtime.Tmux.PaneUser == "" {
 		info, err := os.Stat(tokenFile)
 		if err != nil {
 			return launchReads{}, fmt.Errorf("%s: %w", codexGatewayTokenSetting, err)
@@ -157,7 +157,7 @@ func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ fu
 		}
 	}
 	return launchReads{
-		launcher: tmux.NewCodexLauncher(install, env[runtime.CodexURLVariable], env[runtime.CodexModelVariable], tokenFile),
+		launcher: tmux.NewCodexLauncher(install, env[runtime.CodexURLVariable], env[runtime.CodexModelVariable], credential),
 		log: func(log *slog.Logger) {
 			log.Info("legion daemon resolved Codex for the roles worker_backends puts on codex", "codex", install.Binary, "plugin", install.Plugin)
 		},

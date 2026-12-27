@@ -584,7 +584,7 @@ nats_urls:
 probe_interval_seconds: 5
 worker_backends:
   implementer: claude
-claude_api_key_command: "cat $work/model-key"
+model_key_command: "cat $work/model-key"
 runtime:
   tmux:
     pane_env:

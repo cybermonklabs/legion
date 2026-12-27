@@ -71,7 +71,7 @@ type Config struct {
 	OmpInvocation           string
 	OmpLaunchPrefix         []string
 	ProviderKeys            []ProviderKey
-	ClaudeAPIKeyCommand     string
+	ModelKeyCommand         string
 	InstructionsPath        string
 	instructionsUnshaped    bool
 	PlanGuidancePath        string
@@ -222,7 +222,7 @@ type fileConfig struct {
 	WorkerStreamPort *int
 
 	BlockerMergeEndsWait *bool
-	ClaudeAPIKeyCommand  *string
+	ModelKeyCommand      *string
 
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
@@ -1294,8 +1294,8 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	cfg.OmpLaunchPrefix = file.OmpLaunchPrefix
 	cfg.ProviderKeys = file.ProviderKeys
-	if file.ClaudeAPIKeyCommand != nil {
-		cfg.ClaudeAPIKeyCommand = *file.ClaudeAPIKeyCommand
+	if file.ModelKeyCommand != nil {
+		cfg.ModelKeyCommand = *file.ModelKeyCommand
 	}
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)

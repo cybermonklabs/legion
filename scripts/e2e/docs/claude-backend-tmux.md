@@ -139,7 +139,7 @@ an Oh My Pi pane calls its own profile's `baseUrl`, which outranks it), and unde
 With `LEGION_E2E_MODEL_BASE_URL` named it holds that endpoint to more ([`lib/model-endpoint.sh`](./lib/model-endpoint.md#libmodel-endpointsh)):
 `GET /v1/models` with no key must not answer 200, or the endpoint checks no key;
 the alias its `GET /key/info` names for the key is noted (or that it names none); and the agents' key file, when it is another file, is held to the same.
-The run copies the pane's key once into its work directory, 0600, and its `legion.yaml` names a command that prints that copy as `claude_api_key_command` and `claude-sonnet-5` as `ANTHROPIC_MODEL` in `runtime.tmux.pane_env`:
+The run copies the pane's key once into its work directory, 0600, and its `legion.yaml` names a command that prints that copy as `model_key_command` and `claude-sonnet-5` as `ANTHROPIC_MODEL` in `runtime.tmux.pane_env`:
 the daemon writes the command into the implementer's Claude Code settings before each launch.
 So no pane's environment carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_FOUNDRY_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, which the watcher checks for every agent process, and the key is in no argv and no transcript.
 `CLAUDE_E2E_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `/tmp`.

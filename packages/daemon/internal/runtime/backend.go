@@ -70,6 +70,17 @@ func (b BackendInfo) LaunchedBy(runtime string) bool {
 	return slices.Contains(b.Runtimes, runtime)
 }
 
+// BundleRows are the rows of the role bundle that Claude Code and Codex take a role's skills and agents from.
+var BundleRows = append(slices.Clone(claim.Roles), claim.RoleController)
+
+// BundleRow is the row a role reads: its own, or the implementer's for a role an issue's plan defines.
+func BundleRow(role claim.Role) claim.Role {
+	if slices.Contains(BundleRows, role) {
+		return role
+	}
+	return claim.RoleImplementer
+}
+
 func JoinRoles(roles []claim.Role) string {
 	names := make([]string, len(roles))
 	for i, role := range roles {

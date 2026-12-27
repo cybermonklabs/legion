@@ -37,6 +37,9 @@ type podKind interface {
 	launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container
 	mainVolumes(r *Runtime, l launch) []corev1.Volume
 	agentEnv(l launch) []corev1.EnvVar
+	checkCodexDisk(r *Runtime, l launch) error
+	codexRoots(l launch, work string) ([]string, error)
+	brokerKeys(r *Runtime, role claim.Role) (dir, volume string)
 	provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error
 }
 
@@ -66,6 +69,12 @@ func holdsKeptVolume(templates []volumeClaimTemplate) bool {
 	return slices.ContainsFunc(templates, func(t volumeClaimTemplate) bool {
 		return keptTemplate(t.Metadata.Name, t.Metadata.Labels[labelVolume])
 	})
+}
+
+func ownsTreeDisk(s *sandbox) bool { return holdsTreeDisk(s.Spec.VolumeClaimTemplates) }
+
+func holdsTreeDisk(templates []volumeClaimTemplate) bool {
+	return slices.ContainsFunc(templates, func(t volumeClaimTemplate) bool { return t.Metadata.Name == issueVolume })
 }
 
 func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {

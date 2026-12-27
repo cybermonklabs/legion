@@ -19,7 +19,7 @@ func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
 		}
 	}
 	for _, entry := range []string{"controller: claude", "architect: claude", "ghost: claude"} {
-		path := writeConfigFile(t, minimalFile+claudeKeyLine+"worker_backends: {"+entry+"}\n")
+		path := writeConfigFile(t, minimalFile+modelKeyLine+"worker_backends: {"+entry+"}\n")
 		for loader, load := range loaders {
 			if _, err := load(path, noEnv); err != nil {
 				t.Errorf("%s of {%s} = %v, want the deployment taken", loader, entry, err)

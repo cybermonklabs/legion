@@ -137,3 +137,11 @@ func TestWord(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandKeepsAnEmptyArgument(t *testing.T) {
+	argv := []string{"printf", "[%s]", "first", "", "last"}
+	out, err := exec.CommandContext(testwait.Context(t), "sh", "-c", Command(argv)).CombinedOutput()
+	if err != nil || string(out) != "[first][][last]" {
+		t.Fatalf("sh ran %q as %q, %v, want its three arguments, the empty one among them", Command(argv), out, err)
+	}
+}
