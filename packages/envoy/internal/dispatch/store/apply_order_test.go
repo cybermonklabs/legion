@@ -894,7 +894,7 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 		}
 		for i := range tables[table].columns {
 			column := &tables[table].columns[i]
-			if column.name != name || (column.typeName != "text" && column.typeName != "varchar") {
+			if column.name != name {
 				continue
 			}
 			if column.maxLength > 0 {
