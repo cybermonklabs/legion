@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -156,3 +156,3 @@
+ func referencedByArtifactTest(_ func() string, _ string, viewer func() string) string {
+-	return `exists (select 1 from artifacts x where x.id::text = e.other_id` + documentAccess("x", viewer) + `)`
++	return `exists (select 1 from artifacts x where x.id::text = e.other_id` + documentAccess("x", nil) + `)`
+ }

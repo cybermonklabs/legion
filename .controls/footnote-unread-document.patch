@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -312,7 +312,7 @@
+ 		}
+ 		start, batch = end, min(2*batch, referencedByMostChecks)
+ 		checked := whole
+-		checked.list = checkRead(query.Viewer, only)
++		checked.list = checkRead(model.Viewer{All: true}, only)
+ 		edges, err := Edges(ctx, q, who, checked)
+ 		if err != nil {
+ 			return nil, err

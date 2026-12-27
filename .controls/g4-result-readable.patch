@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -117,8 +117,5 @@
+ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string, reader *placementReader) string {
+-	owner, resultReadable := `split_part(`+idExpr+`, '#', 1)`, ""
+-	if reader != nil {
+-		resultReadable = ` and ` + resultSourceReadable(idExpr, reader.seen, reader.viewer) + ` and ` + VisibleKind(ResultNodeKind, idExpr, reader.seen)
+-	}
++	owner := `split_part(` + idExpr + `, '#', 1)`
+ 	var items, blocks strings.Builder
+ 	for _, item := range itemKinds {
+ 		tables, _ := item.tables()
+@@ -133,3 +130,3 @@
+ 			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) + `
+-			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + resultReadable + `)` +
++			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + `)` +
+ 		items.String() + `

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -134,7 +134,7 @@
+ })
+ 
+ func (query ReferencedByQuery) readsProject(project string) bool {
+-	return query.Viewer.All || slices.Contains(query.Viewer.Sees, project)
++	return true
+ }
+ 
+ type edgeReadMode uint8

@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -152,3 +152,3 @@
+ func referencedByIssueTest(_ func() string, seen string, viewer func() string) string {
+-	return `exists (select 1 from issues x where x.key = e.other_id)` + accessOf(graphstore.KindIssue, seen, viewer)
++	return `exists (select 1 from issues x where x.key = e.other_id)` + accessOf(graphstore.KindIssue, seen, nil)
+ }

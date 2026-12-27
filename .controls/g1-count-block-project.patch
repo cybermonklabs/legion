@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -153,7 +153,7 @@
+ 
+ func referencedByBlockTest(_ func() string, _ string, viewer func() string) string {
+ 	return `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id
+-			where x.node_id = e.other_id and ` + loaderAdmits("x", "source_document", "e.other_id") + documentAccess("source_document", viewer) + `)`
++			where x.node_id = e.other_id and ` + loaderAdmits("x", "source_document", "e.other_id") + documentAccess("source_document", nil) + `)`
+ }
+ 
+ func loaderAdmits(block, document, address string) string {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -184,7 +184,7 @@
+ 	tables, _ := kind.tables()
+ 	return func(own func() string, _ string, viewer func() string) string {
+ 		owners, rule := "", ""
+-		if viewer != nil {
++		if viewer != nil && kind != ItemAsk {
+ 			owners, rule = itemReadable(kind, "x", viewer())
+ 			rule = ` and ` + rule + ` offset 0`
+ 		}

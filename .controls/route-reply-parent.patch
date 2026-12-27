@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -13,7 +13,6 @@
+ 	"github.com/google/uuid"
+ 	"github.com/jackc/pgx/v5"
+ 
+-	"github.com/sjawhar/envoy/internal/dispatch/access"
+ 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+@@ -1321,7 +1320,7 @@
+ 	parent := "i.parent_key"
+ 	if who.Viewer != nil {
+ 		if viewer := readerArgument(binder(&args), *who.Viewer); viewer != nil {
+-			parent = `case when ` + access.IssueProjectClause("i.parent_key", viewer()) + ` then i.parent_key end`
++			parent = `case when (` + viewer() + `::jsonb is not distinct from ` + viewer() + `::jsonb) then i.parent_key end`
+ 		}
+ 	}
+ 	rows, err := q.Query(ctx, storedWith+`

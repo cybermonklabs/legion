@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -792,7 +792,7 @@
+ 	}
+ 	bind := binder(&args)
+ 	if query.list.mode == checkedEdgeRead {
+-		sql.WriteString(" and " + edgeSourceReadable("e", seen, readerArgument(bind, query.list.viewer)))
++		sql.WriteString(" and " + edgeSourceReadable("e", seen, nil))
+ 	}
+ 	if len(query.list.keys) > 0 {
+ 		kinds, fromKinds, fromIDs, named := make([]string, len(query.list.keys)), make([]string, len(query.list.keys)),

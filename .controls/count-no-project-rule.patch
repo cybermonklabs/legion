@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -274,7 +274,7 @@
+ 		return "", nil, err
+ 	}
+ 	bind := binder(&args)
+-	condition := query.counted().condition(bind, seen, readerArgument(bind, query.Viewer))
++	condition := query.counted().condition(bind, seen, nil)
+ 	return `select count(*) from (` + rows + `) as e where ` + condition, args, nil
+ }
+ 
