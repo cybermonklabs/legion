@@ -4,8 +4,10 @@ body: |-
   side: each refusal subtest generates from a mix of only the planted file's pairs
   instead of scanning all 31 payloads, `TestAMixFileIsBuiltFromAReading` writes its
   corpus without the large-body phase that it never reads, and the large bodies are
-  checked in parallel. `webhook-corpus` writes, hashes and signs its deliveries in
-  parallel; its output is unchanged.
+  checked in parallel. `TestTheCorpusHoldsItsLargeBodies` runs in a target of its
+  own, `webhook-corpus_large_bodies_test`, so no other test takes time from its 60
+  seconds. `webhook-corpus` writes, hashes and signs its deliveries in parallel; its
+  output is unchanged.
 time: 2026-12-27T15:05:00Z
 custom:
   Issue: INFRA-8088
