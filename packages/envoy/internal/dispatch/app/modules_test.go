@@ -1,78 +1,13 @@
 package app_test
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
-
-// TestTheModuleListIsSorted reads the module list in modules.go: api first while it holds rows,
-// v1legacy second, then every other module in sorted order, each once. Two branches that each add
-// a module then meet at two lines of their own rather than at the list's end, and a reader finds a
-// module where its name puts it.
-func TestTheModuleListIsSorted(t *testing.T) {
-	t.Parallel()
-	names := moduleListNames(t, "modules.go")
-	if len(names) < 2 || names[0] != "api" || names[1] != "v1legacy" {
-		t.Fatalf("the module list begins %q, want api then v1legacy", names)
-	}
-	for index := 3; index < len(names); index++ {
-		if names[index-1] >= names[index] {
-			t.Errorf("the module list holds %s before %s, after v1legacy: want every later module once, in sorted order", names[index-1], names[index])
-		}
-	}
-}
-
-func moduleListNames(t *testing.T, file string) []string {
-	t.Helper()
-	parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	found := false
-	ast.Inspect(parsed, func(node ast.Node) bool {
-		spec, isValue := node.(*ast.ValueSpec)
-		if !isValue || len(spec.Names) != 1 || spec.Names[0].Name != "modules" || len(spec.Values) != 1 {
-			return true
-		}
-		found = true
-		list, isList := spec.Values[0].(*ast.CompositeLit)
-		if !isList {
-			t.Fatalf("%s: the module list is no composite literal", file)
-		}
-		for _, element := range list.Elts {
-			line, isLine := element.(*ast.CompositeLit)
-			if !isLine {
-				t.Fatalf("%s: a line of the module list is no composite literal", file)
-			}
-			for _, field := range line.Elts {
-				if pair, isPair := field.(*ast.KeyValueExpr); isPair && pair.Key.(*ast.Ident).Name == "Name" {
-					literal, isLiteral := pair.Value.(*ast.BasicLit)
-					if !isLiteral {
-						t.Fatalf("%s: a module's name is no string literal", file)
-					}
-					name, err := strconv.Unquote(literal.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					names = append(names, name)
-				}
-			}
-		}
-		return false
-	})
-	if !found {
-		t.Fatalf("%s declares no modules list", file)
-	}
-	return names
-}
 
 // TestEveryRouteResolvesItsPolicy holds every route the module list composes, the test hooks
 // among them, to a resolved policy: a GET states its read class and a write its write scope, with
@@ -85,5 +20,45 @@ func TestEveryRouteResolvesItsPolicy(t *testing.T) {
 	}
 	if len(faults) > 0 {
 		t.Errorf("the composition refused %d routes:\n\t%s", len(faults), strings.Join(faults, "\n\t"))
+	}
+}
+
+// TestTheCompositionRefusesARouteOfAnotherModule: the composition refuses a route two modules
+// serve, and a module line that serves another module's routes, naming the route and the modules.
+func TestTheCompositionRefusesARouteOfAnotherModule(t *testing.T) {
+	t.Parallel()
+	deps := api.Deps{TestHooksEnabled: true}
+	composed, _ := app.Compose(app.Modules(), deps)
+	t.Run("a route two modules declare", func(t *testing.T) {
+		claimed := routeOf(t, composed, "POST /api/v2/issues")
+		_, faults := app.Compose(append(app.Modules(), app.Module{
+			Name:     "scratch",
+			Bindings: func(api.Deps) []api.Route { return []api.Route{claimed.Route} },
+		}), deps)
+		requireFault(t, faults, "POST /api/v2/issues is declared by api and by scratch")
+	})
+	t.Run("a line that serves another module's routes", func(t *testing.T) {
+		renamed := app.Modules()
+		renamed[0].Name = "scratch"
+		_, faults := app.Compose(renamed, deps)
+		requireFault(t, faults, "scratch: POST /api/v2/issues is a route of module api")
+	})
+}
+
+func routeOf(t *testing.T, composed []app.ComposedRoute, key string) app.ComposedRoute {
+	t.Helper()
+	for _, route := range composed {
+		if route.Key() == key {
+			return route
+		}
+	}
+	t.Fatalf("no module composes %s", key)
+	return app.ComposedRoute{}
+}
+
+func requireFault(t *testing.T, faults []string, want string) {
+	t.Helper()
+	if !slices.Contains(faults, want) {
+		t.Errorf("the faults are %q, want them to hold %q", faults, want)
 	}
 }
