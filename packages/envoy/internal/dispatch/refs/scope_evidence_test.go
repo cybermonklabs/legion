@@ -83,6 +83,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		bare      = "ACME-2"
 		other     = "ACME-4"
 		unrelated = "ACME-5"
+		asking    = "ACME-7"
 		missing   = "00000000-0000-4000-8000-0000000000ff"
 	)
 	createReferenceProject(t, tx, "ACME")
@@ -90,11 +91,16 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	insertResolverIssue(t, tx, bare, 2)
 	insertResolverIssue(t, tx, other, 4)
 	insertResolverIssue(t, tx, unrelated, 5)
+	insertResolverIssue(t, tx, asking, 7)
 	spec := insertScopeDocument(t, tx, issue, "spec", true)
 	notes := insertScopeDocument(t, tx, issue, "notes", false)
 	elsewhere := insertScopeDocument(t, tx, other, "elsewhere", false)
 	draft := insertScopeDocument(t, tx, bare, "draft", false)
 	unrelatedDocument := insertScopeDocument(t, tx, unrelated, "unrelated", false)
+	askingSpec := insertScopeDocument(t, tx, asking, "asking-spec", true)
+	askedDocument := insertScopeDocument(t, tx, asking, "asked", false)
+	anchoredAsk := insertScopeAsk(t, tx, asking, "anchor", askedDocument)
+	anchoredAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: anchoredAsk})
 
 	root := createReferenceComment(t, tx, issue)
 	reply := replyToOf(t, tx, root)
@@ -118,10 +124,12 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	notesAddress := documentAddress(t, tx, notes)
 	elsewhereAddress := documentAddress(t, tx, elsewhere)
 	unrelatedAddress := documentAddress(t, tx, unrelatedDocument)
+	askingSpecAddress := documentAddress(t, tx, askingSpec)
 	for _, node := range []struct{ kind, id string }{
 		{"comment", root}, {"comment", reply}, {"ask", issueAsk}, {"message", message},
 		{"artifact", specAddress}, {"artifact", notesAddress}, {"artifact", elsewhereAddress},
 		{"comment", unrelatedComment}, {"artifact", unrelatedAddress},
+		{"ask", anchoredAsk}, {"artifact", askingSpecAddress},
 	} {
 		writeNodeVisibility(t, tx, node.kind, node.id, graphstore.VisibilityProject)
 	}
@@ -145,6 +153,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		{"a comment no row holds", Target{"comment", missing}},
 		{"an ask no row holds", Target{"ask", missing}},
 		{"a message no row holds", Target{"message", missing}},
+		{"a reply to an ask anchored to a document", Target{"comment", anchoredAskReply}},
 	}
 	names := map[Target]string{}
 	kinds, ids := make([]string, len(sources)), make([]string, len(sources))
@@ -344,6 +353,14 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			moved([]Target{{"ask", blockAsk}, {"comment", blockAskReply}}, scopes(notes, notes), scopes(elsewhere, elsewhere)), true, -1},
 		{"move it back", blockOn(blockAsk, notes),
 			moved([]Target{{"ask", blockAsk}, {"comment", blockAskReply}}, scopes(elsewhere, elsewhere), scopes(notes, notes)), true, -1},
+		{"reserve the anchored ask a comment replies to", visibility("ask", anchoredAsk, graphstore.VisibilityAuthor),
+			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, askedDocument), scopes(askedDocument, askingSpec)}}, false, -1},
+		{"reserve the spec past that reserved ask", visibility("artifact", askingSpecAddress, graphstore.VisibilityAuthor),
+			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, "")}}, false, -1},
+		{"give that spec back to its project", visibility("artifact", askingSpecAddress, graphstore.VisibilityProject),
+			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, ""), scopes(askedDocument, askingSpec)}}, false, 22},
+		{"give that ask back to its project", visibility("ask", anchoredAsk, graphstore.VisibilityProject),
+			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, askedDocument)}}, false, 21},
 	}
 
 	history := make([]state, 0, len(steps)+1)
