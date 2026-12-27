@@ -380,7 +380,7 @@ type serverStop struct {
 }
 
 // stopInTurn stops servers one at a time, joining a shutdown that an earlier stop left unfinished,
-// and reports whether every one of them is down. One that is not at end fails t.
+// and reports whether every one of them is down. A server still not down at end fails t.
 func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cutoff string, live bool) bool {
 	t.Helper()
 	pending := slices.DeleteFunc(slices.Clone(servers), (*Server).down)
