@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,9 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -25,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 const maxRequestsInFlight = 25000
@@ -33,6 +37,8 @@ const (
 	sourceRequests = "requests"
 	sourceReplay   = "replay"
 )
+
+var stepName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,184}$`)
 
 type runConfig struct {
 	ep                               endpoints
@@ -62,6 +68,10 @@ type runConfig struct {
 	grace                            time.Duration
 	mix                              eventMix
 	routes                           routeMix
+	readersPath                      string
+	readers                          []string
+	beforeGenerators                 string
+	listenerPopulation               *listenerPopulation
 	human                            float64
 	live                             int
 	liveResume                       bool
@@ -117,6 +127,10 @@ func runLoad(args []string) error {
 	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too)")
 	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed): a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
 	routeFlag := fs.String("route-mix", "", "route-mix file of the loop population's reads (default: the committed "+defaultRouteMixName+"); the baseline population reads the production routes loadgen holds embedded")
+	readersPath := fs.String("readers", "", "file of reader logins, one per line (default: person-0 through person-6)")
+	beforeGenerators := fs.String("before-generators", "", "Bash command to run after listener setup, before the generators start; a non-zero exit refuses the step")
+	listenerCensusPath := fs.String("listener-census", os.Getenv("LOADTEST_LISTENER_CENSUS"), "counts-only listener census for a local, read-only step without request warmup")
+	preflightMix := fs.String("preflight-mix", "", "send one request per -route-mix line and exit (judged|reported subscriber mode)")
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
 	live := fs.Int("live", -1, "dashboard live sockets (default max(1, round(requests × the highest -schedule factor / 30)))")
 	liveResume := fs.Bool("live-resume", false, "each dashboard live socket reopens subscribing with since its last event id, after the dashboard's backoff, and its reconnects are recorded")
@@ -130,7 +144,7 @@ func runLoad(args []string) error {
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
 	heapSamples := fs.Bool("heap-samples", false, "read Dispatch's heap profile (/debug/pprof/heap) every 15 s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures")
 	out := fs.String("out", "", "output directory (required)")
-	name := fs.String("name", "", "step name (default: the -out directory's name)")
+	name := fs.String("name", "", "step name: at most 184 ASCII letters, digits, '.', '_' or '-' (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
@@ -199,6 +213,12 @@ func runLoad(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *preflightMix != "" {
+		if !validSubscriberMode(*preflightMix) || *routeFlag == "" || *loopSeedPath != "" || replay {
+			return errors.New("-preflight-mix needs judged or reported, an explicit -route-mix and a single seed.json population")
+		}
+		return preflightRouteMix(ep, routes, *seedPath, *readersPath, *preflightMix, *rngSeed)
+	}
 	baselineRoutes := routes
 	if bothSeeds {
 		if baselineRoutes, err = loadRouteMix(""); err != nil {
@@ -233,6 +253,8 @@ func runLoad(args []string) error {
 		return fmt.Errorf("%s applies only to -source replay", strings.Join(replayOnly, ", "))
 	case replay && *loopSeedPath != "":
 		return fmt.Errorf("-loop-seed applies only to -source %s: a replay sends the bundle's own writes", sourceRequests)
+	case replay && *readersPath != "":
+		return fmt.Errorf("-readers applies only to -source %s: a replay uses the bundle's own callers", sourceRequests)
 	case replay && *pollsSeedPath != "":
 		return fmt.Errorf("-polls-seed applies only to -source %s: a replay sends the bundle's own writes", sourceRequests)
 	case *loopSeedPath != "" && !bothSeeds && *pollsSeedPath != "":
@@ -285,6 +307,17 @@ func runLoad(args []string) error {
 	case *editorDocs < 1:
 		return fmt.Errorf("-editor-docs must be at least 1")
 	}
+	var listenerPlan *listenerPopulation
+	if *listenerCensusPath != "" {
+		if replay || *loopSeedPath != "" || ef.allowForeign || *events != 0 || *warmup != 0 || *editors != 0 || *live > 0 || *restartAt != 0 {
+			return errors.New("--listener-census needs a local read-only run with --warmup 0 and no editors, dashboard sockets or in-window restart")
+		}
+		*live = 0
+		listenerPlan, err = readListenerPopulation(*listenerCensusPath, *sessions, *duration)
+		if err != nil {
+			return err
+		}
+	}
 	loopFlags := loopSessionFlags{unitStarts: *unitStarts, unitLife: *unitLife, listeners: *loopListeners,
 		driverTopics: *driverTopics, deadline: *receiptDeadline}
 	loopEndpoints, err := loopFlags.check(*loopSeedPath != "")
@@ -302,6 +335,12 @@ func runLoad(args []string) error {
 	if *out == "" {
 		return fmt.Errorf("-out is required")
 	}
+	if *name == "" {
+		*name = filepath.Base(filepath.Clean(*out))
+	}
+	if !stepName.MatchString(*name) {
+		return fmt.Errorf("-name must contain at most 184 ASCII letters, digits, '.', '_' or '-': the user agent must fit Dispatch's 256-byte access-log field with a uint64 sequence and the longest conditional tag")
+	}
 	var copyMeta json.RawMessage
 	if *copyMetaPath != "" {
 		if copyMeta, err = readCopyMeta(*copyMetaPath); err != nil {
@@ -312,6 +351,7 @@ func runLoad(args []string) error {
 	var loop *loopSeed
 	var polls *pollsSeed
 	var rs *replaySetup
+	var readers []string
 	switch {
 	case replay:
 		o, err := rf.options(*rngSeed)
@@ -327,6 +367,9 @@ func runLoad(args []string) error {
 			*live = 2
 		}
 	default:
+		if readers, err = readReaders(*readersPath); err != nil {
+			return err
+		}
 		if *loopSeedPath != "" {
 			if loop, err = readLoopSeed(*loopSeedPath); err != nil {
 				return err
@@ -338,6 +381,9 @@ func runLoad(args []string) error {
 				return err
 			}
 			if err := checkRouteMixSeed(routes, loop); err != nil {
+				return err
+			}
+			if err := bindRouteSeedIDs(routes, ""); err != nil {
 				return err
 			}
 		}
@@ -352,6 +398,9 @@ func runLoad(args []string) error {
 				return err
 			}
 			if err := checkRouteMixSeed(baselineRoutes, nil); err != nil {
+				return err
+			}
+			if err := bindRouteSeedIDs(baselineRoutes, *seedPath); err != nil {
 				return err
 			}
 			if baselineRoutes.usesPolls() || *pollsSeedPath != "" {
@@ -379,9 +428,6 @@ func runLoad(args []string) error {
 	if *liveStale < 0 || *liveStale > *live || (*liveStale > 0 && (!*liveResume || *restartAt == 0)) {
 		return fmt.Errorf("-live-stale must be 0 to -live (%d), and needs -live-resume and -restart-at", *live)
 	}
-	if *name == "" {
-		*name = filepath.Base(filepath.Clean(*out))
-	}
 	serverCPUs := os.Getenv("LOADTEST_SERVER_CPUS")
 	serverCPUCount, err := serverCPUCountOf(serverCPUs, os.Getenv("LOADTEST_SERVER_CPU_COUNT"))
 	if err != nil {
@@ -398,7 +444,9 @@ func runLoad(args []string) error {
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
 		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes,
-		loopFactor: *loopFactor, generatorRole: *generatorRole,
+		readersPath: *readersPath, readers: readers, beforeGenerators: *beforeGenerators,
+		listenerPopulation: listenerPlan,
+		loopFactor:         *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
 		rngSeed: *rngSeed, natsConns: *natsConns, schedule: sched, recoveryRefP99: refP99,
@@ -471,6 +519,7 @@ type session struct {
 
 type reqRec struct {
 	route       string
+	seq         uint64
 	status      int
 	code        string
 	tolerated   bool
@@ -486,6 +535,7 @@ type routeSummary struct {
 	Scheduled          int            `json:"scheduled"`
 	DroppedInflightCap int            `json:"dropped_inflight_cap"`
 	Failures           int            `json:"failures"`
+	Answered           int            `json:"answered"`
 	Tolerated          int            `json:"tolerated,omitempty"`
 	LatencyMs          stat           `json:"latency_ms"`
 	Status             map[string]int `json:"status"`
@@ -517,6 +567,8 @@ type summaryConfig struct {
 	Dashboard     string   `json:"dashboard"`
 	EventMix      eventMix `json:"event_mix"`
 	RouteMix      string   `json:"route_mix"`
+	Readers       string   `json:"readers,omitempty"`
+	ReaderCount   int      `json:"reader_count,omitempty"`
 	LoopSeed      string   `json:"loop_seed,omitempty"`
 	LoopPlanID    string   `json:"loop_plan_id,omitempty"`
 	PollsSeed     string   `json:"polls_seed,omitempty"`
@@ -708,13 +760,74 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	reg := st.registerSessions(ctx, ns)
 	st.startHeartbeat(ctx, reg)
+	if err := st.checkSubscribers(ctx, a, reg); err != nil {
+		cancel()
+		return err
+	}
+	var census *censusRegistrar
+	if cfg.listenerPopulation != nil {
+		census = &censusRegistrar{plan: cfg.listenerPopulation, listener: reg.listener, log: lg}
+		if err := census.start(ctx, sf.Issues[0]); err != nil {
+			cancel()
+			return err
+		}
+		if err := census.readBack(ctx, "start"); err != nil {
+			cancel()
+			return err
+		}
+	}
 	lp := st.startLoopSessions(ctx, ns)
+	var stopLoop func()
+	if lp != nil {
+		stopLoop = sync.OnceFunc(lp.stop)
+		defer func() {
+			cancel()
+			stopLoop()
+		}()
+	}
+	if cfg.beforeGenerators != "" {
+		lg.Print("running -before-generators command")
+		if err := runBeforeGenerators(ctx, cfg.beforeGenerators, lg.Writer()); err != nil {
+			cancel()
+			return err
+		}
+		if !cfg.allowForeign {
+			stack, err := loadStack(cfg.ep.stack)
+			if err != nil {
+				cancel()
+				return fmt.Errorf("read stack after -before-generators: %w", err)
+			}
+			pids := stack.PIDs.byName()
+			for _, name := range []string{"dispatch", "postgres"} {
+				st.cfg.ep.pids[name] = pids[name]
+			}
+			meta.PIDs = st.cfg.ep.pids
+			meta.GOMAXPROCS, meta.GOMAXPROCSError = readDispatchGOMAXPROCS(meta.PIDs["dispatch"])
+			if err := gomaxprocsRefusal(meta); err != nil {
+				writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
+				lg.Print(err)
+				cancel()
+				return err
+			}
+		}
+	}
 
 	ed := st.startEditors(ctx)
 	st.openWindow(time.Now())
 	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
 	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
 	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
+	var censusEnd chan error
+	if census != nil {
+		censusEnd = make(chan error, 1)
+		go func() {
+			if !sleepUntil(ctx, st.winEnd) {
+				censusEnd <- ctx.Err()
+				return
+			}
+			censusEnd <- census.readBack(ctx, "end")
+		}()
+	}
 
 	live := st.startDashboard(ctx, dashURL, a)
 	var generators []<-chan struct{}
@@ -752,6 +865,10 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	lg.Printf("generators done at %s; grace %s", time.Since(st.start).Round(time.Second), cfg.grace)
 	time.Sleep(cfg.grace)
+	var censusErr error
+	if censusEnd != nil {
+		censusErr = <-censusEnd
+	}
 	pr.wait()
 	cancel()
 	if ed != nil {
@@ -768,13 +885,21 @@ func execute(cfg runConfig, sf seedFile) error {
 	if ns.relay != nil {
 		ns.relay.writeFrames(cfg.out, st.ids, lg)
 	}
-	if lp != nil {
-		lp.stop()
+	if stopLoop != nil {
+		stopLoop()
+	}
+	if censusErr != nil {
+		return censusErr
 	}
 
 	sum := st.buildSummary(ns, lp, reg, live, ed, pr)
 	sum.BoxBusyBefore, sum.BoxBusyGate = meta.BoxBusyBefore, meta.BoxBusyGate
 	writeJSONFile(filepath.Join(cfg.out, "summary.json"), sum, 0o644, lg)
+	if cfg.replay == nil {
+		if err := st.writeWindowRequests(); err != nil {
+			return fmt.Errorf("write window-requests.txt: %w", err)
+		}
+	}
 	end := readPGClock(context.Background(), cfg.ep.pg)
 	logPGClock(lg, "end", end)
 	meta.PGClock.End = &end
@@ -805,6 +930,79 @@ func execute(cfg runConfig, sf seedFile) error {
 	return nil
 }
 
+func runBeforeGenerators(ctx context.Context, command string, output io.Writer) error {
+	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+	cmd.Stdout, cmd.Stderr = output, output
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("-before-generators: %w", err)
+	}
+	return nil
+}
+
+func preflightRouteMix(ep endpoints, routes routeMix, seedPath, readersPath, mode string, seed uint64) error {
+	if seedPath == "" {
+		seedPath = filepath.Join(loadtestRoot(), "seed.json")
+	}
+	sf, err := readSeed(seedPath)
+	if err != nil {
+		return err
+	}
+	if err := checkRouteMixSeed(routes, nil); err != nil {
+		return err
+	}
+	if err := bindRouteSeedIDs(routes, seedPath); err != nil {
+		return err
+	}
+	readers, err := readReaders(readersPath)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	if err := checkStack(ctx, ep); err != nil {
+		return err
+	}
+	a := newAPI(ep.dispatch, ep.token, 1)
+	defer a.client.CloseIdleConnections()
+	a.client.CheckRedirect = refuseRedirect
+	return preflightRoutes(ctx, a, routes, sf, readers, mode, seed, os.Stdout)
+}
+
+func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, readers []string, mode string, seed uint64, out io.Writer) error {
+	rng := rand.New(rand.NewPCG(seed, requestStream))
+	for _, rt := range routes.Routes {
+		path := rt.render(sf.Issues[rng.IntN(len(sf.Issues))], sf.Projects[rng.IntN(len(sf.Projects))], rng)
+		who := rt.reader(readers, rng)
+		rt.Conditional = false
+		res := rt.call(ctx, a, path, who, "loadgen-preflight/1")
+		if res.err != nil {
+			return fmt.Errorf("preflight %s: %w", rt.Name, res.err)
+		}
+		if res.status != http.StatusOK && !reportedSubscriberRefusal(rt.Template, mode, res) {
+			return fmt.Errorf("preflight %s: HTTP %d %s, want 200", rt.Name, res.status, res.errorCode())
+		}
+		if _, err := fmt.Fprintf(out, "preflight %s: HTTP %d %s\n", rt.Name, res.status, res.errorCode()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reportedSubscriberRefusal(template, mode string, res callResult) bool {
+	route := verdictHole.ReplaceAllStringFunc(routeTemplatePath(template), func(hole string) string {
+		if hole == "{key}" || hole == "{largest_asks_key}" {
+			return "{key}"
+		}
+		return "{id}"
+	})
+	if !reportOnly("GET "+route, mode) || res.status != http.StatusServiceUnavailable {
+		return false
+	}
+	if strings.HasPrefix(route, "/api/v1/") {
+		return res.code == apicode.EnvoyUnavailable.V1Name() || res.code == apicode.EnvoyRefilling.V1Name()
+	}
+	return res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name()
+}
+
 type step struct {
 	cfg                     runConfig
 	lg                      *log.Logger
@@ -814,6 +1012,7 @@ type step struct {
 	ids                     []string
 	marker                  atomic.Int64
 	inflight                atomic.Int64
+	requestSeq              atomic.Uint64
 	start, winStart, winEnd time.Time
 	consumers               streamConsumers
 	restart                 *restarter
@@ -876,7 +1075,11 @@ func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 	if cfg.replay != nil {
 		return newReplayStep(cfg, lg, nonce)
 	}
-	st := &step{cfg: cfg, sf: sf, lg: lg, nonce: nonce, ids: make([]string, cfg.sessions)}
+	stable := cfg.sessions
+	if cfg.listenerPopulation != nil {
+		stable -= cfg.listenerPopulation.churn
+	}
+	st := &step{cfg: cfg, sf: sf, lg: lg, nonce: nonce, ids: make([]string, stable)}
 	for i := range st.ids {
 		st.ids[i] = sessionID(i)
 	}
@@ -896,7 +1099,7 @@ func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 		name, seedPath = populationLoop, cfg.loopSeedPath
 	}
 	pop := newPopulation(name, seedPath, sf, cfg.loop, cfg.mix, cfg.routes,
-		cfg.events, cfg.requests, eventStream, requestStream, cfg.sessions)
+		cfg.events, cfg.requests, eventStream, requestStream, stable)
 	if cfg.loop == nil {
 		pop.polls = cfg.polls
 	}
@@ -1066,7 +1269,7 @@ type requestLoad struct {
 func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
 	load = &requestLoad{
 		recs:   newCollector[reqRec](1 << 16),
-		routes: map[string]routeSchedule{},
+		routes: make(map[string]routeSchedule, len(p.routes.Routes)),
 		pace:   newPacer(st.start, st.winStart, st.winEnd),
 	}
 	closed := make(chan struct{})
@@ -1074,41 +1277,97 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		defer close(closed)
 		var wg sync.WaitGroup
 		defer wg.Wait()
+		agentPrefix := "loadgen/1 " + st.cfg.name + " "
 		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
 			rt, path, id := st.requestRead(p, r)
+			send := st.takeRequestSlot()
 			if in {
 				rs := load.routes[rt.Name]
 				rs.scheduled++
-				load.routes[rt.Name] = rs
-			}
-			if st.inflight.Load() >= maxRequestsInFlight {
-				if in {
-					rs := load.routes[rt.Name]
+				if !send {
 					rs.dropped++
-					load.routes[rt.Name] = rs
 					load.dropped.Add(1)
 				}
+				load.routes[rt.Name] = rs
+			}
+			if !send {
 				return
 			}
-			st.inflight.Add(1)
+			seq := st.requestSeq.Add(1)
 			wg.Go(func() {
 				defer st.inflight.Add(-1)
-				res, _ := a.sendRoute(ctx, rt, path, id)
+				res := rt.call(ctx, a, path, id, agentPrefix+strconv.FormatUint(seq, 10))
 				if !in {
 					return
 				}
-				load.recs.add(routeRecord(rt, res))
+				rec := routeRecord(rt, res)
+				rec.seq = seq
+				load.recs.add(rec)
 			})
 		})
 	}()
 	return load, closed
 }
 
+func (st *step) takeRequestSlot() bool {
+	for n := st.inflight.Load(); n < maxRequestsInFlight; n = st.inflight.Load() {
+		if st.inflight.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *step) writeWindowRequests() (err error) {
+	f, err := os.Create(filepath.Join(st.cfg.out, "window-requests.txt"))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	w := bufio.NewWriter(f)
+	for _, p := range st.pops {
+		for _, r := range p.rs {
+			line := strconv.AppendUint(w.AvailableBuffer(), r.seq, 10)
+			line = append(line, ' ')
+			line = append(line, r.route...)
+			if r.status == 0 {
+				line = append(line, unansweredRequest...)
+			}
+			line = append(line, '\n')
+			if _, err := w.Write(line); err != nil {
+				return err
+			}
+		}
+	}
+	return w.Flush()
+}
+
 func routeRecord(rt *route, res callResult) reqRec {
 	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
 		tolerated: rt.Conditional && res.err == nil && res.status == http.StatusNotModified,
 		at:        res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
+}
+
+func requestAgentParts(agent string) (step string, seq uint64, tag string, ok bool) {
+	rest, found := strings.CutPrefix(agent, "loadgen/1 ")
+	if !found {
+		return
+	}
+	step, rest, found = strings.Cut(rest, " ")
+	if !found || step == "" {
+		return
+	}
+	number, tag, _ := strings.Cut(rest, " ")
+	seq, err := strconv.ParseUint(number, 10, 64)
+	if err != nil || seq == 0 {
+		return
+	}
+	switch tag {
+	case "", "loadgen-route-cost/references-to", "loadgen-route-cost/references-from", conditionalAgent, conditionalUnvalidatedAgent:
+		ok = true
+	}
+	return
 }
 
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
@@ -1120,16 +1379,12 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 	if rt.usesPolls() {
 		return rt, rt.renderPolls(is, project, p.polls, r)
 	}
-	return rt, rt.render(is, project)
+	return rt, rt.render(is, project, r)
 }
 
 func (st *step) requestRead(p *population, r *rand.Rand) (*route, string, who) {
 	rt, path := st.requestPath(p, r)
-	reader := who{}
-	if rt.Person {
-		reader.person = fmt.Sprintf("person-%d", r.IntN(7))
-	}
-	return rt, path, reader
+	return rt, path, rt.reader(st.cfg.readers, r)
 }
 
 type probes struct {
@@ -1261,6 +1516,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			Step: cfg.name, EventsPerS: cfg.events, Sessions: cfg.sessions, RequestsPerS: cfg.requests, Live: cfg.live,
 			Dashboard: cfg.dashboard,
 			EventMix:  cfg.mix, RouteMix: cfg.routes.Source, Human: cfg.human, WarmupS: cfg.warmup.Seconds(),
+			Readers: cfg.readersPath, ReaderCount: len(cfg.readers),
 			LoopSeed: cfg.loopSeedPath, LoopPlanID: cfg.loopPlanID(),
 			PollsSeed:  cfg.pollsSeedPath,
 			LoopFactor: cfg.loopFactor, GeneratorRole: cfg.generatorRole,
@@ -1485,10 +1741,11 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 		all = append(all, ms)
 		wait = append(wait, float64(r.connWait)/1e6)
 		refusals.add(r.transport, r.connFailure, r.status, r.code, ms)
+		rs := out.Routes[r.route]
 		if r.status != 0 {
 			out.Answered++
+			rs.Answered++
 		}
-		rs := out.Routes[r.route]
 		if rs.Status == nil {
 			rs.Status = map[string]int{}
 		}
