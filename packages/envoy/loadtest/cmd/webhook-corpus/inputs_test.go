@@ -40,6 +40,26 @@ func copyDir(t *testing.T, src string) string {
 	return dst
 }
 
+func (p plant) in(t *testing.T, github, slack string) {
+	t.Helper()
+	dir := github
+	if p.slack {
+		dir = slack
+	}
+	path := filepath.Join(dir, p.file)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := bytes.Replace(b, []byte(p.old), []byte(p.new), 1)
+	if bytes.Equal(planted, b) {
+		t.Fatalf("%s holds no %q to replace", p.file, p.old)
+	}
+	if err := os.WriteFile(path, planted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func mixLoading(t *testing.T, file string, slack bool) string {
 	t.Helper()
 	mix, err := readMix(provisionalMix)
@@ -77,22 +97,7 @@ func refuses(t *testing.T, rows []plant) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			github, slack := copyDir(t, recordedDir), copyDir(t, slackDir)
-			dir := github
-			if row.slack {
-				dir = slack
-			}
-			path := filepath.Join(dir, row.file)
-			b, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			planted := bytes.Replace(b, []byte(row.old), []byte(row.new), 1)
-			if bytes.Equal(planted, b) {
-				t.Fatalf("%s holds no %q to replace", row.file, row.old)
-			}
-			if err := os.WriteFile(path, planted, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			row.in(t, github, slack)
 			out := filepath.Join(t.TempDir(), "corpus")
 			code, stderr := generate("-mix", mixLoading(t, row.file, row.slack), "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
 			if code != 1 {
@@ -112,6 +117,33 @@ func refuses(t *testing.T, rows []plant) {
 				t.Errorf("a refused run wrote %s (stat: %v)", manifestName, err)
 			}
 		})
+	}
+}
+
+func TestTheGeneratorNamesEveryRefusedPayloadOfTheMix(t *testing.T) {
+	t.Parallel()
+	github, slack := copyDir(t, recordedDir), copyDir(t, slackDir)
+	rows := []plant{
+		{file: "check_run-created.json", old: "https://example.invalid/", new: "https://check-run.example.com/"},
+		{file: "workflow_run-requested.json", old: "scrubbed-login-3@example.invalid", new: "scrubbed-login-3@workflow-run.example.com"},
+		{file: "issue_comment-created.json", old: "You are totally right!", new: "See issue-comment.example.com."},
+		{slack: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"https://slack.example.com"`},
+	}
+	for _, row := range rows {
+		row.in(t, github, slack)
+	}
+	code, stderr := generate("-mix", provisionalMix, "-seed", "1", "-out", filepath.Join(t.TempDir(), "corpus"), "-payloads", github, "-slack", slack)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1; stderr:\n%s", code, stderr)
+	}
+	payloads := []string{"the derived payload workflow_run-in_progress.json (from workflow_run-requested.json)"}
+	for _, row := range rows {
+		payloads = append(payloads, row.file)
+	}
+	for _, payload := range payloads {
+		if !strings.Contains(stderr, "refused: "+payload+": ") {
+			t.Errorf("the refusal has no finding of %s:\n%s", payload, stderr)
+		}
 	}
 }
 

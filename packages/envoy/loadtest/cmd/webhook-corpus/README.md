@@ -49,6 +49,9 @@ The committed provisional mix produces 10,301 files: 10,291 bodies, eight derive
   `SlackSignature`, the listener's own (`internal/verify`), the forms `webhooksig.Github` and
   `webhooksig.Slack` check. The secret is a test value, no secret: a replay that gives each send a
   new delivery id, and every Slack replay, whose signature holds the time, signs again with it.
+- The same mix, seed, payloads and schemas give the same bytes.
+  One goroutine makes every draw of the seed, in delivery order: a draw made by a writer would let the scheduler change the output.
+  At most `GOMAXPROCS` bodies are written, hashed and signed at once, each writer with one of that many padding buffers.
 - Sizes: each route with at least 100 mixed deliveries samples its histogram at evenly spaced
   quantile midpoints, the smallest given to the delivery of the smallest payload. A route with
   2–99 deliveries keeps those samples except at the nearest-rank p50 and p99 positions, which
@@ -582,12 +585,13 @@ GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheCorpusHoldsItsLarge
 
 Use the same flags with each name below.
 The tests generate large corpora in temporary directories and remove them through `TestMain` or `t.TempDir`.
-Several tests generate another full corpus, so allow several GB of scratch space.
+`TestTheCorpusHoldsItsLargeBodies` writes one full corpus, 822 MB, and `TestAMixFileIsBuiltFromAReading` writes a smaller one without the large bodies, so allow 2 GB of scratch space.
 Whole-package suites run in CI, not an issue pod.
 
 | Test | Behavior |
 | --- | --- |
-| `TestAMixFileIsBuiltFromAReading` | Build from the captured action-labelled API answer, including both Slack kinds, with expectations computed from the read itself, and generate its corpus once (`sharedReadCorpus`). |
+| `TestAMixFileIsBuiltFromAReading` | Build from the captured action-labelled API answer, including both Slack kinds, with expectations computed from the read itself, and generate its corpus once, through the command and without the large bodies (`sharedReadCorpus`). |
+| `TestTheGeneratorNamesEveryRefusedPayloadOfTheMix` | Plant a real host in four recorded files of the whole provisional mix at once, and want a finding of each file and of the payload derived from one of them. |
 | `TestTheGeneratorRefusesARealHost` | Refuse a host other than `example.invalid`, naming it as the refusal prints it: a URL's, an email's, a bot noreply email's and a text's host; a URL's host as the scan reads its authority: with an `_`, a `%2E`, a leading `-` or `.` or a comma in it, a longer name that starts with `example.invalid`, an IPv4 or IPv6 address, in parentheses, before a sentence's period or a backtick, before a space and another host, or with text after its colon or port; a URL's `example.invalid` that a backtick, a `]`, a `\.`, a `\|` or a `"` joins to another name, naming the whole run and the other name; a host right after a bare `@`; a bare host under a country code (`mycompany.de`, `www.evil.de` after a URL, a scheme-relative URL's, one after a URL and a newline), under `.internal` and under `.local`; a file name the exemption list does not hold as written (`notes.md`, `docs.md`, `README.MD`), also in a URL's path (the `notes.md` of `https://example.invalid/o/r/blob/main/notes.md`); a bare host written in Unicode, named as the text writes it (`evil.рф`, `пример.рф`, `evil.中国`, `evil。de`, `evil．de`, and `bücher.de` whole, not as `cher.de`); and a name IDNA cannot convert, named whole (`ab--cd.zz`, whose label has `--` in its third and fourth places). |
 | `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |
 | `TestTheGeneratorRefusesAURLThatCarriesUserinfo` | Refuse URL userinfo without printing its user or password, each row's user its own: a user alone, a user and password, a port, an email as the user, a raw `@` in the password, punctuation before the `@` with a real host after it, an upper-case URL with a port and a URL in a login field. |

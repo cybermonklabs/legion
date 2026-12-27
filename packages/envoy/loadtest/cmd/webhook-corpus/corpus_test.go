@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,10 +46,13 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+func generateArgs(args ...string) []string {
+	return append([]string{"-payloads", recordedDir, "-slack", slackDir, "-schemas", schemasDir}, args...)
+}
+
 func generate(args ...string) (int, string) {
-	all := append([]string{"-payloads", recordedDir, "-slack", slackDir, "-schemas", schemasDir}, args...)
 	var stdout, stderr bytes.Buffer
-	code := run(all, &stdout, &stderr)
+	code := run(generateArgs(args...), &stdout, &stderr)
 	return code, stderr.String()
 }
 
@@ -89,11 +91,8 @@ func sharedReadCorpus(t *testing.T) (mixPath, dir string) {
 			sharedRead.err = fmt.Sprintf("the mix builder: exit %d: %s", code, stderr.String())
 			return
 		}
-		if _, err := writeCorpus(generateConfig{
-			mixPath: sharedRead.mix, seed: 1, out: sharedRead.dir,
-			payloads: recordedDir, slack: slackDir, schemas: schemasDir, withoutLargeBodies: true,
-		}); err != nil {
-			sharedRead.err = fmt.Sprintf("the corpus of the built mix: %v", err)
+		if code := runGenerate(generateConfig{withoutLargeBodies: true}, generateArgs("-mix", sharedRead.mix, "-seed", "1", "-out", sharedRead.dir), &stdout, &stderr); code != 0 {
+			sharedRead.err = fmt.Sprintf("the corpus of the built mix: exit %d: %s", code, stderr.String())
 		}
 	})
 	if sharedRead.err != "" {
@@ -461,28 +460,24 @@ func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 			meta.PaddingField != "check_run.output.text" {
 			t.Errorf("CI-lane manifest metadata: %+v", meta)
 		}
-		workers := min(len(phase), max(1, runtime.GOMAXPROCS(0)))
 		sizes := make([]int64, len(phase))
 		t.Run("bodies", func(t *testing.T) {
-			for worker := range workers {
-				t.Run(fmt.Sprintf("worker %d", worker), func(t *testing.T) {
+			for i, line := range phase {
+				t.Run(strconv.Itoa(line.Delivery), func(t *testing.T) {
 					t.Parallel()
-					for i := worker; i < len(phase); i += workers {
-						line := phase[i]
-						size := requireBody(t, line)
-						want := int64(2_097_152)
-						if i == 288 {
-							want = 624_418
-						}
-						if line.Delivery != 10_003+i || size != want {
-							t.Errorf("phase body %d: delivery %d and %d bytes, want delivery %d and %d bytes", i, line.Delivery, size, 10_003+i, want)
-						}
-						remainder := size % 131_072
-						if (i < 288 && remainder != 0) || (i == 288 && remainder != 100_130) {
-							t.Errorf("phase body %d: final chunk %d bytes, only the last body's final chunk may be partial (100,130 bytes)", i, remainder)
-						}
-						sizes[i] = size
+					size := requireBody(t, line)
+					want := int64(2_097_152)
+					if i == 288 {
+						want = 624_418
 					}
+					if line.Delivery != 10_003+i || size != want {
+						t.Errorf("phase body %d: delivery %d and %d bytes, want delivery %d and %d bytes", i, line.Delivery, size, 10_003+i, want)
+					}
+					remainder := size % 131_072
+					if (i < 288 && remainder != 0) || (i == 288 && remainder != 100_130) {
+						t.Errorf("phase body %d: final chunk %d bytes, only the last body's final chunk may be partial (100,130 bytes)", i, remainder)
+					}
+					sizes[i] = size
 				})
 			}
 		})

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -9,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"io/fs"
 	"math/rand/v2"
@@ -20,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/webhooksig"
 )
@@ -380,9 +379,6 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		for remaining := ciLaneBytes; remaining > 0; remaining -= ciLaneBody {
 			sizes = append(sizes, min(remaining, ciLaneBody))
 		}
-		if smallest := slices.Min(sizes); smallest < int64(len(phasePayload.natural)) {
-			return "", fmt.Errorf("%s: its payload is larger than %d bytes", phasePayload.key, smallest)
-		}
 		phase = manifestPhase{
 			Minutes: ciLaneMinutes, BodyBytes: ciLaneBytes, ChunkBytes: ciLaneChunk,
 			Source: phasePayload.file, SourceSHA256: phasePayload.sha256,
@@ -396,15 +392,24 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		scratch <- nil
 	}
 	var writers sync.WaitGroup
+	var failed atomic.Bool
 	write := func(n int, p *payload, target int64, large *largeBody) {
 		padding := <-scratch
+		if failed.Load() {
+			scratch <- padding
+			return
+		}
 		body := p.body(target, rng, &padding)
 		var id string
 		if p.key.Route == "github" {
 			id = deliveryID(rng)
 		}
 		writers.Go(func() {
-			written[n-1] = writeDelivery(cfg.out, n, p, body, id, large)
+			d := writeDelivery(cfg.out, n, p, body, id, large)
+			if d.err != nil {
+				failed.Store(true)
+			}
+			written[n-1] = d
 			scratch <- padding
 		})
 	}
@@ -423,19 +428,18 @@ func writeCorpus(cfg generateConfig) (string, error) {
 	writers.Wait()
 
 	w := &corpusWriter{dir: cfg.out}
-	if err := w.openIndex(); err != nil {
-		return "", err
-	}
+	var index bytes.Buffer
+	encoder := json.NewEncoder(&index)
 	for _, d := range written {
 		if d.err != nil {
 			return "", d.err
 		}
 		w.add(d.file)
-		if err := w.encoder.Encode(d.line); err != nil {
+		if err := encoder.Encode(d.line); err != nil {
 			return "", err
 		}
 	}
-	if err := w.closeIndex(); err != nil {
+	if err := w.file(deliveriesName, index.Bytes()); err != nil {
 		return "", err
 	}
 
@@ -488,14 +492,9 @@ func writeCorpus(cfg generateConfig) (string, error) {
 }
 
 type corpusWriter struct {
-	dir       string
-	files     []manifestFile
-	bytes     int64
-	index     *os.File
-	indexBuf  *bufio.Writer
-	indexHash hash.Hash
-	indexSize int64
-	encoder   *json.Encoder
+	dir   string
+	files []manifestFile
+	bytes int64
 }
 
 func (w *corpusWriter) file(rel string, b []byte) error {
@@ -519,29 +518,6 @@ func writeFile(dir, rel string, b []byte) (manifestFile, error) {
 	return manifestFile{Path: rel, Bytes: int64(len(b)), SHA256: sha256Hex(b)}, nil
 }
 
-func (w *corpusWriter) openIndex() error {
-	f, err := os.Create(filepath.Join(w.dir, deliveriesName))
-	if err != nil {
-		return err
-	}
-	w.index, w.indexHash = f, sha256.New()
-	w.indexBuf = bufio.NewWriter(io.MultiWriter(f, w.indexHash, (*counter)(&w.indexSize)))
-	w.encoder = json.NewEncoder(w.indexBuf)
-	return nil
-}
-
-func (w *corpusWriter) closeIndex() error {
-	if err := w.indexBuf.Flush(); err != nil {
-		return err
-	}
-	if err := w.index.Close(); err != nil {
-		return err
-	}
-	w.files = append(w.files, manifestFile{Path: deliveriesName, Bytes: w.indexSize, SHA256: hex.EncodeToString(w.indexHash.Sum(nil))})
-	w.bytes += w.indexSize
-	return nil
-}
-
 type writtenDelivery struct {
 	file manifestFile
 	line deliveryLine
@@ -549,6 +525,9 @@ type writtenDelivery struct {
 }
 
 func writeDelivery(dir string, n int, p *payload, body []byte, id string, large *largeBody) writtenDelivery {
+	if large != nil && int64(len(body)) != large.Bytes {
+		return writtenDelivery{err: fmt.Errorf("%s: its payload is larger than %d bytes", p.key, large.Bytes)}
+	}
 	file, err := writeFile(dir, fmt.Sprintf("bodies/%05d.json", n), body)
 	if err != nil {
 		return writtenDelivery{err: err}
@@ -591,11 +570,4 @@ func deliveryID(rng *rand.Rand) string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-type counter int64
-
-func (c *counter) Write(b []byte) (int, error) {
-	*c += counter(len(b))
-	return len(b), nil
 }

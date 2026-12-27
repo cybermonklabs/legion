@@ -21,7 +21,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return runScan(args[1:], stdout, stderr)
 		}
 	}
-	return runGenerate(args, stdout, stderr)
+	return runGenerate(generateConfig{}, args, stdout, stderr)
 }
 
 func fail(stderr io.Writer, me string, err error) int {
@@ -37,7 +37,7 @@ func fail(stderr io.Writer, me string, err error) int {
 	return 1
 }
 
-func runGenerate(args []string, stdout, stderr io.Writer) int {
+func runGenerate(cfg generateConfig, args []string, stdout, stderr io.Writer) int {
 	const me = "webhook-corpus"
 	flags := flag.NewFlagSet(me, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -46,7 +46,6 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Writes 10,000 mixed deliveries, two check_run minute templates and 289 CI-lane bodies (604,604,194 bytes).")
 		flags.PrintDefaults()
 	}
-	var cfg generateConfig
 	flags.StringVar(&cfg.mixPath, "mix", "", "the mix file (required)")
 	flags.Uint64Var(&cfg.seed, "seed", 0, "the seed of the order, the delivery ids and the padding (required)")
 	flags.StringVar(&cfg.out, "out", "", "the corpus's directory, new or empty (required)")
