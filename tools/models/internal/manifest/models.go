@@ -443,7 +443,7 @@ func runnerDepth(o object) Depth {
 		}
 		sim := o.obj("simulate")
 		base, _ := ParseSeed(sim.text("seed"))
-		total, _ := strconv.ParseUint(number(sim, "samples").String(), 10, 64)
+		total, _ := strconv.ParseUint(shardedSamples(sim).String(), 10, 64)
 		for i := range legs {
 			leg := &legs[i]
 			if leg.Part.sharded() {

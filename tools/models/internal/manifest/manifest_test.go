@@ -224,7 +224,7 @@ func TestCIPartsRequireEachWitnessAndFaultOnce(t *testing.T) {
 }
 
 func TestCIPartsDivideInterleavedSamples(t *testing.T) {
-	f, _ := ciPartFixture(t)
+	f, parts := ciPartFixture(t)
 	legs := f.load().Models()[0].Depths["ci"].Legs
 	for i, want := range []struct {
 		part           Part
@@ -241,6 +241,16 @@ func TestCIPartsDivideInterleavedSamples(t *testing.T) {
 			t.Errorf("leg %s=%+v, want %+v with four shards", got.Name, got, want)
 		}
 	}
+	f.depth("ci")["simulate"].(fields)["sharded_samples"] = 12000
+	ci := f.load().Models()[0].Depths["ci"]
+	for i, seed := range []string{"0x0", "0x10000000000", "0x20000000000", "0x30000000000"} {
+		if leg := ci.Legs[i+1]; leg.Samples != 3000 || leg.Seed != seed {
+			t.Errorf("leg %s=%+v, want 3000 samples from %s", leg.Name, leg, seed)
+		}
+	}
+	if ci.Simulate.Samples != "10001" {
+		t.Errorf("sharded_samples changed the depth's samples to %s", ci.Simulate.Samples)
+	}
 	var total uint64
 	for i, expected := range []uint64{4, 3, 3} {
 		seed, samples, ok := SampleShard(5, 10, uint64(i), 3)
@@ -252,6 +262,13 @@ func TestCIPartsDivideInterleavedSamples(t *testing.T) {
 	if total != 10 {
 		t.Fatalf("shards covered %d samples, want 10", total)
 	}
+	f.depth("ci")["simulate"].(fields)["sharded_samples"] = 0
+	f.refused("depths.ci.simulate.sharded_samples", "expected a positive integer")
+	f.depth("ci")["simulate"].(fields)["sharded_samples"] = 3
+	f.refused("depths.ci.legs", "more sample shards than samples")
+	f.depth("ci")["simulate"].(fields)["sharded_samples"] = 12000
+	f.depth("ci")["legs"] = parts[:1]
+	f.refused("depths.ci.simulate.sharded_samples", "no part shards the samples")
 }
 
 func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {

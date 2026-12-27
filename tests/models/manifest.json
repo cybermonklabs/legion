@@ -254,6 +254,7 @@
           "simulate": {
             "seed": "0x51a7",
             "samples": 10000,
+            "sharded_samples": 12000,
             "steps": 40,
             "trace_module": "agentsessionSim"
           },
