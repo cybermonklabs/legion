@@ -3501,6 +3501,7 @@
             }
           ],
           "question": "The ask block says one thing.",
+          "question_document": "<id 1>",
           "readings": [],
           "ref": "dispatch://FMT-1/ask/<id 67>",
           "replaced": false,
