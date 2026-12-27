@@ -375,6 +375,7 @@ _MIGRATED_CLICKHOUSE = ("clickhouse_migrated", 1500)
 _EXPANDED_MIGRATED_CLICKHOUSE = ("clickhouse_volume_migrated", 2500)
 
 _CLICKHOUSE_SERVICE = {
+    "telemetry_containers_10_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_13_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_14_test": _MIGRATED_CLICKHOUSE,
