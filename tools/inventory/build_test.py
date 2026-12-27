@@ -76,6 +76,28 @@ COMPUTED_CASE_NAMES = ("HTTP Stop no-answer response: cause is not text",
                        "HTTP Stop no-answer response: no responder")
 
 # `casecap.bun_timeouts.parse_sources` wrote these rows; `BunRowsContractTests` holds them to it.
+# The text the parser reads for each. It is no copy to keep: the files of these names may change.
+CONTRACTS_SOURCES = {
+    COMPUTED_SOURCE: """import { expect, test } from "bun:test";
+
+import noAnswer from "../fixtures/agent-interrupt-no-answer.json";
+import { AgentInterruptNoAnswerResponseSchema } from "./dispatch-api";
+
+for (const { name, valid, value } of noAnswer) {
+  test(`HTTP Stop no-answer response: ${name}`, () => {
+    expect(AgentInterruptNoAnswerResponseSchema.safeParse(value).success).toBe(valid);
+  });
+}
+""",
+    STATIC_SOURCE: """import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { sha256Hex } from "./sha256";
+
+test("digests every length as node:crypto's SHA-256 does", () => {
+  expect(sha256Hex(new Uint8Array())).toBe(createHash("sha256").digest("hex"));
+});
+""",
+}
 CONTRACTS_BUN_ROWS = {
     COMPUTED_SOURCE: {
         "calls": [
@@ -1257,7 +1279,7 @@ class BunComputedNameTests(unittest.TestCase):
 
 class BunRowsContractTests(unittest.TestCase):
     """`build` reads the rows `casecap.bun_timeouts.parse_sources` writes, and the fixture above
-    is that parser's own answer for two sources of `//packages/contracts:bun_test`. This case
+    is that parser's own answer for the two texts of `CONTRACTS_SOURCES`. This case
     runs the parser again and holds the fixture to it, since a hand-written shape cannot witness
     a contract between two components.
 
@@ -1290,7 +1312,7 @@ class BunRowsContractTests(unittest.TestCase):
         if compiler is None:
             self.skipTest("no TypeScript compiler: BUN_TIMEOUT_TYPESCRIPT names none and the "
                           "checkout holds no node_modules/typescript/lib/typescript.js")
-        sources = {path: [path, (self.REPO / path).read_text()] for path in CONTRACTS_BUN_ROWS}
+        sources = {path: [path, text] for path, text in CONTRACTS_SOURCES.items()}
         from casecap import bun_timeouts
         self.assertEqual(bun_timeouts.parse_sources(sources, compiler), CONTRACTS_BUN_ROWS)
 
