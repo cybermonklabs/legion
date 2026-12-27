@@ -80,6 +80,9 @@ func TestGoVAmendedMarkersCase6RestoredConversation(t *testing.T) {
 				t.Fatalf("role read %+v, want position 10", read.req)
 			}
 			r.until("the new message to be given to the host", func() bool {
+				if got := host2.copies.all(); len(got) != 0 {
+					t.Fatalf("Handle ran while SavedSourcePlace was blocked: %+v", got)
+				}
 				busy, err := nativeclient.SessionHostBusy(testwait.Context(t), s2, r.ctx)
 				if err != nil {
 					t.Fatal(err)
