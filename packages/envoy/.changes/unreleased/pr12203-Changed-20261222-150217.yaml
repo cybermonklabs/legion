@@ -15,7 +15,7 @@ body: |-
   Before the pass the repack check reads the copy's byte totals after a plain `VACUUM` of its three tables, which hold only the rows it inserted.
   Its one rewrite of those tables, which needs disk room for a second copy of each, is the `VACUUM FULL` before it reads the byte totals after the pass.
   A 409 `DOC_NEWER_CONTENT` that refuses a stored version by the newer schema version it declares names the element this build cannot read, as the refusal of an undeclared version does, and then the two schema versions; a version that holds no such element is refused naming the two schema versions alone.
-  The task-run-map fill logs unreadable stored versions by their refusal class, without logging stored enum values.
+  The task-run-map fill logs a schema-refused stored version by its refusal class without logging stored enum values, and a corrupt version with its database error.
   `scripts/corpus-copy.sh` now requires `artifact_version_forms` in a night's export and refuses a night that lacks it, naming the table, since a delta row restored without its form row would read as a file version.
 time: 2026-12-22T15:02:17Z
 custom:

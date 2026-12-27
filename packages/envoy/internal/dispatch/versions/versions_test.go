@@ -648,7 +648,15 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		if strings.Contains(logged, marker) {
 			t.Errorf("task run fill logged a stored enum value: %s", logged)
 		}
-		refusal, found := logtest.LineWhere(logtest.JSONLines(t, logged), func(line map[string]any) bool {
+		lines := logtest.JSONLines(t, logged)
+		corrupt, found := logtest.LineWhere(lines, func(line map[string]any) bool {
+			return line["artifact"] == earlier && line["version"] == float64(2)
+		})
+		reason, _ := corrupt["error"].(string)
+		if !found || corrupt["level"] != "ERROR" || !strings.Contains(reason, "delta is not a JSON array") || !strings.Contains(reason, "XX001") {
+			t.Errorf("corrupt version log = %v, found %t, want its database error naming the corrupt delta's reason and SQLSTATE", corrupt, found)
+		}
+		refusal, found := logtest.LineWhere(lines, func(line map[string]any) bool {
 			return line["artifact"] == newer && line["version"] == float64(1)
 		})
 		if !found || refusal["level"] != "ERROR" || refusal["error"] != pmdoc.ErrUnknownElement.Error() {

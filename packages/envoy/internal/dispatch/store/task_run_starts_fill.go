@@ -32,7 +32,11 @@ func FillReadableTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
 	var lastDeferred string
 	return fillTaskRunStarts(ctx, pool, func(version versions.TaskRunStartsCursor, err error) {
 		if version.ArtifactID != lastDeferred {
-			slog.Error("dispatch: defer task run starts for an unreadable version", "artifact", version.ArtifactID, "version", version.Number, "error", pmdoc.RefusalClass(err))
+			logged := slog.AnyValue(err)
+			if class := pmdoc.RefusalClass(err); class != "" {
+				logged = slog.StringValue(class)
+			}
+			slog.Error("dispatch: defer task run starts for an unreadable version", "artifact", version.ArtifactID, "version", version.Number, "error", logged)
 			lastDeferred = version.ArtifactID
 		}
 	})
