@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -31,7 +32,7 @@ type answerMentionFrame struct {
 // A comment the answer route wrote has no comment.created. A Retry of a mention that an edit
 // added to it opens its attempt on the event of the first one, and the session is handed the
 // frame that a comment of the create route in the same thread gives it: a comment.created with
-// the thread, the question of its ask, and the document's name, slug and project.
+// the thread, its ask's question, state, turn and sessions, and the document's name, slug and project.
 func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},{"session_id":"s2","title":"tester","capabilities":["steer"]}]`
@@ -82,8 +83,16 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 		return frames[index]
 	}
 
-	for name, project := range map[string]string{"in an ask's thread on an issue": "TASK", "on a project's document": "OWN"} {
+	for name, row := range map[string]struct {
+		project  string
+		reopened bool
+	}{
+		"in an ask's thread on an issue":                    {project: "TASK"},
+		"in the thread of an ask reopened since the answer": {project: "AGAIN", reopened: true},
+		"on a project's document":                           {project: "OWN"},
+	} {
 		t.Run(name, func(t *testing.T) {
+			project := row.project
 			var comments string
 			thread := map[string]any{}
 			if project == "OWN" {
@@ -123,6 +132,11 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 				map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "body": body})
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit the answer: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			if row.reopened {
+				if _, err := database.Pool.Exec(t.Context(), `update comments set turn = null where id = $1`, answer); err != nil {
+					t.Fatalf("leave the answer with no turn, as one written while its ask was closed: %v", err)
+				}
 			}
 			for _, statement := range []string{
 				`update comment_deliveries set state = 'failed', error = 'not sent', claimed_at = null where comment_id = $1 and state = 'pending'`,
@@ -173,9 +187,20 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 				t.Errorf("the frame puts the comment in the thread of comment %q (reply_to %q), ask %q; want comment %q, ask %q",
 					comment.ThreadRootID, deref(comment.ReplyTo), deref(comment.AskID), root, askID)
 			}
-			type place struct{ name, slug, project, question string }
+			waitingOn := ""
+			if askID != "" && !row.reopened {
+				waitingOn = "human"
+			}
+			if comment.AskWaitingOn != waitingOn {
+				t.Errorf("the frame says that the ask waits on %q, want %q after a session's answer", comment.AskWaitingOn, waitingOn)
+			}
+			type place struct{ name, slug, project, question, state, sessions string }
 			placed := func(payload model.CommentEventPayload) place {
-				return place{payload.ArtifactName, payload.ArtifactSlug, payload.ProjectKey, payload.AskQuestion}
+				return place{payload.ArtifactName, payload.ArtifactSlug, payload.ProjectKey,
+					payload.AskQuestion, payload.AskState, strings.Join(payload.AskSessions, " ")}
+			}
+			if askID != "" && placed(want.Payload).sessions != "s2" {
+				t.Fatalf("the create route's frame names the ask's sessions %q, want s2, which answered in its thread", placed(want.Payload).sessions)
 			}
 			if placed(comment) != placed(want.Payload) {
 				t.Errorf("the frame places the comment at %+v, want %+v as the create route's frame does", placed(comment), placed(want.Payload))
