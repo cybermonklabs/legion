@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -589,6 +590,111 @@ func TestRestoreChecksAccessAfterTheProjectLockAndBeforeReplayingAMark(t *testin
 				t.Fatalf("the repeat changed the accepted key, mark or events: %+v -> %+v", remuted, got)
 			}
 		})
+	}
+}
+
+func TestRevokedThreadMarkReplayDoesNotRevealADeletedRoot(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{inboxMuteEnabled: true})
+	createTestProject(t, handler, countsPublicProject, countsPrivateProject)
+	makeInboxFixtureProjectPrivate(t, database, deps)
+	for _, login := range []string{mentionBob, mentionCarol} {
+		seedMember(t, database, deps, login, "full", countsPrivateProject)
+	}
+	issue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": countsPrivateProject, "title": "Private release"}, "alice"))
+	f := mentionFixture{handler: handler, database: database, issue: issue.Key}
+	path := "/api/v2/issues/" + issue.Key
+	mentioned := map[string]any{"body": "Release notes for " + carolLink}
+	comment := decodeBody[model.Comment](t, f.request(t, "alice", http.MethodPost, path+"/comments", mentioned, http.StatusCreated))
+	message := decodeBody[model.Message](t, f.request(t, "alice", http.MethodPost, path+"/messages", mentioned, http.StatusCreated))
+	ask := decodeBody[model.Ask](t, f.request(t, "alice", http.MethodPost, path+"/asks",
+		map[string]any{"question": "Can " + carolLink + " check this?", "asked_of": mentionBob}, http.StatusCreated))
+	ids := []string{comment.ID, message.ID, ask.ID}
+	rows := []string{"reply:" + comment.ID, "reply:" + message.ID, "reply:" + ask.ID}
+	requireMuteCount(t, handler, mentionCarol, dismissBody(t, database, mentionCarol, rows), len(rows))
+	held, _, _ := newTestServer(t, testServerOptions{store: database})
+	restore := func(id string) *httptest.ResponseRecorder {
+		return keyedRequest(t, held, http.MethodPatch, "/api/v2/me/marks/thread/"+id,
+			map[string]any{"dismissed": false}, mentionCarol, "restore-"+id)
+	}
+	var savedAsk string
+	for _, id := range ids {
+		before := muteMarkSnapshot(t, database, mentionCarol, id)
+		first := restore(id)
+		mark := decodeBody[markV2](t, first)
+		if !before.muted || first.Code != http.StatusOK || replayed(first) || mark.ID != id || mark.Muted ||
+			mark.Dismissed == nil || *mark.Dismissed || mark.ReadThrough == nil {
+			t.Fatalf("expected a new restore for a mentioned reader: %d %s", first.Code, first.Body.String())
+		}
+		if id == ask.ID {
+			savedAsk = first.Body.String()
+		}
+	}
+	snapshot := func() string {
+		t.Helper()
+		var value string
+		err := database.Pool.QueryRow(t.Context(), `select jsonb_build_array(
+			jsonb_agg(k order by k.idempotency_key),
+			(select jsonb_agg(t order by t.thread_id) from user_threads t where t.login = $1),
+			(select count(*) from events where type = 'user_thread_state.updated')
+		)::text from request_keys k where k.login = $1 having count(*) = $2`, mentionCarol, len(ids)).Scan(&value)
+		if err != nil {
+			t.Fatalf("read all three keys, thread marks and event count: %v", err)
+		}
+		return value
+	}
+	by := model.Actor{Kind: "user", ID: "alice"}
+	accessWrite(t, database, "revoke the mentioned reader", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, countsPrivateProject, access.PrincipalPerson, mentionCarol, by)
+		return err
+	})
+	list := f.request(t, mentionCarol, http.MethodGet, "/api/v2/me/marks?kind=thread", nil, http.StatusOK)
+	if marks := decodeBody[page[markV2]](t, list); marks.Total != 0 || len(marks.Items) != 0 {
+		t.Fatalf("revoked reader still sees private marks: %+v", marks)
+	}
+	refused := make(map[string]string, len(ids))
+	state := snapshot()
+	for _, id := range ids {
+		before := restore(id)
+		if before.Code != http.StatusNotFound || before.Header().Get(contracts.IdempotencyReplayedHeader) != "" ||
+			decodeBody[map[string]any](t, before)["code"] != "THREAD_NOT_FOUND" {
+			t.Fatalf("replay before delete: %d %s", before.Code, before.Body.String())
+		}
+		refused[id] = before.Body.String()
+	}
+	if snapshot() != state {
+		t.Fatal("revoked replay changed a key, mark or event before deletion")
+	}
+	deleteThreadComment(t, handler, comment.ID, "alice")
+	deleteIssueMessage(t, handler, message.ID, "alice")
+	state = snapshot()
+	for _, id := range ids {
+		after := restore(id)
+		if after.Code != http.StatusNotFound || after.Header().Get(contracts.IdempotencyReplayedHeader) != "" ||
+			after.Body.String() != refused[id] {
+			t.Errorf("a revoked repeat revealed deletion of %s: %d replayed=%t %s", id, after.Code, replayed(after), after.Body.String())
+		}
+	}
+	if snapshot() != state {
+		t.Fatal("revoked replay changed a key, mark or event after deletion")
+	}
+	accessWrite(t, database, "restore access to the project", func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(t.Context(), tx, deps.Events, countsPrivateProject, access.PrincipalPerson, mentionCarol, by)
+		return err
+	})
+	state = snapshot()
+	for _, id := range []string{comment.ID, message.ID} {
+		again := restore(id)
+		if code, _ := refusalOf(t, again); again.Code != http.StatusOK || !replayed(again) || code != contracts.IdempotencyAnswerNotKept {
+			t.Errorf("authorized repeat must withhold the deleted root: %d %s", again.Code, again.Body.String())
+		}
+	}
+	if again := restore(ask.ID); again.Code != http.StatusOK || !replayed(again) || again.Body.String() != savedAsk {
+		t.Errorf("the visible ask must replay its original mark: %d %s", again.Code, again.Body.String())
+	}
+	if snapshot() != state {
+		t.Fatal("authorized replay changed a key, mark or event")
 	}
 }
 

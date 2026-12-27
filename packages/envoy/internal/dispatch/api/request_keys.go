@@ -1066,11 +1066,12 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 }
 
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
+	// ANSWER_NOT_KEPT reveals that a delete ended the answer, even without its saved body.
+	if route.authorizeStoredSuccess != nil && held.kept && *held.status >= 200 && *held.status < 300 &&
+		!route.authorizeStoredSuccess(w, r, held.response) {
+		return
+	}
 	if held.kept && !ended {
-		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
-			!route.authorizeStoredSuccess(w, r, held.response) {
-			return
-		}
 		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
