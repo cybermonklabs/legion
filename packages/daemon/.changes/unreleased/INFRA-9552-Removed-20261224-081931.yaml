@@ -1,0 +1,19 @@
+kind: Removed
+body: >-
+  The daemon holds no Slack logic and watches no workflow. `legion.yaml` no longer takes
+  `projects.<KEY>.slack_channels` or `projects.<KEY>.watched_workflows`, and the loader refuses a
+  file that still sets either as an unknown key, so remove both keys from each project's
+  `legion.yaml` before its daemon moves to this release. GitHub intake no longer reads completed
+  workflow runs and raises no `workflow-run-failed` alert; the daemon's other alerts still go to
+  the topic `LEGION_ALERT_TOPIC` names, and each alert's `url` is the alerts page. The controller
+  is no longer told `LEGION_SLACK_CHANNELS`, under either runtime, and its prompt names no Slack
+  channel; `pane_env`, `pod.env` and `provider_keys` no longer refuse that name. A controller pod
+  whose address record still holds it is not relaunched for it. `GET /legion/v1/state` serves each
+  project's settings with no `slack_channels`, and `POST /legion/v1/controller/secret` answers no
+  `watchedWorkflows`, as the daemon API contract entry 20261224072637
+  (`daemon-slack-and-watched-workflows-gone`) records. `legion config check` prints no
+  watched-workflows line. The roles' plugins speak Envoy plugin interface version 12: install the
+  `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` released beside this daemon together.
+time: 2026-12-24T08:19:31Z
+custom:
+    Issue: INFRA-9552

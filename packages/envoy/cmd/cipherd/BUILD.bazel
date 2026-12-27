@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
@@ -31,6 +31,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
         "//packages/envoy/fileerr",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
@@ -110,10 +111,34 @@ go_binary(
 
 # keep
 go_binary(
+    name = "cipherd_test_time_unit_in_cluster",
+    testonly = True,
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on"},
+)
+
+# keep
+go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
+
+# keep
+go_binary(
+    name = "cipherd_twobuild",
+    embed = [":cipherd_lib"],
+    gotags = [
+        "testhooks",
+        "twobuild",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+_WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"
+
+_HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
 
 _CIPHERD_BINARIES = [
     {
@@ -150,13 +175,24 @@ _CIPHERD_BINARIES = [
         "command": "broker",
     },
     {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                "cipher_test_time_unit",
-            ],
-            "path": "$(rlocationpath :cipherd_test_time_unit)",
-        }],
+        "binaries": [
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                ],
+                "path": "$(rlocationpath :cipherd_test_time_unit)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                    "-ldflags",
+                    "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on",
+                ],
+                "path": "$(rlocationpath :cipherd_test_time_unit_in_cluster)",
+            },
+        ],
         "command": "cipherd-test-time-unit",
     },
 ]
@@ -172,6 +208,7 @@ go_test(
         "airlock_mint_live_test.go",
         "airlock_reread_test.go",
         "airlock_settings_test.go",
+        "airlock_tls_test.go",
         "answer_record_test.go",
         "app_operations_check_test.go",
         "approval_page_test.go",
@@ -228,6 +265,7 @@ go_test(
         "policyhead_test.go",
         "principal_record_test.go",
         "private_secret_test.go",
+        "profilescheck_alias_test.go",
         "profilescheck_kinds_test.go",
         "profilescheck_load_test.go",
         "profilescheck_minted_test.go",
@@ -271,10 +309,18 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            _HOLDER_BOUND,
+            _WEBSOCKET_BOUND,
+        ]),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_time_unit",  # keep
+        ":cipherd_test_time_unit_in_cluster",  # keep
         ":cipherd_test_uppercase_off",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipher",  # keep
@@ -289,6 +335,7 @@ go_test(
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -443,4 +490,28 @@ go_tagged_test(
     deadline = 60,
     shards = 2,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_websocket_bound_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_WEBSOCKET_BOUND]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_holder_bound_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_HOLDER_BOUND]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
 )
