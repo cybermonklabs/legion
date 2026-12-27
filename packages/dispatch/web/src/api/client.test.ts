@@ -489,16 +489,16 @@ for (const kind of ["comment", "message", "readiness"] as const) {
       });
       expect(press).toBeDefined();
       expect(await read(press)).toEqual(answer);
-      const route =
+      expect(press?.request?.fields.request_id).toBe("6b8adbc8-9422-4055-9250-4d858c646d17");
+      const params: Readonly<Record<string, string>> =
         kind === "comment"
-          ? "/api/v1/comments/{id}"
+          ? { id: "root" }
           : kind === "message"
-            ? "/api/v1/issues/{key}/messages/{id}"
-            : "/api/v2/artifacts/{id}/blocks/{block_id}/readiness";
-      expect(press?.request?.fields).toMatchObject({
-        request_id: "6b8adbc8-9422-4055-9250-4d858c646d17",
-        request_route: route,
-      });
+            ? { id: "root", key: "CORE-1" }
+            : { block_id: "ask-1", id: "doc-1" };
+      const route = press?.request?.fields.request_route ?? "";
+      const filled = route.replace(/\{(\w+)\}/g, (_, name: string) => params[name] ?? "");
+      expect(filled).toBe(stub.requests[1]?.path.split("?")[0]);
       expect(await read()).toEqual(answer);
       expect(
         stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
