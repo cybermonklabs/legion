@@ -28,6 +28,7 @@ options of run:
   --unit <name>      write the record of this unit, and not of the whole process
   --by notify|trace|none   how to watch
   --threads <n>      how many threads serve the stops
+  --no-hand-over     a stopped thread does not give its processor to the one that serves it
   --cache <file>     the digests of files whose stamp has not moved
 
 Exit status of check: 0 nothing changed. 10 something did. 11 the record is incomplete. 65 the record could not be read.";
@@ -54,6 +55,8 @@ struct Record {
     first: u64,
     watch_ms: u64,
     settle_ms: u64,
+    /// The processor time of the recorder itself, without the work.
+    own_cpu_ms: f64,
 }
 
 /// One question and its answer, as JSON.
@@ -95,6 +98,7 @@ fn options(given: &mut impl Iterator<Item = OsString>) -> Result<Options, String
             Some("--blind") => {
                 options.settings.blind.push(text(value()?)?.parse().map_err(|_| "--blind needs a call number")?);
             }
+            Some("--no-hand-over") => options.settings.hand_over = false,
             Some("--threads") => {
                 options.settings.threads = text(value()?)?.parse().map_err(|_| "--threads needs a number")?;
             }
@@ -155,12 +159,21 @@ fn run(options: &Options) -> Result<i32, String> {
         first,
         watch_ms,
         settle_ms: start.elapsed().as_millis() as u64 - watch_ms,
+        own_cpu_ms: own_cpu_ms(),
     };
     if let Some(out) = &options.out {
         let text = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
         std::fs::write(out, text).map_err(|error| format!("{}: {error}", out.display()))?;
     }
     Ok(ended)
+}
+
+/// The processor time that this process used so far, without its children.
+fn own_cpu_ms() -> f64 {
+    let mut used: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut used) };
+    let ms = |time: libc::timeval| time.tv_sec as f64 * 1000.0 + time.tv_usec as f64 / 1000.0;
+    ms(used.ru_utime) + ms(used.ru_stime)
 }
 
 /// Asks every question of a record again.
@@ -177,6 +190,7 @@ fn check(file: &str) -> Result<i32, String> {
             Ask::File(path) => answer::now(&Ask::File(at(path).display().to_string())),
             Ask::Link(path) => answer::now(&Ask::Link(at(path).display().to_string())),
             Ask::Dir(path, without) => answer::now(&Ask::Dir(at(path).display().to_string(), without.clone())),
+            Ask::Others(path, own) => answer::now(&Ask::Others(at(path).display().to_string(), own.clone())),
             other => answer::now(other),
         };
         if now != *got {
@@ -204,6 +218,7 @@ fn short_ask(ask: &Ask) -> String {
         Ask::File(path) => format!("file {path}"),
         Ask::Link(path) => format!("link {path}"),
         Ask::Dir(path, _) => format!("the names in {path}"),
+        Ask::Others(path, _) => format!("what others have in {path}"),
         Ask::Variable(name) => format!("variable {name}"),
         Ask::Host(what) => format!("the machine's {what}"),
     }

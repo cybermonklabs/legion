@@ -92,6 +92,8 @@ pub struct Today {
     began: Option<Moment>,
     /// How many units had ended when this attempt began.
     ended: u64,
+    /// Whether units run that the plug-in of this engine does not run, so that it never says when one ends.
+    pub others_run: bool,
     /// What the layers did.
     pub counts: Counts,
 }
@@ -121,6 +123,12 @@ pub enum Made {
     /// Those, and what is at the path of an output of a unit that ended.
     All,
 }
+
+/// A question with who asks it, or none where it is asked for all.
+pub type AskedBy = (Option<String>, Question);
+
+/// What a plug-in says at one moment.
+pub type Answers = HashMap<AskedBy, Found>;
 
 /// Where answers come from.
 pub struct Sources<'a> {
@@ -170,7 +178,7 @@ impl Today {
     /// Which changes count for nothing among the answers of this attempt. A unit can end between two of them.
     pub fn made(&self, from: &Sources) -> Made {
         let ended = from.plugin.as_ref().map_or(0, |plugin| plugin.ended());
-        if ended == self.ended { Made::Named } else { Made::Counts }
+        if ended == self.ended && !self.others_run { Made::Named } else { Made::Counts }
     }
 
     /// How an answer that was found is since a moment, as far as that shows in what it rests on.
@@ -247,6 +255,11 @@ impl Today {
         let asked: Vec<Key> = asked.collect();
         let mut layers = std::mem::take(&mut self.layers);
         let kept = std::mem::take(&mut self.found);
+        // Where a layer did not hold, the new answer can have brought in questions that no layer had before.
+        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
+        for (asker, question) in &asked {
+            of_asker.entry(*asker).or_default().push(*question);
+        }
         for (asker, questions) in &of_asker {
             self.find(from, *asker, questions)?;
         }
@@ -277,6 +290,53 @@ impl Today {
         let mut differences: Vec<Difference> = differences.into_iter().map(|(_, difference)| difference).collect();
         differences.sort_by(|a, b| (&a.question, &a.asker).cmp(&(&b.question, &b.asker)));
         Ok((count, differences))
+    }
+
+    /// Asks the plug-in all these questions, and what their answers rest on, whatever a layer holds.
+    pub fn anew(
+        &mut self,
+        from: &mut Sources,
+        now: Moment,
+        ended: u64,
+        asked: &BTreeMap<Option<AskerNo>, Vec<QuestionNo>>,
+    ) -> Result<Answers> {
+        let layers = std::mem::take(&mut self.layers);
+        self.begin(now, ended);
+        let done = asked.iter().try_for_each(|(asker, questions)| self.find(from, *asker, questions));
+        self.layers = layers;
+        done?;
+        Ok(self.found.iter().map(|(key, found)| (self.asked_by(from, *key), found.clone())).collect())
+    }
+
+    /// The answers of the plug-in that are others than these from before a moment, although by all that they rest on nothing
+    /// changed since then.
+    pub fn unsaid(&self, from: &Sources, before: &Answers, moment: Moment) -> Vec<Difference> {
+        let mut seen = Map::default();
+        let mut all = Vec::new();
+        for (key, now) in &self.found {
+            let asked = self.asked_by(from, *key);
+            let is_another = |then: &&Found| !World::answers(&asked.1) && !then.is_as(now);
+            let Some(then) = before.get(&asked).filter(is_another) else { continue };
+            if self.since(from, *key, moment, Made::Named, &mut seen) != Since::Same {
+                continue;
+            }
+            let rest =
+                |rest: &QuestionNo| (from.store.facts.questions.get(*rest).clone(), self.answer(key.0, *rest).clone());
+            let rests_on = now.under.iter().flat_map(|under| under.iter()).map(rest).collect();
+            let (kept, now, (asker, question)) = (then.answer.clone(), now.answer.clone(), asked);
+            all.push(Difference { asker, question, kept, now, rests_on });
+        }
+        all.sort_by(|a, b| (&a.question, &a.asker).cmp(&(&b.question, &b.asker)));
+        all
+    }
+
+    fn asked_by(&self, from: &Sources, (asker, question): Key) -> AskedBy {
+        (asker.map(|asker| self.name(asker).to_owned()), from.store.facts.questions.get(question).clone())
+    }
+
+    /// The name of an asker.
+    pub fn name(&self, asker: AskerNo) -> &str {
+        self.askers.get(asker)
     }
 
     /// Takes an answer that somebody else found. False where there is another answer to the same question already.

@@ -183,7 +183,7 @@ fn an_answer_for_all_that_changed_between_the_run_and_its_record() {
     scratch.write("who", "x");
     let question = own("who gives", "C");
     let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => found("the same"),
+        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
         (Question::Own(..), None) => {
             Given::Full(Full { answer: Some(Answer::Found(scratch.read("who"))), by_asker: true, ..full() })
         }
@@ -817,7 +817,7 @@ fn an_answer_that_was_not_known_to_an_asker_that_sees_the_same() {
     let scratch = Scratch::new();
     let question = own("who gives", "C");
     let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => found("the same"),
+        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
         (Question::Own(..), None) => {
             let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![Question::Made(())]);
             Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
@@ -919,7 +919,7 @@ fn two_units_that_end_together_and_were_decided_with_two_answers() {
         let now = Cell::new("1");
         let answer = |_: Option<&str>, asked: &Question| match asked {
             Question::Asks(_) => asks(&[own("k", "v")]),
-            Question::Own(..) => found(now.get()),
+            Question::Own(..) => steady(now.get()),
             _ => yes(asked),
         };
         let mut plugin = Closures::new(Vec::new(), answer, |name| done(name, Vec::new()));
@@ -960,7 +960,7 @@ fn a_standpoint_of_a_unit_that_names_no_asker() {
     let scratch = Scratch::new();
     let question = own("who gives", "C");
     let answer = |_: Option<&str>, asked: &Question| match asked {
-        Question::Own(kind, _) if kind == "view" => found("the same"),
+        Question::Own(kind, _) if kind == "view" => steady("the same"),
         Question::Own(..) => {
             let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![Question::Made(())]);
             Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
@@ -1436,4 +1436,162 @@ fn a_record_with_an_output_that_no_engine_can_put_back() {
     store.write(&old.maker, vec![Record { outputs, of: None, ..(*old).clone() }]).unwrap();
     assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::OutputLost("text".to_owned()), None));
     assert!(!scratch.path("../elsewhere").exists());
+}
+
+/// A run reads something that was not there before it and is not there after it. What the engine finds then is what it found
+/// at first, so only the run can say what it got.
+#[test]
+fn what_came_and_went_while_the_unit_ran() {
+    use std::os::unix::fs::PermissionsExt;
+    type Kind = fn(String, (String, Vec<String>)) -> Question;
+    let mine = || ("d".to_owned(), vec!["mine".to_owned()]);
+    let path = |scratch: &Scratch| scratch.path("d/new").display().to_string();
+    let kinds: [Kind; 6] = [
+        |path, _| Question::File(path),
+        |path, _| Question::Link(path),
+        |path, _| Question::Program(path),
+        |_, (dir, _)| Question::Dir(dir),
+        |_, (dir, mine)| Question::DirWithout(dir, mine),
+        |_, (dir, mine)| Question::OthersIn(dir, mine),
+    ];
+    for (place, kind) in kinds.into_iter().enumerate() {
+        for says in ["the question alone", "nothing, since it was known", "what it got"] {
+            let scratch = Scratch::new();
+            scratch.write("d/old", "#!/bin/sh\n");
+            fs::set_permissions(scratch.path("d/old"), fs::Permissions::from_mode(0o755)).unwrap();
+            let question = kind(path(&scratch), mine());
+            // A link for one half of the kinds, and a file for the other.
+            let comes = |scratch: &Scratch| match place % 2 {
+                0 => drop(fs::copy(scratch.path("d/old"), scratch.path("d/new")).unwrap()),
+                _ => symlink("old", scratch.path("d/new")).unwrap(),
+            };
+            let is_there = Cell::new(false);
+            let now = || World::new(scratch.path("")).answer(&question).unwrap();
+            let answer = |_: Option<&str>, asked: &Question| match asked {
+                Question::Asks(_) if says.starts_with("nothing") => asks(std::slice::from_ref(&question)),
+                _ => yes(asked),
+            };
+            let run = |name: &str| {
+                if is_there.get() {
+                    comes(&scratch);
+                }
+                let got = now();
+                scratch.write("out", &format!("{got:?}"));
+                let _ = fs::remove_file(scratch.path("d/new"));
+                let asked = match says {
+                    "what it got" => vec![Asked::Got(question.clone(), got)],
+                    "the question alone" => vec![Asked::Alone(question.clone())],
+                    _ => Vec::new(),
+                };
+                with_path(done(name, asked), "text", "out")
+            };
+            let mut plugin = Closures::new(vec![unit("u")], answer, run);
+            scratch.drive(&mut plugin);
+            is_there.set(true);
+            let mut engine = scratch.engine(&mut plugin);
+            engine.force(["u".to_owned()]);
+            drive(&mut engine, &[], 1).unwrap();
+            drop(engine);
+            assert_ne!(scratch.read("out"), format!("{:?}", now()), "{question:?}: it saw what came");
+            is_there.set(false);
+            let ends = scratch.drive(&mut plugin);
+            assert_eq!(scratch.read("out"), format!("{:?}", now()), "{question:?}, it says {says}: {ends:?}");
+        }
+    }
+}
+
+/// The same for a known question of the plug-in, which does not say what its answer rests on.
+#[test]
+fn a_known_question_of_the_plugin_whose_answer_came_and_went_while_the_unit_ran() {
+    for (says, rests, is_kept) in [(false, false, false), (true, false, true), (false, true, true)] {
+        let scratch = Scratch::new();
+        let (question, now) = (own("k", "v"), Cell::new("1"));
+        let (comes, is_there) = (Cell::new(false), Cell::new(false));
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => value(json!({"asks": [question]})),
+            Question::Own(..) => {
+                if rests {
+                    steady(now.get())
+                } else {
+                    found(now.get())
+                }
+            }
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            now.set(if comes.get() { "2" } else { "1" });
+            is_there.set(comes.get());
+            let asked = if says { vec![got(question.clone(), now.get())] } else { Vec::new() };
+            now.set("1");
+            done(name, asked)
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        scratch.drive(&mut plugin);
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ends["u"] == KEPT, is_kept, "it says {says}, and what it rests on {rests}: {ends:?}");
+        comes.set(true);
+        let mut engine = scratch.engine(&mut plugin);
+        engine.force(["u".to_owned()]);
+        drive(&mut engine, &[], 1).unwrap();
+        assert!(is_there.get());
+        let records = scratch.store();
+        let newest = &records.records("u")[0];
+        let holds = newest.complete == Complete::Yes
+            && newest.notes[0].iter().all(|note| {
+                *records.facts.question(*note) != question || {
+                    records.facts.notes.get(*note).answer == Answer::Found("1".to_owned())
+                }
+            });
+        // What only the ends of units change cannot come and go while this one runs: that is the word of the plug-in.
+        assert_eq!(holds, rests, "it saw `2`, says {says}, and what it rests on {rests}");
+    }
+}
+
+/// Another file comes into the directory on each run. A run that says what it got is kept all the same.
+#[test]
+fn a_run_that_says_what_it_got_is_kept_whatever_else_came_into_the_directory() {
+    let (none, mine) = (file("d/none"), Question::DirWithout("d".to_owned(), vec!["mine".to_owned()]));
+    for (says, is_known) in [(true, false), (true, true), (false, false), (false, true)] {
+        let scratch = Scratch::new();
+        scratch.write("d/old", "");
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) if is_known => value(json!({"asks": [none, mine]})),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            scratch.write("d/mine", "");
+            let now = |question: &Question| World::new(scratch.path("")).answer(question).unwrap();
+            let asked = |question: &Question| match says {
+                true => Asked::Got(question.clone(), now(question)),
+                false => Asked::Alone(question.clone()),
+            };
+            done(name, [&none, &mine].map(asked).into())
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        for _ in 0..3 {
+            scratch.drive(&mut plugin);
+            let _ = fs::remove_file(scratch.path("d/mine"));
+        }
+        let end = &scratch.drive(&mut plugin)["u"];
+        assert!(if says { *end == KEPT } else { ran_without(end, "the answer that the run got") }, "{says}: {end:?}");
+    }
+}
+
+/// Both units are in one request. The first has read the file when the second writes it, and both end after that.
+#[test]
+fn a_unit_that_read_what_another_one_wrote_after_it() {
+    let scratch = Scratch::new();
+    scratch.write("made", "1");
+    let run = |name: &str| {
+        if name == "makes" {
+            scratch.write("made", "2");
+            return with_path(done(name, Vec::new()), "text", "made");
+        }
+        scratch.write("copy", &scratch.read("made"));
+        with_path(done(name, vec![Asked::Alone(file("made"))]), "text", "copy")
+    };
+    let mut plugin = Closures::new(vec![asker("reads", "P"), asker("makes", "P")], |_, asked| yes(asked), run);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(plugin.started.borrow()[0].len(), 2, "they are in one request");
+    assert_eq!(scratch.read("copy"), "2", "the same run makes it right: {ends:?}");
 }

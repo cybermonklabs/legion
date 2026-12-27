@@ -123,10 +123,19 @@ pub enum Question {
     /// `{"dir_without": ["path", ["name", …]]}`: the same without these names, such as those that the unit itself makes there.
     /// The engine answers it.
     DirWithout(String, Vec<String>),
+    /// `{"others_in": ["path", ["name", …]]}`: the same, for a unit that makes these names there and the directory too. Where
+    /// nothing is at the path, it has no other names, and the answer is that of an empty directory. The engine answers it.
+    OthersIn(String, Vec<String>),
     /// `{"tree": "path"}`: a directory with all that is below it. The engine answers it.
     Tree(String),
-    /// `{"variable": "NAME"}`: an environment variable. The engine answers it.
+    /// `{"variable": "NAME"}`: an environment variable, as the plug-in has it. The engine answers it.
     Variable(String),
+    /// `{"variables": null}`: the names of the variables that the plug-in has. The engine answers it, and puts it into the
+    /// record of each run that it watched: no other question says that a variable was not there.
+    Variables(()),
+    /// `{"arguments": null}`: the arguments with which the plug-in was started. The engine answers it, and puts it into the
+    /// record of each run that it watched, except where the client accepts the word of the plug-in.
+    Arguments(()),
     /// `{"host": "cpus"}`: a fact of the machine that no path names. It has the same answer each time on one machine: `uname`
     /// (the kernel), `cpus` (how many the process may use), `memory` (how much it is given), `identity` (its user, its groups
     /// and its umask), `limits`, and `interfaces` (of the network). The engine answers it.

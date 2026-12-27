@@ -9,7 +9,9 @@ use crate::message::{
 use crate::place::Search;
 use crate::plugin::{Event, Plugin};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
-use crate::today::{AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found};
+use crate::today::{
+    Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
+};
 use crate::world::{Moment, Since, World};
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
@@ -79,6 +81,8 @@ struct Held {
     again: Option<Record>,
     /// Whether it ended since it was decided that it runs.
     ended: bool,
+    /// Whether something that it asked for changed while it ran, so that nobody knows what it saw.
+    moved: bool,
 }
 
 /// A unit about which a decision is made.
@@ -356,20 +360,75 @@ impl<'a> Engine<'a> {
         self.store.reads(units, made, |path| self.world.place(path))
     }
 
-    /// Whether some path is another one now than when this unit asked for it, by the record that it was kept for or that its
-    /// run made.
-    pub fn sees_another(&self, unit: &str) -> bool {
+    /// Whether this unit may have seen something else than what is there now at some path where one of these others makes
+    /// something, by the record that it was kept for or that its run made.
+    pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> bool {
+        if self.held.get(unit).is_some_and(|held| held.moved) {
+            return true;
+        }
         let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
         let Some(record) = record else { return true };
+        let is_theirs = |path: &str| {
+            let place = self.world.place(path);
+            let above = place.ancestors().filter_map(|place| self.made.get(place));
+            let below = self.made.range(place.clone()..).take_while(|(one, _)| one.starts_with(&place));
+            above.chain(below.map(|(_, unit)| unit)).any(|unit| others.contains(unit.as_str()))
+        };
         let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
         notes.into_iter().any(|note| match self.store.facts.questions.get(note.question) {
-            question @ (Question::File(_)
-            | Question::Link(_)
-            | Question::Dir(_)
-            | Question::DirWithout(..)
-            | Question::Tree(_)) => self.world.answer(question).as_ref() != Some(&note.answer),
+            question @ (Question::File(path)
+            | Question::Link(path)
+            | Question::Dir(path)
+            | Question::DirWithout(path, _)
+            | Question::OthersIn(path, _)
+            | Question::Tree(path)) => is_theirs(path) && self.world.answer(question).as_ref() != Some(&note.answer),
             _ => false,
         })
+    }
+
+    /// Says whether units run now that this engine did not start. Nobody hears when one of them ends.
+    pub fn others_run(&mut self, others_run: bool) {
+        self.today.others_run = others_run;
+    }
+
+    /// The paths of all outputs of units that are settled.
+    pub fn made(&self) -> impl Iterator<Item = &PathBuf> {
+        self.made.keys()
+    }
+
+    /// The questions of the plug-in in the records that [`Engine::hold`] found to hold, each with who asks it there.
+    pub fn asked(&self) -> BTreeSet<AskedBy> {
+        let facts = &self.store.facts;
+        let mut all = BTreeSet::new();
+        for held in self.held.values() {
+            let asker = held.asker.map(|asker| self.today.name(asker).to_owned());
+            let notes = held.record.iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
+            let own = notes.map(|note| facts.question(*note)).filter(|question| matches!(question, Question::Own(..)));
+            all.extend(own.map(|question| (asker.clone(), question.clone())));
+            all.extend(held.standpoint.map(|note| (None, facts.question(note).clone())));
+        }
+        all
+    }
+
+    /// Asks the plug-in all these questions, and what their answers rest on, whatever a layer holds.
+    pub fn anew(&mut self, asked: &BTreeSet<AskedBy>) -> Result<Answers> {
+        self.units(None)?;
+        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
+        for (asker, question) in asked {
+            let asker = asker.as_deref().map(|asker| self.today.asker(asker));
+            let question = self.number(question.clone());
+            of_asker.entry(asker).or_default().push(question);
+        }
+        let (now, ended) = (self.now()?, self.ended());
+        let (today, mut from) = self.sources();
+        today.anew(&mut from, now, ended, &of_asker)
+    }
+
+    /// The answers of [`Engine::anew`], if it was just called, that are others than these from before a moment, although by
+    /// all that they rest on nothing changed since then.
+    pub fn unsaid(&mut self, before: &Answers, moment: Moment) -> Vec<Difference> {
+        let (today, from) = self.sources();
+        today.unsaid(&from, before, moment)
     }
 
     /// Whether the plug-in can be asked something now.
@@ -472,8 +531,22 @@ impl<'a> Engine<'a> {
                 let held = match open {
                     Some(old) => Held { kept, record, again, ..old },
                     None => {
-                        let ended = false;
-                        Held { asker, standpoint, asks, before, seen, at, turn, number, kept, record, again, ended }
+                        let (ended, moved) = (false, false);
+                        Held {
+                            asker,
+                            standpoint,
+                            asks,
+                            before,
+                            seen,
+                            at,
+                            turn,
+                            number,
+                            kept,
+                            record,
+                            again,
+                            ended,
+                            moved,
+                        }
                     }
                 };
                 // What is given out is given out under today's number.
@@ -999,8 +1072,11 @@ impl<'a> Engine<'a> {
                 )));
             }
             Event::Ran(ran) => return self.hear_end(ran, Vec::new()),
-            Event::Watched(ran, used) => {
-                return self.hear_end(Ran { observed_by: Some(Observer::Engine), ..ran }, used);
+            Event::Watched(ran, used, moved) => {
+                let unit = ran.unit.clone();
+                let heard = self.hear_end(Ran { observed_by: Some(Observer::Engine), ..ran }, used)?;
+                self.held.entry(unit).and_modify(|held| held.moved = moved);
+                return Ok(heard);
             }
             Event::Done(id) => {
                 let units = self.open.remove(&id);
@@ -1165,25 +1241,28 @@ impl<'a> Engine<'a> {
         self.find_all(&of_asker)
     }
 
-    /// The questions among those of [`Engine::ask_again`] that changed since this unit was decided. What another unit of
-    /// this build made since then counts as a change of a known question, because this one may have read it half made. It
-    /// does not for a standpoint, which rests on what the unit needs.
+    /// The questions among those of [`Engine::ask_again`] of which nobody can say that they are the same since this unit was
+    /// decided, each with what is known. What a unit of this build wrote since then at a path on which a known question rests
+    /// counts as a change, because this one may have read it half made. It does not for a standpoint, which rests on what the
+    /// unit needs.
     /// `seen` has what was found for units that were decided at the same turn.
-    fn changed(&mut self, unit: &str, seen: &mut HashMap<(u64, bool), Map<Key, Since>>) -> Set<Key> {
+    fn changed(&mut self, unit: &str, seen: &mut HashMap<(u64, bool), Map<Key, Since>>) -> Map<Key, Since> {
         let known = self.known_of_plugin(unit);
+        let mut changed = Map::default();
         let Some((at, turn, standpoint)) = self.held.get(unit).map(|held| (held.at, held.turn, held.standpoint)) else {
-            return Set::default();
+            return changed;
         };
         let standpoint = standpoint.map(|note| self.store.facts.notes.get(note).question);
-        let mut changed = Set::default();
         for (key, then) in known {
             let is_other = *self.answer(key.0, key.1) != then;
             let is_standpoint = Some(key.1) == standpoint && key.0.is_none();
-            let made = if is_standpoint { Made::All } else { Made::Counts };
+            let made = if is_standpoint { Made::All } else { Made::Named };
             let (today, from) = self.sources();
             let seen = seen.entry((turn, is_standpoint)).or_default();
-            if is_other || today.since(&from, key, at, made, seen) == Since::Changed {
-                changed.insert(key);
+            match today.since(&from, key, at, made, seen) {
+                Since::Same if !is_other => {}
+                Since::CannotTell if !is_other => drop(changed.insert(key, Since::CannotTell)),
+                _ => drop(changed.insert(key, Since::Changed)),
             }
         }
         changed
@@ -1212,15 +1291,15 @@ impl<'a> Engine<'a> {
         (!self.pending.is_empty() && (!asks || self.can_ask())).then_some(by)
     }
 
-    /// Makes the record of a unit that ran. `changed` has the known questions of the plug-in that changed since it was
-    /// decided, or is `None` where the plug-in cannot be asked.
+    /// Makes the record of a unit that ran. `changed` has the known questions of the plug-in that are not surely the same
+    /// since it was decided, or is `None` where the plug-in cannot be asked.
     fn record(
         &mut self,
         ran: Ran,
         outputs: BTreeMap<String, Kept>,
         used: Vec<Asked>,
         lists: &mut SharedLists,
-        changed: Option<&Set<Key>>,
+        changed: Option<&Map<Key, Since>>,
     ) -> Result<Record> {
         let unit = ran.unit;
         let held = self.held.get(&unit).ok_or_else(|| Error::new(format!("nobody asked whether {unit} holds")))?;
@@ -1269,19 +1348,45 @@ impl<'a> Engine<'a> {
             }
         };
         let held = &self.held[&unit];
+        let mut moved = held.moved;
+        let is_said = |note: &NoteNo| {
+            let own = &notes[0][before.len()..];
+            !alone.contains(note) && (own.contains(note) || notes[1..].iter().any(|list| list.contains(note)))
+        };
         for note in alone.iter().chain(&before) {
-            if let Some(why) = self.doubt(held, *note, before.contains(note)) {
-                miss(why);
+            match self.doubt(held, *note, before.contains(note)) {
+                None => {}
+                // The run says that it got this answer too, so what came and went made no difference to it.
+                Some((Since::CannotTell, _)) if is_said(note) => {}
+                Some((_, why)) => {
+                    moved = true;
+                    miss(why);
+                }
             }
         }
         let facts = &self.store.facts;
-        for note in before.iter().map(|note| facts.notes.get(*note)) {
-            let is_own = matches!(facts.questions.get(note.question), Question::Own(..) | Question::Asks(_));
-            match changed {
-                Some(changed) if is_own && changed.contains(&(asker, note.question)) => {
-                    miss(format!("{} changed while it ran", self.text(note.question)));
+        for note in &before {
+            let question = facts.notes.get(*note).question;
+            let is_list = matches!(facts.questions.get(question), Question::Asks(_));
+            if !is_list && !matches!(facts.questions.get(question), Question::Own(..)) {
+                continue;
+            }
+            let Some(changed) = changed else {
+                miss(format!("{} was not asked again after it ran", self.text(question)));
+                continue;
+            };
+            match changed.get(&(asker, question)) {
+                Some(Since::Changed) => {
+                    moved = true;
+                    miss(format!("{} changed while it ran", self.text(question)));
                 }
-                None if is_own => miss(format!("{} was not asked again after it ran", self.text(note.question))),
+                // For a list of questions its own answers count.
+                Some(Since::CannotTell) if !is_list && !is_said(note) => {
+                    moved = true;
+                    let why =
+                        "nothing says what it rests on, and the plug-in does not give the answer that the run got";
+                    miss(format!("nobody can tell if {} changed while it ran, because {why}", self.text(question)));
+                }
                 _ => {}
             }
         }
@@ -1297,9 +1402,9 @@ impl<'a> Engine<'a> {
         }
         // Without its standpoint the asker is asked, which is always right.
         let is_steady =
-            |note: &NoteNo| changed.is_some_and(|all| !all.contains(&(None, facts.notes.get(*note).question)));
+            |note: &NoteNo| changed.is_some_and(|all| !all.contains_key(&(None, facts.notes.get(*note).question)));
         let standpoint = held.standpoint.filter(is_steady);
-        self.held.entry(unit.clone()).and_modify(|held| held.ended = true);
+        self.held.entry(unit.clone()).and_modify(|held| (held.ended, held.moved) = (true, moved));
         let (maker, id) = (self.maker.clone(), String::new());
         let (took_ms, ended, word) = (ran.took_ms, ran.ended, ran.word);
         Ok(Record {
@@ -1322,24 +1427,29 @@ impl<'a> Engine<'a> {
 
     /// Why this note may not be what the run got, where the engine found the answer: before the run where `is_before`, else
     /// after it.
-    fn doubt(&self, held: &Held, note: NoteNo, is_before: bool) -> Option<String> {
+    fn doubt(&self, held: &Held, note: NoteNo, is_before: bool) -> Option<(Since, String)> {
         let note = self.store.facts.notes.get(note);
         let question = self.store.facts.questions.get(note.question);
+        let changed = |question: &Question| Some((Since::Changed, format!("{} changed while it ran", text(question))));
         let of_path = |question: &Question, content: &Answer, is_known: bool| {
             if is_known && self.world.answer(question).as_ref() != Some(content) {
-                return Some(format!("{} changed while it ran", text(question)));
+                return changed(question);
             }
             match self.world.since(question, held.at, is_known) {
                 Since::Same => None,
-                Since::Changed => Some(format!("{} changed while it ran", text(question))),
-                Since::CannotTell => Some(format!("nobody can tell if {} changed while it ran", text(question))),
+                Since::Changed => changed(question),
+                Since::CannotTell => {
+                    let what = "changed while it ran, because the plug-in does not give the answer that the run got";
+                    Some((Since::CannotTell, format!("nobody can tell if {} {what}", text(question))))
+                }
             }
         };
         if let Question::Output(unit, name) = question {
             let one = self.settled.get(unit).filter(|one| one.turn < held.turn);
             return match one.and_then(|one| one.outputs.get(name)) {
                 None => {
-                    Some(format!("{} was not there when it was decided: its needs do not name {unit}", text(question)))
+                    let what = "was not there when it was decided: its needs do not name";
+                    Some((Since::Changed, format!("{} {what} {unit}", text(question))))
                 }
                 Some(Kept::Text(_)) => None,
                 Some(Kept::Path(path, content)) => {
@@ -1352,7 +1462,7 @@ impl<'a> Engine<'a> {
         }
         let seen = held.seen.get(&note.question);
         if seen.is_some_and(|seen| *seen != note.answer) {
-            return Some(format!("{} changed while it ran", text(question)));
+            return changed(question);
         }
         of_path(question, &note.answer, is_before || seen.is_some())
     }
@@ -1386,6 +1496,12 @@ impl<'a> Engine<'a> {
             if seen.insert(note) {
                 notes.push(note);
             }
+        }
+        // What the run also says with its answer needs no word of the engine.
+        if !alone.is_empty() {
+            let said = |one: &Told| if let Told::Note(note) = one { Some(*note) } else { None };
+            let said: Set<NoteNo> = told.iter().filter_map(said).collect();
+            alone.retain(|note| !said.contains(note));
         }
         Ok((notes, alone))
     }
@@ -1486,9 +1602,11 @@ fn is_in_part(question: &Question, parts: &[String]) -> bool {
     let is_part = |path: &str| parts.binary_search_by(|part| part.as_str().cmp(path)).is_ok();
     let is_below = |path: &str| path.match_indices('/').any(|(end, _)| end > 0 && is_part(&path[..end]));
     match question {
-        Question::File(path) | Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => {
-            is_part(path) || is_below(path)
-        }
+        Question::File(path)
+        | Question::Dir(path)
+        | Question::DirWithout(path, _)
+        | Question::OthersIn(path, _)
+        | Question::Tree(path) => is_part(path) || is_below(path),
         Question::Link(path) => is_below(path),
         _ => false,
     }

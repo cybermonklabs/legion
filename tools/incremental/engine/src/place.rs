@@ -123,6 +123,7 @@ impl Places {
             | Question::Link(path)
             | Question::Dir(path)
             | Question::DirWithout(path, _)
+            | Question::OthersIn(path, _)
             | Question::Tree(path) => Some(Path::new(path)),
             _ => None,
         };

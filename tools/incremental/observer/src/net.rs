@@ -15,6 +15,10 @@ pub fn is_here(ip: IpAddr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() {
         return true;
     }
+    // Whoever joined a group answers, on any machine.
+    if ip.is_multicast() || ip == IpAddr::V4(Ipv4Addr::BROADCAST) {
+        return false;
+    }
     *KNOWN
         .lock()
         .unwrap()
@@ -41,7 +45,7 @@ pub fn listeners(who: &str, protocol: i32, to: SocketAddr) -> Result<Vec<u64>, i
         IPPROTO_UDP => ("udp", "udp6", 0x07),
         _ => return Err(EIO),
     };
-    let mut any = Vec::new();
+    let (mut exact, mut any) = (Vec::new(), Vec::new());
     // An IPv6 socket for any address also takes IPv4 connections.
     for table in [four, six].into_iter().skip(ip.is_ipv6() as usize) {
         let f = match std::fs::File::open(format!("/proc/{who}/net/{table}")) {
@@ -69,14 +73,36 @@ pub fn listeners(who: &str, protocol: i32, to: SocketAddr) -> Result<Vec<u64>, i
                 continue;
             }
             if local.ip() == ip {
-                return Ok(vec![inode]);
-            }
-            if local.ip().is_unspecified() {
+                exact.push(inode); // several can share an address, and the kernel picks one of them for each call
+            } else if local.ip().is_unspecified() {
                 any.push(inode);
             }
         }
     }
-    Ok(any)
+    Ok(if exact.is_empty() { any } else { exact })
+}
+
+/// The kernel's numbers of the sockets that have this abstract Unix address, and whether each takes calls.
+pub fn abstracts(who: &str, name: &[u8]) -> Result<Vec<(u64, bool)>, i32> {
+    let table = std::fs::read(format!("/proc/{who}/net/unix")).map_err(|error| error.raw_os_error().unwrap_or(EIO))?;
+    // The kernel writes each zero byte of the name as `@`, the first of them too.
+    let name: Vec<u8> = [0].iter().chain(name).map(|byte| if *byte == 0 { b'@' } else { *byte }).collect();
+    let mut found = Vec::new();
+    for row in table.split(|byte| *byte == b'\n').skip(1) {
+        // Num: RefCount Protocol Flags Type St Inode Path
+        let mut words = row.splitn(8, |byte| *byte == b' ').collect::<Vec<_>>();
+        if words.len() < 8 {
+            // The number of the inode is written with spaces before it.
+            words = row.split(|byte| *byte == b' ').filter(|word| !word.is_empty()).collect();
+        }
+        let words: Vec<&[u8]> = row.split(|byte| *byte == b' ').filter(|word| !word.is_empty()).collect();
+        let Some(inode) = words.get(6).and_then(|word| std::str::from_utf8(word).ok()?.parse().ok()) else { continue };
+        if row.ends_with(&name) && words.get(7).is_some_and(|word| name.starts_with(word)) {
+            let is_listening = words[3] == b"00010000" || words[4] == b"0002";
+            found.push((inode, is_listening));
+        }
+    }
+    Ok(found)
 }
 
 /// The rows of a table, read a row's length at a time: the kernel makes only what is asked for, and
