@@ -641,9 +641,11 @@ type durableGapRow struct {
 // loss range from the sequence after the last fetched copy to the stream's last sequence at that
 // watch. Both are wider than the copies truly lost and must hold each one, the row by its publish
 // time and the range by its sequence; a copy the new consumer does prove lost still gets its own
-// exact row. Mutants: the row ends at the new consumer's creation time (misses the copy lost after
-// it; fails); the row starts at that creation time (misses the copy lost before it; fails); the
-// loss range ends at the row's marker (misses the copy lost after the replacement; fails).
+// exact row. The range must stay one the durable did not prove, so the repair waits for the span
+// to leave the stream before it reads. Mutants: the row ends at the new consumer's creation time
+// (misses the copy lost after it; fails); the row starts at that creation time (misses the copy
+// lost before it; fails); the loss range ends at the row's marker (misses the copy lost after the
+// replacement; fails); the range marked as the durable's proof (fails).
 func TestAReplacedConsumersGapHoldsEveryCopyItCannotProve(t *testing.T) {
 	t.Parallel()
 	r := newDurableGapRig(t, time.Minute)
@@ -699,5 +701,10 @@ func TestAReplacedConsumersGapHoldsEveryCopyItCannotProve(t *testing.T) {
 		if !slices.ContainsFunc(ranges, func(g durableGapRange) bool { return g.first <= int64(seq) && int64(seq) <= g.last }) {
 			t.Errorf("lost copy %d is outside every loss range %v, so the repair never reads it", seq, ranges)
 		}
+	}
+	var unproved int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_loss_recovery where not durable_proved
+		and first_seq <= $1 and last_seq >= $2`, int64(before), int64(after)).Scan(&unproved); err != nil || unproved != 1 {
+		t.Errorf("%d loss ranges the durable did not prove hold copies %d..%d (%v), want one: %v", unproved, before, after, err, ranges)
 	}
 }

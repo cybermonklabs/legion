@@ -315,8 +315,6 @@ type copyRepairRig struct {
 func newCopyRepairRig(t *testing.T, number int) *copyRepairRig {
 	t.Helper()
 	r := newRepairRigWithOptions(t, ciRigOptions{maxAge: 72 * time.Hour})
-	// Not the declared streams: these tests take copies out of the middle, which the declared
-	// ENVOY_CI_COPIES refuses (DenyDelete), and no age limit can take an interior copy alone.
 	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
 	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
 	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
@@ -474,10 +472,12 @@ func TestTheRepairReadsACopyTheDurableProvedLostWhileTheStreamKeepsItsPrefix(t *
 // replacement counts from its own start, so nothing proves a copy that left the stream before its
 // first delivery. The lane records the span it cannot prove, from the sequence after the last
 // fetched copy to the stream's last sequence when it saw the new consumer, as a loss range the
-// durable did not prove. Once that span has left the stream, the repair reads the receipt whose
-// copy was never applied, skips the copy the replacement delivered and applied late, and the head
-// reads whole again. Mutant: no range for the replacement (the repair reads nothing and the head
-// keeps the unapplied receipt's gap; fails).
+// durable did not prove. While a copy of that span is still in the stream the repair reads nothing;
+// once the span has left, it reads the receipt whose copy was never applied, skips the copy the
+// replacement delivered and applied late, and the head's receipt gap clears. Mutants: no range for
+// the replacement (the repair reads nothing and the head keeps the unapplied receipt's gap; fails);
+// the range marked as the durable's proof (it is not the unproved range, and the repair reads
+// while the span is still in the stream; fails).
 func TestTheRepairReadsACopyAReplacedConsumerCannotProve(t *testing.T) {
 	t.Parallel()
 	c := newCopyRepairRig(t, 123)
@@ -501,6 +501,18 @@ func TestTheRepairReadsACopyAReplacedConsumerCannotProve(t *testing.T) {
 	defer stop()
 	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, applied)
 	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	span := fmt.Sprintf("%d..%d proved=false", lost, applied)
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return strings.Contains(c.lossRanges(), span) }) {
+		t.Fatalf("the replacement recorded loss ranges %s, want %s\n%s", c.lossRanges(), span, c.logs.String())
+	}
+	for range 3 {
+		c.clock.set(time.Now().UTC())
+		c.step.Run(t.Context(), time.Now().Add(5*time.Second))
+	}
+	if got := c.paths(); len(got) != 0 {
+		t.Fatalf("the repair read %v while copy %d of the span was still in the stream, want nothing: loss ranges %s",
+			got, applied, c.lossRanges())
+	}
 	c.remove(applied)
 	_, latest := c.copy("after-the-span-left", after)
 	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, latest)
