@@ -6,6 +6,7 @@ go_library(
         "compare.go",
         "db.go",
         "ids.go",
+        "main.go",
         "procs.go",
         "report.go",
         "routes.go",
