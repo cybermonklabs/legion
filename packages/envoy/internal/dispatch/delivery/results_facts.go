@@ -89,7 +89,9 @@ const (
 	// read. The fact's home keeps no failure.
 	UnreadReadBound UnreadReason = "read_bound"
 	// ReadRefused is a refusal from GitHub. The fact's home keeps the cause, and the repair
-	// pass leaves it out of its reads.
+	// pass leaves it out of its reads while the answer cannot change: an on-branch refusal until
+	// the branch's stored tip is another than the one compared, a merge-hold refusal until the
+	// repository's default branch records a tip observed after it, and the others for good.
 	ReadRefused UnreadReason = "read_refused"
 )
 
@@ -200,8 +202,8 @@ const (
 	OnBranchYes
 	// OnBranchNo is a stored no compared at the branch's stored tip.
 	OnBranchNo
-	// OnBranchStale is a stored no compared at a tip that is not the branch's stored tip, or while
-	// the branch has no stored tip.
+	// OnBranchStale is a stored no, or a stored refusal (ReadRefused), compared at a tip that is not
+	// the branch's stored tip, or while the branch has no stored tip.
 	OnBranchStale
 	// OnBranchUnread is a read a writer could not make (StoreUnread).
 	OnBranchUnread
@@ -225,8 +227,8 @@ func (f OnBranchFact) String() string {
 // StoredOnBranch is what the store holds about branch's history in repo holding sha: the row of
 // branch_commit_reads, and where it holds none, a yes of branch_commits, which the release before
 // writes. A no of branch_commits counts as no row, since it carries no tip. The EarlierRead names
-// the writer's read of an unread row, and is zero beside every other answer. repo is compared
-// without case.
+// the writer's read of an unread row, and of a refusal compared at a tip the branch has left (a
+// stale answer), and is zero beside every other answer. repo is compared without case.
 func StoredOnBranch(ctx context.Context, q store.Queryer, repo, branch, sha string) (OnBranchFact, EarlierRead, error) {
 	var (
 		read                                        bool
@@ -252,7 +254,7 @@ func StoredOnBranch(ctx context.Context, q store.Queryer, repo, branch, sha stri
 		return OnBranchNone, EarlierRead{}, nil
 	case onBranch == nil && reason != nil && *reason == string(ReadRefused) && (tip == nil || comparedTip == nil || *tip != *comparedTip):
 		// A refusal holds only at the tip it was compared at: a moved branch is read again.
-		return OnBranchStale, EarlierRead{}, nil
+		return OnBranchStale, unreadOf(reason, failedBy, failure, readAt), nil
 	case onBranch == nil:
 		return OnBranchUnread, unreadOf(reason, failedBy, failure, readAt), nil
 	case *onBranch:
@@ -434,7 +436,9 @@ func storeUnansweredFact(ctx context.Context, db refs.Execer, fact MissingFact, 
 // ListUnreadResultsFacts is up to limit facts a writer stored unread (StoreUnread), oldest first,
 // from their five homes: a repository's default branch, a commit's pull requests, a branch's
 // history holding a commit, a merge-hold pair that no answer has replaced, and a merged pull
-// request's merge state.
+// request's merge state. A refusal (ReadRefused) is listed only once it is stale: an on-branch
+// one compared at a tip the branch has left, a merge-hold one stored before its repository's
+// default branch's stored tip was observed.
 func ListUnreadResultsFacts(ctx context.Context, q store.Queryer, limit int) ([]MissingFact, error) {
 	rows, err := q.Query(ctx, `
 		select kind, repo, sha, merge, branch, tip, number from (
@@ -454,7 +458,12 @@ func ListUnreadResultsFacts(ctx context.Context, q store.Queryer, limit int) ([]
 			union all
 			select 'holds', unread.repo, unread.commit_sha, unread.merge_sha, '', '', 0, unread.failed_at
 			from commit_holds_unread unread
-			where unread.unread_reason in ('read_failed', 'read_bound') and not exists (
+			where (unread.unread_reason in ('read_failed', 'read_bound')
+				or (unread.unread_reason = 'read_refused' and exists (
+					select from repository_default_branches d
+					join branch_tips t on t.repo = d.repo and t.branch = d.branch
+					where d.repo = unread.repo and t.observed_at > unread.failed_at
+				))) and not exists (
 				select from commit_holds answer
 				where answer.repo = unread.repo and answer.commit_sha = unread.commit_sha and answer.merge_sha = unread.merge_sha
 			)
@@ -515,8 +524,8 @@ type FactReads struct {
 // ErrFactRefused is GitHub's refusal of a fact's read: a repository the App cannot read (403 or
 // 404, or no installation), a pull request or a branch GitHub does not have, or a compare of a pair
 // it cannot compare. Resolve stores the refusal in the fact's home (and the repository's refusal
-// where the App cannot read it) and returns this error for every refusal; the repair pass does not
-// read a refused fact again.
+// where the App cannot read it) and returns this error for every refusal; the repair pass reads a
+// refused fact again only once the refusal is stale (ReadRefused).
 var ErrFactRefused = errors.New("GitHub refused the read of a fact a results answer rests on")
 
 // Resolve reads fact from GitHub and stores the answer, which the store-only reader then reads:

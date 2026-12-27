@@ -42,6 +42,7 @@ var (
 	errRepositoryRefused    = errors.New("GitHub refused the App a read of the repository")
 	errNotRecorded          = errors.New("no event, result write or history fill has stored the fact")
 	errStaleNo              = errors.New("the stored answer that the branch does not hold the commit was compared at a tip the branch has left")
+	errStaleRefusal         = errors.New("GitHub refused the read before the branch the refusal rests on moved, so it is to be read again")
 	errStoredUnread         = errors.New("a writer's read of the fact failed, and it stored the fact unread")
 	errReadBound            = errors.New("a writer stored the fact unread, past its bound of GitHub reads")
 )

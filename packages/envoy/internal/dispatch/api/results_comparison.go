@@ -959,6 +959,8 @@ func (c *comparisonReader) storedOnBranch(ctx context.Context, repo, branch, sha
 		return comparedBranchCommit{answer: delivery.BranchUnknown, stored: proof, cause: c.storedUnread(key, fact, unread)}
 	case !c.keyed:
 		return comparedBranchCommit{answer: delivery.BranchUnseen, stored: proof, cause: &readCause{key: key, err: errRepositoryUnseen}}
+	case stored == delivery.OnBranchStale && unread.Reason == delivery.ReadRefused:
+		return comparedBranchCommit{answer: delivery.BranchUnknown, stored: proof, cause: c.notRecorded(key, fact, earlierReadErr(errStaleRefusal, unread))}
 	case stored == delivery.OnBranchStale:
 		return comparedBranchCommit{answer: delivery.BranchUnknown, stored: proof, cause: c.notRecorded(key, fact, errStaleNo)}
 	}

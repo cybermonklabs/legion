@@ -546,10 +546,13 @@ func (c *comparisonReader) storedHolds(ctx context.Context, repo, commit, merge 
 		unknown.cause = &readCause{key: key, err: errRepositoryUnseen}
 		return unknown
 	}
-	unread, held, err := storedHoldsUnread(c.server.resultsReadOn(ctx, dependencyHolds), pool, repo, commit, merge)
+	unread, stale, held, err := storedHoldsUnread(c.server.resultsReadOn(ctx, dependencyHolds), pool, repo, commit, merge)
 	switch {
 	case err != nil:
 		unknown.cause = &readCause{key: key, err: err}
+		return unknown
+	case stale:
+		unknown.cause = c.notRecorded(key, fact, earlierReadErr(errStaleRefusal, unread))
 		return unknown
 	case held:
 		unknown.cause = c.storedUnread(key, fact, unread)

@@ -215,28 +215,37 @@ func savedChecksForResultWrite(ctx context.Context, q queryer, artifact model.Ar
 	return checks, nil
 }
 
-func storedHoldsUnread(ctx context.Context, q store.Queryer, repo, commit, merge string) (delivery.EarlierRead, bool, error) {
+// storedHoldsUnread is the unread row a writer left for whether commit holds merge in repo
+// (commit_holds_unread), and whether it is a stale refusal: one stored before the repository's
+// default branch's stored tip was observed, so the repository has moved and GitHub may answer now.
+func storedHoldsUnread(ctx context.Context, q store.Queryer, repo, commit, merge string) (unread delivery.EarlierRead, stale, found bool, err error) {
 	var reason string
 	var failure, by *string
 	var at time.Time
-	err := q.QueryRow(ctx, `
-		select unread_reason, failure, failed_by, failed_at from commit_holds_unread
-		where repo = lower($1) and commit_sha = $2 and merge_sha = $3
-	`, repo, commit, merge).Scan(&reason, &failure, &by, &at)
+	err = q.QueryRow(ctx, `
+		select unread.unread_reason, unread.failure, unread.failed_by, unread.failed_at,
+			unread.unread_reason = 'read_refused' and exists (
+				select from repository_default_branches d
+				join branch_tips t on t.repo = d.repo and t.branch = d.branch
+				where d.repo = unread.repo and t.observed_at > unread.failed_at
+			)
+		from commit_holds_unread unread
+		where unread.repo = lower($1) and unread.commit_sha = $2 and unread.merge_sha = $3
+	`, repo, commit, merge).Scan(&reason, &failure, &by, &at, &stale)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return delivery.EarlierRead{}, false, nil
+		return delivery.EarlierRead{}, false, false, nil
 	}
 	if err != nil {
-		return delivery.EarlierRead{}, false, fmt.Errorf("read whether a writer left %s@%s holding %s unread: %w", repo, commit, merge, err)
+		return delivery.EarlierRead{}, false, false, fmt.Errorf("read whether a writer left %s@%s holding %s unread: %w", repo, commit, merge, err)
 	}
-	unread := delivery.EarlierRead{At: at, Reason: delivery.UnreadReason(reason)}
+	unread = delivery.EarlierRead{At: at, Reason: delivery.UnreadReason(reason)}
 	if by != nil {
 		unread.By = *by
 	}
 	if failure != nil {
 		unread.Cause = *failure
 	}
-	return unread, true, nil
+	return unread, stale, true, nil
 }
 
 func storedPullRequestMergeUnread(ctx context.Context, q store.Queryer, repo string, number int) (delivery.EarlierRead, bool, error) {
