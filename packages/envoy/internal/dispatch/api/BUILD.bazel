@@ -701,3 +701,22 @@ filegroup(
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
+
+# keep
+go_test_part(
+    name = "api_removal_control_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        "^TestTheRemovalCountSeesARemoval$$",
+    ],
+    deadline = 300,
+    env = dict(
+        _API_ENV,
+        GO_TEST_WRAP_TESTV = "1",
+    ),
+    shared = True,
+    tags = _API_PART_TAGS,
+)
