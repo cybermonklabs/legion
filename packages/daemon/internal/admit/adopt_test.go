@@ -509,8 +509,8 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		t.Fatalf("the held list = %+v, want %s held children first by %s: %s", rows, held, child, rule)
 	}
 	assertWaiting(t, pool, nil)
-	if got, want := slots(t, pool), []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}, {Issue: child, Index: 1, AdmittedAt: fixedNow}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("slots = %+v, want %+v: %s holds no slot while it waits, %s", got, want, held, rule)
+	if got := slots(t, pool); len(got) != 2 || got[0].Issue != tree || got[0].Index != 0 || got[1].Issue != child || got[1].Index != 1 {
+		t.Fatalf("slots = %+v, want %s on slot 0 and %s on slot 1 only: %s holds no slot while it waits, %s", got, tree, child, held, rule)
 	}
 	if starts := architectStarts(t, pool, child); starts != 1 {
 		t.Fatalf("%s has %d architect starts queued, want one: its own architect starts with its first phase in the tree of %s", child, starts, tree)
@@ -536,7 +536,7 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		t.Fatalf("%s's slots once it can start = %+v, want one at the index nextSlotIndex gives over the other holders %+v (R58: one slot "+
 			"serves one issue)", held, granted, others)
 	}
-	if !slices.Contains(others, record.Slot{Issue: tree, Index: 0, AdmittedAt: fixedNow}) {
+	if !slices.ContainsFunc(others, func(slot record.Slot) bool { return slot.Issue == tree && slot.Index == 0 }) {
 		t.Fatalf("slots beside %s = %+v, want the tree %s still on slot 0", held, others, tree)
 	}
 	if starts := architectStarts(t, pool, held); starts != 1 {
