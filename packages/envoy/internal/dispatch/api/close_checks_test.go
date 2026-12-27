@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -788,6 +792,148 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 		t.Fatalf("after main advanced the check stands %s, want no", got)
 	}
 	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestACloseRechecksAnExactBranchUsedBySupersession(t *testing.T) {
+	t.Parallel()
+	r := newBranchNewestRig(t)
+	github := r.rig.github
+	github.shadowBranchWithTag("main", branchNewestX, branchNewestX)
+	fail := recordBranchResultAsPerson(t, r.rig.handler, r.issue, "bob",
+		resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"}))
+	pass := recordBranchResultAsPerson(t, r.rig.handler, r.issue, "bob",
+		resultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"}))
+	annotateTestResult(t, r.rig.handler, pass.ID, fail.ID)
+	r.record(t, "d9", "tester", "pass", branchNewestC)
+	if stands := r.stands(t, "c9"); stands.Answer != "yes" || !slices.Equal(stands.Results, []string{pass.ID}) {
+		t.Fatalf("the exact branch must first admit the independent replacement: %+v", stands)
+	}
+	settlement := &afterCloseSettlementDocs{API: r.rig.served.deps.Docs}
+	r.rig.served.deps.Docs = settlement
+	moved := false
+	github.mu.Lock()
+	carried := slices.Clone(github.carries["main"])
+	github.mu.Unlock()
+	settlement.after = func() {
+		github.mu.Lock()
+		github.heads["main"], github.carries["main"] = branchNewestH, []string{branchNewestH}
+		github.mu.Unlock()
+		moved = true
+	}
+	answer := closeCheckPatch(t, r.rig.handler, r.issue, "done")
+	if !moved {
+		t.Fatal("the close did not reach the settlement boundary while the original check passed")
+	}
+	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "c9")
+	if got := github.comparesOf(branchNewestH, branchNewestC); got == 0 {
+		t.Error("the close did not check the old measurement against the moved exact branch")
+	}
+	closeCheckStatus(t, r.rig.database, r.issue, "triage", false)
+	github.mu.Lock()
+	github.heads["main"], github.carries["main"] = branchNewestX, carried
+	github.mu.Unlock()
+	requireTaken(t, "close after restoring the original branch", closeCheckPatch(t, r.rig.handler, r.issue, "done"), http.StatusOK)
+	closeCheckStatus(t, r.rig.database, r.issue, "done", true)
+}
+
+func TestACloseRechecksADeploymentUpdatedInPlace(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct {
+		name, commit string
+		newDeploy    bool
+	}{
+		{name: "commit", commit: branchNewestY},
+		{name: "deployment time", commit: branchNewestC, newDeploy: true},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "A close using a live deployment",
+				ciCheckBlock("c-live", `when="after_merge" subject="production" program="delivery"`))
+			rig.github.carry("main", branchNewestC, branchNewestY)
+			rig.github.hold(branchNewestC, branchNewestY)
+			rig.github.setPull(31, afterMergePull(issue, 31, branchNewestH, "legion/"+issue, "main",
+				branchNewestC, "2026-11-20T12:00:00Z"), 0)
+			writeHeadOnBase(t, rig.database, closeCheckRepo, 31, branchNewestH, "merged", issue, "main")
+			var id int64
+			var before time.Time
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by)
+				values ($1, 'delivery', $2, now() - interval '1 hour', 'delivery_run', '{"kind":"system","id":"delivery"}')
+				returning id, deployed_at`, closeCheckRepo, branchNewestC).Scan(&id, &before); err != nil {
+				t.Fatalf("seed the original deployment: %v", err)
+			}
+			rig.record(t, issue, "c-live", "tester", "pass", branchNewestC)
+			if stands := rig.read(t, issue)["c-live"].PassStands; stands.Answer != "yes" {
+				t.Fatalf("the original deployment must pass: %+v", stands)
+			}
+			settlement := &afterCloseSettlementDocs{API: rig.served.deps.Docs}
+			rig.served.deps.Docs = settlement
+			moved := false
+			settlement.after = func() {
+				at := before
+				if change.newDeploy {
+					at = before.Add(2 * time.Hour)
+				}
+				tag, err := rig.database.Pool.Exec(t.Context(), `update deploys set commit_sha = $1, deployed_at = $2 where id = $3`,
+					change.commit, at, id)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("update the same deployment during close: %v; %v", tag, err)
+				}
+				moved = true
+			}
+			answer := closeCheckPatch(t, rig.handler, issue, "done")
+			if !moved {
+				t.Fatal("the close did not reach the settlement boundary while the original deployment passed")
+			}
+			closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "c-live")
+			closeCheckStatus(t, rig.database, issue, "triage", false)
+			if _, err := rig.database.Pool.Exec(t.Context(), `update deploys set commit_sha = $1, deployed_at = $2 where id = $3`,
+				branchNewestC, before, id); err != nil {
+				t.Fatalf("restore the original deployment: %v", err)
+			}
+			// The closing transaction has already compared the current deploy here, but has not committed.
+			reachedFence := false
+			withConcurrentWriter := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := store.WithBeforeCommit(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+					var status string
+					if err := tx.QueryRow(ctx, `select status from issues where key = $1`, issue).Scan(&status); err != nil {
+						t.Errorf("identify the close transaction: %v", err)
+						return err
+					}
+					if status != "done" {
+						return nil
+					}
+					var committed string
+					if err := rig.database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, issue).Scan(&committed); err != nil {
+						return err
+					}
+					if committed == "done" {
+						return nil // The post-close sweep does not own the close's deployment lock.
+					}
+					reachedFence = true
+					var locked int64
+					// A competing writer owns a different connection and request context.
+					err := rig.database.Pool.QueryRow(t.Context(), `select id from deploys where id = $1 for no key update nowait`, id).Scan(&locked)
+					var lock *pgconn.PgError
+					if !errors.As(err, &lock) || lock.Code != "55P03" {
+						t.Errorf("at the close commit, a second writer could lock the observed deployment: id %d, error %v", locked, err)
+						return fmt.Errorf("a concurrent deployment writer could lock the observed row: id %d, error %v", locked, err)
+					}
+					return nil
+				})
+				rig.handler.ServeHTTP(w, r.WithContext(ctx))
+			})
+			requireTaken(t, "close after restoring the measured deployment", closeCheckPatch(t, withConcurrentWriter, issue, "done"), http.StatusOK)
+			if !reachedFence {
+				t.Fatal("the close did not exercise the transaction commit boundary")
+			}
+			if tag, err := rig.database.Pool.Exec(t.Context(), `update deploys set deployed_at = $1 where id = $2`, before.Add(time.Hour), id); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("the deployment can be updated once the close commits: %v, %v", tag, err)
+			}
+			closeCheckStatus(t, rig.database, issue, "done", true)
+		})
+	}
 }
 
 func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {

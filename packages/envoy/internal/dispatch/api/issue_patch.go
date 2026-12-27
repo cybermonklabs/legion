@@ -322,6 +322,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				s.settleIssueBeforeClose(call.outliving, key)
 			}
 		}
+		if err := s.confirmCloseExactBranches(ctx, call.closeRead); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	pool, err := s.readyPool()
 	if err != nil {
@@ -332,6 +335,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := call.closeRead.lockDeployRows(ctx, tx); err != nil {
+		return issueWriteResult{}, err
+	}
 	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
 		return issueWriteResult{}, err
 	}

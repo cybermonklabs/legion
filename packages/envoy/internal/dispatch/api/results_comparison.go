@@ -1157,7 +1157,13 @@ func (c *comparisonReader) onExactBranch(ctx context.Context, repo, branch, sha 
 	if answer, ok := c.exactCommits[key]; ok {
 		return answer
 	}
-	contains, err := c.server.exactResultCommitOnBranch(ctx, repo, branch, sha)
+	answer := c.server.readExactBranchCommit(ctx, repo, branch, sha)
+	c.exactCommits[key] = answer
+	return answer
+}
+
+func (s *server) readExactBranchCommit(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+	contains, err := s.exactResultCommitOnBranch(ctx, repo, branch, sha)
 	answer := delivery.BranchUnknown
 	if err == nil {
 		answer = delivery.BranchDoesNotCarry
@@ -1165,7 +1171,6 @@ func (c *comparisonReader) onExactBranch(ctx context.Context, repo, branch, sha 
 			answer = delivery.BranchCarries
 		}
 	}
-	c.exactCommits[key] = answer
 	return answer
 }
 

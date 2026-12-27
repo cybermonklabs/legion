@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -221,6 +222,7 @@ type closeCheckRead struct {
 	basisRefused bool
 	deploys      map[string]currentDeploysAnswer
 	commits      map[[3]string]comparedBranchCommit
+	exactCommits map[[3]string]delivery.BranchAnswer
 	defaults     map[string]defaultBranchAnswer
 	refusal      error
 }
@@ -276,12 +278,54 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if reader != nil {
 		read.deploys = reader.deploys
 		read.commits = reader.commits
+		read.exactCommits = reader.exactCommits
 		if !reader.readOnly {
 			read.defaults = reader.defaults
 		}
 	}
 	read.refusal = closeChecksRefusal(key, results)
 	return read, nil
+}
+
+// Recheck exact Git refs after document settlement but before the issue transaction.
+// The transaction rechecks the local inputs of the same read without calling GitHub.
+func (s *server) confirmCloseExactBranches(ctx context.Context, read *closeCheckRead) error {
+	if read == nil || read.refusal != nil || len(read.exactCommits) == 0 {
+		return nil
+	}
+	ctx, cancel := s.clock().WithTimeout(ctx, githubapp.RequestTimeout)
+	defer cancel()
+	for key, before := range read.exactCommits {
+		if s.readExactBranchCommit(ctx, key[0], key[1], key[2]) != before {
+			return errStaleCloseChecks
+		}
+	}
+	return nil
+}
+
+// Deploy fan-out holds the deploy row before it locks issue owners. Use the same
+// order so the observations cannot change between the close recheck and commit.
+func (read *closeCheckRead) lockDeployRows(ctx context.Context, q queryer) error {
+	if read == nil || read.refusal != nil {
+		return nil
+	}
+	var ids []int64
+	for _, answer := range read.deploys {
+		for _, deploy := range answer.deploys {
+			ids = append(ids, deploy.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `select id from deploys where id = any($1) order by id for share`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+	}
+	return rows.Err()
 }
 
 func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key string, read *closeCheckRead) (recheck bool, err error) {
@@ -310,7 +354,9 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		if err != nil {
 			return false, err
 		}
-		if !slices.EqualFunc(before.deploys, current, func(a, b displaymodel.Deploy) bool { return a.ID == b.ID }) {
+		if !slices.EqualFunc(before.deploys, current, func(a, b displaymodel.Deploy) bool {
+			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
+		}) {
 			return false, errStaleCloseChecks
 		}
 	}
@@ -447,7 +493,10 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		if read == nil {
 			continue
 		}
-		_, err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
+		err := s.confirmCloseExactBranches(ctx, read)
+		if err == nil {
+			_, err = s.confirmCloseCheckRead(ctx, pool, step.key, read)
+		}
 		if errors.Is(err, errStaleCloseChecks) {
 			read, err = s.readCloseChecks(ctx, step.key, read.edit)
 			if err == nil && read != nil {
