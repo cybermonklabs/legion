@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -85,6 +86,10 @@ func (startup *startupState) openDatabase() {
 			os.Exit(1)
 		}
 	}
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		slog.Error("dispatch: raise event ids", "error", err)
+		startup.exitBoot()
+	}
 	if err := settleSearchRanking(ctx, database); err != nil {
 		slog.Error("dispatch: settle how keyword search ranks", "error", err)
 		startup.exitBoot()
@@ -149,6 +154,7 @@ func (startup *startupState) openDatabase() {
 		}{
 			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
+			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},

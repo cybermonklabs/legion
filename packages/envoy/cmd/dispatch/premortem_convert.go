@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -114,6 +115,12 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 		return 2
 	}
 	defer database.Pool.Close()
+	if !*dryRun {
+		if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+			fmt.Fprintf(errOut, "premortem-convert: raise event ids: %v\n", err)
+			return 2
+		}
+	}
 	report, err := convertPremortem(ctx, database, *issue, *artifact, entries, *dryRun)
 	var refusedMap *api.PremortemMapError
 	var refusedDocument *api.PremortemDocumentError

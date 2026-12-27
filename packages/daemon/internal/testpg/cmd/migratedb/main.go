@@ -61,7 +61,11 @@ func run(ctx context.Context, socket, database string) error {
 	if err := holdsEveryMigration(ctx, conn, database); err != nil {
 		return err
 	}
-	_, err = conn.Exec(ctx, `update schema_version as applied set applied_at = timestamptz 'epoch' + ordered.place * interval '1 second'
+	return fixAppliedTimes(ctx, conn)
+}
+
+func fixAppliedTimes(ctx context.Context, conn *pgx.Conn) error {
+	_, err := conn.Exec(ctx, `update schema_version as applied set applied_at = timestamptz 'epoch' + ordered.place * interval '1 second'
 from (select version, row_number() over (order by version) as place from schema_version) as ordered where ordered.version = applied.version`)
 	return err
 }

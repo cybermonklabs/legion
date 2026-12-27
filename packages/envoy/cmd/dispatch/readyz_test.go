@@ -169,6 +169,32 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	}
 }
 
+// TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled holds the release pass
+// issue-last-event-fill: an issue whose events were written before issue_last_event's triggers
+// has no row of that table, and its build's receipt of the pass is missing, so a step-on server
+// is not ready; after `migrate` runs the pass, the server is ready and a changed_after read
+// answers the issue. With the pass out of releasePasses, `migrate` writes neither the row nor the
+// receipt, the server never reads ready, and the test fails.
+func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, migrateProject+`
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('REL-1', 1, 'issue.created', '{"kind":"session","id":"old"}', '{"key":"REL-1","status":"todo"}', false);
+		delete from issue_last_event where key = 'REL-1';
+		delete from release_pass_receipts where pass = 'issue-last-event-fill';`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "pass issue-last-event-fill")
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	page := builtPage(t, "changed_after=0", p.send(t, http.MethodGet, "/api/v2/issues?changed_after=0", "", asUser("operator@example.com")))
+	if !slices.Contains(page.keys(), "REL-1") {
+		t.Fatalf("changed_after=0 after migrate answered %v, want REL-1, whose event predates the triggers", page.keys())
+	}
+}
+
 func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
