@@ -254,7 +254,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                 ? "Agent work divided by delivered proofs"
                 : perProof.proofs === 0
                   ? "No delivered proof merged in the window"
-                  : `Agent work divided by ${count.format(perProof.proofs)} delivered proof${perProof.proofs === 1 ? "" : "s"}`
+                  : `Agent work in the window divided by the ${count.format(perProof.proofs)} delivered proof${perProof.proofs === 1 ? "" : "s"} merged in the window`
             }
             notes={[...ages("sessions", "merges"), ...unmeasured, ...notLoaded]}
           />
