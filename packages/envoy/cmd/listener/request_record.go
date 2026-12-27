@@ -45,6 +45,7 @@ const (
 	outcomeNotInProject            requestOutcome = "not_in_project"
 	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
 	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
+	outcomeRolePassBusy            requestOutcome = "role_pass_busy"
 )
 
 const (
@@ -56,6 +57,7 @@ type requestRecord struct {
 	logger *logging.Logger
 
 	line, route, requestID      string
+	publicationID               string
 	peer, credential, principal string
 	laneKey, lane, role         string
 	source, sourceSession       string
@@ -257,6 +259,9 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	}
 	if rec.legionKey.verdict != "" {
 		attrs = append(attrs, slog.String("legion_key_policy", string(rec.legionKey.policy)), slog.String("legion_key_verdict", rec.legionKey.verdict))
+	}
+	if rec.publicationID != "" {
+		attrs = append(attrs, slog.String("publication_id", rec.publicationID))
 	}
 	if rec.holder != "" {
 		attrs = append(attrs, slog.String("holder", rec.holder))
