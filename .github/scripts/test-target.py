@@ -21,6 +21,13 @@ INT32_MAX = 2**31 - 1
 INT64_MAX = 2**63 - 1
 MAX_DURATION_SECONDS = 315_576_000_000
 GENERATED_LOG_MARKER = "Generated test.log (if the file is not UTF-8, then this may be unreadable):"
+LAUNCHER_LABELS = "//packages/daemon/internal/launcher:"
+LAUNCHER_PACKAGE = "github.com/sjawhar/legion/daemon/internal/launcher"
+LIVE_GUARD_REASON = "the live test runs only where LEGION_MEMORY_GUARD_LIVE=1: "
+DECLARED_SKIPS = {
+    (LAUNCHER_LABELS, LAUNCHER_PACKAGE, "TestControllerPodMemoryGuardLiveSandbox"): LIVE_GUARD_REASON,
+    (LAUNCHER_LABELS, LAUNCHER_PACKAGE, "TestIssuePodMemoryGuardLiveSandbox"): LIVE_GUARD_REASON,
+}
 
 
 def write_json(path, value):
@@ -193,18 +200,45 @@ def report_root(path):
         raise ValueError(f"cannot decode test.xml: {error}") from error
 
 
-def read_report(path):
+def declared_skips(root, label):
+    skips = {}
+    if root.tag != "testsuites":
+        return skips
+    names = [case.get("name") for case in root.iter("testcase")]
+    for suite in root.findall("testsuite"):
+        if [node.tag for node in suite.iter()] != ["testsuite", "testcase", "skipped"]:
+            continue
+        case = suite[0]
+        for (labels, package, test), reason in DECLARED_SKIPS.items():
+            if (
+                label.startswith(labels) and suite.get("name") == f"{package}.{test}"
+                and case.get("name") == test and case.get("classname") == package.rsplit("/", 1)[-1]
+                and reason in (case[0].text or "")
+            ):
+                if names.count(test) != 1:
+                    raise ValueError(f"test.xml names the declared skip {test} more than once")
+                skips[case[0]] = {"package": package, "test": test, "reason": reason.rstrip(": ")}
+    return skips
+
+
+def read_report(path, label, evidence):
     root = report_root(path)
     if root.tag not in {"testsuites", "testsuite"}:
         raise ValueError("test.xml has no JUnit test suite")
     cases = list(root.iter("testcase"))
     if not cases:
         raise ValueError("test.xml has no test cases")
+    skips = declared_skips(root, label) if evidence == "target-exit" else {}
+    if skips and len(skips) == len(cases):
+        raise ValueError("test.xml has no passing case beside its declared skips")
     for node in root.iter():
-        if node.tag in {"skipped", "failure", "error"}:
+        if node.tag in {"skipped", "failure", "error"} and node not in skips:
             raise ValueError(f"test.xml contains a {node.tag} case")
         if node.tag in {"testsuite", "testsuites"}:
-            for attribute in ("skipped", "disabled", "failures", "errors"):
+            skipped = sum(child in skips for child in node.iter("skipped"))
+            if skipped != int(node.get("skipped", "0")) and (node.tag == "testsuite" or "skipped" in node.attrib):
+                raise ValueError("test.xml reports skipped cases")
+            for attribute in ("disabled", "failures", "errors"):
                 if int(node.get(attribute, "0")) != 0:
                     raise ValueError(f"test.xml reports {attribute} cases")
             if "tests" in node.attrib and int(node.attrib["tests"]) != len(list(node.iter("testcase"))):
@@ -214,7 +248,8 @@ def read_report(path):
                 raise ValueError("test.xml contains an unnamed case")
             if node.get("status", "run") not in {"run", "passed"} or node.get("result", "completed") not in {"completed", "passed"}:
                 raise ValueError("test.xml contains a case that did not run")
-    return len(cases), ("bazel_generated_wrapper" if generated_wrapper(root) else "test_xml")
+    provenance = "bazel_generated_wrapper" if generated_wrapper(root) else "test_xml"
+    return len(cases) - len(skips), provenance, list(skips.values())
 
 
 def canonical(label):
@@ -697,7 +732,7 @@ def collect(args):
                         if "length" in item and item["length"] != report.stat().st_size:
                             raise ValueError(f"{name} differs from BEP output length")
                     if name == "test.xml":
-                        cases, provenance = read_report(report)
+                        cases, provenance, skips = read_report(report, label, request["evidence"])
                         record = {
                             "run": run_number, "shard": shard, "attempt": attempt, "provenance": provenance,
                             "cases": None, "nested_case_completeness": "unknown",
@@ -705,7 +740,8 @@ def collect(args):
                         evidence.setdefault(label, []).append(record)
                         if provenance == "test_xml" and request["evidence"] == "target-exit":
                             candidates.setdefault(label, []).append((record, {
-                                "cases": cases, "nested_case_completeness": "reported",
+                                "cases": cases,
+                                **({"skipped_cases": skips} if skips else {"nested_case_completeness": "reported"}),
                             }))
                     reports[name] = report
                 except (OSError, ValueError, ET.ParseError) as error:
@@ -756,6 +792,10 @@ def collect(args):
     wrappers = [label for label in request["labels"] if any(item["provenance"] == "bazel_generated_wrapper" for item in evidence.get(label, []))]
     level = "native Go case" if request["evidence"] == "go-cases" else "target exit"
     print(f"Verified passing {level} evidence for {len(request['labels'])} exact test labels.")
+    for label in request["labels"]:
+        for record in evidence.get(label, []):
+            for skip in record.get("skipped_cases", []):
+                print(f"Did not run, and is not counted: {skip['test']} of {label} ({skip['reason']})")
     if wrappers:
         print("No nested case evidence (Bazel-generated wrapper reports only): " + ", ".join(wrappers))
 

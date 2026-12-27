@@ -1148,6 +1148,96 @@ class TestTargetProof(unittest.TestCase):
         self.collect(succeeds=False)
         self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
 
+    def launcher_report(self, test, label="//packages/daemon/internal/launcher:launcher_test_shard_2", **change):
+        parts = {
+            "package": "github.com/sjawhar/legion/daemon/internal/launcher", "classname": "launcher", "case": test,
+            "skipped": "1", "message": "the live test runs only where LEGION_MEMORY_GUARD_LIVE=1: it runs a guard",
+            "extra": "", "inside": "", "inside_skip": "", "beside": "", "root": "", "passing": True, **change,
+        }
+        declared = (
+            f'<testsuite name="{parts["package"]}.{test}" tests="1" skipped="{parts["skipped"]}" failures="0" errors="0">'
+            f'<testcase classname="{parts["classname"]}" name="{parts["case"]}">'
+            f'<skipped message="Skipped">{parts["message"]}{parts["inside_skip"]}</skipped>{parts["inside"]}</testcase>'
+            f'{parts["beside"]}</testsuite>'
+        )
+        passing = (
+            '<testsuite name="github.com/sjawhar/legion/daemon/internal/launcher.TestPasses" tests="1" skipped="0">'
+            '<testcase classname="launcher" name="TestPasses"/></testsuite>' if parts["passing"] else ""
+        )
+        xml = f"<testsuites{parts['root']}>{declared}{parts['extra']}{passing}</testsuites>"
+        _, report = self.fixture(xml=xml, label=label)
+        return label, report, declared
+
+    def test_a_declared_launcher_skip_is_recorded_and_not_counted(self):
+        for test in ("TestControllerPodMemoryGuardLiveSandbox", "TestIssuePodMemoryGuardLiveSandbox"):
+            for target in ("launcher_test", "launcher_test_shard_2"):
+                with self.subTest(test=test, target=target):
+                    label, _, _ = self.launcher_report(test, f"//packages/daemon/internal/launcher:{target}")
+                    printed = self.collect().stdout
+                    proof = json.loads((self.output / "proof.json").read_text())
+                    self.assertEqual(proof["errors"], [])
+                    self.assertEqual(proof["cases"], {label: 1})
+                    self.assertEqual(proof["report_evidence"][label], [{
+                        "run": 1, "shard": 1, "attempt": 1, "provenance": "test_xml", "cases": 1,
+                        "nested_case_completeness": "unknown", "skipped_cases": [{
+                            "package": "github.com/sjawhar/legion/daemon/internal/launcher", "test": test,
+                            "reason": "the live test runs only where LEGION_MEMORY_GUARD_LIVE=1",
+                        }],
+                    }])
+                    self.assertIn(f"Did not run, and is not counted: {test} of {label}", printed)
+
+    def test_a_skip_that_differs_from_its_declaration_is_refused(self):
+        live = "TestIssuePodMemoryGuardLiveSandbox"
+        _, _, declared = self.launcher_report(live)
+        other = declared.replace(live, "TestAnother")
+        failed = '<testsuite name="x" tests="1"><testcase name="bad"><failure/></testcase></testsuite>'
+        for name, test, change in (
+            ("another test", "TestAnother", {}),
+            ("another package", live, {"package": "github.com/sjawhar/legion/daemon/internal/workspace"}),
+            ("no package", live, {"package": ""}),
+            ("another class", live, {"classname": "workspace"}),
+            ("another case", live, {"case": f"{live}/subtest"}),
+            ("another label", live, {"label": "//packages/daemon/internal/workspace:workspace_test"}),
+            ("a longer package", live, {"label": "//packages/daemon/internal/launcher/other:launcher_test"}),
+            ("another reason", live, {"message": "no python3 to start"}),
+            ("no reason", live, {"message": ""}),
+            ("an uncounted skip", live, {"skipped": "0"}),
+            ("a miscounted skip", live, {"skipped": "2"}),
+            ("a repeated skip", live, {"extra": declared}),
+            ("an unrelated skip beside it", live, {"extra": other}),
+            ("a failure beside it", live, {"extra": failed}),
+            ("a failure inside it", live, {"inside": "<failure/>"}),
+            ("nothing that passed", live, {"passing": False}),
+            ("only a case inside the skip", live, {"passing": False, "inside_skip": '<testcase name="ghost"/>'}),
+            ("a case inside the skip", live, {"inside_skip": '<testcase name="ghost"/>'}),
+            ("a passing copy of the skip", live, {"extra": f'<testsuite name="copy"><testcase name="{live}"/></testsuite>'}),
+            ("a passing case in its suite", live, {"beside": '<testcase classname="launcher" name="TestBeside"/>'}),
+            ("a miscounted root", live, {"root": ' skipped="2"'}),
+        ):
+            with self.subTest(name=name):
+                label, report, _ = self.launcher_report(test, **change)
+                if name in {"only a case inside the skip", "a case inside the skip", "a passing case in its suite"}:
+                    xml = (report / "test.xml").read_text()
+                    (report / "test.xml").write_text(xml.replace(f'.{live}" tests="1"', f'.{live}" tests="2"', 1))
+                self.collect(succeeds=False)
+                self.assert_refusal({label: [report / "test.xml", report / "test.log"]})
+        with self.subTest(name="a skip under another root"):
+            label, report, declared = self.launcher_report(live)
+            (report / "test.xml").write_text(
+                f'<testsuite skipped="1">{declared}<testsuite name="passes"><testcase name="TestPasses"/></testsuite></testsuite>'
+            )
+            self.collect(succeeds=False)
+            self.assert_refusal({label: [report / "test.xml", report / "test.log"]})
+
+    def test_go_cases_refuse_a_declared_launcher_skip(self):
+        label, report, _ = self.launcher_report("TestIssuePodMemoryGuardLiveSandbox")
+        request = json.loads((self.output / "request.json").read_text())
+        request["evidence"] = "go-cases"
+        (self.output / "request.json").write_text(json.dumps(request))
+        self.collect(succeeds=False)
+        proof = self.assert_refusal({label: [report / "test.xml", report / "test.log"]})
+        self.assertIn("test.xml reports skipped cases", "\n".join(proof["errors"]))
+
     def test_missing_skipped_disabled_failed_and_miscounted_cases_are_refused(self):
         _, report = self.fixture()
         for xml in (

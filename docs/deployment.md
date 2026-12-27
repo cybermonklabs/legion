@@ -1107,6 +1107,10 @@ An unreadable XML encoding, malformed BEP event, decoder recursion failure or in
 Run and shard coverage is checked against the observed attempts, without allocating the declared run/shard product.
 `proof.json` distinguishes an observed client exit (`termination: exited`, with `exit_code`) from interruption; neither a failed client nor an incomplete event stream certifies cases.
 The default `evidence=target-exit` proves target exit only.
+At that level a report may hold a skipped case only where `DECLARED_SKIPS` in `.github/scripts/test-target.py` names its label's package, Go package, test and reason.
+It names the two launcher tests that run only with `LEGION_MEMORY_GUARD_LIVE=1`, since each runs the memory guard on its machine's own memory.
+`proof.json` lists each such case under `skipped_cases`, leaves it out of the case count and leaves that report's nested case completeness unknown.
+The same report must hold a case that passed, and any other skipped case still fails the whole request.
 A Bazel-generated wrapper report counts no native cases and leaves nested case completeness unknown, including when it wraps a nested suite that skipped.
 Single-shell targets remain supported.
 For Go case-level proof, add `-f evidence=go-cases` to the dispatch.
