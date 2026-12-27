@@ -167,7 +167,7 @@ func (scope loaderScopeAccess) commentWalk(start string) string {
 		ending as (select * from walk order by depth desc limit 1),
 		resolved as (
 			select case
-			         when e.blocked then null::uuid
+			         when e.blocked then case when e.issue_key = e.ask_issue_key then e.spec_doc end
 			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
 			         when e.reply_to is not null then null::uuid
 			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
