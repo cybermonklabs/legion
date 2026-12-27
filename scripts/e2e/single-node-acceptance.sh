@@ -909,7 +909,7 @@ run_two_merges() {
     runner watch --until 'done' --timeout 5400 >"$run_dir/done.json" || run_open=1
   fi
   printf '%s\n' "$(now)" >"$run_dir/ended-at"
-  note "started $started, ended $(<"$run_dir/ended-at"), Dispatch status $(dispatch_get "issues/$issue?referenced_by_count=none" | jq -r .status)"
+  note "started $started, ended $(<"$run_dir/ended-at"), Dispatch status $(dispatch_get "issues/$issue" | jq -r .status)"
   runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
   agent_turns | tee "$run_dir/agent-turns.txt" | while IFS= read -r line; do note "$line"; done
   verdict=$(count_writes two-merges --repo "$repo" --issue "$issue" --since "$started" --until "$(<"$run_dir/ended-at")" \
@@ -991,7 +991,7 @@ EOF
 
 
   zero_start=$(counter_window_start)
-  seq=$(dispatch_get "issues/$issue?referenced_by_count=none" | jq -er '.last_seq | numbers')
+  seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
   dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
   until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued "$zero_start"
   verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$zero_start")

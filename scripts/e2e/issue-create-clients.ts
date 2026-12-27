@@ -320,7 +320,7 @@ async function create(
   let created: z.infer<typeof issueSchema> | undefined;
   const [addedIssue] = added;
   if (added.length === 1 && addedIssue) {
-    const read = await person("GET", `/api/v1/issues/${addedIssue.key}?referenced_by_count=none`);
+    const read = await person("GET", `/api/v1/issues/${addedIssue.key}`);
     const parsed = issueSchema.safeParse(read.data);
     created = parsed.success ? parsed.data : undefined;
     const actor = created?.created_by;

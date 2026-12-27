@@ -89,7 +89,7 @@ wait_for_architect() {
 }
 architect_registers_gate() {
   local issue=$1 label=$2 artifact
-  artifact=$(dispatch_get "issues/$issue?referenced_by_count=none" | jq -er .primary_artifact_id)
+  artifact=$(dispatch_get "issues/$issue" | jq -er .primary_artifact_id)
   wait_for_architect "$issue"
   until_true 300 "$label architect to be given its catch-up notice" notice_delivered "$issue" architect "$(notice_needle catch-up "$issue")"
   until_true 900 "$label architect to register primary artifact $artifact on its own" gate_registered "$issue" "$artifact"

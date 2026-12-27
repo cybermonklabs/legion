@@ -34,7 +34,7 @@ from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_
                           file_part_prefix)
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
-from quality_dispatch import ItemReads, SetArtifacts, issue_path, read_seeded_items, require_issue, write_artifact
+from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
 from quality_gate import aimed_classes, check_step_name, start_check
 from quality_score import TOP, ScoreRefused
 from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key
@@ -1122,7 +1122,7 @@ def _deleted_hits(restore):
 def _changed_at(client, kind, identifier):
     table, _ = _SEARCH_ROWS[kind]
     try:
-        row = client.get(issue_path(identifier) if kind == "issue" else f"/api/v1/{table}/{quote(identifier, safe='')}")
+        row = client.get(f"/api/v1/{table}/{quote(identifier, safe='')}")
     except DispatchRefused as exc:
         if exc.status in (403, 404, 410):
             return None

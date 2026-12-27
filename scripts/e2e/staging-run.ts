@@ -57,7 +57,6 @@ const idPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
 const repoPattern = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/;
 const titlePrefix = "[staging-run ";
-const noCount = "?referenced_by_count=none";
 
 function requireInput(value: unknown, message: string): asserts value {
   if (!value) throw new InputError(message);
@@ -445,7 +444,7 @@ async function capture(
     await discover(target, dir, run);
     return { branches: run.branches, pulls: run.pulls };
   });
-  await get("issue.json", () => api(`${path}${noCount}`));
+  await get("issue.json", () => api(path));
   await get("events.json", () => readEvents((p) => dispatch<Wire[]>(target, dir, p), path));
   const steps = await get("steps.json", () => api(`${path}/${routeNames.steps}`));
   const holders = await get("role-holders.json", () => api(`${path}/${routeNames.roles}`));
@@ -621,7 +620,7 @@ async function main() {
     );
     if (v.parent) {
       requireInput(issuePattern.test(v.parent), "invalid parent issue key");
-      const parent = await api(`/api/v1/issues/${v.parent}${noCount}`);
+      const parent = await api(`/api/v1/issues/${v.parent}`);
       requireInput(
         parent.project === target.project &&
           parent.repo === target.repo &&
@@ -686,7 +685,7 @@ async function main() {
       "manifest contains a foreign branch or invalid pull request number"
     );
     const path = `/api/v1/issues/${run.issue}`;
-    const issue = await api(`${path}${noCount}`);
+    const issue = await api(path);
     validateIssue(target, issue, run);
     requireInput(Number.isSafeInteger(issue.last_seq), "issue has no native last event sequence");
     const setStatus = async (status: string, args: string[] = []) => {
@@ -700,7 +699,7 @@ async function main() {
         status,
         ...args,
       ]);
-      return api(`${path}${noCount}`);
+      return api(path);
     };
     const repo = `repos/${target.repo}`;
     let result: unknown;
@@ -781,7 +780,7 @@ async function main() {
         const deadline = performance.now() + timeout * 1000;
         do {
           if (v.until) {
-            const observed = await api(`${path}${noCount}`);
+            const observed = await api(path);
             if (observed.status === v.until) {
               result = observed;
               break;
@@ -871,7 +870,7 @@ async function main() {
               String(issue.last_seq),
             ]);
           }
-          const stopped = await api(`${path}${noCount}`);
+          const stopped = await api(path);
           requireInput(
             ["backlog", "done"].includes(stopped.status),
             "Dispatch did not stop the issue"

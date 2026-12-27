@@ -119,7 +119,7 @@ export class ProductionDispatch {
   }
 
   issue(key: string): Promise<IssueDetails> {
-    return this.#get(["api", "v1", "issues", key], { referenced_by_count: "none" });
+    return this.#get(["api", "v1", "issues", key]);
   }
 
   comments(key: string): Promise<Comment[]> {

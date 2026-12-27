@@ -497,7 +497,7 @@ test("datedFacts dates a pointer by its first render header and reads an issue a
       if (path.startsWith("/api/v1/issues/ACME-3?")) {
         return { status: 200, body: { key: "ACME-3", status: "todo", created_at: T0 } };
       }
-      if (path === "/api/v1/issues/ACME-4?referenced_by_count=none") {
+      if (path === "/api/v1/issues/ACME-4") {
         return { status: 200, body: { key: "ACME-4", status: "done", closed_at: T1 } };
       }
       return { status: 404, body: {} };

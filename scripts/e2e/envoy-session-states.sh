@@ -964,7 +964,7 @@ check_bus_outage_keeps_claims() {
     refuse "envoy_roles names $(jq -r '.holder_session_id' <<<"$record") after the outage, not $first" || return 1
   [ "$(jq -r '.claimed_at' <<<"$record")" = "$claimed_at" ] ||
     refuse "the role's claimed_at moved across the outage: $(jq -r '.claimed_at' <<<"$record"), was $claimed_at" || return 1
-  dispatch_api GET "/api/v1/issues/$issue?referenced_by_count=none" ||
+  dispatch_api GET "/api/v1/issues/$issue" ||
     refuse "Dispatch would not read $issue after the outage: $api_status" || return 1
   jq -e --arg s "$second" '.claim.actor.id == $s' "$answer" >/dev/null ||
     refuse "the issue claim did not survive the outage with its holder: $(jq -c '.claim' "$answer")" || return 1

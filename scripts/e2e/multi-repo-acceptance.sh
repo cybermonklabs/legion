@@ -183,8 +183,7 @@ state_raw() {
 dispatch_issue_raw() {
   local observation=$1 key=$2
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-dispatch-issue-$key.raw"
-  local url="$DISPATCH_URL/api/v1/issues/$key?referenced_by_count=none"
-  raw_fetch "$file" "GET $url" curl -sS --fail --max-time 30 -K "$dispatch_curl_config" "$url"
+  raw_fetch "$file" "GET $DISPATCH_URL/api/v1/issues/$key" curl -sS --fail --max-time 30 -K "$dispatch_curl_config" "$DISPATCH_URL/api/v1/issues/$key"
   printf '%s' "$file"
 }
 

@@ -112,7 +112,7 @@ async function setup(): Promise<void> {
   );
   const key = (issue.body as Record<string, unknown>)["key"];
   if (typeof key !== "string") fail(`the issue: ${JSON.stringify(issue)}`);
-  const read = await described(await box("GET", `/api/v1/issues/${key}?referenced_by_count=none`));
+  const read = await described(await box("GET", `/api/v1/issues/${key}`));
   const issueBody = read.body as Record<string, unknown>;
   const artifact = issueBody["primary_artifact_id"];
   if (typeof artifact !== "string") fail(`the issue read: ${JSON.stringify(read)}`);

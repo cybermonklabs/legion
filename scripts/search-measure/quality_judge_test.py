@@ -89,7 +89,7 @@ class JudgeTest(unittest.TestCase):
         executable.chmod(0o700)
         prompt_path = "/api/v1/artifacts/parcel-rubric/text"
         self.routes = {prompt_path: {"markdown": PROMPT},
-                       f"/api/v1/issues/{REFERENCE_SET_ISSUE}?referenced_by_count=none": {"children": []}}
+                       f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
         self.documents = [{"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}]
         self.put("set-v1.jsonl.gz", self.set_bytes())
         self.put("judge2-sample-v1.jsonl", json_lines(
@@ -98,8 +98,7 @@ class JudgeTest(unittest.TestCase):
         ))
         for index in range(1, 15):
             key = f"ACME-{index}"
-            self.routes[f"/api/v1/issues/{key}?referenced_by_count=none"] = {
-                "key": key, "status": "todo", "title": f"Parcel {index}"}
+            self.routes[f"/api/v1/issues/{key}"] = {"key": key, "status": "todo", "title": f"Parcel {index}"}
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -441,7 +440,7 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn(f"stored second judge {OTHER_MODEL} shares the openai family with judge {run_model}", err)
         self.assertIn("--second-judge", err)
-        self.assertFalse(any(path in self.reads for path in (f"/api/v1/issues/{key[6:]}?referenced_by_count=none"
+        self.assertFalse(any(path in self.reads for path in (f"/api/v1/issues/{key[6:]}"
                                                             for key in (ITEM, EXTRA_A, EXTRA_B))))
         self.assertFalse((self.directory / "cache").exists())
         self.assertEqual(self.calls, [])
@@ -464,8 +463,8 @@ class JudgeTest(unittest.TestCase):
 
     def test_new_judge_grades_raw_baseline_hits_but_only_scored_trial_hits(self):
         excluded = "issue:ACME-4"
-        self.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}?referenced_by_count=none"]["children"] = [{"key": "ACME-4"}]
-        self.routes["/api/v1/issues/ACME-4?referenced_by_count=none"]["children"] = []
+        self.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}"]["children"] = [{"key": "ACME-4"}]
+        self.routes["/api/v1/issues/ACME-4"]["children"] = []
         self.put("set-v1.jsonl.gz", data(agent(), agent("A003"), meta={**header(), "judge_model": SET_MODEL}))
         baseline = self.directory / "baseline.gz"
         baseline.write_bytes(gzip.compress(json_lines(*(

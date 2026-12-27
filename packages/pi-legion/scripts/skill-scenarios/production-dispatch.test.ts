@@ -69,15 +69,6 @@ test("a read is one GET with the bearer and nothing else", async () => {
   });
 });
 
-test("an issue is read without its backlink count", async () => {
-  const { fetch, sent } = fakeFetch(() => json({ key: "ACME-1" }));
-  const dispatch = new ProductionDispatch(credentials, fetch, noSleep);
-  expect(await dispatch.issue("ACME-1")).toEqual({ key: "ACME-1" } as never);
-  expect(sent.map(({ url }) => url.toString())).toEqual([
-    "http://dispatch.test/api/v1/issues/ACME-1?referenced_by_count=none",
-  ]);
-});
-
 test("a redirect is refused once without sending a request to its destination", async () => {
   const requests: string[] = [];
   const server = Bun.serve({

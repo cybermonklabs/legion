@@ -1646,10 +1646,8 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
   });
   await recordProof(quoted[0] as string, "p0", p0.head_sha);
   await asPerson("PATCH", issuePath(quoted[0] as string), { status: "done" });
-  const readIssue = async (key: string) =>
-    (await asSession("GET", issuePath(key, "?referenced_by_count=none"))) as Json;
-  const sweepBefore = await readIssue(sweep);
-  const quotedBefore = await readIssue(quoted[0] as string);
+  const sweepBefore = (await asSession("GET", issuePath(sweep))) as Json;
+  const quotedBefore = (await asSession("GET", issuePath(quoted[0] as string))) as Json;
   note(`sweep before ${JSON.stringify(sweepBefore)}`);
   note(`quoted P0 before ${JSON.stringify(quotedBefore)}`);
   requireProof(
@@ -1735,7 +1733,7 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
       }
     }
     for (const key of quoted) {
-      const issue = await readIssue(key as string);
+      const issue = (await asSession("GET", issuePath(key as string))) as Json;
       note(
         `${path}: canonical quoted issue ${JSON.stringify({ key, pull_request: issue.pull_request, status: issue.status })}`
       );
@@ -1762,7 +1760,7 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
     ) {
       failures.push(`${path}: P0's result lost standing: ${JSON.stringify(current)}`);
     }
-    const sweepNow = await readIssue(sweep);
+    const sweepNow = (await asSession("GET", issuePath(sweep))) as Json;
     note(
       `${path}: sweep links/canonical PR ${JSON.stringify({ external_links: sweepNow.external_links, pull_request: sweepNow.pull_request })}`
     );

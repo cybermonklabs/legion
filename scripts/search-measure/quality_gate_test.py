@@ -33,10 +33,10 @@ class DispatchFixture:
         self.set_rows(rows)
 
     def set_rows(self, rows):
-        self.routes = {f"/api/v1/issues/{REFERENCE_SET_ISSUE}?referenced_by_count=none": {"children": []},
-                       f"/api/v1/issues/{CHANGE}?referenced_by_count=none": {"key": CHANGE},
-                       f"/api/v1/issues/{DRY_ISSUE}?referenced_by_count=none": {"key": DRY_ISSUE},
-                       f"/api/v1/issues/{ISSUE}?referenced_by_count=none": {"key": ISSUE},
+        self.routes = {f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
+                       f"/api/v1/issues/{CHANGE}": {"key": CHANGE},
+                       f"/api/v1/issues/{DRY_ISSUE}": {"key": DRY_ISSUE},
+                       f"/api/v1/issues/{ISSUE}": {"key": ISSUE},
                        f"/api/v1/issues/{ISSUE}/artifacts": [
                            {"kind": "file", "slug": f"set-v{n}-jsonl-gz", "versions": [{"number": 1}]}
                            for n in (1, 2, 3)]}
@@ -134,7 +134,7 @@ class EarlyRefusalTest(unittest.TestCase):
                 client.routes[item_path] = {"project": "ACME", "name": "Parcel label",
                                             "created_at": "2026-11-01T00:00:00Z"}
                 client.routes[item_path + "/text"] = {"markdown": "A parcel label"}
-                item_issue = f"/api/v1/issues/{ITEM.split(':', 1)[1]}?referenced_by_count=none"
+                item_issue = f"/api/v1/issues/{ITEM.split(':', 1)[1]}"
                 client.routes[item_issue] = {"status": "todo", "title": "Parcel label",
                                              "created_at": "2026-11-01T00:00:00Z"}
                 client.routes[set_index].append({"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
@@ -169,7 +169,7 @@ class EarlyRefusalTest(unittest.TestCase):
                         result = main(argv)
                     except SystemExit as error:
                         result = error.code
-                owner_root = f"/api/v1/issues/{REFERENCE_SET_ISSUE}?referenced_by_count=none"
+                owner_root = f"/api/v1/issues/{REFERENCE_SET_ISSUE}"
                 self.assertEqual((result, message in stderr.getvalue(), server.requests, upload.call_count,
                                   judge_call.call_count, stdout.getvalue(), case_out.exists()),
                                  (status, True, [], 0, 0, "", False), stderr.getvalue())
