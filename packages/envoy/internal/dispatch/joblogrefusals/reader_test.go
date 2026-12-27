@@ -79,7 +79,6 @@ type logLine struct {
 	RunAttempt int64  `json:"run_attempt"`
 	Class      string `json:"class"`
 	Credential string `json:"credential"`
-	Lines      int    `json:"lines"`
 	Result     string `json:"result"`
 }
 
@@ -99,14 +98,14 @@ func logLines(t *testing.T, written *bytes.Buffer) []logLine {
 	return lines
 }
 
-// Each owed log is read once: a refused job's log writes one github_job_log_refusal line a class,
-// with its repository, job, run, class and credential; a clean log writes none; a log GitHub no
-// longer holds, and a repository no token reaches, each write an unread line; every row is read
-// before its log is asked for, so a second pass asks GitHub for nothing; a read row owed past Keep
-// is deleted, and an unread one is kept and read. Mutants: the claim not marking rows read (the
-// second pass asks again; fails); a finding not written (no refusal line; fails); unread rows
-// deleted past their keep (job 6 never read; fails).
-func TestEachOwedLogIsReadOnceAndEachRefusedClassWritesOneLine(t *testing.T) {
+// Each owed log is read once: a refused job's log writes one github_job_log_refusal line a
+// refusal, with its repository, job, run, class and credential; a clean log writes none; a log
+// GitHub no longer holds, and a repository no token reaches, each write an unread line; every row
+// is read before its log is asked for, so a second pass asks GitHub for nothing; a read row owed
+// past Keep is deleted, and an unread one is kept and read. Mutants: the claim not marking rows read
+// (the second pass asks again; fails); a finding not written, or written once for its lines (fewer
+// refusal lines; fails); unread rows deleted past their keep (job 6 never read; fails).
+func TestEachOwedLogIsReadOnceAndEachRefusalWritesOneLine(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	refused, err := os.ReadFile("testdata/actions-token-refusal.txt")
@@ -140,9 +139,9 @@ func TestEachOwedLogIsReadOnceAndEachRefusedClassWritesOneLine(t *testing.T) {
 			unread = append(unread, line)
 		}
 	}
-	wantRefusals := []logLine{
-		{Msg: RefusalMsg, Repo: "example/widgets", JobID: 1, RunID: 11, RunAttempt: 1, Class: Primary, Credential: "installation", Lines: 5},
-		{Msg: RefusalMsg, Repo: "example/widgets", JobID: 1, RunID: 11, RunAttempt: 1, Class: GitTransport, Credential: UnknownCredential, Lines: 1},
+	primary := logLine{Msg: RefusalMsg, Repo: "example/widgets", JobID: 1, RunID: 11, RunAttempt: 1, Class: Primary, Credential: "installation"}
+	wantRefusals := []logLine{primary, primary, primary, primary, primary,
+		{Msg: RefusalMsg, Repo: "example/widgets", JobID: 1, RunID: 11, RunAttempt: 1, Class: GitTransport, Credential: UnknownCredential},
 	}
 	if !slices.Equal(refusals, wantRefusals) {
 		t.Errorf("refusal lines %+v, want %+v", refusals, wantRefusals)

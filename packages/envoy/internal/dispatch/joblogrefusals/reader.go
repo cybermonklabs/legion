@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// RefusalMsg is the message of the line Reader writes for each class of refusal a job's log holds:
-// one line a refused job and class, with the fields repo, job_id, run_id, run_attempt, class,
-// credential and lines. A log-based metric counts these lines.
+// RefusalMsg is the message of the line Reader writes for each refusal a job's log holds, one line
+// a refusal, with the fields repo, job_id, run_id, run_attempt, class and credential. A log-based
+// metric counts these lines.
 const RefusalMsg = "github_job_log_refusal"
 
 // UnreadMsg is the message of the line Reader writes for an owed log it could not read whole, with
@@ -227,7 +227,9 @@ func (r *Reader) atFloor(token string) (time.Time, bool) {
 func (r *Reader) write(job owed, findings []Finding, result string, err error) {
 	fields := []any{"repo", job.repo, "job_id", job.jobID, "run_id", job.runID, "run_attempt", job.attempt}
 	for _, f := range findings {
-		r.log().Warn(RefusalMsg, append(fields, "class", f.Class, "credential", f.Credential, "lines", f.Lines)...)
+		for range f.Lines {
+			r.log().Warn(RefusalMsg, append(fields, "class", f.Class, "credential", f.Credential)...)
+		}
 	}
 	if err != nil {
 		r.log().Warn(UnreadMsg, append(fields, "result", result, "error", err.Error())...)

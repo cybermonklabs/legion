@@ -25,7 +25,10 @@
 // met a refusal and carried on writes a whole line of its own, "github-rate-refusal
 // class=<class> credential=<credential>", to $RUNNER_TEMP/github-rate-refusals, and the job's
 // last step, cievents.RefusalMarkStep, prints that file, so its passing job is read too; a mark
-// line counts only in the output of a step whose "##[group]Run " line names that file.
+// line counts only in the output of a step whose "##[group]Run " line names that file. The script
+// prints the same mark where it met the refusal, beside GitHub's words for it, which the reader
+// would count too: in a log whose mark step ran, that copy takes the place of one line of its
+// class in its own step, so one refused answer counts once, under the mark's credential.
 //
 // Two kinds of section are skipped. The header GitHub prints before a run step's output, a group
 // that opens "##[group]Run ", holds the step's script and ends with its "shell: " line and
@@ -57,9 +60,10 @@ const (
 // UnknownCredential is the credential of a refusal whose line names none.
 const UnknownCredential = "unknown"
 
-// Finding is one class of refusal in a log: how many lines of the log hold it, and the credential
-// the first line that names one names ("installation:<id>", "user:<id>", "installation" where GitHub
-// named an installation and no id, as it does for an Actions job's token), else UnknownCredential.
+// Finding is the refusals of one class and credential in a log: how many there are, one a line
+// that holds one. The credential is what the line names ("installation:<id>", "user:<id>",
+// "installation" where GitHub named an installation and no id, as it does for an Actions job's
+// token, or a mark's credential), else UnknownCredential.
 type Finding struct {
 	Class      string
 	Credential string
@@ -227,19 +231,57 @@ func afterStamp(line []byte) []byte {
 
 const scanBuffer = 64 << 10
 
-type hit struct{ class, credential string }
+type hit struct {
+	class, credential string
+	// copied: a mark line outside the mark step, the copy a script prints where it met the refusal.
+	copied bool
+}
 
-type tally map[string]*Finding
+type tally struct {
+	found map[hit]*Finding
+	order []hit
+}
 
-func (t tally) add(h hit) {
-	f := t[h.class]
+func (t *tally) add(h hit, n int) {
+	h.copied = false
+	f := t.found[h]
 	if f == nil {
-		f = &Finding{Class: h.class, Credential: UnknownCredential}
-		t[h.class] = f
+		f = &Finding{Class: h.class, Credential: h.credential}
+		t.found[h] = f
+		t.order = append(t.order, h)
 	}
-	f.Lines++
-	if f.Credential == UnknownCredential {
-		f.Credential = h.credential
+	f.Lines += n
+}
+
+// step pairs, within one step's output, each copy of a mark with one line of its class: the line
+// before it that no copy took yet, else the next one. The lines a copy took are kept in taken, to
+// count again where no mark step ran.
+type step struct {
+	counted map[string][]hit
+	copies  map[string]int
+	taken   []hit
+}
+
+func (s *step) reset() {
+	s.counted, s.copies = map[string][]hit{}, map[string]int{}
+}
+
+func (s *step) line(t *tally, h hit) {
+	switch {
+	case !h.copied && s.copies[h.class] > 0:
+		s.copies[h.class]--
+		s.taken = append(s.taken, h)
+	case !h.copied:
+		t.add(h, 1)
+		s.counted[h.class] = append(s.counted[h.class], h)
+	case len(s.counted[h.class]) > 0:
+		last := len(s.counted[h.class]) - 1
+		took := s.counted[h.class][last]
+		s.counted[h.class] = s.counted[h.class][:last]
+		t.add(took, -1)
+		s.taken = append(s.taken, took)
+	default:
+		s.copies[h.class]++
 	}
 }
 
@@ -256,11 +298,8 @@ func (t tally) add(h hit) {
 // It answers the window left.
 func classifyIn(text []byte, inMarkStep bool, window int) (hit, int) {
 	if markLine.Match(text) {
-		if !inMarkStep {
-			return hit{}, window
-		}
 		class, credential, _ := Classify(text)
-		return hit{class, credential}, window
+		return hit{class, credential, !inMarkStep}, window
 	}
 	stripped := withoutAnnotation(text)
 	if quotedLine.Match(stripped) || goTestLine.Match(stripped) {
@@ -270,10 +309,10 @@ func classifyIn(text []byte, inMarkStep bool, window int) (hit, int) {
 	class, credential, ok := Classify(text)
 	rest := restStatus.Match(stripped) || ghHTTPError.Match(stripped)
 	if (opens || window > 0) && !rest && bytes.Contains(stripped, limitWords) && class != Secondary {
-		return hit{GraphQL, credentialOf(stripped)}, 0
+		return hit{class: GraphQL, credential: credentialOf(stripped)}, 0
 	}
 	if ok {
-		return hit{class, credential}, 0
+		return hit{class: class, credential: credential}, 0
 	}
 	if opens {
 		return hit{}, graphQLLines
@@ -281,13 +320,16 @@ func classifyIn(text []byte, inMarkStep bool, window int) (hit, int) {
 	return hit{}, max(window-1, 0)
 }
 
-// Scan reads log to its end and answers its findings, one a class, in the order of Primary,
-// Secondary, GraphQL and GitTransport. A line longer than 64 KiB is judged by its first 64 KiB. It
-// answers the findings of what it read with any error of the read.
+// Scan reads log to its end and answers its findings, one a class and credential, in the order of
+// Primary, Secondary, GraphQL and GitTransport, and within a class in the order each credential
+// first counted. A line longer than 64 KiB is judged by its first 64 KiB. It answers the findings
+// of what it read with any error of the read.
 func Scan(log io.Reader) ([]Finding, error) {
-	found := tally{}
+	found := &tally{found: map[hit]*Finding{}}
+	var at step
+	at.reset()
 	var header []hit
-	inHeader, headerShell, headerRead, inTestOutput, inMarkStep, graphQLWindow := false, false, 0, false, false, 0
+	inHeader, headerShell, headerRead, inTestOutput, inMarkStep, markStepRan, graphQLWindow := false, false, 0, false, false, false, 0
 	read := bufio.NewReaderSize(log, scanBuffer)
 	var err error
 	for {
@@ -308,6 +350,8 @@ func Scan(log io.Reader) ([]Finding, error) {
 			if bytes.HasPrefix(text, runGroup) {
 				inHeader, headerShell, headerRead, header = true, false, 0, header[:0]
 				inMarkStep = bytes.Contains(text, markFile)
+				markStepRan = markStepRan || inMarkStep
+				at.reset()
 			} else if inHeader && bytes.HasPrefix(text, shellLine) {
 				headerShell = true
 			}
@@ -322,7 +366,7 @@ func Scan(log io.Reader) ([]Finding, error) {
 		case inHeader:
 			header = append(header, line)
 		default:
-			found.add(line)
+			at.line(found, line)
 		}
 		if inHeader {
 			headerRead++
@@ -330,7 +374,7 @@ func Scan(log io.Reader) ([]Finding, error) {
 		if ended || inHeader && headerRead >= headerLines {
 			if !ended || !headerShell {
 				for _, h := range header {
-					found.add(h)
+					at.line(found, h)
 				}
 			}
 			inHeader, header = false, header[:0]
@@ -341,13 +385,20 @@ func Scan(log io.Reader) ([]Finding, error) {
 	}
 	if inHeader && !headerShell {
 		for _, h := range header {
-			found.add(h)
+			at.line(found, h)
 		}
 	}
-	findings := make([]Finding, 0, len(found))
+	if !markStepRan {
+		for _, h := range at.taken {
+			found.add(h, 1)
+		}
+	}
+	var findings []Finding
 	for _, class := range classOrder {
-		if f := found[class]; f != nil {
-			findings = append(findings, *f)
+		for _, h := range found.order {
+			if f := found.found[h]; h.class == class && f.Lines > 0 {
+				findings = append(findings, *f)
+			}
 		}
 	}
 	if errors.Is(err, io.EOF) {

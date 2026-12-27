@@ -112,9 +112,10 @@ func scanLines(t *testing.T, lines ...string) []Finding {
 
 // A script's mark line counts in the output of the job's last step, which prints
 // $RUNNER_TEMP/github-rate-refusals, and nowhere else: a script also prints it on stderr where it
-// met the refusal, and a failed test prints it from its fixtures. Mutants: the mark counted in any
-// step (the stderr copy and the test's copy count; fails); the mark step not known (the passing
-// job's mark is lost; fails).
+// met the refusal, and a failed test prints it from its fixtures. The copy on stderr takes the
+// place of gh's line it marks, so the refusal counts once, as the mark's. Mutants: the mark counted
+// in any step (the stderr copy and the test's copy count; fails); the mark step not known (the
+// passing job's mark is lost; fails); the copy not paired (gh's line counts too; fails).
 func TestScanCountsAMarkOnlyInTheStepThatPrintsTheMarksFile(t *testing.T) {
 	passing := scanLines(t,
 		"2026-12-20T21:49:38.4865312Z ##[group]Run bash .github/scripts/ci-lane-state.sh read",
@@ -133,7 +134,7 @@ func TestScanCountsAMarkOnlyInTheStepThatPrintsTheMarksFile(t *testing.T) {
 		"2026-12-20T21:49:57.1000000Z github-rate-refusal class=primary credential=actions-job-token",
 		"2026-12-20T21:49:58.0000000Z Cleaning up orphan processes",
 	)
-	if want := []Finding{{Class: Primary, Credential: "installation", Lines: 2}}; !slices.Equal(passing, want) {
+	if want := []Finding{{Class: Primary, Credential: "actions-job-token", Lines: 1}}; !slices.Equal(passing, want) {
 		t.Errorf("a passing job marked in its last step: Scan = %+v, want %+v", passing, want)
 	}
 	failedTest := scanLines(t,
@@ -147,6 +148,53 @@ func TestScanCountsAMarkOnlyInTheStepThatPrintsTheMarksFile(t *testing.T) {
 	)
 	if len(failedTest) != 0 {
 		t.Errorf("a failed test that prints a mark from its fixtures: Scan = %+v, want none", failedTest)
+	}
+}
+
+// Each refused answer counts once under its own credential, however a script's copy of its mark
+// and GitHub's words for it are ordered in the step: legion's gh_wait_reset prints the mark before
+// the refused run's words, and a second refusal it does not mark counts by its own words. A copy
+// takes a line of its own class in its own step only. Where no mark step ran, as in a job cancelled
+// before it, the copy is no mark, and GitHub's words count. Mutants: a copy taking a line of another
+// step (step 1's secondary line lost; fails); taken lines not restored with no mark step (fails); a
+// copy taking a line of another class (user:9's line lost; fails).
+func TestScanCountsEachRefusedAnswerOnceUnderItsOwnCredential(t *testing.T) {
+	steps := []string{
+		"2026-12-27T18:00:00.0000000Z ##[group]Run bash .github/scripts/read-runs.sh",
+		"2026-12-27T18:00:00.0000001Z shell: /usr/bin/bash -e {0}",
+		"2026-12-27T18:00:00.0000002Z ##[endgroup]",
+		"2026-12-27T18:00:01.0000000Z github-rate-refusal class=primary credential=installation:7",
+		"2026-12-27T18:00:01.0000001Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
+		"2026-12-27T18:00:02.0000000Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
+		"2026-12-27T18:00:02.0000001Z gh: You have exceeded a secondary rate limit. (HTTP 403)",
+		"2026-12-27T18:00:03.0000000Z ##[group]Run bash .github/scripts/mint.sh",
+		"2026-12-27T18:00:03.0000001Z shell: /usr/bin/bash -e {0}",
+		"2026-12-27T18:00:03.0000002Z ##[endgroup]",
+		"2026-12-27T18:00:04.0000000Z gh: API rate limit exceeded for user ID 9. (HTTP 403)",
+		"2026-12-27T18:00:05.0000000Z github-rate-refusal class=secondary credential=app-key:deploy-app",
+	}
+	markStep := []string{
+		`2026-12-27T18:00:06.0000000Z ##[group]Run cat -- "$RUNNER_TEMP/github-rate-refusals"`,
+		`2026-12-27T18:00:06.0000001Z cat -- "$RUNNER_TEMP/github-rate-refusals"`,
+		"2026-12-27T18:00:06.0000002Z shell: /usr/bin/bash -e {0}",
+		"2026-12-27T18:00:06.0000003Z ##[endgroup]",
+		"2026-12-27T18:00:06.1000000Z github-rate-refusal class=primary credential=installation:7",
+		"2026-12-27T18:00:06.1000001Z github-rate-refusal class=secondary credential=app-key:deploy-app",
+	}
+	if got, want := scanLines(t, slices.Concat(steps, markStep)...), []Finding{
+		{Class: Primary, Credential: "installation:7", Lines: 2},
+		{Class: Primary, Credential: "user:9", Lines: 1},
+		{Class: Secondary, Credential: UnknownCredential, Lines: 1},
+		{Class: Secondary, Credential: "app-key:deploy-app", Lines: 1},
+	}; !slices.Equal(got, want) {
+		t.Errorf("with the mark step: Scan = %+v, want %+v", got, want)
+	}
+	if got, want := scanLines(t, steps...), []Finding{
+		{Class: Primary, Credential: "installation:7", Lines: 2},
+		{Class: Primary, Credential: "user:9", Lines: 1},
+		{Class: Secondary, Credential: UnknownCredential, Lines: 1},
+	}; !slices.Equal(got, want) {
+		t.Errorf("with no mark step: Scan = %+v, want %+v", got, want)
 	}
 }
 
@@ -335,12 +383,13 @@ func TestScanJudgesALineLongerThanItsBufferByItsStartAndReadsTheNextLine(t *test
 	}
 }
 
-func TestScanAnswersEachClassOnceInItsOrder(t *testing.T) {
+func TestScanAnswersEachClassAndCredentialInItsOrder(t *testing.T) {
 	log := strings.Join([]string{
 		"fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 429",
 		"gh: You have exceeded a secondary rate limit. (HTTP 403)",
 		"gh: API rate limit exceeded for installation. (HTTP 403)",
 		"gh: API rate limit exceeded for installation ID 3. (HTTP 403)",
+		"gh: API rate limit exceeded for installation. (HTTP 403)",
 	}, "\n")
 	findings, err := Scan(strings.NewReader(log))
 	if err != nil {
@@ -348,6 +397,7 @@ func TestScanAnswersEachClassOnceInItsOrder(t *testing.T) {
 	}
 	want := []Finding{
 		{Class: Primary, Credential: "installation", Lines: 2},
+		{Class: Primary, Credential: "installation:3", Lines: 1},
 		{Class: Secondary, Credential: UnknownCredential, Lines: 1},
 		{Class: GitTransport, Credential: UnknownCredential, Lines: 1},
 	}
