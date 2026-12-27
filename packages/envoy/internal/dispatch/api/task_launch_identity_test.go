@@ -45,6 +45,10 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 		twoSpellings bool
 		// replacedRow gives the launch's pull row the IDs of a new repository's pull, unattributed.
 		replacedRow bool
+		// forkParent adds the fork parent's same-numbered pull, read through the launch's repository.
+		forkParent bool
+		// pullMissing makes GitHub answer 404 for the launch's own pull at the report.
+		pullMissing bool
 		// concurrent records this identity on the launch while the report reads GitHub.
 		concurrent *identity
 		supplied   *report.ResultPullRequest
@@ -80,8 +84,13 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differ from the IDs its launch recorded", wantLaunch: identity{repositoryID, pullID}},
 		{name: "a partial supplied identity", olderRelease: true, supplied: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull, RepositoryID: repositoryID},
 			wantStatus: http.StatusBadRequest, wantCode: "RUN_REPORT_INPUT", wantReason: "supplied together"},
-		{name: "an unattributed observation that GitHub contradicts", olderRelease: true, unattributed: true, githubOther: true,
-			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "name different pull requests"},
+		{name: "an unattributed observation holds no repository ID", olderRelease: true, unattributed: true, githubOther: true,
+			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "holds no repository ID for acme/widgets"},
+		{name: "a fork parent's pull read through the launch's repository is not its observation", olderRelease: true, forkParent: true,
+			wantLaunch: identity{repositoryID, pullID}, wantChecked: true},
+		{name: "a launch's own pull GitHub answers 404 for, while Dispatch holds it, waits", pullMissing: true,
+			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "GitHub did not answer with both IDs",
+			wantLaunch: identity{repositoryID, pullID}},
 		{name: "supplied IDs of a new repository at the name, against Dispatch's observation", olderRelease: true, githubOther: true,
 			supplied:   &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull, RepositoryID: otherRepositoryID, PullID: otherPullID},
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differ from Dispatch's observation of the pull request"},
@@ -96,9 +105,9 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differs from the one Dispatch holds"},
 		{name: "two spellings of the observation, then a new repository at the name", olderRelease: true, twoSpellings: true, githubOther: true,
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "name different pull requests"},
-		{name: "a rename moved the launch's pull, then a new repository took the name", olderRelease: true, renamed: true, githubOther: true,
+		{name: "a renamed repository's old name taken by a new repository", olderRelease: true, renamed: true, githubOther: true,
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "name different pull requests"},
-		{name: "a rename moved the launch's pull, then another pull of a new repository at the name", olderRelease: true, renamed: true, githubOther: true,
+		{name: "a renamed repository's old name taken by a new repository, for another pull", olderRelease: true, renamed: true, githubOther: true,
 			supplied:   &report.ResultPullRequest{Repository: settlementRepo, Number: otherPullNumber},
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "different repository from the one Dispatch holds"},
 		{name: "a new repository's webhook replaced the launch's pull row", olderRelease: true, replacedRow: true, githubOther: true,
@@ -145,6 +154,10 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				reads.Add(1)
 				if githubDown.Load() {
 					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if run, _ := concurrentFor.Load().(string); tc.pullMissing && run != "" {
+					w.WriteHeader(http.StatusNotFound)
 					return
 				}
 				if tc.renamed && !tc.githubOther {
@@ -210,9 +223,12 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 					set placement = placement || jsonb_build_object('pull_id', $3::bigint) where issue_key = $1 and run_id = $2 and launch = 1`,
 					f.issue.Key, launched, pullID)
 			}
-			if tc.renamed {
-				seedExec(t, f.database, "GitHub moved the pull, kept its identity, and Dispatch keeps the old name in read_via",
-					`update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`, settlementRepo, settlementPull, renamedRepo)
+			// A renamed repository's rows stay under the old name (reconcile.go); GitHub redirects the old name.
+			if tc.forkParent {
+				seedExec(t, f.database, "the fork parent's pull, learned through the launch's repository", `insert into pull_request_heads
+					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id, read_via)
+					select 'upstream/widgets', number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, $3, $4, repo
+					from pull_request_heads where repo = $1 and number = $2`, settlementRepo, settlementPull, otherRepositoryID, otherPullID)
 			}
 			if tc.twoSpellings {
 				seedExec(t, f.database, "a legacy row holds the pull under another spelling of the repository", `insert into pull_request_heads

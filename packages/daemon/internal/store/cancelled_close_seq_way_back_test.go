@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -62,8 +65,9 @@ func TestAStoreMigratedWithTheOriginalCancelledCloseSeqFileSkipsItUnderThisBinar
 	if _, err := store.Pool().Exec(ctx, `delete from schema_version where version = $1`, cancelledCloseSeqVersion); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "cancelled_close_seq") {
-		t.Fatalf("migrate with the version row gone = %v, want the statement to run again and fail on the standing column", err)
+	var duplicate *pgconn.PgError
+	if _, err := store.Migrate(ctx); !errors.As(err, &duplicate) || duplicate.Code != "42701" {
+		t.Fatalf("migrate with the version row gone = %v, want the statement to run again and fail with duplicate_column (42701)", err)
 	}
 }
 
