@@ -57,9 +57,6 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	return change, nil
 }
 
-// sessionStatusRole is the role Dispatch checked, under the write's own lock, that the session other
-// than the daemon's which moved the status holds. Dispatch writes status_role only for the
-// project's controller; a status_role on an event that moved no status names a label removal.
 func sessionStatusRole(session string, moved bool, role string) claim.Role {
 	if session == "" || !moved || role != string(claim.RoleController) {
 		return ""

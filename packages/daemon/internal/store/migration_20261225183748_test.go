@@ -16,10 +16,6 @@ const issueStoppedByRelease = "the release before the stop marks"
 
 const issueStopsSeenVersion = 20261226203747
 
-// releaseBeforeWayBack is the one transaction a rollback to the release before runs: the ways back
-// of the two migrations it does not hold, newest applied first. That release holds
-// 20261225235304_claims_over, whose version is above theirs, so its way back does not run and its
-// triggers stay.
 func releaseBeforeWayBack(t *testing.T) string {
 	t.Helper()
 	group := []string{"begin;"}

@@ -89,10 +89,6 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded *record.Issu
 	return intake.NewestStatusChange(events, listed.Seq)
 }
 
-// applyStoppedTodo applies the first event in a stopped issue's unapplied log that resumes it, under
-// that event's own Dispatch id, as its delivery would: the delivery after this is one already
-// applied. The daemon's own todo for a person's approval names its person only through its write's
-// asker, so the own-write catch-up before the listing applies that one.
 func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {
 	for i, raw := range events {
 		var head struct {

@@ -929,8 +929,6 @@ func (e *Engine) leaveStoppedMember(ctx context.Context, tx pgx.Tx, member recor
 	return e.endTaskWithLeave(ctx, tx, &member, status)
 }
 
-// stopReaches says whether a stop marks the issue: Dispatch shows it open. A record that holds no
-// Dispatch status, one no Dispatch event or listing has reached, answers by its own status.
 func stopReaches(issue record.Issue) bool {
 	shown := issue.DispatchStatus
 	if shown == "" {
@@ -1103,8 +1101,6 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	return marked, e.stopTrees(ctx, tx, trees, status, in.By)
 }
 
-// treeStops reads, for each tree root, the open members of its own tree, and the keys a stop
-// marks among the roots and those members. RootsBeneath already answers every depth.
 func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue) ([]treeStop, []string, error) {
 	trees := make([]treeStop, 0, len(roots))
 	var keys []string
@@ -1143,11 +1139,6 @@ func (e *Engine) stopTrees(ctx context.Context, tx pgx.Tx, trees []treeStop, sta
 	return nil
 }
 
-// stopReached takes a stop that an issue of another project named. Dispatch names the topmost
-// open issue of each project the stop reaches, and counts what runs beneath it as reached by this
-// daemon's walk: so the stop walks beneath an issue that a stop already holds, and beneath an
-// issue this daemon does not record.
-//
 // Unlike a verification park, this stop also leaves the issue's run.
 func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopReached) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
@@ -1185,9 +1176,6 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), fact.By, in)
 }
 
-// stopBeneathUnrecorded takes a stop that names an issue this daemon does not record. The stop
-// reaches each tree of this project beneath that issue, and each tree root is fenced on its own:
-// a replay after a root's own todo stops nothing of that root's tree.
 func (e *Engine) stopBeneathUnrecorded(ctx context.Context, tx pgx.Tx, fact intake.StopReached) error {
 	roots, err := e.store.RootsBeneath(ctx, tx, e.cfg.Project, fact.Issue)
 	if err != nil {

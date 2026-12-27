@@ -264,8 +264,6 @@ func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.DaemonActor && fact.Requester == claim.RoleController
 }
 
-// controllersOwnStop reports a move out of the workflow, other than a close, from the project
-// controller's own session: its stop, which the daemon does not set back.
 func controllersOwnStop(fact intake.DispatchIssue) bool {
 	return fact.StatusRole == claim.RoleController && stopsWork(fact.Status)
 }
