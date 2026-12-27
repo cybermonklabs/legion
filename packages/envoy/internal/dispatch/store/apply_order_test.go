@@ -1429,7 +1429,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			width varchar(4) not null check (width in ('impossible', 'seed')),
 			mode text not null check (mode = 'only'),
 			"rate'code'raw" text not null check ("rate'code'raw" in ('good')),
-			level text not null check (level in ('low', 'mid')) check (level in ('mid', 'high')),
+			level text not null check (level in ('low', 'mid', 'high')) check (level in ('top', 'high', 'mid')),
 			note text not null check (note in ('it''s', 'its')))`)
 		if seeded != nil {
 			t.Errorf("the seed refuses: %v", seeded)
@@ -1450,7 +1450,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 
 	t.Run("a list check on a column that is not text is not read", func(t *testing.T) {
 		t.Parallel()
-		store, _, seeded := seedProbe(t, "create table seed_probe_listed_numeric (code numeric(2,0) not null check (code::text in ('1.00', '2')))")
+		store, _, seeded := seedProbe(t, "create table seed_probe_listed_numeric (code numeric(2,0) not null check (code::text in ('2', '1.00')))")
 		requireSeedError(t, seeded, "seed_probe_listed_numeric refuses the seed in its row 1: ", "the constraint is seed_probe_listed_numeric_code_check")
 		requireSeedRows(t, store, map[string]int{"seed_probe_listed_numeric": 0})
 	})
