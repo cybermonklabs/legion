@@ -153,6 +153,8 @@ var methodsRun = map[string]runEntry{
 	"github.com/google/uuid.Must":                {reason: "it panics with the error it is handed where that is not nil, and answers the id otherwise (uuid.go)"},
 	"github.com/google/uuid.NewRandomFromReader": {runs: ioRead, reason: "it reads sixteen bytes from the reader it is handed with io.ReadFull (version4.go)"},
 	pgxModule + ".Conn.Close":                    {runs: contextMethods, reason: "it closes the connection under the context it is handed (conn.go)"},
+	pgxModule + "/pgxpool.Pool.Acquire":          {runs: contextMethods, reason: "it takes an idle connection or opens one under the context it is handed (pgxpool/pool.go); its acquire tracer is followed by Census.ThirdParty"},
+	pgxModule + "/pgxpool.Conn.Release":          {reason: "it returns the connection to its pool, calling no method of a value the module hands it beyond the release tracer Census.ThirdParty follows (pgxpool/conn.go)"},
 	"github.com/coreos/go-oidc/v3/oidc.Provider.Endpoint": {reason: "it answers the authorization, device and token URLs the provider holds, calling no method of " +
 		"its HTTP client or key set (oidc.go)"},
 	pgxModule + ".Conn.PgConn":              {reason: "it answers the low-level connection the connection holds (conn.go)"},
