@@ -1076,16 +1076,55 @@ describe.skipIf(skip)("a final workspace save", () => {
   }, 7_000);
 
   test("a writing call whose status probe was slow still returns within the save bound", async () => {
-    const replies: (string | null | Promise<string>)[] = [null];
-    const { socket } = await recordSocket(replies);
+    // Boot finds saves off, so the write reads the status again. That answer comes 400 ms after it
+    // is asked, 100 ms inside its bound; the save then never answers.
+    const status = Promise.withResolvers<string>();
+    const { socket, requests } = await recordSocket([disabled, status.promise, null], () => {
+      if (requests.length === 2) setTimeout(() => status.resolve(enabled), 400);
+    });
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
-    // The status probe answers after 480 ms, then the save never answers.
-    replies.push(new Promise<string>((resolve) => setTimeout(() => resolve(enabled), 480)), null);
     const started = performance.now();
     const results = await toolResults(pane, "slow-status");
     const elapsed = performance.now() - started;
-    expect(elapsed).toBeLessThan(2_900);
+    expect(requests.some((request) => request.includes(Buffer.from("slow-status")))).toBe(true);
+    expect(elapsed).toBeLessThan(2_750);
     expect(results).toContainEqual({ additionalContext: expect.stringMatching(/\blocal\b/) });
+  }, 7_000);
+
+  test("a wall clock that steps back during a write's status read does not stretch its wait", async () => {
+    onTestFinished(() => setSystemTime());
+    const { socket, requests } = await recordSocket([disabled, enabled, recorded], () => {
+      if (requests.length === 2) setSystemTime(new Date(Date.now() - 3_000));
+    });
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    await toolResults(pane, "stepped-clock");
+    expect(requests).toHaveLength(3);
+    expect(requests[2].includes(Buffer.from("stepped-clock"))).toBe(true);
+    // Field 4 asks vwsd to wait 2000 ms, not 2000 ms plus the 3 s the clock stepped back.
+    expect(requests[2].includes(Buffer.from("20d00f", "hex"))).toBe(true);
+  });
+
+  test("a wall clock that steps back during shutdown does not stretch omp's 2 s", async () => {
+    onTestFinished(() => setSystemTime());
+    const { socket, requests, stop } = await recordSocket([enabled, null], () => {
+      if (requests.length === 2) setSystemTime(new Date(Date.now() - 3_000));
+    });
+    const daemon = answersNever();
+    const pane = await bootPane({
+      role: "implementer",
+      workspace,
+      recordSocket: socket,
+      extraRoutes: (url, _body, init) =>
+        url.pathname === "/legion/v1/claims/activity" ? daemon.route(init) : undefined,
+    });
+    // This bound measures elapsed wall time over a real Unix socket.
+    const started = performance.now();
+    await hook(pane.handlers, "session_shutdown")({}, pane.context);
+    const elapsed = performance.now() - started;
+    stop();
+    expect(requests).toHaveLength(2);
+    expect(elapsed).toBeLessThan(2_000);
+    expect(daemon.signals[0]?.aborted).toBe(true);
   }, 7_000);
 
   test("the tool result keeps edits local when vwsd dies before its answer", async () => {

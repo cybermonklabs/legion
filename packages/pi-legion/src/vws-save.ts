@@ -332,7 +332,9 @@ export class WorkspaceSaves {
     const started = Date.now();
     const enabled = await this.check(sessionId);
     if (enabled !== true) return noSaveLine(enabled);
-    const waitMs = probed ? Math.max(1, SAVE_WAIT_MS - (Date.now() - started)) : SAVE_WAIT_MS;
+    // A wall clock that steps back during the status read must not stretch the wait past 2 s.
+    const left = SAVE_WAIT_MS - (Date.now() - started);
+    const waitMs = probed ? Math.min(SAVE_WAIT_MS, Math.max(1, left)) : SAVE_WAIT_MS;
     const answer = await requestSave(
       this.socket,
       {
@@ -349,11 +351,15 @@ export class WorkspaceSaves {
 
   /**
    * Shutdown's save, or undefined where no working save service could take it. It waits for the
-   * reply only until FINAL_REPORT_RESERVE_MS before deadline (epoch ms), so the daemon report fits.
+   * reply only until FINAL_REPORT_RESERVE_MS before deadline (`performance.now()` ms, which a wall
+   * clock step cannot move), so the daemon report fits.
    */
   async finalSave(sessionId: string, deadline: number): Promise<SaveAnswer | undefined> {
     if ((await this.check(sessionId)) !== true) return undefined;
-    const replyMs = Math.min(FINAL_SAVE_REPLY_MS, deadline - FINAL_REPORT_RESERVE_MS - Date.now());
+    const replyMs = Math.min(
+      FINAL_SAVE_REPLY_MS,
+      deadline - FINAL_REPORT_RESERVE_MS - performance.now()
+    );
     return requestSave(
       this.socket,
       {

@@ -807,7 +807,7 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
     try {
       if (!subagentEvent(context) && finalSaveSession !== sessionId) {
         finalSaveSession = sessionId;
-        await finalWorkspaceSave(context, sessionId, Date.now() + FINAL_SAVE_BUDGET_MS);
+        await finalWorkspaceSave(context, sessionId, performance.now() + FINAL_SAVE_BUDGET_MS);
       }
     } finally {
       trialHost?.lineage.forget(trialHost.sessionID);
@@ -818,7 +818,7 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
       stallWatch?.sessionChanged();
     }
   });
-  /** Shutdown's save and its daemon report, all done by deadline (epoch ms). */
+  /** Shutdown's save and its daemon report, all done by deadline (`performance.now()` ms). */
   async function finalWorkspaceSave(
     context: SessionContext,
     sessionId: string,
@@ -833,7 +833,7 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
         await reportActivity(context, {
           turnEnd: true,
           finalSave: { state, detail: saveLine(result).slice(0, 2048) },
-          boundMs: Math.max(1, deadline - Date.now()),
+          boundMs: Math.max(1, deadline - performance.now()),
         });
       } else if (result.scratchNotSaved) {
         logger.warn("legion: the final workspace save omitted scratch", {
