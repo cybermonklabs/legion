@@ -12,6 +12,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -115,7 +116,7 @@ func TestTurnUsageReadsWhatThePinnedAdapterSent(t *testing.T) {
 	if err := json.Unmarshal(data, &answer); err != nil {
 		t.Fatal(err)
 	}
-	want := []Usage{{Model: "gpt-5.5", InputTokens: 120, CachedInputTokens: 80, OutputTokens: 14, ReasoningTokens: 4}}
+	want := []acpbridge.Usage{{Model: "gpt-5.5", InputTokens: 120, CachedInputTokens: 80, OutputTokens: 14, ReasoningTokens: 4}}
 	if used := ReadUsage(answer); !reflect.DeepEqual(used, want) {
 		t.Fatalf("the turn's usage = %+v, want %+v", used, want)
 	}
@@ -124,7 +125,7 @@ func TestTurnUsageReadsWhatThePinnedAdapterSent(t *testing.T) {
 		{"model":"a","token_count":{"inputTokens":1}},{"model":"b","token_count":{"outputTokens":2}}]}}}`), &two); err != nil {
 		t.Fatal(err)
 	}
-	if used := ReadUsage(two); !reflect.DeepEqual(used, []Usage{{Model: "a", InputTokens: 1}, {Model: "b", OutputTokens: 2}}) {
+	if used := ReadUsage(two); !reflect.DeepEqual(used, []acpbridge.Usage{{Model: "a", InputTokens: 1}, {Model: "b", OutputTokens: 2}}) {
 		t.Errorf("a turn on two models used %+v", used)
 	}
 	for name, unmeasured := range map[string]string{

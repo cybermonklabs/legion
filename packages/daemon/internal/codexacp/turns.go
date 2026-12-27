@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -11,45 +13,37 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 )
 
-// Turn is what one turn of a Codex session left.
-type Turn struct {
-	// Text is the last message that the agent wrote.
-	Text string
-	// Failure is the model's error, and nil where the turn ended well or did not end at all.
-	Failure *TurnFailure
-	// Lost says that the Codex process died in the turn.
-	Lost bool
-	// Usage has the tokens of each model that the turn called.
-	Usage []Usage
-	// Left are the messages that never entered the conversation, the prompt's own first. Codex drops a steered message
-	// without a word when its turn is cancelled first. The caller sends them again.
-	Left []string
-}
-
-// Turns runs the turns of one Codex session. The caller feeds it every update of that session, also between turns, and
-// starts each turn through it, so that Due, which it has from Wakes, knows what the model was given.
+// Turns runs the turns of one Codex session. What a turn's model was given, and which of its messages entered the
+// conversation, comes from Uptake, because ACP says neither.
 type Turns struct {
 	*Wakes
-	uptake *Uptake
+	log     *slog.Logger
+	session acp.SessionId
+	uptake  *Uptake
+
+	agent       Reopener
+	home        string
+	dir, wanted string
 
 	asking  sync.Mutex
-	awaited []string
+	awaited []acpbridge.Message
 
 	mu      sync.Mutex
 	message string
 	text    strings.Builder
 }
 
-// Steerer puts a message into the turn that runs.
-type Steerer interface {
-	Steer(context.Context, []acp.ContentBlock, map[string]any) error
-}
-
 // Update reads one session/update for Wakes, and for the text of the turn. A chunk without a message ID is a warning of
-// Codex or of the adapter, and no text of the agent.
-func (t *Turns) Update(u Update) {
+// Codex or of the adapter, and no text of the agent. An update of another session is left alone: one Codex can hold
+// several.
+func (t *Turns) Update(u acpclient.Update) {
+	if u.SessionID != t.session {
+		t.log.Debug("codex: an update of another session", "session", u.SessionID, "sessionUpdate", u.Kind)
+		return
+	}
 	t.Wakes.Update(u)
 	if u.Kind != "agent_message_chunk" {
 		return
@@ -74,78 +68,173 @@ func (t *Turns) Update(u Update) {
 	t.text.WriteString(params.Update.Content.Text)
 }
 
-// Prompt starts a turn with text and returns when it ended. An error says that what reached the model could not be read,
-// so Left is unknown; the rest of the Turn holds. A prompt that got no answer of the adapter at all has neither a
-// Failure nor Lost: the connection or the caller's wait ended, and the caller knows which.
-func (t *Turns) Prompt(ctx context.Context, session Prompter, text string) (Turn, error) {
+// Extension takes nothing: codex-acp says all that Legion needs in its updates.
+func (t *Turns) Extension(method string, _ json.RawMessage) {
+	t.log.Debug("codex: an extension message", "method", method)
+}
+
+// Prompt starts a turn with m and returns when it ended. Where m names a working copy, the session moves there first,
+// and a later prompt tries again where it could not: the working copy may not exist yet, and a move would end the
+// background work that runs. The turn itself does not wait for a move.
+func (t *Turns) Prompt(ctx context.Context, s *acpclient.Session, m acpbridge.Message) (acpbridge.Turn, error) {
+	return t.prompt(ctx, s, m)
+}
+
+type promptedSession interface {
+	Prompter
+	OpenSession
+}
+
+func (t *Turns) prompt(ctx context.Context, s promptedSession, m acpbridge.Message) (acpbridge.Turn, error) {
+	if _, err := textOf(m); err != nil {
+		return acpbridge.Turn{}, err
+	}
+	if m.Dir != "" {
+		t.wanted = m.Dir
+	}
+	if !t.follow(ctx, s) {
+		return acpbridge.Turn{Left: []acpbridge.Message{m}, Lost: true}, nil
+	}
 	t.asking.Lock()
-	t.awaited = []string{text}
+	t.awaited = []acpbridge.Message{m}
 	t.asking.Unlock()
 	t.mu.Lock()
 	t.message = ""
 	t.text.Reset()
 	t.mu.Unlock()
 	t.TurnStarted()
-	answer, failed := session.Prompt(ctx, acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock(text)}})
+	answer, failed := s.Prompt(ctx, acp.PromptRequest{Prompt: m.Blocks})
 
 	t.asking.Lock()
 	defer t.asking.Unlock()
-	given, err := t.settle()
-	turn := Turn{Lost: AgentLost(failed), Usage: ReadUsage(answer)}
-	var refused *acp.RequestError
-	if errors.As(failed, &refused) {
-		data, _ := json.Marshal(refused.Data)
-		turn.Failure = TurnError(refused.Code, refused.Message, data)
+	given := t.settle()
+	turn := acpbridge.Turn{Usage: ReadUsage(answer)}
+	if given != nil {
+		turn.Taken, turn.Left = sorted(t.awaited, given.Messages)
+	} else {
+		t.log.Error("codex: it is unknown which messages of this turn entered the conversation", "messages", ids(t.awaited))
 	}
+	t.awaited = nil
 	t.mu.Lock()
 	turn.Text = t.text.String()
 	t.mu.Unlock()
-	if err == nil {
-		turn.Left = without(t.awaited, given.Messages)
+	if failed == nil {
+		return turn, nil
 	}
-	t.awaited = nil
-	return turn, err
+	var refused *acp.RequestError
+	switch {
+	case AgentLost(failed), !errors.As(failed, &refused) && ctx.Err() == nil:
+		turn.Lost = true
+	case refused != nil:
+		data, _ := json.Marshal(refused.Data)
+		turn.Failure = TurnError(refused.Code, refused.Message, data)
+	}
+	if !turn.Lost && turn.Failure == nil && len(turn.Taken) == 0 {
+		return acpbridge.Turn{}, failed
+	}
+	return turn, nil
 }
 
-// Steer puts text into the turn that runs. After an error nothing was sent, and the caller sends the message in another
-// way. Without one the message is in the conversation, or the turn's Left has it.
-func (t *Turns) Steer(ctx context.Context, session Steerer, text string) error {
+func (t *Turns) follow(ctx context.Context, s OpenSession) (open bool) {
+	if t.wanted == "" || t.wanted == t.dir {
+		return true
+	}
+	if running := t.Running(); len(running) != 0 {
+		t.log.Info("codex: the session keeps its directory, because a move ends its background work", "dir", t.dir, "wanted", t.wanted, "running", running)
+		return true
+	}
+	switch _, err := Move(ctx, t.agent, s, t.home, t.wanted); {
+	case errors.Is(err, ErrStayed):
+		t.log.Warn("codex: the session keeps its directory for this turn", "dir", t.dir, "wanted", t.wanted, "error", err)
+	case err != nil:
+		t.log.Error("codex: the session closed for a move and did not open again", "dir", t.dir, "wanted", t.wanted, "error", err)
+		return false
+	default:
+		t.dir = t.wanted
+	}
+	return true
+}
+
+// Steer puts m into the turn that runs.
+func (t *Turns) Steer(ctx context.Context, s *acpclient.Session, m acpbridge.Message) error {
+	return t.steer(ctx, s, m)
+}
+
+type steerer interface {
+	Steer(context.Context, []acp.ContentBlock, map[string]any) error
+}
+
+func (t *Turns) steer(ctx context.Context, s steerer, m acpbridge.Message) error {
+	if _, err := textOf(m); err != nil {
+		return err
+	}
 	t.asking.Lock()
 	defer t.asking.Unlock()
-	err := session.Steer(ctx, []acp.ContentBlock{acp.TextBlock(text)}, nil)
+	err := s.Steer(ctx, m.Blocks, nil)
 	for _, refused := range []error{acpclient.ErrIdle, acpclient.ErrNoSteering, acpclient.ErrSteerRefused} {
 		if errors.Is(err, refused) {
 			return err
 		}
 	}
-	t.awaited = append(t.awaited, text)
+	if err != nil {
+		t.log.Warn("codex: the end of the turn tells whether a steered message was taken", "message", m.ID, "error", err)
+	}
+	t.awaited = append(t.awaited, m)
 	return nil
 }
 
 // Compact compacts the conversation while no turn runs, and returns when that has ended.
-func (t *Turns) Compact(ctx context.Context, session Prompter) error {
+func (t *Turns) Compact(ctx context.Context, s *acpclient.Session) error { return t.compact(ctx, s) }
+
+func (t *Turns) compact(ctx context.Context, s Prompter) error {
 	t.TurnStarted()
-	err := Compact(ctx, session)
-	_, read := t.settle()
-	return errors.Join(err, read)
+	defer t.settle()
+	return Compact(ctx, s)
 }
 
-func (t *Turns) settle() (Given, error) {
+func (t *Turns) settle() *Given {
+	defer t.TurnEnded()
 	given, err := t.uptake.Read()
-	t.Given(given.Ends...)
-	t.TurnEnded()
-	return given, err
-}
-
-func without(messages, entered []string) []string {
-	left := slices.Clone(messages)
-	for _, text := range entered {
-		if at := slices.Index(left, text); at >= 0 {
-			left = slices.Delete(left, at, at+1)
-		}
-	}
-	if len(left) == 0 {
+	if err != nil {
+		t.log.Error("codex: what reached the model cannot be read", "error", err)
 		return nil
 	}
-	return left
+	t.Given(given.Ends...)
+	return &given
+}
+
+func sorted(messages []acpbridge.Message, entered []string) (taken []string, left []acpbridge.Message) {
+	entered = slices.Clone(entered)
+	for _, m := range messages {
+		text, _ := textOf(m)
+		at := slices.Index(entered, text)
+		if at < 0 {
+			left = append(left, m)
+			continue
+		}
+		entered = slices.Delete(entered, at, at+1)
+		taken = append(taken, m.ID)
+	}
+	return taken, left
+}
+
+func textOf(m acpbridge.Message) (string, error) {
+	var text strings.Builder
+	for _, block := range m.Blocks {
+		switch {
+		case block.Text != nil:
+			text.WriteString(block.Text.Text)
+		case block.Image == nil:
+			return "", fmt.Errorf("the message %s for Codex holds a block that is no text and no image", m.ID)
+		}
+	}
+	return text.String(), nil
+}
+
+func ids(messages []acpbridge.Message) []string {
+	named := make([]string, 0, len(messages))
+	for _, m := range messages {
+		named = append(named, m.ID)
+	}
+	return named
 }

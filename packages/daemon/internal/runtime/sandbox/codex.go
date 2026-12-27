@@ -17,6 +17,7 @@ import (
 var codexInstall = runtime.CodexInstall{
 	Binary: "/opt/legion/codex/bin/codex", Bun: "/usr/local/bin/bun", Plugin: "/opt/legion/codex-envoy",
 	RoleEntry: "/opt/legion/claude-envoy/" + runtime.CodexRoleEntry,
+	Adapter:   "/opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js",
 }
 
 type codexInputs struct {

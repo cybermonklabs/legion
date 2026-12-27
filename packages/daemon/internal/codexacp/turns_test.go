@@ -18,6 +18,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 )
 
 type turnsFixture struct {
@@ -34,7 +35,8 @@ func newTurns(t *testing.T) *turnsFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Turns = &Turns{Wakes: New(slog.New(slog.NewTextHandler(io.Discard, nil)), dir), uptake: uptake}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	f.Turns = &Turns{Wakes: New(log, dir), log: log, uptake: uptake}
 	return f
 }
 
@@ -72,9 +74,17 @@ func (s *scriptedSession) Steer(_ context.Context, blocks []acp.ContentBlock, _ 
 	return s.steer(blocks[0].Text.Text)
 }
 
-func (f *turnsFixture) prompt(t *testing.T, session *scriptedSession, text string) Turn {
+func (s *scriptedSession) ID() acp.SessionId { return rootThread }
+
+func (s *scriptedSession) Close(context.Context) error { return errors.New("no move was asked for") }
+
+func say(id, text string) acpbridge.Message {
+	return acpbridge.Message{ID: id, Blocks: []acp.ContentBlock{acp.TextBlock(text)}}
+}
+
+func (f *turnsFixture) run(t *testing.T, session promptedSession, text string) acpbridge.Turn {
 	t.Helper()
-	turn, err := f.Prompt(t.Context(), session, text)
+	turn, err := f.prompt(t.Context(), session, say("prompt", text))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,17 +112,17 @@ func TestATurnsTextIsTheLastMessageThatCodexItselfRecorded(t *testing.T) {
 			f.Update(u)
 		}
 	}}
-	if turn := f.prompt(t, speaks, "work"); turn.Text != recorded.Last {
+	if turn := f.run(t, speaks, "work"); turn.Text != recorded.Last {
 		t.Errorf("the turn's text is %q, and Codex recorded %q", turn.Text, recorded.Last)
 	}
-	if turn := f.prompt(t, &scriptedSession{answer: well}, "work that says nothing"); turn.Text != "" {
+	if turn := f.run(t, &scriptedSession{answer: well}, "work that says nothing"); turn.Text != "" {
 		t.Errorf("a turn without a message has the text of the turn before it: %q", turn.Text)
 	}
 	warning := recorded.Updates[0]
 	if !strings.Contains(string(warning.Raw), "Warning: ") {
 		t.Fatalf("the recorded turn begins with no warning: %s", warning.Raw)
 	}
-	if turn := f.prompt(t, &scriptedSession{answer: well, during: func() { f.Update(warning) }}, "work"); turn.Text != "" {
+	if turn := f.run(t, &scriptedSession{answer: well, during: func() { f.Update(warning) }}, "work"); turn.Text != "" {
 		t.Errorf("a warning of the adapter reads as the agent's words: %q", turn.Text)
 	}
 	speaks.during = func() {
@@ -120,40 +130,59 @@ func TestATurnsTextIsTheLastMessageThatCodexItselfRecorded(t *testing.T) {
 			f.Update(u)
 		}
 	}
-	if turn := f.prompt(t, speaks, "work"); turn.Text != recorded.Last {
+	if turn := f.run(t, speaks, "work"); turn.Text != recorded.Last {
 		t.Errorf("with a warning after the last message, the turn's text is %q", turn.Text)
 	}
 }
 
-func TestATurnNamesTheMessagesThatNeverEnteredIt(t *testing.T) {
+func TestATurnNamesTheMessagesThatEnteredAndTheOnesThatDidNot(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		prompt         string
-		steered, taken []string
-		left           []string
+		prompt           string
+		steered, entered []string
+		taken, left      []string
 	}{
-		"all of them entered":             {"work", []string{"a", "b"}, []string{"work", "a", "b"}, nil},
-		"a cancel dropped the last":       {"work", []string{"a", "b"}, []string{"work", "a"}, []string{"b"}},
-		"the same text, and one entered":  {"work", []string{"a", "a"}, []string{"work", "a"}, []string{"a"}},
-		"a message that repeats the task": {"work", []string{"work"}, []string{"work"}, []string{"work"}},
-		"the prompt itself never entered": {"work", []string{"a"}, nil, []string{"work", "a"}},
+		"all of them entered":             {"work", []string{"a", "b"}, []string{"work", "a", "b"}, []string{"prompt", "steer-0", "steer-1"}, nil},
+		"a cancel dropped the last":       {"work", []string{"a", "b"}, []string{"work", "a"}, []string{"prompt", "steer-0"}, []string{"steer-1"}},
+		"the same text, and one entered":  {"work", []string{"a", "a"}, []string{"work", "a"}, []string{"prompt", "steer-0"}, []string{"steer-1"}},
+		"a message that repeats the task": {"work", []string{"work"}, []string{"work"}, []string{"prompt"}, []string{"steer-0"}},
+		"the prompt itself never entered": {"work", []string{"a"}, nil, nil, []string{"prompt", "steer-0"}},
 	} {
 		f := newTurns(t)
 		session := &scriptedSession{answer: acp.PromptResponse{StopReason: acp.StopReasonCancelled}}
 		session.during = func() {
-			for _, text := range tc.steered {
-				if err := f.Steer(t.Context(), session, text); err != nil {
+			for i, text := range tc.steered {
+				if err := f.steer(t.Context(), session, say(fmt.Sprintf("steer-%d", i), text)); err != nil {
 					t.Errorf("%s: %v", name, err)
 				}
 			}
-			f.entered(t, tc.taken...)
+			f.entered(t, tc.entered...)
 		}
-		if turn := f.prompt(t, session, tc.prompt); !slices.Equal(turn.Left, tc.left) {
-			t.Errorf("%s: left out %q, want %q", name, turn.Left, tc.left)
+		turn := f.run(t, session, tc.prompt)
+		if left := ids(turn.Left); !slices.Equal(turn.Taken, tc.taken) || !slices.Equal(left, append([]string{}, tc.left...)) {
+			t.Errorf("%s: taken %q and left out %q, want %q and %q", name, turn.Taken, left, tc.taken, tc.left)
 		}
-		if turn := f.prompt(t, &scriptedSession{answer: well, during: func() { f.entered(t, "next") }}, "next"); len(turn.Left) != 0 {
-			t.Errorf("%s: the next turn left out %q again", name, turn.Left)
+		if turn := f.run(t, &scriptedSession{answer: well, during: func() { f.entered(t, "next") }}, "next"); len(turn.Left) != 0 {
+			t.Errorf("%s: the next turn left out %q again", name, ids(turn.Left))
 		}
+	}
+}
+
+func TestAMessageThatCodexCannotTakeWholeStartsNothing(t *testing.T) {
+	t.Parallel()
+	f := newTurns(t)
+	untouched := &scriptedSession{during: func() { t.Error("a turn started") }, steer: func(string) error { t.Error("a message was steered"); return nil }}
+	linked := acpbridge.Message{ID: "linked", Blocks: []acp.ContentBlock{acp.TextBlock("see"), acp.ResourceLinkBlock("a file", "file:///a")}}
+	if turn, err := f.prompt(t.Context(), untouched, linked); err == nil {
+		t.Errorf("Prompt = %+v", turn)
+	}
+	if err := f.steer(t.Context(), untouched, linked); err == nil {
+		t.Error("Steer answered well")
+	}
+	pictured := acpbridge.Message{ID: "pictured", Blocks: []acp.ContentBlock{acp.TextBlock("look"), acp.ImageBlock("aGk=", "image/png")}}
+	turn, err := f.prompt(t.Context(), &scriptedSession{answer: well, during: func() { f.entered(t, "look") }}, pictured)
+	if err != nil || !slices.Equal(turn.Taken, []string{"pictured"}) {
+		t.Errorf("a message with an image: %+v, %v", turn, err)
 	}
 }
 
@@ -167,19 +196,19 @@ func TestASteerThatCodexRefusedIsTheCallersToSendAgain(t *testing.T) {
 		"no turn runs":        {fmt.Errorf("steer: %w", acpclient.ErrIdle), true, nil},
 		"the adapter refused": {acpclient.ErrSteerRefused, true, nil},
 		"no steering offered": {acpclient.ErrNoSteering, true, nil},
-		"nobody knows":        {acpclient.ErrSteerUnknown, false, []string{"a"}},
-		"the connection died": {io.ErrUnexpectedEOF, false, []string{"a"}},
+		"nobody knows":        {acpclient.ErrSteerUnknown, false, []string{"steer"}},
+		"the connection died": {io.ErrUnexpectedEOF, false, []string{"steer"}},
 	} {
 		f := newTurns(t)
 		session := &scriptedSession{answer: well, steer: func(string) error { return tc.answer }}
 		session.during = func() {
 			f.entered(t, "work")
-			if err := f.Steer(t.Context(), session, "a"); (err != nil) != tc.refused || tc.refused && !errors.Is(err, tc.answer) {
+			if err := f.steer(t.Context(), session, say("steer", "a")); (err != nil) != tc.refused || tc.refused && !errors.Is(err, tc.answer) {
 				t.Errorf("%s: Steer = %v", name, err)
 			}
 		}
-		if turn := f.prompt(t, session, "work"); !slices.Equal(turn.Left, tc.left) {
-			t.Errorf("%s: the turn left out %q, want %q", name, turn.Left, tc.left)
+		if turn := f.run(t, session, "work"); !slices.Equal(ids(turn.Left), append([]string{}, tc.left...)) {
+			t.Errorf("%s: the turn left out %q, want %q", name, ids(turn.Left), tc.left)
 		}
 	}
 }
@@ -195,13 +224,13 @@ func TestATurnThatEndsBeforeItsSteerIsAnsweredStillAccountsForIt(t *testing.T) {
 	}}
 	session.during = func() {
 		f.entered(t, "work")
-		go func() { steered <- f.Steer(t.Context(), session, "a") }()
+		go func() { steered <- f.steer(t.Context(), session, say("steer", "a")) }()
 		<-asked
 		time.AfterFunc(50*time.Millisecond, func() { close(release) })
 	}
-	turn := f.prompt(t, session, "work")
-	if err := <-steered; err != nil || !slices.Equal(turn.Left, []string{"a"}) {
-		t.Errorf("Steer = %v, and the turn left out %q: a message that Codex dropped is lost", err, turn.Left)
+	turn := f.run(t, session, "work")
+	if err := <-steered; err != nil || !slices.Equal(ids(turn.Left), []string{"steer"}) {
+		t.Errorf("Steer = %v, and the turn left out %q: a message that Codex dropped is lost", err, ids(turn.Left))
 	}
 }
 
@@ -209,19 +238,106 @@ func TestATurnTellsAModelsFailureFromADeadCodex(t *testing.T) {
 	t.Parallel()
 	refused := &acp.RequestError{Code: -32603, Message: "Internal error", Data: json.RawMessage(`{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":529}}}`)}
 	died := &acp.RequestError{Code: 1001, Message: "The Codex app-server was killed by SIGKILL"}
+	taken := []string{"prompt"}
 	for name, tc := range map[string]struct {
 		err  error
-		want Turn
+		want acpbridge.Turn
 	}{
-		"a model's 529":     {refused, Turn{Failure: &TurnFailure{Message: "Codex reported a provider error (HTTP 529)", HTTPStatus: 529}}},
-		"a dead Codex":      {died, Turn{Lost: true}},
-		"a cancelled wait":  {errors.New("the connection closed"), Turn{}},
-		"a turn that ended": {nil, Turn{}},
+		"a model's 529":     {refused, acpbridge.Turn{Taken: taken, Failure: &acpbridge.TurnFailure{Message: "Codex reported a provider error (HTTP 529)", HTTPStatus: 529}}},
+		"a dead Codex":      {died, acpbridge.Turn{Taken: taken, Lost: true}},
+		"a dead adapter":    {io.ErrUnexpectedEOF, acpbridge.Turn{Taken: taken, Lost: true}},
+		"a turn that ended": {nil, acpbridge.Turn{Taken: taken}},
 	} {
 		f := newTurns(t)
-		if turn := f.prompt(t, &scriptedSession{err: tc.err, during: func() { f.entered(t, "work") }}, "work"); !reflect.DeepEqual(turn, tc.want) {
+		if turn := f.run(t, &scriptedSession{err: tc.err, during: func() { f.entered(t, "work") }}, "work"); !reflect.DeepEqual(turn, tc.want) {
 			t.Errorf("%s: the turn is %+v, want %+v", name, turn, tc.want)
 		}
+	}
+}
+
+func TestAPromptThatNoTurnTookIsAnError(t *testing.T) {
+	t.Parallel()
+	unknown := &acp.RequestError{Code: -32002, Message: "Session not found"}
+	f := newTurns(t)
+	if turn, err := f.prompt(t.Context(), &scriptedSession{err: unknown}, say("prompt", "work")); !errors.Is(err, error(unknown)) {
+		t.Errorf("a prompt that the adapter refused is the turn %+v, %v", turn, err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	if turn, err := f.prompt(ctx, &scriptedSession{err: context.Canceled, during: stop}, say("prompt", "work")); !errors.Is(err, context.Canceled) {
+		t.Errorf("a prompt that its caller gave up before it entered is the turn %+v, %v", turn, err)
+	}
+}
+
+type movedSession struct {
+	*scriptedSession
+	codex *movingCodex
+}
+
+func (s movedSession) ID() acp.SessionId               { return s.codex.ID() }
+func (s movedSession) Close(ctx context.Context) error { return s.codex.Close(ctx) }
+
+func TestATasksTurnRunsInItsWorkingCopy(t *testing.T) {
+	t.Parallel()
+	f, codex, checkout := newTurns(t), newMovingCodex(t), filepath.Join(t.TempDir(), "widgets-7")
+	f.agent, f.home, f.dir = codex, codex.home, "/launch"
+	session := movedSession{&scriptedSession{answer: well}, codex}
+	prompt := func(dir string) {
+		t.Helper()
+		m := say("prompt", "work")
+		m.Dir = dir
+		session.during = func() { codex.calls = append(codex.calls, "turn"); f.entered(t, "work") }
+		if turn, err := f.prompt(t.Context(), session, m); err != nil || turn.Lost {
+			t.Fatalf("the turn is %+v, %v", turn, err)
+		}
+	}
+	moved := []string{"close", "resume " + rootThread + " in " + checkout, "turn"}
+	expect := func(what string, want ...string) {
+		t.Helper()
+		if !slices.Equal(codex.calls, want) {
+			t.Errorf("%s: Codex got %q, want %q", what, codex.calls, want)
+		}
+		codex.calls = nil
+	}
+	prompt("")
+	expect("a message that names no directory", "turn")
+	prompt(checkout)
+	expect("a working copy that does not exist yet", "turn")
+	if err := os.Mkdir(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.Update(recordedUpdate(t, "command-spawned"))
+	prompt("")
+	expect("while a command runs", "turn")
+	f.Update(recordedUpdate(t, "command-completed"))
+	prompt("")
+	expect("the first turn that can move", moved...)
+	prompt(checkout)
+	expect("a turn that is there already", "turn")
+}
+
+func TestASessionThatDoesNotOpenAgainIsLost(t *testing.T) {
+	t.Parallel()
+	f, codex := newTurns(t), newMovingCodex(t)
+	f.agent, f.home, f.dir = codex, codex.home, "/launch"
+	codex.next, codex.resumeErr = nil, errors.New("refused")
+	m := say("prompt", "work")
+	m.Dir = t.TempDir()
+	turn, err := f.prompt(t.Context(), movedSession{&scriptedSession{during: func() { t.Error("a turn started in a closed session") }}, codex}, m)
+	if err != nil || !turn.Lost || !slices.Equal(ids(turn.Left), []string{"prompt"}) {
+		t.Errorf("the turn is %+v, %v", turn, err)
+	}
+}
+
+func TestAnUpdateOfAnotherSessionIsNoneOfThisOne(t *testing.T) {
+	t.Parallel()
+	f := newTurns(t)
+	for _, name := range []string{"command-spawned", "command-completed"} {
+		u := recordedUpdate(t, name)
+		u.SessionID = otherThread
+		f.Update(u)
+	}
+	if text, due := f.Due(); due || len(f.Running()) != 0 {
+		t.Errorf("another session's work makes Due() = %q, %v", text, due)
 	}
 }
 
@@ -232,7 +348,7 @@ func TestATurnDropsTheEndsThatItsModelWasGiven(t *testing.T) {
 		due   bool
 	}{"the model read the output": {"call_bg_6\n", false}, "it did not": {"", true}} {
 		f := newTurns(t)
-		f.prompt(t, &scriptedSession{answer: well, during: func() {
+		f.run(t, &scriptedSession{answer: well, during: func() {
 			f.entered(t, "work")
 			f.Update(recordedUpdate(t, "command-spawned"))
 			f.Update(recordedUpdate(t, "command-completed"))
@@ -250,15 +366,15 @@ func TestATurnDropsTheEndsThatItsModelWasGiven(t *testing.T) {
 func TestATurnThatCannotReadItsTranscriptStillEnds(t *testing.T) {
 	t.Parallel()
 	f := newTurns(t)
-	turn, err := f.Prompt(t.Context(), &scriptedSession{answer: well, during: func() {
+	turn := f.run(t, &scriptedSession{answer: well, during: func() {
 		f.Update(recordedUpdate(t, "command-spawned"))
 		f.Update(recordedUpdate(t, "command-completed"))
 		if err := os.Remove(f.transcript); err != nil {
 			t.Error(err)
 		}
 	}}, "work")
-	if err == nil || len(turn.Left) != 0 {
-		t.Errorf("without its transcript the turn left out %q, %v: what entered is unknown", turn.Left, err)
+	if len(turn.Taken) != 0 || len(turn.Left) != 0 {
+		t.Errorf("without its transcript the turn says that it took %q and left out %q", turn.Taken, ids(turn.Left))
 	}
 	if _, due := f.Due(); !due {
 		t.Error("the turn never ended for the background work")
@@ -268,7 +384,7 @@ func TestATurnThatCannotReadItsTranscriptStillEnds(t *testing.T) {
 func TestACompactionStartsNoTurnAndLosesNoEnd(t *testing.T) {
 	t.Parallel()
 	f := newTurns(t)
-	if err := f.Compact(t.Context(), &scriptedSession{answer: well, during: func() {
+	if err := f.compact(t.Context(), &scriptedSession{answer: well, during: func() {
 		f.Update(recordedUpdate(t, "command-spawned"))
 		f.Update(recordedUpdate(t, "command-completed"))
 		if text, due := f.Due(); due {
@@ -280,7 +396,7 @@ func TestACompactionStartsNoTurnAndLosesNoEnd(t *testing.T) {
 	if _, due := f.Due(); !due {
 		t.Error("the end of background work was lost in the compaction")
 	}
-	if err := f.Compact(t.Context(), &scriptedSession{err: io.ErrUnexpectedEOF}); !errors.Is(err, io.ErrUnexpectedEOF) {
+	if err := f.compact(t.Context(), &scriptedSession{err: io.ErrUnexpectedEOF}); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("a refused compaction answered %v", err)
 	}
 }

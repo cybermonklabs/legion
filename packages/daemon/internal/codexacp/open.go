@@ -13,37 +13,52 @@ import (
 	"strings"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const claimFileEnv = "LEGION_CODEX_CLAIM_FILE"
 
-// Launch is a registered Codex agent that waits for its adapter. The adapter runs with Env in Dir, inherits Lock, and
-// resumes SessionID.
+// Program is Codex, for the bridge that runs an agent program through ACP.
+type Program struct{}
+
+// Open readies the launch that env describes, as runtime.CodexInstall's start script leaves it. It keeps the claim's
+// secret in a private directory that the agent's shell cannot read, prepares the thread, and registers the role. dir is
+// where a new conversation opens. One that goes on opens where its last turn ran.
+func (Program) Open(ctx context.Context, env []string, dir string) (acpbridge.Launch, error) {
+	launch, err := open(ctx, env, dir, nil, prepareTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return launch, nil
+}
+
+// Launch is a registered Codex agent that waits for its adapter.
 type Launch struct {
-	Env       []string
-	Dir       string
-	SessionID string
+	env     []string
+	dir     string
+	session acp.SessionId
+	adapter string
+	agent   Reopener
 
 	prepared *Prepared
 	private  string
 	commands string
 }
 
-// Open readies the launch that env describes, as runtime.CodexInstall's start script leaves it. It keeps the claim's
-// secret in a private directory that the agent's shell cannot read, prepares the thread, and registers the role.
-func Open(ctx context.Context, env []string, dir string) (*Launch, error) {
-	return open(ctx, env, dir, nil, prepareTimeout)
-}
-
 func open(ctx context.Context, env []string, dir string, start func(context.Context) (io.ReadWriteCloser, error), registerLimit time.Duration) (launch *Launch, err error) {
 	bun, entry := shimwire.EnvValue(env, runtime.CodexBunVariable), shimwire.EnvValue(env, runtime.CodexRoleEntryVariable)
-	marketplace := shimwire.EnvValue(env, runtime.CodexMarketplaceVariable)
-	for _, path := range []string{bun, entry, marketplace} {
+	marketplace, adapter := shimwire.EnvValue(env, runtime.CodexMarketplaceVariable), shimwire.EnvValue(env, runtime.CodexAdapterVariable)
+	for name, path := range map[string]string{
+		runtime.CodexBunVariable: bun, runtime.CodexRoleEntryVariable: entry,
+		runtime.CodexMarketplaceVariable: marketplace, runtime.CodexAdapterVariable: adapter,
+	} {
 		if !filepath.IsAbs(path) {
-			return nil, fmt.Errorf("a Codex launch needs absolute paths in %s, %s and %s",
-				runtime.CodexBunVariable, runtime.CodexRoleEntryVariable, runtime.CodexMarketplaceVariable)
+			return nil, fmt.Errorf("a Codex launch needs an absolute path in %s", name)
 		}
 	}
 	private, err := os.MkdirTemp(shimwire.EnvValue(env, "TMPDIR"), "legion-codex-")
@@ -83,7 +98,7 @@ func open(ctx context.Context, env []string, dir string, start func(context.Cont
 		return nil, errors.Join(fmt.Errorf("register the Codex role: %w", err), context.Cause(registering), prepared.Close())
 	}
 	return &Launch{
-		Env: AdapterEnv(env, cfg.Codex), Dir: prepared.Dir, SessionID: prepared.ThreadID,
+		env: AdapterEnv(env, cfg.Codex), dir: prepared.Dir, session: acp.SessionId(prepared.ThreadID), adapter: adapter,
 		prepared: prepared, private: private, commands: cfg.ThreadFile + ".given-commands",
 	}, nil
 }
@@ -97,19 +112,40 @@ func title(env []string) string {
 		cmp.Or(shimwire.EnvValue(env, "LEGION_ISSUE"), shimwire.EnvValue(env, "LEGION_PROJECT"))
 }
 
-// Lock is the claim's launch lock, for the adapter to inherit. Codex does not get it: Node closes inherited files for
-// its children.
-func (l *Launch) Lock() *os.File { return l.prepared.Lock() }
+// Adapter is codex-acp, which starts Codex itself. It inherits the claim's launch lock. Codex does not get the lock:
+// Node closes inherited files for its children.
+func (l *Launch) Adapter() acpbridge.Adapter {
+	adapter := acpbridge.Adapter{Argv: []string{"node", l.adapter}, Env: l.env, Dir: l.dir}
+	if lock := l.prepared.Lock(); lock != nil {
+		adapter.Files = []*os.File{lock}
+	}
+	return adapter
+}
 
-// Turns runs the turns of this launch's session. adapter is the process ID of the adapter that resumed it.
-func (l *Launch) Turns(log *slog.Logger, adapter int) (*Turns, error) {
+// Capabilities is what the bridge tells the adapter that it can take.
+func (l *Launch) Capabilities() acp.ClientCapabilities { return Capabilities() }
+
+// Session resumes the thread that Open prepared. It opens no other one, because a session that the adapter opens by
+// itself trusts the checkout, whose own settings can then replace Legion's.
+func (l *Launch) Session(ctx context.Context, c *acpclient.Conn) (*acpclient.Session, error) {
+	l.agent = c
+	return c.Resume(ctx, l.session, acpclient.ReopenRequest{Cwd: l.dir})
+}
+
+// Turns runs the turns of that thread. Codex starts no turn by itself, so host hears nothing.
+func (l *Launch) Turns(log *slog.Logger, adapter int, _ acpbridge.Host) (acpbridge.Turns, error) {
+	return l.turns(log, adapter)
+}
+
+func (l *Launch) turns(log *slog.Logger, adapter int) (*Turns, error) {
 	uptake, err := OpenUptake(l.prepared.Transcript, l.commands)
 	if err != nil {
 		return nil, err
 	}
-	wakes := New(log, filepath.Join(shimwire.EnvValue(l.Env, runtime.CodexHomeVariable), "sessions"))
+	home := shimwire.EnvValue(l.env, runtime.CodexHomeVariable)
+	wakes := New(log, filepath.Join(home, "sessions"))
 	wakes.Watch(adapter)
-	return &Turns{Wakes: wakes, uptake: uptake}, nil
+	return &Turns{Wakes: wakes, log: log, session: l.session, uptake: uptake, agent: l.agent, home: home, dir: l.dir}, nil
 }
 
 // Close removes the claim's secret and lets another launch take the claim. Codex itself must have ended, not only

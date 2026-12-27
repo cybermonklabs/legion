@@ -42,7 +42,7 @@ func newLaunchedFixture(t *testing.T, register string) *launchedFixture {
 		"PATH="+os.Getenv("PATH"), "TMPDIR="+f.private,
 		"LEGION_ROLE=tester", "LEGION_ISSUE=WIDGETS-7", "LEGION_PROJECT=widgets",
 		"LEGION_CODEX_THREAD_FILE="+f.cfg.ThreadFile, "LEGION_CODEX_MARKETPLACE="+f.marketplace,
-		"LEGION_CODEX_BINARY="+f.cfg.Codex, "LEGION_CODEX_BUN="+bun, "LEGION_CODEX_ROLE_ENTRY=/opt/legion/role.js",
+		"LEGION_CODEX_BINARY="+f.cfg.Codex, "LEGION_CODEX_ACP_ADAPTER=/opt/legion/codex-acp/index.js", "LEGION_CODEX_BUN="+bun, "LEGION_CODEX_ROLE_ENTRY=/opt/legion/role.js",
 		"LEGION_BOOT_TOKEN_FILE="+filepath.Join(tools, "boot-token"),
 		"LEGION_CODEX_SHELL_GATEWAY_PATH="+filepath.Join(tools, "gateway-token"),
 		"AGENT_SESSION_OMP_ID=another-program", "LEGION_CODEX_QUEUE_REMOTE=unix:///old", "LEGION_CODEX_CLAIM_FILE=/old/claim.json",
@@ -77,10 +77,10 @@ printf registered > "$LEGION_CODEX_CLAIM_FILE"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if launch.SessionID != rootThread || launch.Dir != f.cfg.Dir {
-		t.Fatalf("the adapter would resume %q in %q", launch.SessionID, launch.Dir)
+	if launch.session != rootThread || launch.dir != f.cfg.Dir {
+		t.Fatalf("the adapter would resume %q in %q", launch.session, launch.dir)
 	}
-	claim := shimwire.EnvValue(launch.Env, "LEGION_CODEX_CLAIM_FILE")
+	claim := shimwire.EnvValue(launch.env, "LEGION_CODEX_CLAIM_FILE")
 	if info, err := os.Stat(filepath.Dir(claim)); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("the claim's directory = %v, %v, want a private one", info, err)
 	}
@@ -115,7 +115,7 @@ func TestOpenHidesTheLaunchsPrivateFilesFromTheShellBeforeCodexStarts(t *testing
 		t.Fatal(err)
 	}
 	for _, hidden := range []string{
-		filepath.Dir(shimwire.EnvValue(launch.Env, "LEGION_CODEX_CLAIM_FILE")),
+		filepath.Dir(shimwire.EnvValue(launch.env, "LEGION_CODEX_CLAIM_FILE")),
 		shimwire.EnvValue(f.env, "LEGION_BOOT_TOKEN_FILE"), shimwire.EnvValue(f.env, "LEGION_CODEX_SHELL_GATEWAY_PATH"),
 	} {
 		if !strings.Contains(f.configAtStart, `"`+hidden+`" = "deny"`) {
@@ -132,11 +132,11 @@ func TestOpenGivesTheAdapterNothingOfAnotherLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"AGENT_SESSION_OMP_ID", "LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_LAUNCH_LOCK_FD"} {
-		if got := shimwire.EnvValue(launch.Env, name); got != "" {
+		if got := shimwire.EnvValue(launch.env, name); got != "" {
 			t.Errorf("the adapter gets %s=%q", name, got)
 		}
 	}
-	if got := shimwire.EnvValue(launch.Env, "CODEX_PATH"); got != f.cfg.Codex {
+	if got := shimwire.EnvValue(launch.env, "CODEX_PATH"); got != f.cfg.Codex {
 		t.Errorf("the adapter runs %q, want %s", got, f.cfg.Codex)
 	}
 }
@@ -156,8 +156,8 @@ func TestARefusedRegistrationLeavesTheClaimFreeAndNoPrivateFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the next launch of the claim: %v", err)
 	}
-	if launch.SessionID != rootThread {
-		t.Errorf("the next launch resumes %q, want the thread that the refused one opened", launch.SessionID)
+	if launch.session != rootThread {
+		t.Errorf("the next launch resumes %q, want the thread that the refused one opened", launch.session)
 	}
 }
 
@@ -181,8 +181,8 @@ func TestARefusedPreparationLeavesTheClaimFreeAndNoPrivateFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the next launch of the claim: %v", err)
 	}
-	if launch.SessionID != rootThread {
-		t.Errorf("the next launch resumes %q, want the thread that the refused one opened", launch.SessionID)
+	if launch.session != rootThread {
+		t.Errorf("the next launch resumes %q, want the thread that the refused one opened", launch.session)
 	}
 }
 
@@ -193,7 +193,7 @@ func TestOpenReadsWhichEndsTheModelWasGivenFromItsOwnFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turns, err := launch.Turns(slog.New(slog.NewTextHandler(io.Discard, nil)), os.Getpid())
+	turns, err := launch.turns(slog.New(slog.NewTextHandler(io.Discard, nil)), os.Getpid())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestOpenReadsWhichEndsTheModelWasGivenFromItsOwnFiles(t *testing.T) {
 
 //nolint:paralleltest // It starts a process, which while it is being started shares each launch lock that a test beside it has open.
 func TestOpenNeedsWhatTheLaunchPromises(t *testing.T) {
-	for _, name := range []string{"LEGION_BOOT_TOKEN_FILE", "LEGION_CODEX_BUN", "LEGION_CODEX_ROLE_ENTRY", "LEGION_CODEX_MARKETPLACE"} {
+	for _, name := range []string{"LEGION_BOOT_TOKEN_FILE", "LEGION_CODEX_BUN", "LEGION_CODEX_ROLE_ENTRY", "LEGION_CODEX_MARKETPLACE", "LEGION_CODEX_ACP_ADAPTER"} {
 		f := newLaunchedFixture(t, "exit 0\n")
 		f.env = shimwire.WithoutEnv(f.env, name)
 		if _, err := f.open(t); err == nil {
@@ -267,7 +267,7 @@ func TestAnOpenedLaunchResumesAndRegistersWhereTheConversationWas(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Dir != f.lastDir || string(registered) != f.lastDir {
-		t.Errorf("the conversation of %s reopens in %s, and its role registers in %s", f.lastDir, again.Dir, registered)
+	if again.dir != f.lastDir || string(registered) != f.lastDir {
+		t.Errorf("the conversation of %s reopens in %s, and its role registers in %s", f.lastDir, again.dir, registered)
 	}
 }

@@ -256,7 +256,7 @@ set -eu
 [ "$(bun)" = pinned-bun ] && [ "$(gh)" = wrapped-gh ]
 printf '%s\n' "$CODEX_HOME"
 `, 0o700)
-	install := runtime.CodexInstall{Binary: "/bin/true", Bun: bun, Plugin: plugin, RoleEntry: roleEntry}
+	install := runtime.CodexInstall{Binary: "/bin/true", Bun: bun, Plugin: plugin, RoleEntry: roleEntry, Adapter: write(filepath.Join(dir, "codex-acp", "index.js"), "", 0o600)}
 	token := filepath.Join(dir, "gateway-token")
 	launcher := NewCodexLauncher(install, "https://models.example/v1", "codex-example", runtime.CodexCredential{TokenFile: token})
 	spec := testSpec()

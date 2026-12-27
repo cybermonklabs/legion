@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 )
 
 func TestTurnErrorReadsTheFailuresThePinnedAdapterSent(t *testing.T) {
@@ -28,17 +30,17 @@ func TestTurnErrorReadsTheFailuresThePinnedAdapterSent(t *testing.T) {
 	if err := json.Unmarshal(raw, &recorded); err != nil {
 		t.Fatalf("decode %s: %v", path, err)
 	}
-	want := map[int]*TurnFailure{
+	want := map[int]*acpbridge.TurnFailure{
 		529: {Message: "Codex reported a provider error (HTTP 529)", HTTPStatus: 529},
 		429: {Message: "Codex reported a provider error (HTTP 429)", HTTPStatus: 429},
 		400: {Message: "Codex reported a failed turn (other)"},
 		401: {Message: "Codex reported a provider error: Authentication required"},
 	}
-	refusals := map[int]*TurnFailure{
+	refusals := map[int]*acpbridge.TurnFailure{
 		codeQuotaExceeded: {Message: "Codex reported a provider error: Quota exceeded. Check your plan and billing details."},
 		codeAppServerLost: nil,
 	}
-	got := map[int]*TurnFailure{}
+	got := map[int]*acpbridge.TurnFailure{}
 	for _, failure := range recorded {
 		if failure.HTTPStatus == 0 {
 			read, wanted := TurnError(failure.Error.Code, failure.Error.Message, failure.Error.Data), refusals[failure.Error.Code]
@@ -73,26 +75,26 @@ func TestTurnErrorReadsTheFailuresThePinnedAdapterSent(t *testing.T) {
 
 func TestTurnErrorJudgesWhatCodexNames(t *testing.T) {
 	t.Parallel()
-	failed := func(kind string) *TurnFailure {
-		return &TurnFailure{Message: "Codex reported a failed turn" + kind}
+	failed := func(kind string) *acpbridge.TurnFailure {
+		return &acpbridge.TurnFailure{Message: "Codex reported a failed turn" + kind}
 	}
 	for _, tc := range []struct {
 		name, info string
-		want       *TurnFailure
+		want       *acpbridge.TurnFailure
 	}{
-		{"a cyber policy refusal", `"cyberPolicy"`, &TurnFailure{Message: "Codex reported a failed turn (cyberPolicy)", Code: "cyber_policy"}},
+		{"a cyber policy refusal", `"cyberPolicy"`, &acpbridge.TurnFailure{Message: "Codex reported a failed turn (cyberPolicy)", Code: "cyber_policy"}},
 		{"a conversation too long for the model", `"contextWindowExceeded"`, failed(" (contextWindowExceeded)")},
 		{"a kind of a later Codex", `"aKindOfALaterCodex"`, failed(" (aKindOfALaterCodex)")},
 		{"a kind that is no name", `"a line\nof text"`, failed("")},
 
 		{"a failed connection", `{"httpConnectionFailed":{"httpStatusCode":503}}`,
-			&TurnFailure{Message: "Codex reported a provider error (HTTP 503)", HTTPStatus: 503}},
+			&acpbridge.TurnFailure{Message: "Codex reported a provider error (HTTP 503)", HTTPStatus: 503}},
 		{"a response stream that broke", `{"responseStreamDisconnected":{"httpStatusCode":429}}`,
-			&TurnFailure{Message: "Codex reported a provider error (HTTP 429)", HTTPStatus: 429}},
+			&acpbridge.TurnFailure{Message: "Codex reported a provider error (HTTP 429)", HTTPStatus: 429}},
 		{"the lowest error status", `{"responseTooManyFailedAttempts":{"httpStatusCode":400}}`,
-			&TurnFailure{Message: "Codex reported a provider error (HTTP 400)", HTTPStatus: 400}},
+			&acpbridge.TurnFailure{Message: "Codex reported a provider error (HTTP 400)", HTTPStatus: 400}},
 		{"the highest error status", `{"httpConnectionFailed":{"httpStatusCode":599}}`,
-			&TurnFailure{Message: "Codex reported a provider error (HTTP 599)", HTTPStatus: 599}},
+			&acpbridge.TurnFailure{Message: "Codex reported a provider error (HTTP 599)", HTTPStatus: 599}},
 		{"no status", `{"responseStreamDisconnected":{"httpStatusCode":null}}`, failed(" (responseStreamDisconnected)")},
 		{"status 0", `{"httpConnectionFailed":{"httpStatusCode":0}}`, failed(" (httpConnectionFailed)")},
 		{"status 399", `{"httpConnectionFailed":{"httpStatusCode":399}}`, failed(" (httpConnectionFailed)")},
@@ -115,7 +117,7 @@ func TestTurnErrorJudgesWhatCodexNames(t *testing.T) {
 
 func TestTurnErrorReadsAnExhaustedQuotaFromItsCode(t *testing.T) {
 	t.Parallel()
-	want := &TurnFailure{Message: "Codex reported a provider error: Project spend cap reached"}
+	want := &acpbridge.TurnFailure{Message: "Codex reported a provider error: Project spend cap reached"}
 	for name, data := range map[string]string{
 		"with the pool that is empty": `{"poolId":"codex","meterId":"primary","resetsAt":"2026-12-28T00:00:00.000Z"}`,
 		"with no data":                ``,
@@ -131,7 +133,7 @@ func TestTurnErrorReadsAnExhaustedQuotaFromItsCode(t *testing.T) {
 
 func TestTurnErrorKnowsAFailedTurnWithoutItsReason(t *testing.T) {
 	t.Parallel()
-	want := &TurnFailure{Message: "Codex reported a failed turn"}
+	want := &acpbridge.TurnFailure{Message: "Codex reported a failed turn"}
 	for name, data := range map[string]string{
 		"a failure whose kind the adapter withholds": `{"message":"Codex turn failed."}`,
 		"no data":                "",

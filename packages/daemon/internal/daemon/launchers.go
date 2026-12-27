@@ -139,6 +139,9 @@ func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ fu
 		return launchReads{}, fmt.Errorf("worker_backends runs a role on codex: set %s and %s to absolute package directories", runtime.CodexPluginVariable, claudePluginDirEnv)
 	}
 	install.RoleEntry = filepath.Join(roleBundle, runtime.CodexRoleEntry)
+	if install.Adapter, _ = lookupEnv(runtime.CodexAdapterVariable); !filepath.IsAbs(install.Adapter) {
+		return launchReads{}, fmt.Errorf("worker_backends runs a role on codex: set %s to the absolute path of codex-acp's dist/index.js", runtime.CodexAdapterVariable)
+	}
 	if err := install.Validate(); err != nil {
 		return launchReads{}, err
 	}

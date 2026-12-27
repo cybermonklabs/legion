@@ -26,10 +26,10 @@ func TestCodexTmuxBootRefusesMissingExecutableAndBundle(t *testing.T) {
 		}}},
 	}
 	plugin := filepath.Join(dir, "codex-envoy")
-	role := filepath.Join(dir, "claude-envoy")
+	role, adapter := filepath.Join(dir, "claude-envoy"), filepath.Join(dir, "codex-acp", "index.js")
 	env := map[string]string{
 		"PATH": dir, "LEGION_BUN_PATH": "/bin/true",
-		"LEGION_CODEX_PLUGIN_DIR": plugin, "LEGION_CLAUDE_PLUGIN_DIR": role,
+		"LEGION_CODEX_PLUGIN_DIR": plugin, "LEGION_CLAUDE_PLUGIN_DIR": role, "LEGION_CODEX_ACP_ADAPTER": adapter,
 	}
 	lookup := func(name string) (string, bool) { value, ok := env[name]; return value, ok }
 	getenv := func(name string) string { return env[name] }
@@ -42,9 +42,14 @@ func TestCodexTmuxBootRefusesMissingExecutableAndBundle(t *testing.T) {
 	if _, err := resolveLaunchers(cfg, lookup, getenv, false); err == nil || !strings.Contains(err.Error(), "codex-envoy manifest") {
 		t.Fatalf("boot with no bundle: %v", err)
 	}
+	delete(env, "LEGION_CODEX_ACP_ADAPTER")
+	if _, err := resolveLaunchers(cfg, lookup, getenv, false); err == nil || !strings.Contains(err.Error(), "LEGION_CODEX_ACP_ADAPTER") {
+		t.Fatalf("boot with no adapter named: %v", err)
+	}
+	env["LEGION_CODEX_ACP_ADAPTER"] = adapter
 	for _, file := range []string{filepath.Join(plugin, ".codex-plugin", "plugin.json"),
 		filepath.Join(plugin, "hooks", "hooks.json"), filepath.Join(plugin, "dist", "envoy-channel.js"),
-		filepath.Join(role, "legion", "codex-role-server.js")} {
+		filepath.Join(role, "legion", "codex-role-server.js"), adapter} {
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -91,7 +96,7 @@ func codexTmuxBoot(t *testing.T) (config.Config, func(string) (string, bool), fu
 	t.Helper()
 	dir := t.TempDir()
 	plugin, role := filepath.Join(dir, "codex-envoy"), filepath.Join(dir, "claude-envoy")
-	tokenFile := filepath.Join(dir, "gateway-token")
+	tokenFile, adapter := filepath.Join(dir, "gateway-token"), filepath.Join(dir, "codex-acp", "index.js")
 	cfg := config.Config{
 		StateDir: dir,
 		Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneEnv: map[string]string{
@@ -100,7 +105,7 @@ func codexTmuxBoot(t *testing.T) (config.Config, func(string) (string, bool), fu
 		}}},
 	}
 	files := []string{filepath.Join(plugin, ".codex-plugin", "plugin.json"), filepath.Join(plugin, "hooks", "hooks.json"),
-		filepath.Join(plugin, "dist", "envoy-channel.js"), filepath.Join(role, "legion", "codex-role-server.js"), tokenFile}
+		filepath.Join(plugin, "dist", "envoy-channel.js"), filepath.Join(role, "legion", "codex-role-server.js"), tokenFile, adapter}
 	for _, file := range append(files, filepath.Join(dir, "codex")) {
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 			t.Fatal(err)
@@ -112,7 +117,7 @@ func codexTmuxBoot(t *testing.T) (config.Config, func(string) (string, bool), fu
 	writeCodexRows(t, role)
 	env := map[string]string{
 		"PATH": dir, "LEGION_BUN_PATH": "/bin/true",
-		"LEGION_CODEX_PLUGIN_DIR": plugin, "LEGION_CLAUDE_PLUGIN_DIR": role,
+		"LEGION_CODEX_PLUGIN_DIR": plugin, "LEGION_CLAUDE_PLUGIN_DIR": role, "LEGION_CODEX_ACP_ADAPTER": adapter,
 	}
 	return cfg, func(name string) (string, bool) { value, ok := env[name]; return value, ok }, func(name string) string { return env[name] }
 }

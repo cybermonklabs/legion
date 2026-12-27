@@ -7,6 +7,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -48,19 +49,9 @@ func Compact(ctx context.Context, session Prompter) error {
 	return nil
 }
 
-// Usage is the tokens that one turn used on one model, over all its calls. InputTokens are the ones read outside the
-// cache.
-type Usage struct {
-	Model             string
-	InputTokens       int64
-	CachedInputTokens int64
-	OutputTokens      int64
-	ReasoningTokens   int64
-}
-
 // ReadUsage reads the tokens of the turn that answer ended, for each model it called. It answers none where Codex
 // measured none.
-func ReadUsage(answer acp.PromptResponse) []Usage {
+func ReadUsage(answer acp.PromptResponse) []acpbridge.Usage {
 	var quota struct {
 		Models []struct {
 			Model  string `json:"model"`
@@ -75,9 +66,9 @@ func ReadUsage(answer acp.PromptResponse) []Usage {
 	if json.Unmarshal(answer.Meta["quota"], &quota) != nil {
 		return nil
 	}
-	var used []Usage
+	var used []acpbridge.Usage
 	for _, turn := range quota.Models {
-		used = append(used, Usage{
+		used = append(used, acpbridge.Usage{
 			Model: turn.Model, InputTokens: turn.Tokens.Input, CachedInputTokens: turn.Tokens.CachedInput,
 			OutputTokens: turn.Tokens.Output, ReasoningTokens: turn.Tokens.Reasoning,
 		})

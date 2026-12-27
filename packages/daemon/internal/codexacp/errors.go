@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+
+	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 )
 
 const (
@@ -14,13 +16,6 @@ const (
 
 var errorKind = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
 
-// TurnFailure is what a failed turn is reported to the daemon with, in the form that the role's lifecycle process reads.
-type TurnFailure struct {
-	Message    string `json:"message"`
-	HTTPStatus int    `json:"httpStatus,omitempty"`
-	Code       string `json:"code,omitempty"`
-}
-
 // TurnError reads the error of a failed Codex prompt. code is the JSON-RPC error code, message its message, and data its
 // data member, which may be empty. It answers nil where no turn ended: the adapter refused the request, or Codex died,
 // which AgentLost tells.
@@ -30,25 +25,25 @@ type TurnFailure struct {
 // each counts as a failed turn: nothing else says that the turn went wrong. Two refusals come with a code of their own
 // and no kind. An authentication refusal (-32000) stands for an HTTP 401 and for Codex's kind "unauthorized" alike, and
 // an exhausted quota or spend limit (-32003) carries at most the quota it exhausted, so neither has a status to keep.
-func TurnError(code int, message string, data json.RawMessage) *TurnFailure {
+func TurnError(code int, message string, data json.RawMessage) *acpbridge.TurnFailure {
 	switch code {
 	case codeAuthRequired, codeQuotaExceeded:
-		return &TurnFailure{Message: "Codex reported a provider error: " + message}
+		return &acpbridge.TurnFailure{Message: "Codex reported a provider error: " + message}
 	case codeInternalError:
 		return failedTurn(data)
 	}
 	return nil
 }
 
-func failedTurn(data json.RawMessage) *TurnFailure {
+func failedTurn(data json.RawMessage) *acpbridge.TurnFailure {
 	kind, status := failureReason(data)
 	if status >= 400 && status < 600 {
-		return &TurnFailure{
+		return &acpbridge.TurnFailure{
 			Message:    fmt.Sprintf("Codex reported a provider error (HTTP %d)", status),
 			HTTPStatus: status,
 		}
 	}
-	failure := &TurnFailure{Message: "Codex reported a failed turn"}
+	failure := &acpbridge.TurnFailure{Message: "Codex reported a failed turn"}
 	if errorKind.MatchString(kind) {
 		failure.Message += " (" + kind + ")"
 	}
