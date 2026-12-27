@@ -1,43 +1,23 @@
 package testdb
 
 import (
-	"bytes"
+	"bufio"
 	"io"
 	"net"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// Delayed returns a URL for a test-owned TCP proxy that delays client-to-server
-// traffic. The delay starts when the proxy reads each chunk, so a client that
-// waits between statements pays for each round trip, not for each TCP chunk.
-// Test cleanup closes the proxy and its connections before dropping the database.
-func Delayed(t testing.TB, dsn string, delay time.Duration) string {
-	t.Helper()
-	listener, upstream, through := listenProxy(t, dsn, "the delayed Postgres proxy", false)
-	p := startProxy(t, listener, upstream)
-	p.serve(func(client net.Conn) {
-		p.forwardBoth(client, func(client, server net.Conn) {
-			p.relayDelayed(client, server, delay)
-		}, func(client, server net.Conn) {
-			_, _ = io.Copy(client, server)
-		})
-	})
-	return through
-}
-
 // Counted is dsn reached through a TCP proxy on a loopback address of its own (testport.LoopbackIP)
 // that passes bytes both ways as they come and counts the bytes the server sends: what the clients
 // that connect through it read from Postgres, protocol framing included. The proxy and every
-// connection through it close when the test ends, as Delayed's do; the URL it answers is
-// listenProxy's, as Delayed's is.
+// connection through it close when the test ends, before the database is dropped.
 func Counted(t testing.TB, dsn string) (string, *atomic.Int64) {
 	t.Helper()
 	listener, upstream, through := listenProxy(t, dsn, "the counting Postgres proxy", false)
@@ -60,6 +40,38 @@ func (c countingWriter) Write(b []byte) (int, error) {
 	n, err := c.w.Write(b)
 	c.n.Add(int64(n))
 	return n, err
+}
+
+// RoundTrips is dsn reached through a proxy as Counted's is, which counts the times a client asks
+// the server for an answer and waits for it: each Sync and each simple query. A statement that a
+// client prepares first is a round trip of its own, and so is a pool's ping.
+func RoundTrips(t testing.TB, dsn string) (string, *atomic.Int64) {
+	t.Helper()
+	listener, upstream, through := listenProxy(t, dsn, "the round trip Postgres proxy", false)
+	p := startProxy(t, listener, upstream)
+	trips := new(atomic.Int64)
+	p.serve(func(client net.Conn) {
+		p.forwardBoth(client, func(client, server net.Conn) {
+			in := bufio.NewReader(client)
+			for untyped := true; ; {
+				message, err := nextMessage(in, untyped)
+				if err != nil {
+					return
+				}
+				if untyped {
+					untyped = negotiates(message)
+				} else if message[0] == 'S' || message[0] == 'Q' {
+					trips.Add(1)
+				}
+				if _, err := server.Write(message); err != nil {
+					return
+				}
+			}
+		}, func(client, server net.Conn) {
+			_, _ = io.Copy(client, server)
+		})
+	})
+	return through, trips
 }
 
 func listenProxy(t testing.TB, dsn, proxy string, plain bool) (net.Listener, string, string) {
@@ -174,35 +186,4 @@ func (p *proxy) close() {
 	clear(p.conns)
 	p.mu.Unlock()
 	p.wg.Wait()
-}
-
-type chunk struct {
-	data []byte
-	due  time.Time
-}
-
-func (p *proxy) relayDelayed(client, server net.Conn, delay time.Duration) {
-	chunks := make(chan chunk, 64)
-	go func() {
-		defer close(chunks)
-		buffer := make([]byte, 64<<10)
-		for {
-			n, err := client.Read(buffer)
-			if n > 0 {
-				chunks <- chunk{data: bytes.Clone(buffer[:n]), due: time.Now().Add(delay)}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	for next := range chunks {
-		time.Sleep(time.Until(next.due))
-		if _, err := server.Write(next.data); err != nil {
-			p.untrack(client, server)
-			for range chunks {
-			}
-			return
-		}
-	}
 }

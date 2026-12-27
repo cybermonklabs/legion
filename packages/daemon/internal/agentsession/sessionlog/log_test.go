@@ -972,12 +972,13 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 	reply.Raw = []byte{0, 0xff, 0x01}
 	mustWrite(t, l, sid, epoch, reply)
 
-	delayed, err := Open(ctx, testdb.Delayed(t, dsn, 200*time.Millisecond), Config{})
+	through, trips := testdb.RoundTrips(t, dsn)
+	counted, err := Open(ctx, through, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer delayed.Close()
-	first, err := delayed.Range(ctx, sid, 1, 5)
+	defer counted.Close()
+	first, err := counted.Range(ctx, sid, 1, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,16 +986,25 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 		first[0].Actor != testOwner || !bytes.Equal(first[4].Raw, reply.Raw) {
 		t.Fatalf("first Range returned %+v; want four inputs and the reply with its raw bytes", first)
 	}
-	if _, err := delayed.Range(ctx, sid, 1, 5); err != nil {
+	const poolPingsAfterIdle = time.Second
+	previous := time.Now()
+	if _, err := counted.Range(ctx, sid, 1, 5); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	got, err := delayed.Range(ctx, sid, 1, 5)
-	if elapsed := time.Since(start); elapsed >= 400*time.Millisecond {
-		t.Errorf("warm Range took %v; want under 400 ms with a 200 ms round trip", elapsed)
-	}
-	if err != nil || !reflect.DeepEqual(got, first) {
-		t.Fatalf("warm Range: %+v, %v; want %+v", got, err, first)
+	for {
+		start, before := time.Now(), trips.Load()
+		got, err := counted.Range(ctx, sid, 1, 5)
+		if err != nil || !reflect.DeepEqual(got, first) {
+			t.Fatalf("warm Range: %+v, %v; want %+v", got, err, first)
+		}
+		took := trips.Load() - before
+		if took == 1 {
+			return
+		}
+		if time.Since(previous) <= poolPingsAfterIdle {
+			t.Fatalf("warm Range took %d round trips; want 1", took)
+		}
+		previous = start
 	}
 }
 
