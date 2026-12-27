@@ -6,7 +6,7 @@ body: |-
   Search upkeep work left waiting in a dump is applied after a restore, also into another cluster.
   After the deploy the server fills the new counts once, and until that has ended no new text gets a vector, so search by meaning does not find it.
   It has ended when `select activated_at from search_upkeep_state` answers a time.
-  Its last step waits at most 80 seconds for its table locks, and each later statement is cut after 30 minutes. After either, all of it starts over, and the server logs `dispatch upkeep: work did not commit`.
+  Its last step waits at most 80 seconds for each of its seven table locks, and each later statement is cut after 30 minutes. After either, the server logs `dispatch upkeep: work did not commit` and starts the fill again, but keeps the window ages it already stored.
   Each process checks the coverage counts and ages against the whole tables once a day, the first time after a random part of a day.
 time: 2026-12-02T12:47:03Z
 custom:
