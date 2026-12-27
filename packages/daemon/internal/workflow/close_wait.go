@@ -612,8 +612,7 @@ func (e *Engine) keepFailedRead(ctx context.Context, tx pgx.Tx, issue *record.Is
 	failed := readTermsOf(stored)
 	failed.ReadAt = readAt
 	failed.Counted = readCounted(replaced, stored, issue.Generation)
-	if !failed.Counted && len(failed.Checks) == 0 && len(failed.OpenChildren) == 0 && failed.Unapproved == nil && failed.Unlisted == nil &&
-		len(failed.InFlight) == 0 {
+	if !failed.Counted && len(failed.Checks) == 0 && len(failed.OpenChildren) == 0 && failed.Unapproved == nil && failed.Unlisted == nil {
 		return nil
 	}
 	stored.Failed = &failed

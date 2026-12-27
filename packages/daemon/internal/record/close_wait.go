@@ -168,8 +168,8 @@ type CheckReadAnswer struct {
 	Unmerged      []UnmergedHead         `json:"unmerged,omitempty"`
 	InFlight      []UnmergedHead         `json:"in_flight,omitempty"`
 	// HeldLiveHeads are the heads of live unmerged-head reasons, carried by a change or not, that a
-	// merge into the default branch holds. The stored name is the one a release before this change
-	// reads, which proves only the carried ones among them.
+	// merge of the issue holds. The stored name is the one a release before this change reads,
+	// which proves only the carried ones among them.
 	HeldLiveHeads []string `json:"held_carried_heads,omitempty"`
 }
 

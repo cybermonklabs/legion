@@ -9,13 +9,13 @@ body: |-
     architect's daily notice of a standing close, and in the list a person's close names. A pull
     request that then ends without a merge is unchanged: the next read names the head again and the
     change opens.
-    The same read now also ends a reason whose head a merge into the default branch holds, whether a
-    change carries the reason or not. Before, only a carried reason with a merge time was compared,
-    so a reason recorded outside a change was never re-tested at all. The reason ends on the read's
-    own comparison, with no further merge and no person's status write; a head no such merge holds,
-    and a read that does not count, leave it standing. A merge of the issue into another branch, such
-    as a child's into its parent's branch, still holds a passed head as before, so it records no
-    reason, but it ends none either. The read asks GitHub for at most one comparison per candidate
+    The same read now also ends a reason whose head a merge of the issue holds, whether a change
+    carries the reason or not. Before, only a carried reason with a merge time was compared, so a
+    reason recorded outside a change was never re-tested at all. The reason ends on the read's own
+    comparison, with no further merge and no person's status write; a head no merge of the issue
+    holds, and a read that does not count, leave it standing. As before, a merge counts whatever
+    branch it went into: a child's merge into its parent's branch is its own merge, so it holds the
+    child's head and ends its reason. The read asks GitHub for at most one comparison per candidate
     head per merged head, inside the read it already makes.
     The next change takes no reason whose head the counted read no longer reports unmerged, which is
     what a failed check reason already did.

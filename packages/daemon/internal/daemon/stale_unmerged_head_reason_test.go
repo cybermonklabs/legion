@@ -756,16 +756,19 @@ func TestARepeatedCandidateHeadIsComparedOnce(t *testing.T) {
 	}
 }
 
-// TestAnOwnMergeIntoAnotherBranchHoldsItsHeadAndEndsNoReason keeps two rules apart. The issue's own
-// merge holds the head it merged at, whatever base it went into, as it did before reasons were
-// ended by the read: a child merged into its parent's branch has no unmerged head, so no reason is
-// recorded and no change opens. Only a merge into the default branch ends a reason already
-// recorded, so a reason the head already had stands, and the change takes it.
-func TestAnOwnMergeIntoAnotherBranchHoldsItsHeadAndEndsNoReason(t *testing.T) {
+// TestAnOwnMergeIntoAnyBranchHoldsItsHeadAndEndsItsReason: the issue's own merge is its merge,
+// whatever base it went into, so it answers the head it holds, by equality or by ancestry. A child
+// merged into its parent's branch has no unmerged head, so no reason is recorded and no change
+// opens, and a reason the head already had ends: its merges never include the parent's later merge
+// into the default branch, so no other merge could ever end it. A merge that does not hold the head
+// leaves the reason standing, and the change takes it.
+func TestAnOwnMergeIntoAnyBranchHoldsItsHeadAndEndsItsReason(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
 	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
 	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The task passed")
+	holding := repo.Commit(t, "task", map[string]string{"more": "after the task\n"}, "A later commit that holds the task's work")
+	missing := repo.Commit(t, "other", map[string]string{"other": "elsewhere\n"}, "A commit that does not hold it")
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if !repo.Handler(w, req) {
 			githubtest.Unexpected(t, w, req)
@@ -775,13 +778,17 @@ func TestAnOwnMergeIntoAnotherBranchHoldsItsHeadAndEndsNoReason(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		base   string
+		at     string
 		reason bool
 		named  bool
 	}{
-		{name: "merged into its parent's branch, the head is no unmerged head", base: parent},
-		{name: "control: merged into main, the head is no unmerged head", base: "main"},
-		{name: "merged into its parent's branch, a reason it had stands", base: parent, reason: true, named: true},
-		{name: "control: merged into main, a reason it had ends", base: "main", reason: true},
+		{name: "merged into its parent's branch at the head, the head is no unmerged head", base: parent, at: passed},
+		{name: "merged into its parent's branch at a commit that holds it, the head is no unmerged head", base: parent, at: holding},
+		{name: "merged into its parent's branch at the head, a reason it had ends", base: parent, at: passed, reason: true},
+		{name: "merged into its parent's branch at a commit that holds it, a reason it had ends", base: parent, at: holding, reason: true},
+		{name: "control: merged into its parent's branch at a commit that does not hold it, a reason it had stands", base: parent, at: missing, reason: true, named: true},
+		{name: "control: merged into main at the head, the head is no unmerged head", base: "main", at: passed},
+		{name: "control: merged into main at the head, a reason it had ends", base: "main", at: passed, reason: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -798,8 +805,8 @@ func TestAnOwnMergeIntoAnotherBranchHoldsItsHeadAndEndsNoReason(t *testing.T) {
 				if err := records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, task, passed); err != nil {
 					return err
 				}
-				// The issue's own pull request merged at the passed head, into the base of the case.
-				_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 12, Head: passed, SHA: passed,
+				// The issue's own pull request merged, into the base of the case at the commit of the case.
+				_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 12, Head: tc.at, SHA: tc.at,
 					Base: tc.base, Repo: issue.Repo, MergedAt: now})
 				return err
 			}); err != nil {
@@ -834,6 +841,54 @@ func TestAnOwnMergeIntoAnotherBranchHoldsItsHeadAndEndsNoReason(t *testing.T) {
 				t.Fatalf("after the read %s has change %d, want a change opened = %t", issue.Key, after.NextChange, tc.named)
 			}
 		})
+	}
+}
+
+// TestACarriedReasonEndsOnItsChangesMergeIntoAnotherBranch is the loop the two reviews of d667ada
+// found: a change carried the reason and merged into the parent's branch at a commit that holds the
+// head. That merge ends the reason, as main did for a carried reason, and the issue closes. Judging
+// it only against merges into the default branch named the head unmerged again, recorded the reason
+// again and opened one empty change after another.
+func TestACarriedReasonEndsOnItsChangesMergeIntoAnotherBranch(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The task passed")
+	holding := repo.Commit(t, "task", map[string]string{"more": "the change\n"}, "The change's merge, which holds the task's work")
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	putOutboxIssue(t, pool, records, issue)
+	seedLiveReason(t, ctx, pool, records, issue, "default", passed, since)
+	// The change of this generation carried the reason and merged.
+	if _, err := pool.Exec(ctx, `update defects set carried_by = $2, merged_at = $3
+		where issue = $1 and kind = 'unmerged_head' and head = $4`, issue.Key, int64(issue.Generation), now, passed); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 72, Head: holding, SHA: holding,
+			Base: claim.IssueBranch("LEGION-300"), Repo: issue.Repo, MergedAt: now})
+		return err
+	}); err != nil {
+		t.Fatalf("store the change's merge of %s: %v", issue.Key, err)
+	}
+	readThroughTheEngine(t, ctx, pool, records, issue, api, now.Add(time.Minute))
+	if proved, reason := endedReason(t, ctx, pool, issue.Key, passed); !proved || reason != record.DefectHeadMerged {
+		t.Fatalf("after the read %s is proved = %t with withdraw reason %q, want it ended as %q", passed, proved, reason, record.DefectHeadMerged)
+	}
+	after := storedIssueOf(t, ctx, pool, records, issue.Key)
+	if after.NextChange != 0 {
+		t.Fatalf("the carried reason for %s opened change %d of %s again", passed, after.NextChange, issue.Key)
+	}
+	if after.ClosedOnChecksAt == nil {
+		t.Fatalf("after the read %s stands in %s with no close marker, want it closed", issue.Key, after.Phase)
 	}
 }
 

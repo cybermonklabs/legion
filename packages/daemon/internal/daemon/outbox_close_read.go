@@ -260,13 +260,11 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 type closeHeads struct {
 	candidates []record.UnmergedHead
 	live       []record.UnmergedHead
-	// mergedHeads are the heads of every merge of the issue, whatever base it went into: the
-	// issue's own merge is its merge, so a task's passed head one of them holds is no unmerged head.
+	// mergedHeads are the heads of every merge of the issue, whatever base it went into. The issue's
+	// own merge is its merge, so a head one of them holds is no unmerged head, and a live reason for
+	// it ends: a child merged into its parent's branch never counts the parent's later merge into the
+	// default branch among its own, so nothing else could ever end that reason.
 	mergedHeads []string
-	// defaultHeads are the heads of the merges into the repository's default branch. Only they end
-	// a reason already recorded: the read ends it for good, and a merge into a staging or another
-	// task's branch may never reach the default branch.
-	defaultHeads []string
 	// openHeads are the heads the issue's own pull requests still hold open. A head in flight, in
 	// the merge queue or not, is not a head no merge holds: it is work on its way in.
 	openHeads []string
@@ -326,14 +324,8 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 		}
 		keepHead := func(merge record.Merge) {
 			head := cmp.Or(merge.Head, merge.SHA)
-			if head == "" || !merge.Merged() || !r.sameRepository(merge.Repo, issue.Repo) {
-				return
-			}
-			if !slices.Contains(heads.mergedHeads, head) {
+			if head != "" && merge.Merged() && r.sameRepository(merge.Repo, issue.Repo) && !slices.Contains(heads.mergedHeads, head) {
 				heads.mergedHeads = append(heads.mergedHeads, head)
-			}
-			if (merge.Base == "" || strings.EqualFold(merge.Base, issue.DefaultBranch)) && !slices.Contains(heads.defaultHeads, head) {
-				heads.defaultHeads = append(heads.defaultHeads, head)
 			}
 		}
 		keepHead(issue.Merge)
@@ -424,16 +416,9 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 	return answer, nil
 }
 
-// readUnmergedHeads judges each candidate head against the merged heads that answer it. A task's
-// passed head is held by any merge of the issue, whatever its base. The head of a live reason is
-// held only by a merge into the default branch, because this read ends that reason for good; until
-// such a merge holds it, the reason stands and the read reports its head unmerged, so the next change
-// takes it.
+// readUnmergedHeads judges each candidate head against every merged head of the issue. The heads of
+// the live reasons it finds held are the reasons the read ends.
 func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged, inFlight []record.UnmergedHead, heldLive []string, err error) {
-	live := make(map[string]bool, len(heads.live))
-	for _, reason := range heads.live {
-		live[reason.Head] = true
-	}
 	judged := make(map[string]bool, len(heads.candidates))
 	var github githubrest.Client
 	var repository ghrepo.Repository
@@ -442,15 +427,11 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		if _, seen := judged[candidate.Head]; seen {
 			continue
 		}
-		answering := heads.mergedHeads
-		if live[candidate.Head] {
-			answering = heads.defaultHeads
-		}
-		if len(answering) > 0 && !commitid.Valid(candidate.Head) {
+		if len(heads.mergedHeads) > 0 && !commitid.Valid(candidate.Head) {
 			return nil, nil, nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
 		}
-		held := slices.Contains(answering, candidate.Head)
-		if !held && len(answering) > 0 {
+		held := slices.Contains(heads.mergedHeads, candidate.Head)
+		if !held && len(heads.mergedHeads) > 0 {
 			if reading == nil {
 				if r.tokens == nil {
 					return nil, nil, nil, errors.New("the outbox has no GitHub App token manager")
@@ -467,7 +448,7 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 					return nil, nil, nil, err
 				}
 			}
-			for _, merged := range answering {
+			for _, merged := range heads.mergedHeads {
 				if !commitid.Valid(merged) {
 					return nil, nil, nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
 				}
@@ -484,7 +465,7 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 			continue
 		}
 		if slices.Contains(heads.openHeads, candidate.Head) {
-			// No merge that answers the head holds it, and an open pull request of the issue still
+			// No merge of the issue holds the head, and an open pull request of the issue still
 			// does. The read says nothing about it: it is not work no merge holds, it is work on its
 			// way in. No reason is recorded for it, and one already recorded stays as it is, but the
 			// head is reported in flight so it holds the close until a read classifies it.
