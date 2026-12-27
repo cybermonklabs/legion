@@ -368,6 +368,7 @@ go_test(
         ]),
     },  # keep
     services = ["postgres"],
+    shards = 4,  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",

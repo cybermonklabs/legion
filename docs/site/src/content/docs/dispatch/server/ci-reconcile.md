@@ -443,8 +443,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The request must name a nonempty claim ID, and Dispatch must have a readable `pull_request_heads` row for its own repository and number.
   Neither the row's state or SHA nor a list of pull requests at the SHA proves currentness.
   Dispatch makes one unconditional `GET /repos/{owner}/{repo}/pulls/{number}` of that request's own pull request, with the whole verify read's installation token, client and counter (`readNamedPull`, under `githubapp.Unconditional`): the conditional-read cache keeps none of its answers, so each such read is GitHub's whole answer of that moment.
-  Each Dispatch process makes at most one such sent attempt each 30 minutes for the exact owner, repository, number, SHA, request revision, episode and stream, failed sent attempts included (`verifyCurrentnessInterval`).
-  A hold or ended budget that prevents the send starts no interval, so the next eligible pass can try again.
+  Each Dispatch process makes at most one such attempt each 30 minutes for the exact owner, repository, number, SHA, request revision, episode and stream (`verifyCurrentnessInterval`).
+  The interval starts once the attempt reaches the HTTP transport, even when the connection then fails; one that a hold or an ended budget stops before that starts none, so the next eligible pass can try again.
   It remembers attempts only while their requests remain listed.
   After a restart or a lease handover, the new process can make one more read of each held request at its first pass, and then keeps the same 30-minute bound.
   The held request's whole verify reads still run as the suite hold above times them.

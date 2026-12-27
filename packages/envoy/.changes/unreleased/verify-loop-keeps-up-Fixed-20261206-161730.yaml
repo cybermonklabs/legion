@@ -24,8 +24,9 @@ body: |-
   answer counts as failed, not as another written answer.
   A request waiting for its REST turn checks the client's newly learned rate holds before it
   sends, without another database read, including a hold GitHub answered whose ledger write failed.
-  A held head's named-pull check starts its 30-minute interval only when its request is sent,
-  so a rate hold or an ended budget before its REST turn does not postpone the next attempt.
+  A held head's named-pull check starts its 30-minute interval once its attempt reaches the HTTP
+  transport, even when the connection then fails. A rate hold or an ended budget that stops the
+  attempt before that does not postpone the next one.
 time: 2026-12-06T16:17:30Z
 custom:
     Issue: verify-loop-keeps-up
