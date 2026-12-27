@@ -64,10 +64,7 @@ struct Asked {
 }
 
 fn facts(seen: &Seen) -> Vec<Fact> {
-    let shared = seen
-        .shared
-        .iter()
-        .flat_map(|(_, facts)| facts.iter().cloned());
+    let shared = seen.shared.iter().flat_map(|(_, facts)| facts.iter().cloned());
     seen.asked.iter().cloned().chain(shared).collect()
 }
 
@@ -80,26 +77,11 @@ struct Options {
 
 fn options(given: &mut impl Iterator<Item = OsString>) -> Result<Options, String> {
     let root = std::env::current_dir().unwrap_or_default();
-    let mut options = Options {
-        settings: Settings {
-            root,
-            ..Settings::default()
-        },
-        out: None,
-        unit: None,
-        command: Vec::new(),
-    };
+    let mut options =
+        Options { settings: Settings { root, ..Settings::default() }, out: None, unit: None, command: Vec::new() };
     while let Some(option) = given.next() {
-        let mut value = || {
-            given
-                .next()
-                .ok_or_else(|| format!("{} needs a value", option.display()))
-        };
-        let text = |value: OsString| {
-            value
-                .into_string()
-                .map_err(|_| "an option is not UTF-8".to_owned())
-        };
+        let mut value = || given.next().ok_or_else(|| format!("{} needs a value", option.display()));
+        let text = |value: OsString| value.into_string().map_err(|_| "an option is not UTF-8".to_owned());
         match option.to_str() {
             Some("-o") => options.out = Some(value()?.into()),
             Some("--root") => options.settings.root = PathBuf::from(value()?),
@@ -109,10 +91,12 @@ fn options(given: &mut impl Iterator<Item = OsString>) -> Result<Options, String
             Some("--mark") => options.settings.mark = Some(PathBuf::from(value()?)),
             Some("--unit") => options.unit = Some(text(value()?)?),
             Some("--cache") => options.settings.cache = Some(PathBuf::from(value()?)),
+            // Only for the controls of the tests: the recorder does not see these calls.
+            Some("--blind") => {
+                options.settings.blind.push(text(value()?)?.parse().map_err(|_| "--blind needs a call number")?);
+            }
             Some("--threads") => {
-                options.settings.threads = text(value()?)?
-                    .parse()
-                    .map_err(|_| "--threads needs a number")?;
+                options.settings.threads = text(value()?)?.parse().map_err(|_| "--threads needs a number")?;
             }
             Some("--by") => {
                 options.settings.way = match text(value()?)?.as_str() {
@@ -144,53 +128,29 @@ fn run(options: &Options) -> Result<i32, String> {
     let env: Vec<(String, OsString)> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value)))
         .filter(|(name, _)| options.settings.variables.contains(name))
-        .chain(
-            options
-                .settings
-                .mark
-                .iter()
-                .map(|at| (observer::MARK.to_owned(), at.clone().into_os_string())),
-        )
+        .chain(options.settings.mark.iter().map(|at| (observer::MARK.to_owned(), at.clone().into_os_string())))
         .collect();
     let start = std::time::Instant::now();
-    let mut watched = observer::start(
-        &options.command,
-        &options.settings.root,
-        &env,
-        &options.settings,
-        false,
-    )
-    .map_err(|error| format!("the work could not be watched, and did not start: {error}"))?;
+    let mut watched = observer::start(&options.command, &options.settings.root, &env, &options.settings, false)
+        .map_err(|error| format!("the work could not be watched, and did not start: {error}"))?;
     let ended = watched.wait().map_err(|error| error.to_string())?;
     let watch_ms = start.elapsed().as_millis() as u64;
     let seen = match &options.unit {
         Some(unit) => watched.seen(unit, &[]),
         None => watched.whole(),
     };
-    watched
-        .save()
-        .map_err(|error| format!("the digests were not saved: {error}"))?;
+    watched.save().map_err(|error| format!("the digests were not saved: {error}"))?;
     let (calls, first) = watched.counts();
     let record = Record {
-        command: options
-            .command
-            .iter()
-            .map(|word| word.to_string_lossy().into_owned())
-            .collect(),
+        command: options.command.iter().map(|word| word.to_string_lossy().into_owned()).collect(),
         root: options.settings.root.display().to_string(),
         unit: options.unit.clone(),
         ended,
         whole: seen.gaps.is_empty(),
         gaps: seen.gaps.clone(),
         accepted: seen.accepted.clone(),
-        never_seen: observer::NEVER_SEEN
-            .iter()
-            .map(|what| (*what).to_owned())
-            .collect(),
-        asked: facts(&seen)
-            .into_iter()
-            .map(|(ask, got)| Asked { ask, got })
-            .collect(),
+        never_seen: observer::NEVER_SEEN.iter().map(|what| (*what).to_owned()).collect(),
+        asked: facts(&seen).into_iter().map(|(ask, got)| Asked { ask, got }).collect(),
         calls,
         first,
         watch_ms,
@@ -206,33 +166,21 @@ fn run(options: &Options) -> Result<i32, String> {
 /// Asks every question of a record again.
 fn check(file: &str) -> Result<i32, String> {
     let text = std::fs::read(file).map_err(|error| format!("{file}: {error}"))?;
-    let record: Record =
-        serde_json::from_slice(&text).map_err(|error| format!("{file}: {error}"))?;
+    let record: Record = serde_json::from_slice(&text).map_err(|error| format!("{file}: {error}"))?;
     let root = PathBuf::from(&record.root);
     let mut changed = Vec::new();
     for Asked { ask, got } in &record.asked {
         let at = |path: &String| {
-            if path.starts_with('/') {
-                PathBuf::from(path)
-            } else {
-                root.join(path)
-            }
+            if path.starts_with('/') { PathBuf::from(path) } else { root.join(path) }
         };
         let now = match ask {
             Ask::File(path) => answer::now(&Ask::File(at(path).display().to_string())),
             Ask::Link(path) => answer::now(&Ask::Link(at(path).display().to_string())),
-            Ask::Dir(path, without) => {
-                answer::now(&Ask::Dir(at(path).display().to_string(), without.clone()))
-            }
+            Ask::Dir(path, without) => answer::now(&Ask::Dir(at(path).display().to_string(), without.clone())),
             other => answer::now(other),
         };
         if now != *got {
-            changed.push(format!(
-                "{}: was {}, is {}",
-                short_ask(ask),
-                short(got),
-                short(&now)
-            ));
+            changed.push(format!("{}: was {}, is {}", short_ask(ask), short(got), short(&now)));
         }
     }
     for one in &changed {
@@ -279,10 +227,7 @@ fn probe() {
             _ => "not known".to_owned(),
         }
     );
-    println!(
-        "seccomp user notification: {}",
-        if observer::can_notify() { "yes" } else { "no" }
-    );
+    println!("seccomp user notification: {}", if observer::can_notify() { "yes" } else { "no" });
     println!(
         "identity: {}",
         match answer::host("identity") {

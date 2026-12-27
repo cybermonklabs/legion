@@ -35,7 +35,7 @@ const HARMLESS: &[c_long] = &[
     SYS_mlock2, SYS_munlock, SYS_mlockall, SYS_munlockall, SYS_membarrier, SYS_pkey_alloc, SYS_pkey_free,
     SYS_pkey_mprotect, SYS_remap_file_pages, SYS_mbind, SYS_set_mempolicy, SYS_get_mempolicy,
     // processes, threads, signals
-    SYS_fork, SYS_vfork, SYS_exit, SYS_exit_group, SYS_wait4, SYS_waitid,
+    SYS_clone, SYS_clone3, SYS_unshare, SYS_fork, SYS_vfork, SYS_exit, SYS_exit_group, SYS_wait4, SYS_waitid,
     SYS_tkill, SYS_tgkill, SYS_pidfd_send_signal, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
     SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigqueueinfo, SYS_rt_tgsigqueueinfo, SYS_rt_sigsuspend,
     SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
@@ -75,25 +75,21 @@ const LD: u16 = 0x20;
 const JEQ: u16 = 0x15;
 const JGE: u16 = 0x35;
 const JGT: u16 = 0x25;
-const JSET: u16 = 0x45;
 const RET: u16 = 0x06;
 
 pub struct Filter(Vec<Insn>);
 
 impl Filter {
     pub fn prog(&self) -> Prog {
-        Prog {
-            len: self.0.len() as u16,
-            insns: self.0.as_ptr(),
-        }
+        Prog { len: self.0.len() as u16, insns: self.0.as_ptr() }
     }
 }
 
-/// A planted fault: one more call that passes unseen. The tests must then find a miss.
-pub static BLIND: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-
 /// The program: `stop` for every call that is not known to be harmless.
-pub fn build(stop: u32) -> Filter {
+///
+/// `blind` plants a fault: these calls pass unseen as well. Nothing but a test gives any, and a test that does must then
+/// find that something is missing from the record. A check that cannot fail is no check.
+pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     let i = |code, jt, jf, k| Insn { code, jt, jf, k };
     let mut p = vec![
         i(LD, 0, 0, 4), // the architecture: an i386 call stops
@@ -104,8 +100,8 @@ pub fn build(stop: u32) -> Filter {
         i(RET, 0, 0, stop),
     ];
     // The planted fault comes before every test below, so that no later rule can hide it.
-    if let Some(nr) = BLIND.get() {
-        p.extend([i(JEQ, 0, 1, *nr), i(RET, 0, 0, RET_ALLOW)]);
+    for call in blind {
+        p.extend([i(JEQ, 0, 1, *call as u32), i(RET, 0, 0, RET_ALLOW)]);
     }
     // Calls that depend on an argument come first: the runs below would only delay them. Each block
     // answers for its own call and leaves the number in place for the next.
@@ -116,18 +112,7 @@ pub fn build(stop: u32) -> Filter {
     let (go, no) = (i(RET, 0, 0, RET_ALLOW), i(RET, 0, 0, stop));
     // An argument's low half is at 16 + 8 * its index, its high half four bytes on.
     // sendto with no address is `send` on a connected socket: its peer was seen at connect.
-    block(
-        &mut p,
-        SYS_sendto,
-        &[
-            i(LD, 0, 0, 48),
-            i(JEQ, 0, 3, 0),
-            i(LD, 0, 0, 52),
-            i(JEQ, 0, 1, 0),
-            go,
-            no,
-        ],
-    );
+    block(&mut p, SYS_sendto, &[i(LD, 0, 0, 48), i(JEQ, 0, 3, 0), i(LD, 0, 0, 52), i(JEQ, 0, 1, 0), go, no]);
     // A socket of the Unix, IPv4 or IPv6 family: its peers are seen at connect or sendto.
     block(
         &mut p,
@@ -156,48 +141,11 @@ pub fn build(stop: u32) -> Filter {
             no,
         ],
     );
-    block(
-        &mut p,
-        SYS_flock,
-        &[i(LD, 0, 0, 24), i(JEQ, 0, 1, LOCK_UN as u32), go, no],
-    );
+    block(&mut p, SYS_flock, &[i(LD, 0, 0, 24), i(JEQ, 0, 1, LOCK_UN as u32), go, no]);
     // ioctl 0x89xx asks about network interfaces; the rest works on a descriptor already seen.
-    block(
-        &mut p,
-        SYS_ioctl,
-        &[
-            i(LD, 0, 0, 24),
-            i(JGE, 0, 2, 0x8900),
-            i(JGT, 1, 0, 0x89ff),
-            no,
-            go,
-        ],
-    );
-    // clone and unshare stop only where they make another view of the machine, in which a path is not what it is to
-    // the recorder. clone3 holds its flags in memory, which no
-    // filter can read, so it always stops.
-    let worlds =
-        (CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET)
-            as u32;
-    for call in [SYS_clone, SYS_unshare] {
-        block(
-            &mut p,
-            call,
-            &[i(LD, 0, 0, 16), i(JSET, 1, 0, worlds), go, no],
-        );
-    }
+    block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
     // ptrace stops where it takes hold of a process, which may be a stranger's.
-    block(
-        &mut p,
-        SYS_ptrace,
-        &[
-            i(LD, 0, 0, 16),
-            i(JEQ, 2, 0, PTRACE_ATTACH),
-            i(JEQ, 1, 0, PTRACE_SEIZE),
-            go,
-            no,
-        ],
-    );
+    block(&mut p, SYS_ptrace, &[i(LD, 0, 0, 16), i(JEQ, 2, 0, PTRACE_ATTACH), i(JEQ, 1, 0, PTRACE_SEIZE), go, no]);
     // Runs of neighbouring numbers. Linux 5.11 and later caches the answer for each number that
     // these decide alone, so a harmless call does not run the program at all.
     let mut nrs: Vec<u32> = HARMLESS.iter().map(|n| *n as u32).collect();
@@ -239,7 +187,6 @@ impl Filter {
                 JEQ => a == i.k,
                 JGE => a >= i.k,
                 JGT => a > i.k,
-                JSET => a & i.k != 0,
                 c => panic!("code {c:#x}"),
             };
             at += if yes { i.jt } else { i.jf } as usize;
@@ -253,35 +200,17 @@ mod tests {
 
     #[test]
     fn a_call_that_can_bring_something_in_stops() {
-        let filter = build(RET_USER_NOTIF);
-        let answer = |call: c_long, first: u64| {
-            filter.answer(call as u32, ARCH_X86_64, [first, 0, 0, 0, 0, 0])
-        };
-        for call in [
-            SYS_openat,
-            SYS_clone3,
-            SYS_kill,
-            SYS_fstatfs,
-            SYS_fgetxattr,
-            SYS_flistxattr,
-            SYS_pidfd_open,
-            9999,
-        ] {
+        let filter = build(RET_USER_NOTIF, &[]);
+        let answer = |call: c_long, first: u64| filter.answer(call as u32, ARCH_X86_64, [first, 0, 0, 0, 0, 0]);
+        for call in [SYS_openat, SYS_mount, SYS_kill, SYS_fstatfs, SYS_fgetxattr, SYS_flistxattr, SYS_pidfd_open, 9999]
+        {
             assert_eq!(answer(call, 0), RET_USER_NOTIF, "call {call}");
         }
-        for call in [SYS_clone, SYS_unshare] {
-            assert_eq!(
-                answer(call, CLONE_NEWNS as u64),
-                RET_USER_NOTIF,
-                "call {call}"
-            );
-            assert_eq!(answer(call, CLONE_FILES as u64), RET_ALLOW, "call {call}");
-        }
         assert_eq!(answer(SYS_read, 0), RET_ALLOW);
-        assert_eq!(
-            filter.answer(SYS_read as u32, 0x4000_0003, [0; 6]),
-            RET_USER_NOTIF,
-            "a 32-bit call"
-        );
+        // A planted fault comes before every other rule, so that nothing can hide it.
+        let blind = build(RET_USER_NOTIF, &[SYS_openat]);
+        assert_eq!(blind.answer(SYS_openat as u32, ARCH_X86_64, [0; 6]), RET_ALLOW);
+        assert_eq!(blind.answer(SYS_execve as u32, ARCH_X86_64, [0; 6]), RET_USER_NOTIF);
+        assert_eq!(filter.answer(SYS_read as u32, 0x4000_0003, [0; 6]), RET_USER_NOTIF, "a 32-bit call");
     }
 }

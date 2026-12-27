@@ -20,6 +20,11 @@ name = "toy-worker"
 path = "tests/programs/worker.rs"
 test = false
 
+[[bin]]
+name = "odd"
+path = "tests/programs/odd.rs"
+test = false
+
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -32,3 +37,7 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [profile.release]
 debug = "line-tables-only"
+
+# The digests: without this a debug build spends most of its time on them.
+[profile.dev.package."*"]
+opt-level = 3

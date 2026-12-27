@@ -15,16 +15,9 @@ fn a_file_that_was_read_is_in_the_record() {
     assert_eq!(ended, 0, "{:?}", seen.gaps);
     let facts = all(&seen);
     let digest = answer::digest(b"one\n");
-    assert_eq!(
-        asked(&facts, &Ask::File("in.txt".to_owned())),
-        Some(Got::Found(digest))
-    );
+    assert_eq!(asked(&facts, &Ask::File("in.txt".to_owned())), Some(Got::Found(digest)));
     // What the work made itself is no input.
-    assert!(
-        !files(&facts).contains(&"out.txt".to_owned()),
-        "{:?}",
-        files(&facts)
-    );
+    assert!(!files(&facts).contains(&"out.txt".to_owned()), "{:?}", files(&facts));
 }
 
 #[test]
@@ -32,10 +25,7 @@ fn a_file_that_is_not_there_is_in_the_record() {
     let scratch = Scratch::new("absent");
     let settings = settings(&scratch.at);
     let (_, seen) = run(&scratch.at, &settings, "cat gone.txt 2>/dev/null; true");
-    assert_eq!(
-        asked(&all(&seen), &Ask::File("gone.txt".to_owned())),
-        Some(Got::Absent)
-    );
+    assert_eq!(asked(&all(&seen), &Ask::File("gone.txt".to_owned())), Some(Got::Absent));
 }
 
 #[test]
@@ -51,11 +41,7 @@ fn a_file_that_may_not_be_read_is_not_absent() {
     let refused = Got::Found(answer::REFUSED.to_owned());
     // Only where the test does not run as the owner of everything.
     if unsafe { libc::geteuid() } != 0 {
-        assert_eq!(
-            got,
-            Some(refused),
-            "a file that is there and refused is not absent"
-        );
+        assert_eq!(got, Some(refused), "a file that is there and refused is not absent");
     }
 }
 
@@ -78,14 +64,8 @@ fn the_names_of_a_directory_are_one_question() {
     let settings = settings(&scratch.at);
     let (_, seen) = run(&scratch.at, &settings, "ls here > /dev/null");
     let facts = all(&seen);
-    let listed = facts
-        .iter()
-        .find(|(ask, _)| matches!(ask, Ask::Dir(path, _) if path == "here"));
-    assert!(
-        listed.is_some(),
-        "the listing is not in {:?}",
-        facts.iter().map(|(ask, _)| ask).collect::<Vec<_>>()
-    );
+    let listed = facts.iter().find(|(ask, _)| matches!(ask, Ask::Dir(path, _) if path == "here"));
+    assert!(listed.is_some(), "the listing is not in {:?}", facts.iter().map(|(ask, _)| ask).collect::<Vec<_>>());
 }
 
 #[test]
@@ -96,11 +76,7 @@ fn a_variable_counts_only_where_it_was_given() {
     let (_, seen) = run(&scratch.at, &settings, "true");
     let facts = all(&seen);
     assert!(asked(&facts, &Ask::Variable("PATH".to_owned())).is_some());
-    assert!(
-        seen.gaps.iter().all(|gap| !gap.starts_with("variable:")),
-        "{:?}",
-        seen.gaps
-    );
+    assert!(seen.gaps.iter().all(|gap| !gap.starts_with("variable:")), "{:?}", seen.gaps);
 }
 
 #[test]
@@ -108,13 +84,7 @@ fn a_variable_that_nobody_named_is_a_gap() {
     let scratch = Scratch::new("undeclared");
     let settings = settings(&scratch.at);
     let (_, seen) = run(&scratch.at, &settings, "true");
-    assert!(
-        seen.gaps
-            .iter()
-            .any(|gap| gap.starts_with("variable: PATH")),
-        "{:?}",
-        seen.gaps
-    );
+    assert!(seen.gaps.iter().any(|gap| gap.starts_with("variable: PATH")), "{:?}", seen.gaps);
 }
 
 #[test]
@@ -124,13 +94,7 @@ fn an_accepted_gap_is_named_and_does_not_make_the_record_incomplete() {
     settings.accepted = vec!["variable".to_owned()];
     let (_, seen) = run(&scratch.at, &settings, "true");
     assert!(seen.gaps.is_empty(), "{:?}", seen.gaps);
-    assert!(
-        seen.accepted
-            .iter()
-            .any(|gap| gap.starts_with("variable: PATH")),
-        "{:?}",
-        seen.accepted
-    );
+    assert!(seen.accepted.iter().any(|gap| gap.starts_with("variable: PATH")), "{:?}", seen.accepted);
 }
 
 #[test]
@@ -143,25 +107,15 @@ fn only_a_result_that_the_work_wrote_itself_is_no_input() {
     assert_eq!(ended, 0);
     let read = files(&all(&seen));
     assert!(!read.contains(&"out/new.txt".to_owned()), "{read:?}");
-    assert!(
-        read.contains(&"out/old.txt".to_owned()),
-        "somebody else made it, so it is an input: {read:?}"
-    );
+    assert!(read.contains(&"out/old.txt".to_owned()), "somebody else made it, so it is an input: {read:?}");
 }
 
 #[test]
 fn a_file_that_was_looked_for_and_then_made_stays_a_question() {
     let scratch = Scratch::new("cache");
     let settings = settings(&scratch.at);
-    let (_, seen) = run(
-        &scratch.at,
-        &settings,
-        "test -e cache.txt || echo made > cache.txt",
-    );
-    assert_eq!(
-        asked(&all(&seen), &Ask::File("cache.txt".to_owned())),
-        Some(Got::Absent)
-    );
+    let (_, seen) = run(&scratch.at, &settings, "test -e cache.txt || echo made > cache.txt");
+    assert_eq!(asked(&all(&seen), &Ask::File("cache.txt".to_owned())), Some(Got::Absent));
 }
 
 #[test]
@@ -170,22 +124,9 @@ fn a_question_for_a_strange_process_is_a_gap() {
     let settings = settings(&scratch.at);
     let strange = std::os::unix::process::parent_id();
     let (_, seen) = run(&scratch.at, &settings, &format!("kill -0 {strange}; true"));
-    assert!(
-        seen.gaps
-            .iter()
-            .any(|gap| gap.starts_with("process: it asks for a process")),
-        "{:?}",
-        seen.gaps
-    );
+    assert!(seen.gaps.iter().any(|gap| gap.starts_with("process: it asks for a process")), "{:?}", seen.gaps);
     let (_, seen) = run(&scratch.at, &settings, "sleep 5 & kill $!; true");
-    assert!(
-        !seen
-            .gaps
-            .iter()
-            .any(|gap| gap.starts_with("process: it asks")),
-        "{:?}",
-        seen.gaps
-    );
+    assert!(!seen.gaps.iter().any(|gap| gap.starts_with("process: it asks")), "{:?}", seen.gaps);
 }
 
 #[test]
@@ -194,14 +135,8 @@ fn a_fact_of_the_machine_is_a_question() {
     let settings = settings(&scratch.at);
     let (_, seen) = run(&scratch.at, &settings, "uname -a > /dev/null");
     let facts = all(&seen);
-    assert_eq!(
-        asked(&facts, &Ask::Host("uname".to_owned())),
-        Some(answer::host("uname"))
-    );
-    assert_eq!(
-        asked(&facts, &Ask::Host("identity".to_owned())),
-        Some(answer::host("identity"))
-    );
+    assert_eq!(asked(&facts, &Ask::Host("uname".to_owned())), Some(answer::host("uname")));
+    assert_eq!(asked(&facts, &Ask::Host("identity".to_owned())), Some(answer::host("identity")));
 }
 
 #[test]
@@ -209,26 +144,9 @@ fn the_free_space_of_a_file_system_is_a_gap_and_no_question() {
     let scratch = Scratch::new("space");
     let settings = settings(&scratch.at);
     let (_, seen) = run(&scratch.at, &settings, "df . > /dev/null 2>&1; true");
-    let names: Vec<&Ask> = all(&seen)
-        .iter()
-        .map(|(ask, _)| ask)
-        .cloned()
-        .collect::<Vec<_>>()
-        .leak()
-        .iter()
-        .collect();
-    assert!(
-        !names
-            .iter()
-            .any(|ask| matches!(ask, Ask::Host(what) if what.starts_with("space")))
-    );
-    assert!(
-        seen.gaps
-            .iter()
-            .any(|gap| gap.contains("how much space is free")),
-        "{:?}",
-        seen.gaps
-    );
+    let names: Vec<&Ask> = all(&seen).iter().map(|(ask, _)| ask).cloned().collect::<Vec<_>>().leak().iter().collect();
+    assert!(!names.iter().any(|ask| matches!(ask, Ask::Host(what) if what.starts_with("space"))));
+    assert!(seen.gaps.iter().any(|gap| gap.contains("how much space is free")), "{:?}", seen.gaps);
 }
 
 #[test]
@@ -237,32 +155,17 @@ fn a_program_that_was_run_is_in_the_record_with_its_loader() {
     let settings = settings(&scratch.at);
     let (_, seen) = run(&scratch.at, &settings, "/bin/echo hello > /dev/null");
     let read = files(&all(&seen));
-    assert!(
-        read.iter()
-            .any(|path| path.ends_with("/bin/echo") || path.ends_with("/echo")),
-        "{read:?}"
-    );
-    assert!(
-        read.iter()
-            .any(|path| path.contains("ld-") || path.contains("libc")),
-        "{read:?}"
-    );
+    assert!(read.iter().any(|path| path.ends_with("/bin/echo") || path.ends_with("/echo")), "{read:?}");
+    assert!(read.iter().any(|path| path.contains("ld-") || path.contains("libc")), "{read:?}");
 }
 
 #[test]
 fn a_record_without_the_watching_is_never_whole() {
     let scratch = Scratch::new("unwatched");
     scratch.write("in.txt", "one\n");
-    let mut settings = Settings {
-        way: Way::None,
-        ..settings(&scratch.at)
-    };
+    let mut settings = Settings { way: Way::None, ..settings(&scratch.at) };
     settings.variables = vec!["PATH".to_owned()];
     let (ended, seen) = run(&scratch.at, &settings, "cat in.txt > /dev/null");
     assert_eq!(ended, 0);
-    assert!(
-        all(&seen)
-            .iter()
-            .all(|(ask, _)| !matches!(ask, Ask::File(path) if path == "in.txt"))
-    );
+    assert!(all(&seen).iter().all(|(ask, _)| !matches!(ask, Ask::File(path) if path == "in.txt")));
 }

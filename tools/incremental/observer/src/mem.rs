@@ -10,25 +10,16 @@ const PAGE: usize = 4096;
 /// Reads up to `buf.len()` bytes at `at`; fewer where the memory ends at a page boundary.
 fn read(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
     // The kernel does not split one remote piece, so each page is a piece of its own.
-    let mut parts = [iovec {
-        iov_base: std::ptr::null_mut(),
-        iov_len: 0,
-    }; 3];
+    let mut parts = [iovec { iov_base: std::ptr::null_mut(), iov_len: 0 }; 3];
     let (mut n, mut done) = (0, 0);
     while done < buf.len() && n < parts.len() {
         let from = at as usize + done;
         let len = (PAGE - from % PAGE).min(buf.len() - done);
-        parts[n] = iovec {
-            iov_base: from as *mut c_void,
-            iov_len: len,
-        };
+        parts[n] = iovec { iov_base: from as *mut c_void, iov_len: len };
         n += 1;
         done += len;
     }
-    let to = iovec {
-        iov_base: buf.as_mut_ptr().cast(),
-        iov_len: done,
-    };
+    let to = iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: done };
     match unsafe { process_vm_readv(tid, &to, 1, parts.as_ptr(), n as c_ulong, 0) } {
         r if r < 0 => Err(errno()),
         r => Ok(r as usize),
@@ -41,9 +32,7 @@ pub fn words<const N: usize>(tid: i32, at: u64) -> Result<[u64; N], i32> {
     if read(tid, at, &mut b[..len])? < len {
         return Err(EFAULT);
     }
-    Ok(std::array::from_fn(|i| {
-        u64::from_ne_bytes(b[i * 8..i * 8 + 8].try_into().unwrap())
-    }))
+    Ok(std::array::from_fn(|i| u64::from_ne_bytes(b[i * 8..i * 8 + 8].try_into().unwrap())))
 }
 
 pub fn is_empty(tid: i32, at: u64) -> bool {
@@ -72,11 +61,7 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<Vec<u8>, i32> {
     if b[0] == b'/' {
         return Ok(clean(&b[..end]));
     }
-    let mut base = if dir == AT_FDCWD {
-        link(&format!("/proc/{tid}/cwd"))?
-    } else {
-        fd_path(tid, dir)?
-    };
+    let mut base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd"))? } else { fd_path(tid, dir)? };
     base.push(b'/');
     base.extend_from_slice(&b[..end]);
     Ok(clean(&base))
@@ -86,11 +71,7 @@ pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
     if path.starts_with(b"/") {
         return clean(path);
     }
-    let base = if dir == AT_FDCWD {
-        link(&format!("/proc/{tid}/cwd"))
-    } else {
-        fd_path(tid, dir)
-    };
+    let base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd")) } else { fd_path(tid, dir) };
     let mut base = base.unwrap_or_default();
     base.push(b'/');
     base.extend_from_slice(path);
@@ -113,9 +94,7 @@ fn clean(p: &[u8]) -> Vec<u8> {
 }
 
 fn link(p: &str) -> Result<Vec<u8>, i32> {
-    std::fs::read_link(p)
-        .map(|p| p.into_os_string().into_vec())
-        .map_err(|e| e.raw_os_error().unwrap_or(EIO))
+    std::fs::read_link(p).map(|p| p.into_os_string().into_vec()).map_err(|e| e.raw_os_error().unwrap_or(EIO))
 }
 
 pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
@@ -132,9 +111,7 @@ pub fn cwd(tid: i32) -> Result<Vec<u8>, i32> {
 }
 
 pub fn realpath(p: &[u8]) -> Option<Vec<u8>> {
-    std::fs::canonicalize(Path::new(std::ffi::OsStr::from_bytes(p)))
-        .ok()
-        .map(|p| p.into_os_string().into_vec())
+    std::fs::canonicalize(Path::new(std::ffi::OsStr::from_bytes(p))).ok().map(|p| p.into_os_string().into_vec())
 }
 
 /// Where a chain of links that ends at nothing ends.
@@ -175,18 +152,13 @@ pub fn elf_loader(p: &[u8], head: &[u8]) -> Result<Option<Vec<u8>>, ()> {
     if head.get(4) != Some(&2) {
         return Err(()); // a 32-bit program
     }
-    let (off, size, count) = (
-        num(32, 8)? as usize,
-        num(54, 2)? as usize,
-        num(56, 2)? as usize,
-    );
+    let (off, size, count) = (num(32, 8)? as usize, num(54, 2)? as usize, num(56, 2)? as usize);
     for i in 0..count {
         let ph = off + i * size;
         if num(ph, 4)? == 3 {
             let (at, len) = (num(ph + 8, 8)?, num(ph + 32, 8)? as usize);
             let mut b = vec![0u8; len.min(PAGE)];
-            let f =
-                std::fs::File::open(Path::new(std::ffi::OsStr::from_bytes(p))).map_err(|_| ())?;
+            let f = std::fs::File::open(Path::new(std::ffi::OsStr::from_bytes(p))).map_err(|_| ())?;
             f.read_exact_at(&mut b, at).map_err(|_| ())?;
             return Ok(Some(b.split(|c| *c == 0).next().unwrap_or(b"").to_vec()));
         }
@@ -207,26 +179,14 @@ pub fn sockaddr(tid: i32, at: u64, len: usize) -> Result<Vec<u8>, i32> {
 /// The kernel's number for a socket, the same for every process that holds it.
 pub fn socket_inode(tid: i32, fd: i32) -> Option<u64> {
     let l = fd_path(tid, fd).ok()?;
-    std::str::from_utf8(&l)
-        .ok()?
-        .strip_prefix("socket:[")?
-        .strip_suffix(']')?
-        .parse()
-        .ok()
+    std::str::from_utf8(&l).ok()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
 }
 
 /// TCP or UDP, by the name the kernel gives a socket's file (lsof asks the same way).
 pub fn socket_protocol(tid: i32, fd: i32) -> Result<i32, i32> {
     let p = std::ffi::CString::new(format!("/proc/{tid}/fd/{fd}")).unwrap();
     let mut b = [0u8; 32];
-    let n = unsafe {
-        getxattr(
-            p.as_ptr(),
-            c"system.sockprotoname".as_ptr(),
-            b.as_mut_ptr().cast(),
-            b.len(),
-        )
-    };
+    let n = unsafe { getxattr(p.as_ptr(), c"system.sockprotoname".as_ptr(), b.as_mut_ptr().cast(), b.len()) };
     if n < 0 {
         return Err(errno());
     }
@@ -244,8 +204,7 @@ fn errno() -> i32 {
 
 fn status(pid: i32, key: &str) -> Option<i32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    s.lines()
-        .find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
+    s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
 }
 
 /// The process that a thread belongs to.
@@ -280,25 +239,16 @@ static OWNED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 
 /// Says that this process is waited for by its own recorder.
 pub fn own(pid: i32) {
-    OWNED
-        .lock()
-        .unwrap_or_else(|held| held.into_inner())
-        .push(pid);
+    OWNED.lock().unwrap_or_else(|held| held.into_inner()).push(pid);
 }
 
 /// Says that nobody waits for it any more.
 pub fn disown(pid: i32) {
-    OWNED
-        .lock()
-        .unwrap_or_else(|held| held.into_inner())
-        .retain(|other| *other != pid);
+    OWNED.lock().unwrap_or_else(|held| held.into_inner()).retain(|other| *other != pid);
 }
 
 fn is_owned(pid: i32) -> bool {
-    OWNED
-        .lock()
-        .unwrap_or_else(|held| held.into_inner())
-        .contains(&pid)
+    OWNED.lock().unwrap_or_else(|held| held.into_inner()).contains(&pid)
 }
 
 /// Buries the orphans of the work, which this process is given (`PR_SET_CHILD_SUBREAPER`). Without this the chain of

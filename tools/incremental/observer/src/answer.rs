@@ -114,18 +114,16 @@ pub fn digest(bytes: &[u8]) -> String {
 
 fn hex(hash: Sha256) -> String {
     use std::fmt::Write as _;
-    hash.finalize()
-        .iter()
-        .fold(String::with_capacity(64), |mut text, byte| {
-            let _ = write!(text, "{byte:02x}");
-            text
-        })
+    hash.finalize().iter().fold(String::with_capacity(64), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 /// The digest of a file's bytes.
 pub fn hash(path: &[u8]) -> Result<String, i32> {
-    let mut file = std::fs::File::open(Path::new(OsStr::from_bytes(path)))
-        .map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    let mut file =
+        std::fs::File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
     let mut hash = Sha256::new();
     let mut part = vec![0u8; 1 << 17];
     loop {
@@ -202,14 +200,11 @@ fn add(list: &mut Vec<u8>, part: &[u8]) {
 /// may say `unknown` in the listing itself.
 pub fn names(path: &[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32> {
     let mut found = Vec::new();
-    let read = std::fs::read_dir(Path::new(OsStr::from_bytes(path)))
-        .map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    let read = std::fs::read_dir(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
     for entry in read {
         let entry = entry.map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
         let name = entry.file_name().into_encoded_bytes();
-        let kind = entry
-            .file_type()
-            .map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+        let kind = entry.file_type().map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
         let mode = if kind.is_dir() {
             S_IFDIR
         } else if kind.is_file() {
@@ -243,18 +238,9 @@ pub fn host(what: &str) -> Got {
                     return Got::Unknown;
                 }
                 let word = |field: &[c_char]| {
-                    field
-                        .iter()
-                        .take_while(|byte| **byte != 0)
-                        .map(|byte| *byte as u8 as char)
-                        .collect::<String>()
+                    field.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8 as char).collect::<String>()
                 };
-                format!(
-                    "{} {} {}",
-                    word(&said.sysname),
-                    word(&said.release),
-                    word(&said.machine)
-                )
+                format!("{} {} {}", word(&said.sysname), word(&said.release), word(&said.machine))
             }
             // How many processors the work may use, not which: the kernel may move it between them at any moment.
             "cpus" => {
@@ -284,11 +270,7 @@ pub fn host(what: &str) -> Got {
                 umask(mask);
                 let mut groups = groups[..count].to_vec();
                 groups.sort_unstable();
-                format!(
-                    "uid {} gid {} groups {groups:?} umask {mask:o}",
-                    getuid(),
-                    getgid()
-                )
+                format!("uid {} gid {} groups {groups:?} umask {mask:o}", getuid(), getgid())
             }
             "limits" => (0..16)
                 .map(|which| {
@@ -310,13 +292,9 @@ pub fn now(ask: &Ask) -> Got {
     match ask {
         Ask::File(path) => file(path.as_bytes(), &stat(path.as_bytes(), true)),
         Ask::Link(path) => link(path.as_bytes(), &stat(path.as_bytes(), false)),
-        Ask::Dir(path, without) => dir(
-            path.as_bytes(),
-            &without
-                .iter()
-                .map(|name| name.as_bytes().to_vec())
-                .collect::<Vec<_>>(),
-        ),
+        Ask::Dir(path, without) => {
+            dir(path.as_bytes(), &without.iter().map(|name| name.as_bytes().to_vec()).collect::<Vec<_>>())
+        }
         Ask::Variable(name) => variable(name),
         Ask::Host(what) => host(what),
     }

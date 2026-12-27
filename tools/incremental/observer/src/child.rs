@@ -45,11 +45,7 @@ fn pipe() -> Result<(OwnedFd, OwnedFd)> {
 }
 
 fn pointers(texts: &[CString]) -> Vec<*const c_char> {
-    texts
-        .iter()
-        .map(|text| text.as_ptr())
-        .chain([std::ptr::null()])
-        .collect()
+    texts.iter().map(|text| text.as_ptr()).chain([std::ptr::null()]).collect()
 }
 
 /// Starts `command` in `dir` with exactly this environment. It waits until [`Child::go`]. `piped` gives it an input and an
@@ -65,29 +61,15 @@ pub fn start(
     piped: bool,
 ) -> Result<Child> {
     let text = |bytes: Vec<u8>| CString::new(bytes).map_err(|_| Error::from_raw_os_error(EINVAL));
-    let arguments = command
-        .iter()
-        .map(|word| text(word.as_bytes().to_vec()))
-        .collect::<Result<Vec<_>>>()?;
-    let given = env
-        .iter()
-        .map(|(name, value)| text([name.as_bytes(), b"=", value.as_bytes()].concat()));
+    let arguments = command.iter().map(|word| text(word.as_bytes().to_vec())).collect::<Result<Vec<_>>>()?;
+    let given = env.iter().map(|(name, value)| text([name.as_bytes(), b"=", value.as_bytes()].concat()));
     let given = given.collect::<Result<Vec<_>>>()?;
     let dir = text(dir.as_os_str().to_owned().into_vec())?;
-    let program = arguments
-        .first()
-        .ok_or_else(|| Error::from_raw_os_error(EINVAL))?
-        .as_ptr();
+    let program = arguments.first().ok_or_else(|| Error::from_raw_os_error(EINVAL))?.as_ptr();
     let (arguments, given) = (pointers(&arguments), pointers(&given));
     let ((said, say), (wait, go)) = (pipe()?, pipe()?);
-    let own = if piped {
-        Some((pipe()?, pipe()?))
-    } else {
-        None
-    };
-    let own_ends = own
-        .as_ref()
-        .map(|((input, _), (_, output))| (input.as_raw_fd(), output.as_raw_fd()));
+    let own = if piped { Some((pipe()?, pipe()?)) } else { None };
+    let own_ends = own.as_ref().map(|((input, _), (_, output))| (input.as_raw_fd(), output.as_raw_fd()));
     let (say_to, wait_at) = (say.as_raw_fd(), wait.as_raw_fd());
     // SAFETY: a fork, but for the shared table. The child calls nothing that takes a lock or memory until its exec.
     let pid = unsafe { syscall(SYS_clone, CLONE_FILES | SIGCHLD, 0, 0, 0, 0) } as i32;
@@ -95,11 +77,7 @@ pub fn start(
         unsafe {
             prctl(PR_SET_PDEATHSIG, SIGKILL);
             setpgid(0, 0);
-            let mut answer = if chdir(dir.as_ptr()) == 0 {
-                0
-            } else {
-                -errno()
-            };
+            let mut answer = if chdir(dir.as_ptr()) == 0 { 0 } else { -errno() };
             if let Some(filter) = filter
                 && answer == 0
             {
@@ -120,7 +98,8 @@ pub fn start(
                 _exit(126);
             }
             write(say_to, (&raw const answer).cast(), 4);
-            access(CANARY.as_ptr(), F_OK);
+            // By a call that hardly any program makes, so that hiding a common one does not hide this.
+            syscall(SYS_faccessat, AT_FDCWD, CANARY.as_ptr(), F_OK);
             execvpe(program, arguments.as_ptr(), given.as_ptr());
             _exit(127);
         }
@@ -131,9 +110,7 @@ pub fn start(
     crate::mem::own(pid);
     let mut said = File::from(said);
     let mut answer = [0; 4];
-    let answer = said
-        .read_exact(&mut answer)
-        .map(|()| i32::from_ne_bytes(answer));
+    let answer = said.read_exact(&mut answer).map(|()| i32::from_ne_bytes(answer));
     let answer = answer.unwrap_or(-EIO);
     if answer < 0 {
         unsafe { waitpid(pid, std::ptr::null_mut(), 0) };
@@ -146,14 +123,7 @@ pub fn start(
         ends.extend([input, output]);
         (File::from(to), File::from(from))
     });
-    Ok(Child {
-        pid,
-        listener,
-        pipes,
-        go,
-        said,
-        ends,
-    })
+    Ok(Child { pid, listener, pipes, go, said, ends })
 }
 
 /// Installs the filter. Gives the listener or 0, or the error as a negative number.
@@ -163,25 +133,11 @@ unsafe fn install(filter: &Filter, listens: bool) -> i32 {
         if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
             return -errno();
         }
-        let flags = if listens {
-            NEW_LISTENER | WAIT_KILLABLE
-        } else {
-            0
-        };
-        let mut answer = syscall(
-            SYS_seccomp,
-            SECCOMP_SET_MODE_FILTER,
-            flags,
-            &raw const program,
-        ) as i32;
+        let flags = if listens { NEW_LISTENER | WAIT_KILLABLE } else { 0 };
+        let mut answer = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, flags, &raw const program) as i32;
         if answer < 0 && errno() == EINVAL && listens {
             // Linux before 5.19 does not know the second flag.
-            answer = syscall(
-                SYS_seccomp,
-                SECCOMP_SET_MODE_FILTER,
-                NEW_LISTENER,
-                &raw const program,
-            ) as i32;
+            answer = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, NEW_LISTENER, &raw const program) as i32;
         }
         if answer < 0 { -errno() } else { answer }
     }
@@ -246,9 +202,5 @@ pub fn wait(pid: i32) -> i32 {
 
 /// How a process ended, as a shell says it.
 pub fn code(status: i32) -> i32 {
-    if WIFEXITED(status) {
-        WEXITSTATUS(status)
-    } else {
-        128 + WTERMSIG(status)
-    }
+    if WIFEXITED(status) { WEXITSTATUS(status) } else { 128 + WTERMSIG(status) }
 }

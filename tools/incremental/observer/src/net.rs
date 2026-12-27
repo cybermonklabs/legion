@@ -50,8 +50,7 @@ pub fn listeners(who: &str, protocol: i32, to: SocketAddr) -> Result<Vec<u64>, i
         rows.next()?; // the heading
         while let Some(row) = rows.next()? {
             let c: Vec<&str> = row.split_ascii_whitespace().collect();
-            let (Some(local), Some(state), Some(inode)) =
-                (c.get(1).and_then(|a| address(a)), c.get(3), c.get(9))
+            let (Some(local), Some(state), Some(inode)) = (c.get(1).and_then(|a| address(a)), c.get(3), c.get(9))
             else {
                 return Err(EIO); // a table of another shape says nothing
             };
@@ -91,11 +90,7 @@ impl Rows {
                 return Ok(Some(String::from_utf8_lossy(&row).into_owned()));
             }
             let mut b = [0u8; 150];
-            match self
-                .f
-                .read(&mut b)
-                .map_err(|e| e.raw_os_error().unwrap_or(EIO))?
-            {
+            match self.f.read(&mut b).map_err(|e| e.raw_os_error().unwrap_or(EIO))? {
                 0 => return Ok(None),
                 n => self.buf.extend_from_slice(&b[..n]),
             }
@@ -107,21 +102,14 @@ impl Rows {
 fn address(s: &str) -> Option<SocketAddr> {
     let (ip, port) = s.split_once(':')?;
     let words: Vec<[u8; 4]> = (0..ip.len() / 8)
-        .map(|i| {
-            u32::from_str_radix(&ip[i * 8..i * 8 + 8], 16)
-                .ok()
-                .map(u32::to_ne_bytes)
-        })
+        .map(|i| u32::from_str_radix(&ip[i * 8..i * 8 + 8], 16).ok().map(u32::to_ne_bytes))
         .collect::<Option<_>>()?;
     let ip: IpAddr = match words.len() {
         1 => words[0].into(),
         4 => <[u8; 16]>::try_from(words.concat()).ok()?.into(),
         _ => return None,
     };
-    Some(SocketAddr::new(
-        ip.to_canonical(),
-        u16::from_str_radix(port, 16).ok()?,
-    ))
+    Some(SocketAddr::new(ip.to_canonical(), u16::from_str_radix(port, 16).ok()?))
 }
 
 #[cfg(test)]
@@ -132,10 +120,7 @@ mod tests {
 
     fn inode(fd: i32) -> u64 {
         let l = std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap();
-        l.to_str().unwrap()[8..]
-            .trim_end_matches(']')
-            .parse()
-            .unwrap()
+        l.to_str().unwrap()[8..].trim_end_matches(']').parse().unwrap()
     }
 
     #[test]
@@ -152,10 +137,7 @@ mod tests {
         // The port of another protocol is another address.
         assert_eq!(listeners(IPPROTO_UDP, to), Ok(vec![]));
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
-        assert_eq!(
-            listeners(IPPROTO_UDP, udp.local_addr().unwrap()),
-            Ok(vec![inode(udp.as_raw_fd())])
-        );
+        assert_eq!(listeners(IPPROTO_UDP, udp.local_addr().unwrap()), Ok(vec![inode(udp.as_raw_fd())]));
         drop(any);
         assert_eq!(listeners(IPPROTO_TCP, to), Ok(vec![]));
         // The very address wins over any address.

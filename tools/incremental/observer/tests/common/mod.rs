@@ -17,9 +17,7 @@ impl Scratch {
         let at = std::env::temp_dir().join(format!("observer-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&at);
         std::fs::create_dir_all(&at).expect("the scratch directory");
-        Self {
-            at: at.canonicalize().expect("the scratch directory"),
-        }
+        Self { at: at.canonicalize().expect("the scratch directory") }
     }
 
     /// Writes a file below it.
@@ -41,26 +39,17 @@ impl Drop for Scratch {
 
 /// The settings for a test: this root, and nothing else said.
 pub fn settings(root: &Path) -> Settings {
-    Settings {
-        root: root.to_owned(),
-        way: Way::Either,
-        ..Settings::default()
-    }
+    Settings { root: root.to_owned(), way: Way::Either, ..Settings::default() }
 }
 
 /// Runs a shell line under the recorder and gives what the whole process used.
 pub fn run(root: &Path, settings: &Settings, line: &str) -> (i32, Seen) {
-    let command = [
-        OsString::from("/bin/sh"),
-        OsString::from("-c"),
-        OsString::from(line),
-    ];
+    let command = [OsString::from("/bin/sh"), OsString::from("-c"), OsString::from(line)];
     let mut env = vec![("PATH".to_owned(), OsString::from("/usr/bin:/bin"))];
     if let Some(mark) = &settings.mark {
         env.push((observer::MARK.to_owned(), mark.clone().into_os_string()));
     }
-    let mut watched =
-        observer::start(&command, root, &env, settings, false).expect("the work starts");
+    let mut watched = observer::start(&command, root, &env, settings, false).expect("the work starts");
     let ended = watched.wait().expect("the work ends");
     (ended, watched.whole())
 }
@@ -80,14 +69,9 @@ impl Worker {
         if let Some(mark) = &settings.mark {
             env.push((observer::MARK.to_owned(), mark.clone().into_os_string()));
         }
-        let mut watched =
-            observer::start(&command, root, &env, settings, true).expect("the worker starts");
+        let mut watched = observer::start(&command, root, &env, settings, true).expect("the worker starts");
         let (to, from) = watched.pipes().expect("its pipes");
-        Self {
-            watched,
-            to,
-            from: BufReader::new(from),
-        }
+        Self { watched, to, from: BufReader::new(from) }
     }
 
     /// Sends it a line and waits for the line that it writes back.
@@ -99,6 +83,18 @@ impl Worker {
         said.trim_end().to_owned()
     }
 
+    /// As [`Worker::ask`], for a worker that may end instead of answering. `None` where it said nothing more.
+    pub fn ask_or_end(&mut self, line: &str) -> Option<String> {
+        if writeln!(self.to, "{line}").and_then(|()| self.to.flush()).is_err() {
+            return None;
+        }
+        let mut said = String::new();
+        match self.from.read_line(&mut said) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(said.trim_end().to_owned()),
+        }
+    }
+
     /// Lets it end and waits for it.
     pub fn end(mut self) -> i32 {
         drop(self.to);
@@ -108,10 +104,7 @@ impl Worker {
 
 /// Whether these facts hold this question about this path.
 pub fn asked(facts: &[Fact], ask: &Ask) -> Option<Got> {
-    facts
-        .iter()
-        .find(|(one, _)| one == ask)
-        .map(|(_, got)| got.clone())
+    facts.iter().find(|(one, _)| one == ask).map(|(_, got)| got.clone())
 }
 
 /// The questions about files in these facts, by their path.
@@ -135,18 +128,10 @@ impl Lists {
     /// Everything that counts for a unit: its own span, and every shared list that it names, this time or earlier.
     pub fn all(&mut self, seen: &Seen) -> Vec<Fact> {
         for (name, facts) in &seen.shared {
-            assert!(
-                self.0.insert(name.clone(), facts.clone()).is_none(),
-                "two shared lists have the name {name}"
-            );
+            assert!(self.0.insert(name.clone(), facts.clone()).is_none(), "two shared lists have the name {name}");
         }
-        let named = seen.names.iter().flat_map(|name| {
-            self.0
-                .get(name)
-                .expect("a list that came before")
-                .iter()
-                .cloned()
-        });
+        let named =
+            seen.names.iter().flat_map(|name| self.0.get(name).expect("a list that came before").iter().cloned());
         seen.asked.iter().cloned().chain(named).collect()
     }
 }

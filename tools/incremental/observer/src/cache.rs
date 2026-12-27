@@ -18,9 +18,7 @@ pub struct Cache {
 impl Cache {
     /// What an earlier run wrote to this file, if there is one.
     pub fn open(path: Option<&Path>) -> Self {
-        let text = path
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .unwrap_or_default();
+        let text = path.and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
         let known = text.lines().filter_map(|line| {
             let mut words = line.split(' ');
             let mut number = || words.next()?.parse::<i64>().ok();
@@ -28,22 +26,9 @@ impl Cache {
             let (size, mtime, ctime) = (number()?, (number()?, number()?), (number()?, number()?));
             // A line that a crash cut short has no whole digest, and is no answer.
             let sum = words.next().filter(|sum| sum.len() == 64)?;
-            Some((
-                Stamp {
-                    dev,
-                    ino,
-                    size,
-                    mtime,
-                    ctime,
-                },
-                sum.to_owned(),
-            ))
+            Some((Stamp { dev, ino, size, mtime, ctime }, sum.to_owned()))
         });
-        Self {
-            path: path.map(Path::to_owned),
-            known: known.collect(),
-            new: String::new(),
-        }
+        Self { path: path.map(Path::to_owned), known: known.collect(), new: String::new() }
     }
 
     /// The digest of the file that has this stamp.
@@ -53,19 +38,10 @@ impl Cache {
 
     /// Takes the digest of a file that was read.
     pub fn note(&mut self, stamp: Stamp, sum: &str) {
-        let Stamp {
-            dev,
-            ino,
-            size,
-            mtime,
-            ctime,
-        } = stamp;
+        let Stamp { dev, ino, size, mtime, ctime } = stamp;
         if self.known.insert(stamp, sum.to_owned()).is_none() && self.path.is_some() {
             let (dev, ino) = (dev.cast_signed(), ino.cast_signed());
-            let line = format!(
-                "{dev} {ino} {size} {} {} {} {} {sum}\n",
-                mtime.0, mtime.1, ctime.0, ctime.1
-            );
+            let line = format!("{dev} {ino} {size} {} {} {} {} {sum}\n", mtime.0, mtime.1, ctime.0, ctime.1);
             self.new.push_str(&line);
         }
     }
@@ -76,11 +52,7 @@ impl Cache {
             && !self.new.is_empty()
         {
             let new = std::mem::take(&mut self.new);
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)?
-                .write_all(new.as_bytes())?;
+            std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(new.as_bytes())?;
         }
         Ok(())
     }

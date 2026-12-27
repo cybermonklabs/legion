@@ -24,7 +24,6 @@ mod world;
 
 use std::ffi::OsString;
 use std::io::Result;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -50,9 +49,7 @@ pub const NEVER_SEEN: &[&str] = &[
 pub const MARK: &str = "INCREMENTAL_MARK";
 
 /// Something that the engine can look up today. The names are the engine's own questions.
-#[derive(
-    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ask {
     /// The content of a file, and whether it may be run. For what is no regular file, what is there.
@@ -68,9 +65,7 @@ pub enum Ask {
 }
 
 /// What was found.
-#[derive(
-    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Got {
     /// The text that was found.
@@ -123,6 +118,9 @@ pub struct Settings {
     pub threads: usize,
     /// A file with the digests of files whose stamp has not moved, from an earlier run.
     pub cache: Option<PathBuf>,
+    /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
+    /// of the tests give any, to show that a check of the record can fail at all.
+    pub blind: Vec<i64>,
 }
 
 impl Default for Settings {
@@ -136,6 +134,7 @@ impl Default for Settings {
             way: Way::Either,
             threads: 2,
             cache: None,
+            blind: Vec::new(),
         }
     }
 }
@@ -199,50 +198,25 @@ pub fn start(
         way => way,
     };
     let filter = match way {
-        Way::Notify => Some(filter::build(filter::RET_USER_NOTIF)),
-        Way::Trace => Some(filter::build(filter::RET_TRACE)),
+        Way::Notify => Some(filter::build(filter::RET_USER_NOTIF, &settings.blind)),
+        Way::Trace => Some(filter::build(filter::RET_TRACE, &settings.blind)),
         Way::None | Way::Either => None,
     };
     // An orphan of the work is given to this process, so that the chain of its parents never breaks.
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
-    let mut process = child::start(
-        command,
-        dir,
-        env,
-        filter.as_ref(),
-        way == Way::Notify,
-        piped,
-    )?;
+    let mut process = child::start(command, dir, env, filter.as_ref(), way == Way::Notify, piped)?;
     let name = format!("the process {}", process.pid);
-    let world = Arc::new(World::new(settings.clone(), name));
+    let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
     let (mut watching, mut tracing) = (None, None);
     match way {
-        Way::Notify => {
-            watching = process
-                .listener()
-                .map(|listener| notify::watch(listener, &world, settings.threads))
-        }
+        Way::Notify => watching = process.listener().map(|listener| notify::watch(listener, &world, settings.threads)),
         Way::Trace => tracing = Some(trace::watch(process.pid, world.clone())?),
         Way::None | Way::Either => {}
     }
-    // Descriptors that the work is born with: nothing opens them under the recorder's eye. The pipes to it are not among
-    // them, since the engine made those and nothing else may read them.
-    let keep: Vec<i32> = process
-        .pipes
-        .iter()
-        .flat_map(|(to, from)| [to.as_raw_fd(), from.as_raw_fd()])
-        .collect();
-    world.inherited(&keep);
+    world.inherited(piped);
     process.go()?;
-    Ok(Watched {
-        world,
-        process,
-        way,
-        watching,
-        tracing,
-        ended: None,
-    })
+    Ok(Watched { world, process, way, watching, tracing, ended: None })
 }
 
 impl Watched {
@@ -268,9 +242,22 @@ impl Watched {
         self.world.seen_of(None, &[])
     }
 
-    /// Ends the process and everything that it started.
+    /// Ends the process and everything that it started, also what left its process group or its session.
     pub fn kill(&mut self) {
         self.process.kill();
+        // One that is about to start another can do so until it is dead, so this looks again until none is left.
+        for _ in 0..100 {
+            let left: Vec<i32> =
+                self.world.processes().into_iter().filter(|pid| mem::alive(*pid) && mem::in_tree(*pid)).collect();
+            if left.is_empty() {
+                return;
+            }
+            for pid in left {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            mem::bury();
+        }
     }
 
     /// Waits for the process to end, lets the watching end, and asks every answer again. Gives how it ended.
@@ -289,10 +276,9 @@ impl Watched {
             (None, None) => (child::wait(self.process.pid), false),
         };
         if lives_on {
-            self.world
-                .blind("a process of the work was still running at its end".to_owned());
+            self.world.blind("a process of the work was still running at its end".to_owned());
         }
-        self.process.kill();
+        self.kill();
         if self.way != Way::None {
             let _ = self.save();
         }
@@ -302,10 +288,7 @@ impl Watched {
 
     /// How many calls stopped, and how many of them asked something that was not asked before.
     pub fn counts(&self) -> (u64, u64) {
-        (
-            self.world.calls.load(Relaxed),
-            self.world.first.load(Relaxed),
-        )
+        (self.world.calls.load(Relaxed), self.world.first.load(Relaxed))
     }
 
     /// Writes the digests of the files that it read to [`Settings::cache`], for the next run.
@@ -316,7 +299,7 @@ impl Watched {
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        self.process.kill();
+        self.kill();
         if let Some(watching) = self.watching.take() {
             watching.end();
         }

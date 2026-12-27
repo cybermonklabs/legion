@@ -23,9 +23,7 @@ pub struct Mark {
 impl Mark {
     /// The marks below this path. Nothing is ever made there: the work only looks.
     pub fn new(at: &Path) -> Self {
-        Self {
-            at: at.as_os_str().as_encoded_bytes().to_vec(),
-        }
+        Self { at: at.as_os_str().as_encoded_bytes().to_vec() }
     }
 
     /// The name of a unit in a mark: every byte outside `A-Z a-z 0-9 . _ -` is written `%XX` in upper-case hex. Without
@@ -34,9 +32,7 @@ impl Mark {
         let mut name = String::with_capacity(unit.len());
         for byte in unit.bytes() {
             match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => {
-                    name.push(char::from(byte))
-                }
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => name.push(char::from(byte)),
                 _ => name.push_str(&format!("%{byte:02X}")),
             }
         }
@@ -59,8 +55,7 @@ impl Mark {
 
     /// Whether the path is the mark or below it, so that it is no input whatever it says.
     pub fn has(&self, path: &[u8]) -> bool {
-        path.strip_prefix(&self.at[..])
-            .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+        path.strip_prefix(&self.at[..]).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
     }
 
     /// The unit that this path marks, and whether it begins there.
@@ -166,22 +161,14 @@ impl Spans {
         // The kernel uses its process numbers again, so what was learnt of the tree before a mark is not trusted after it.
         self.chains.clear();
         if let Some(old) = self.units.get(&unit).map(|one| one.target) {
-            self.open
-                .values_mut()
-                .for_each(|open| open.retain(|one| *one != old));
+            self.open.values_mut().for_each(|open| open.retain(|one| *one != old));
         }
         if begins {
             let by = self.group(tid);
             let target = self.targets.len();
             self.targets.push(Target::default());
             self.open.entry(by).or_default().push(target);
-            let one = Unit {
-                target,
-                ended: false,
-                by,
-                processes: HashSet::new(),
-                lives_on: None,
-            };
+            let one = Unit { target, ended: false, by, processes: HashSet::new(), lives_on: None };
             self.units.insert(unit, one);
         } else if let Some(one) = self.units.get_mut(&unit)
             && !one.ended
@@ -189,22 +176,13 @@ impl Spans {
             one.ended = true;
             // A process that the unit started and that is still running can answer a later unit with what it read for this
             // one, and no mark tells that. The plug-in has to say what such a process holds; until it does, this is named.
-            one.lives_on = one
-                .processes
-                .iter()
-                .find(|who| **who != one.by && mem::alive(**who))
-                .copied();
+            one.lives_on = one.processes.iter().find(|who| **who != one.by && mem::alive(**who)).copied();
         }
     }
 
     /// The process of a thread.
     fn group(&mut self, tid: i32) -> i32 {
-        *self
-            .chains
-            .entry(tid)
-            .or_insert_with(|| mem::parents(tid))
-            .first()
-            .unwrap_or(&tid)
+        *self.chains.entry(tid).or_insert_with(|| mem::parents(tid)).first().unwrap_or(&tid)
     }
 
     /// Whose use it is what this thread does now.
@@ -238,18 +216,13 @@ impl Spans {
         match self.units.get(unit) {
             Some(one) if one.ended && one.lives_on.is_some() => {
                 let who = one.lives_on.unwrap_or_default();
-                Err(format!(
-                    "mark: it left the process {who} running, which can answer a later unit with what it read"
-                ))
+                Err(format!("mark: it left the process {who} running, which can answer a later unit with what it read"))
             }
             Some(one) if one.ended => Ok(one.target),
             Some(_) => Err("mark: its end mark is missing".to_owned()),
             // A process that marks nothing shares all that it used.
             None if self.units.is_empty() => Ok(SHARED),
-            None => Err(
-                "mark: its begin mark is missing, and another unit of its process has one"
-                    .to_owned(),
-            ),
+            None => Err("mark: its begin mark is missing, and another unit of its process has one".to_owned()),
         }
     }
 
@@ -258,8 +231,7 @@ impl Spans {
         let new = self.targets[SHARED].items[self.taken..].to_vec();
         self.taken += new.len();
         let new = (!new.is_empty()).then(|| {
-            self.lists
-                .push(format!("{} {}", self.name, self.lists.len()));
+            self.lists.push(format!("{} {}", self.name, self.lists.len()));
             (self.lists[self.lists.len() - 1].clone(), new)
         });
         (new, self.lists.clone())

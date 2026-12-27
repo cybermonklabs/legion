@@ -12,9 +12,7 @@ fn name(unit: &str) -> String {
     let mut name = String::with_capacity(unit.len());
     for byte in unit.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => {
-                name.push(char::from(byte))
-            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => name.push(char::from(byte)),
             _ => name.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -38,10 +36,7 @@ fn main() {
     for line in std::io::stdin().lock().lines() {
         let line = line.expect("an order");
         let mut words = line.split_whitespace();
-        let (order, what) = (
-            words.next().unwrap_or(""),
-            words.next().unwrap_or("").to_owned(),
-        );
+        let (order, what) = (words.next().unwrap_or(""), words.next().unwrap_or("").to_owned());
         match order {
             "begin" | "end" => {
                 if let Some(at) = &mark_at {
@@ -53,10 +48,7 @@ fn main() {
             // A process that the unit starts and that is still running when the unit ends.
             "child" => {
                 let line = format!("sleep 0.3; cat {what} > /dev/null");
-                let child = std::process::Command::new("/bin/sh")
-                    .arg("-c")
-                    .arg(line)
-                    .spawn();
+                let child = std::process::Command::new("/bin/sh").arg("-c").arg(line).spawn();
                 over.extend(child);
             }
             // A thread that goes on after the end mark.

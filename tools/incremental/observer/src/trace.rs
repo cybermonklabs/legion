@@ -34,12 +34,7 @@ struct Info {
 fn stopped_call(tid: i32) -> Option<Call> {
     let mut info = Info::default();
     if unsafe { ptrace(GET_SYSCALL_INFO as _, tid, size_of::<Info>(), &raw mut info) } > 0 {
-        return Some(Call {
-            tid,
-            nr: info.nr as i32,
-            arch: info.arch,
-            args: info.args,
-        });
+        return Some(Call { tid, nr: info.nr as i32, arch: info.arch, args: info.args });
     }
     let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
     if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 {
@@ -47,12 +42,7 @@ fn stopped_call(tid: i32) -> Option<Call> {
     }
     let arch = if regs.cs == 0x33 { 0xc000_003e } else { 0 };
     let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
-    Some(Call {
-        tid,
-        nr: regs.orig_rax as i32,
-        arch,
-        args,
-    })
+    Some(Call { tid, nr: regs.orig_rax as i32, arch, args })
 }
 
 /// Serves the stops of this process and of all that it starts. The thread gives how the first process ended, and whether
@@ -67,19 +57,10 @@ pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
             | PTRACE_O_TRACEEXEC
             | PTRACE_O_EXITKILL;
         let seized = unsafe { ptrace(PTRACE_SEIZE, pid, 0, options as c_ulong) };
-        let _ = say.send(if seized == 0 {
-            Ok(())
-        } else {
-            Err(Error::last_os_error())
-        });
-        if seized == 0 {
-            serve(pid, &world)
-        } else {
-            (126, false)
-        }
+        let _ = say.send(if seized == 0 { Ok(()) } else { Err(Error::last_os_error()) });
+        if seized == 0 { serve(pid, &world) } else { (126, false) }
     });
-    said.recv()
-        .unwrap_or_else(|_| Err(Error::from_raw_os_error(EIO)))?;
+    said.recv().unwrap_or_else(|_| Err(Error::from_raw_os_error(EIO)))?;
     Ok(thread)
 }
 
@@ -87,11 +68,7 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
     let mut ended: Option<(i32, Instant)> = None;
     loop {
         let mut status = 0;
-        let flags = if ended.is_some() {
-            __WALL | __WNOTHREAD | WNOHANG
-        } else {
-            __WALL | __WNOTHREAD
-        };
+        let flags = if ended.is_some() { __WALL | __WNOTHREAD | WNOHANG } else { __WALL | __WNOTHREAD };
         let tid = unsafe { waitpid(-1, &raw mut status, flags) };
         if tid <= 0 {
             match (tid, ended) {
@@ -115,9 +92,7 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
                 Some(call) => world.take(&call),
                 None => world.blind("a stopped call could not be read".to_owned()),
             },
-            EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => {
-                how = PTRACE_LISTEN
-            }
+            EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
             0 => deliver = signal,
             _ => {}
         }

@@ -40,9 +40,7 @@ struct Answer {
 pub fn works() -> bool {
     let mut sizes = [0u16; 3];
     let asked = unsafe { syscall(SYS_seccomp, GET_NOTIF_SIZES, 0, sizes.as_mut_ptr()) };
-    asked == 0
-        && usize::from(sizes[0]) == size_of::<Notif>()
-        && usize::from(sizes[1]) == size_of::<Answer>()
+    asked == 0 && usize::from(sizes[0]) == size_of::<Notif>() && usize::from(sizes[1]) == size_of::<Answer>()
 }
 
 /// The threads that serve the stops of one process and of all that it starts.
@@ -76,11 +74,7 @@ pub fn watch(listener: i32, world: &Arc<World>, threads: usize) -> Watching {
         });
         (said.recv().unwrap_or(0), thread)
     };
-    Watching {
-        listener,
-        threads: (0..threads.max(1)).map(one).collect(),
-        done,
-    }
+    Watching { listener, threads: (0..threads.max(1)).map(one).collect(), done }
 }
 
 fn serve(listener: i32, world: &World, done: &AtomicBool) {
@@ -90,18 +84,8 @@ fn serve(listener: i32, world: &World, done: &AtomicBool) {
             // EINTR: the end, or nothing. ENOENT: the caller died before its call was read.
             continue;
         }
-        world.take(&Call {
-            tid: call.pid.cast_signed(),
-            nr: call.nr,
-            arch: call.arch,
-            args: call.args,
-        });
-        let answer = Answer {
-            id: call.id,
-            val: 0,
-            error: 0,
-            flags: CONTINUE,
-        };
+        world.take(&Call { tid: call.pid.cast_signed(), nr: call.nr, arch: call.arch, args: call.args });
+        let answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
         // ENOENT here: the caller died in the meantime, so its call never ran.
         unsafe { ioctl(listener, SEND as _, &raw const answer) };
     }
@@ -118,11 +102,7 @@ impl Watching {
         let by = Instant::now() + LINGER;
         loop {
             mem::bury();
-            let mut poll = pollfd {
-                fd: self.listener,
-                events: 0,
-                revents: 0,
-            };
+            let mut poll = pollfd { fd: self.listener, events: 0, revents: 0 };
             if unsafe { libc::poll(&raw mut poll, 1, 1) } == 1 && poll.revents & POLLHUP != 0 {
                 return (child::code(status), false);
             }
