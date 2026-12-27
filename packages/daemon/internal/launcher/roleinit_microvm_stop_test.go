@@ -300,18 +300,23 @@ func watchProcesses(pids map[string]int) (pidfdWatch, error) {
 
 func (w pidfdWatch) running() []string {
 	names := slices.Sorted(maps.Keys(w))
-	fds := make([]unix.PollFd, len(names))
-	for at, name := range names {
-		fds[at] = unix.PollFd{Fd: int32(w[name]), Events: unix.POLLIN}
-	}
+	var ended unix.FdSet
 	for {
-		if _, err := unix.Poll(fds, 0); !errors.Is(err, unix.EINTR) {
+		ended.Zero()
+		for _, fd := range w {
+			ended.Set(fd)
+		}
+		_, err := unix.Select(unix.FD_SETSIZE, &ended, nil, nil, &unix.Timeval{})
+		if err == nil {
 			break
+		}
+		if !errors.Is(err, unix.EINTR) {
+			panic(fmt.Sprintf("whether %s still run cannot be read: %v", strings.Join(names, ", "), err))
 		}
 	}
 	var left []string
-	for at, name := range names {
-		if fds[at].Revents&unix.POLLIN == 0 {
+	for _, name := range names {
+		if !ended.IsSet(w[name]) {
 			left = append(left, name)
 		}
 	}
@@ -1146,9 +1151,10 @@ func TestUnheldRoleInitHelper(t *testing.T) {
 			pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
 			watch, _ = watchProcesses(map[string]int{"left": pid})
 			_ = syscall.Kill(roleInit, syscall.SIGKILL)
-			for state := ""; !exitedState(state); state, _, _, _ = statStateParentAndGroup("/proc", roleInit) {
-				time.Sleep(time.Millisecond)
-			}
+			testwait.Eventually(t, "role-init's stand-in to be dead and not reaped", func() bool {
+				state, _, _, _ := statStateParentAndGroup("/proc", roleInit)
+				return exitedState(state)
+			})
 		}
 		return nil, syscall.EMFILE
 	}
@@ -1178,7 +1184,22 @@ func TestUnheldRoleInitHelper(t *testing.T) {
 	if again := start(2); !again.OK {
 		t.Fatalf("start 2 once nothing of generation 1 is left = %+v, want OK", again)
 	}
-	m.stopActive()
+	if stopped := m.stop(shimwire.LauncherStop{ID: "stop-2", Generation: 2, GraceMs: 200}); !stopped.OK {
+		t.Fatalf("stop 2 = %+v, want OK", stopped)
+	}
+	refuse.Store(true)
+	if third := start(3); third.OK {
+		t.Fatalf("start 3 = %+v, want it refused: its role-init was never held", third)
+	}
+	m.mu.Lock()
+	kept = m.child
+	m.mu.Unlock()
+	testwait.Eventually(t, "the role-init of a refused start to be stopped, so that it starts no agent", func() bool {
+		state, _, _, _ := statStateParentAndGroup("/proc", kept.pid)
+		return state == "T"
+	})
+	refuse.Store(false)
+	testwait.Receive(t, "the launcher to end the role-init of the refused start", kept.done)
 }
 
 const roleEndHelperEnv = "LEGION_TEST_ROLE_END"
@@ -1217,5 +1238,61 @@ func TestRoleEndHelper(t *testing.T) {
 		fmt.Println("role end: not known")
 	} else {
 		fmt.Println("role end:", err)
+	}
+}
+
+const unreadableHelperEnv = "LEGION_TEST_UNREADABLE_PROCESS"
+
+func TestRoleInitDoesNotCountAProcessItCannotReadAsGone(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, reentry(t, "TestUnreadableProcessHelper")...)
+	helper.Env = append(os.Environ(), unreadableHelperEnv+"=1")
+	helper.SysProcAttr = roleStageAttr()
+	helper.SysProcAttr.Cloneflags &^= syscall.CLONE_NEWPID
+	if output, err := helper.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+}
+
+//nolint:paralleltest // a helper child, run in namespaces of its own; here it returns at once.
+func TestUnreadableProcessHelper(t *testing.T) {
+	if os.Getenv(unreadableHelperEnv) == "" {
+		return
+	}
+	pids := map[string]int{}
+	for _, name := range []string{"readable", "unreadable"} {
+		process := exec.Command("/bin/sleep", "600")
+		if err := process.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = process.Process.Kill() }()
+		pids[name] = process.Process.Pid
+	}
+	watch, err := watchProcesses(pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.close()
+	stat := fmt.Sprintf("/proc/%d/stat", pids["unreadable"])
+	if err := unix.Mount("/proc/self/mem", stat, "", unix.MS_BIND, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(stat); !errors.Is(err, unix.EIO) {
+		t.Fatalf("read %s: %v, want EIO: the case needs a process that cannot be read", stat, err)
+	}
+	if err := signalDescendants(os.Getpid(), syscall.SIGTERM); err == nil {
+		t.Error("the signal to the role's processes reported no error, though one of them cannot be read")
+	}
+	testwait.Eventually(t, "the readable process to end by its SIGTERM", func() bool { return slices.Equal(watch.running(), []string{"unreadable"}) })
+	if err := endRoleProcesses(RoleInitConfig{MicroVM: true, Stderr: os.Stderr}, true); !errors.Is(err, ErrRoleLeft) {
+		t.Errorf("role-init's end while a process it cannot read still runs: %v, want ErrRoleLeft", err)
+	}
+	if left := watch.running(); !slices.Equal(left, []string{"unreadable"}) {
+		t.Errorf("still running: %v, want the process that cannot be read: the case needs it", left)
 	}
 }
