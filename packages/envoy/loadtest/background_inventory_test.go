@@ -38,6 +38,7 @@ var serverStartLoops = map[string]string{
 	"startIssuers: state.signIn.Run":                                     "sign-in discovery",
 	"startIssuers: state.serviceTokens.Run":                              "service token discovery",
 	"startOutbox: running.Run":                                           "outbox publisher",
+	"startOutbox: roles.WatchControllerClaims":                           "outbox publisher",
 	"prepareServer: textversions.Run":                                    "keyword fill",
 	"prepareServer: embedqueue.RunCounts":                                "search coverage counts",
 	"prepareServer: state.shares.Run":                                    "database time shares",

@@ -244,7 +244,8 @@ func topicSendID(row formedRow, item contracts.Envelope) string {
 // predictForms answers the form recordForms would record for each row now, writing nothing.
 func predictForms(ctx context.Context, db store.Queryer, ids []int64) (map[int64]formedRow, error) {
 	read, err := db.Query(ctx, `
-		select e.id, coalesce(m.message_id_form, `+deciding+`), m.message_id_value
+		select e.id, case when m.event_id is null then `+idFormToday.sql()+`
+			else coalesce(m.message_id_form, `+deciding+`) end, m.message_id_value
 		from events e left join event_message_ids m on m.event_id = e.id
 		where e.id = any($1::bigint[])
 	`, ids)
