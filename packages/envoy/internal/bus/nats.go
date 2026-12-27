@@ -1141,7 +1141,7 @@ func (c *Client) jetStreamWait() time.Duration {
 	if c == nil {
 		return RequestTimeout
 	}
-	return cmp.Or(c.requestWait.left(), RequestTimeout)
+	return cmp.Or(c.requestWait.left(), RequestTimeout/1000000) // kit break drain-4: a client with no request wait set gives its JetStream requests 10us, not RequestTimeout
 }
 
 const flushWait = 10 * time.Second
