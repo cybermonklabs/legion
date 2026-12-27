@@ -45,10 +45,6 @@ var readinessCases = []struct {
 	{name: "agent projection receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'agent-projection-fill'`, missing: "pass agent-projection-fill"},
 	{name: "unread counter receipt absent", change: `delete from release_pass_receipts where pass = 'user-agent-unread-fill'`, missing: "pass user-agent-unread-fill"},
 	{name: "unread counter receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'user-agent-unread-fill'`, missing: "pass user-agent-unread-fill"},
-	{name: "comment anchors receipt absent", change: `delete from release_pass_receipts where pass = 'comment-anchor-artifacts-fill'`, missing: "pass comment-anchor-artifacts-fill"},
-	{name: "comment anchors receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'comment-anchor-artifacts-fill'`, missing: "pass comment-anchor-artifacts-fill"},
-	{name: "comment scope receipt absent", change: `delete from release_pass_receipts where pass = 'comment-scope-facts-fill'`, missing: "pass comment-scope-facts-fill"},
-	{name: "comment scope receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'comment-scope-facts-fill'`, missing: "pass comment-scope-facts-fill"},
 	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
 	{name: "old writer added an ask after the receipt", change: unmarkedAsk},
@@ -76,7 +72,7 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		exec(t, database, `drop table release_pass_receipts`)
 		build.HoldDecisionsStep, build.ParentStatusRepair = true, false
 		requireMissing(t, database, build, "pass issue-last-event-fill", "pass version-counts-fill", "pass task-run-starts-fill",
-			"pass agent-projection-fill", "pass user-agent-unread-fill", "pass comment-anchor-artifacts-fill", "pass comment-scope-facts-fill")
+			"pass agent-projection-fill", "pass user-agent-unread-fill")
 	})
 	for _, tc := range readinessCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,8 +159,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
 	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill,
-		readiness.PassAgentProjectionFill, readiness.PassUserAgentUnreadFill, readiness.PassCommentAnchorArtifactsFill,
-		readiness.PassCommentScopeFactsFill,
+		readiness.PassAgentProjectionFill, readiness.PassUserAgentUnreadFill,
 		readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)

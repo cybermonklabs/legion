@@ -752,24 +752,16 @@ Delete obsolete facts, dependencies and roster rows before resetting the cursors
 Each cursor statement resets an existing cursor or inserts a missing one.
 
 ```sql
-delete from public.comment_scope_dependencies d
-where not exists (select 1 from public.comments c where c.id = d.comment_id);
-delete from public.comment_scope_facts f
-where not exists (select 1 from public.comments c where c.id = f.comment_id);
 delete from public.agent_roster;
 delete from public.agent_roster_state;
 insert into public.agent_activity_fill default values
 on conflict (singleton) do update set session_id = '';
 insert into public.user_agent_unread_fill default values
 on conflict (singleton) do update set login = '', session_id = '';
-insert into public.comment_anchor_artifacts_fill default values
-on conflict (singleton) do update set id = null;
-insert into public.comment_scope_facts_fill default values
-on conflict (singleton) do update set id = null;
 ```
 
 Then run `envoy-dispatch migrate` with the deployment's normal database configuration.
-Its `agent-projection-fill`, `user-agent-unread-fill`, `comment-anchor-artifacts-fill` and `comment-scope-facts-fill` release passes reconstruct the values before serving.
+Its `agent-projection-fill` and `user-agent-unread-fill` release passes reconstruct the values before serving.
 An earlier pass receipt does not skip a reset cursor.
 The roster fill copies the stored answered roster after its rows were cleared; an absent source roster leaves both roster tables empty.
 

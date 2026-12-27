@@ -6,10 +6,9 @@
 -- present tables beside events (decision 2 of INFRA-4620's plan), and an event refers to its
 -- issue, its document and its project. So the file writes, in this order: projects, issues,
 -- artifacts, artifact_versions, artifact_version_counts and document_search, events and
--- issue_sessions, asks, comments, messages, agent_activity, user_agent_unread and
--- comment_anchor_artifacts. Each row takes the columns that the shadows and the routes read from
--- the events of its item: its first event for the columns that no write changes, its newest event
--- for the others. No event holds the text of a document, so the markdown of each document version
+-- issue_sessions, asks, comments, messages, agent_activity and user_agent_unread. Each row takes
+-- the columns that the shadows and the routes read from the events of its item: its first event for
+-- the columns that no write changes, its newest event for the others. No event holds the text of a document, so the markdown of each document version
 -- is empty. No event holds an embedding, a delivery's row, a priority tuple, a route_roster row or
 -- a link's row, so those tables stay empty.
 --
@@ -17,13 +16,10 @@
 -- empty. The triggers of these tables are off while the file writes: some of them queue work for
 -- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
 -- the file writes the columns and kept tables that the others compute (search vectors, ref_key,
--- artifact_version_counts, issue_sessions, agent_activity, user_agent_unread,
--- comment_anchor_artifacts) itself, with the functions those triggers call
--- (artifact_version_counts is what the triggers of artifact_versions write, 20261203071001;
--- issue_sessions is what the insert trigger of events writes, 20261204124951;
--- comment_anchor_artifacts is each anchored comment of an issue's issue_key, its anchor's
--- artifact_id and its created_at, 20261223201213), and clears the three boot-fill cursor tables
--- whose values it filled.
+-- artifact_version_counts, issue_sessions, agent_activity, user_agent_unread) itself, with the
+-- functions those triggers call (artifact_version_counts is what the triggers of artifact_versions
+-- write, 20261203071001; issue_sessions is what the insert trigger of events writes,
+-- 20261204124951), and clears the two boot-fill cursor tables whose values it filled.
 begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;
@@ -511,24 +507,12 @@ select c.login, c.session_id, c.unread
   from counted c
  where c.unread > 0;
 
--- The anchored comments of the issues, as the trigger on comments keeps them (20261223201213):
--- each comment of an issue whose anchor names a document.
-insert into public.comment_anchor_artifacts (comment_id, issue_key, artifact_id, created_at)
-select c.id, c.issue_key, c.anchor->>'artifact_id', c.created_at
-  from public.comments c
- where c.issue_key is not null and c.anchor->>'artifact_id' is not null;
-
--- The derivation has written every session's agent_activity, every direct conversation's
--- user_agent_unread and every anchored comment's comment_anchor_artifacts above, and re-enables
--- the triggers below, so none of the three boot fills is owed. Deleting their cursor rows leaves
--- the database as a boot after its fill leaves it, so any boot run against it later reads three
--- empty tables and stops.
+-- The derivation has written every session's agent_activity and every direct conversation's
+-- user_agent_unread above, and re-enables the triggers below, so neither boot fill is owed. Deleting
+-- their cursor rows leaves the database as a boot after its fill leaves it, so any boot run against
+-- it later reads two empty tables and stops.
 delete from public.agent_activity_fill;
 delete from public.user_agent_unread_fill;
-delete from public.comment_anchor_artifacts_fill;
-
-insert into public.comment_scope_facts_fill default values
-    on conflict (singleton) do update set id = null;
 
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;
@@ -541,6 +525,5 @@ alter table public.comments enable trigger user;
 alter table public.messages enable trigger user;
 
 analyze public.projects, public.issues, public.artifacts, public.artifact_versions, public.document_search, public.events,
-        public.issue_sessions, public.asks, public.comments, public.messages, public.agent_activity, public.user_agent_unread,
-        public.comment_anchor_artifacts;
+        public.issue_sessions, public.asks, public.comments, public.messages, public.agent_activity, public.user_agent_unread;
 commit;

@@ -16,8 +16,7 @@ import (
 
 var asOfCorpusDerived = []string{
 	"projects", "issues", "artifacts", "artifact_versions", "artifact_version_counts", "document_search", "events",
-	"issue_sessions", "asks", "comments", "messages", "agent_activity", "user_agent_unread", "comment_anchor_artifacts",
-	"comment_scope_facts", "comment_scope_dependencies",
+	"issue_sessions", "asks", "comments", "messages", "agent_activity", "user_agent_unread",
 }
 
 func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int64) {
@@ -55,12 +54,6 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
 	started = time.Now()
-	passed, err := database.FillCommentScopeFacts(ctx)
-	if err != nil {
-		t.Fatalf("fill comment_scope_facts on the derived copy: %v", err)
-	}
-	t.Logf("filled comment_scope_facts on the derived copy: %d comments in %v", passed, time.Since(started).Round(time.Millisecond))
-	started = time.Now()
 	for _, table := range asOfCorpusDerived {
 		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public."+table); err != nil {
 			t.Fatalf("vacuum public.%s: %v", table, err)
@@ -77,8 +70,6 @@ func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	}{
 		{[]string{"agent_activity"}, database.FillAgentProjection},
 		{[]string{"user_agent_unread"}, database.FillUserAgentUnread},
-		{[]string{"comment_anchor_artifacts"}, database.FillCommentAnchorArtifacts},
-		{[]string{"comment_scope_facts", "comment_scope_dependencies"}, database.FillCommentScopeFacts},
 	} {
 		filled := strings.Join(fill.tables, " and ")
 		started := time.Now()
@@ -226,44 +217,4 @@ func requireFillCursorEmpty(t *testing.T, database *store.Store, table string) {
 	if rows != 0 {
 		t.Fatalf("%s holds %d cursor row(s), want 0 after the derivation filled its kept value", table, rows)
 	}
-}
-
-func TestTheDerivedCorpusKeepsEveryCommentsScope(t *testing.T) {
-	t.Parallel()
-	database := deriveSmallAsOfCorpus(t)
-	requireScopes := func(when string) {
-		t.Helper()
-		var facts, dependencies []string
-		if err := database.Pool.QueryRow(t.Context(), `select
-			(select array_agg(concat_ws(' ', comment_id, document_id, author_key, blocked) order by comment_id) from public.comment_scope_facts),
-			(select array_agg(concat_ws(' ', comment_id, dependency) order by comment_id, dependency) from public.comment_scope_dependencies)`).Scan(&facts, &dependencies); err != nil {
-			t.Fatalf("%s: read the scope facts: %v", when, err)
-		}
-		if want := []string{
-			"22222222-2222-4222-8222-222222222222 11111111-1111-4111-8111-111111111111 f",
-			"33333333-3333-4333-8333-333333333333 11111111-1111-4111-8111-111111111111 f",
-		}; !slices.Equal(facts, want) {
-			t.Fatalf("%s: scope facts = %q, want %q", when, facts, want)
-		}
-		if want := []string{
-			"22222222-2222-4222-8222-222222222222 comment/22222222-2222-4222-8222-222222222222",
-			"22222222-2222-4222-8222-222222222222 spec/TEST-1",
-			"33333333-3333-4333-8333-333333333333 comment/33333333-3333-4333-8333-333333333333",
-		}; !slices.Equal(dependencies, want) {
-			t.Fatalf("%s: scope dependencies = %q, want %q", when, dependencies, want)
-		}
-		requireFillCursorEmpty(t, database, "comment_scope_facts_fill")
-	}
-	requireScopes("a fresh derivation")
-
-	execAll(t, database.Pool, "owe the scope fill on the derived copy",
-		`delete from comment_scope_facts`,
-		`delete from comment_scope_dependencies`,
-		`insert into comment_scope_facts_fill default values`)
-	derived, counts := deriveAsOfCorpus(t, database)
-	if !derived || counts["comment_scope_facts"] != 2 || counts["comment_scope_dependencies"] != 3 {
-		t.Fatalf("the reused copy reports derived %v with %d facts and %d dependencies, want true with 2 and 3",
-			derived, counts["comment_scope_facts"], counts["comment_scope_dependencies"])
-	}
-	requireScopes("a reused copy")
 }
