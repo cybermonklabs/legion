@@ -18,7 +18,10 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
-// KeyFormat names how a test key is made. A change to the walk or to the parts of a key bumps it.
+// KeyFormat names how a test key is made. A change to what the parts of a key are or how they are
+// hashed bumps it. A walk that only puts other declarations in a key does not: a key is the hash of
+// the declarations it holds, each by its source (summary.Decl.Local), so a key that two versions of
+// the walk both make holds the same code, and a result kept under it is a result of that code.
 const KeyFormat = "testkeys/test-key/v5"
 
 type testNode struct {
