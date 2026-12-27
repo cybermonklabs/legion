@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -220,6 +221,9 @@ func (h *lockedHead) completeStop(ctx context.Context, tx pg.Tx, ev event.Event)
 		return 0, false, err
 	}
 	h.settleStop(b, seq)
+	if err := h.releaseWorkspace(ctx, tx, b.RequestSeq); err != nil {
+		return 0, false, err
+	}
 	if len(h.stopPending) == 0 {
 		if err := releaseOrigin(ctx, tx, h.sid); err != nil {
 			return 0, false, err
@@ -267,6 +271,35 @@ func releaseOrigin(ctx context.Context, tx pg.Tx, origin uuid.UUID) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// releaseWorkspace gives up the session's workspace when its stop request asked for it. The
+// record carries the request's actor, since the log writes it on that actor's behalf.
+func (h *lockedHead) releaseWorkspace(ctx context.Context, tx pg.Tx, requestSeq int64) error {
+	var actor string
+	var asked bool
+	if err := tx.QueryRow(ctx, pg.Read(`select coalesce(actor, ''),
+		coalesce((body ->> 'release_workspace')::boolean, false)
+		from events where session_id = $1 and seq = $2`, h.sid, requestSeq)).Scan(&actor, &asked); err != nil {
+		return err
+	}
+	if !asked {
+		return nil
+	}
+	ev, err := event.New(event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "stop-release:" + h.sid.String() + ":" + strconv.FormatInt(requestSeq, 10),
+		Reason:     event.WorkspaceRelease})
+	if err != nil {
+		return err
+	}
+	if ev.Actor, err = event.ParseActor(actor); err != nil {
+		return fmt.Errorf("%w: stop actor %q: %w", ErrHistory, actor, err)
+	}
+	if _, err := h.insert(ctx, tx, ev); err != nil {
+		return err
+	}
+	h.workspace, h.workspaceSet = nil, true
 	return nil
 }
 
