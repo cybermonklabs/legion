@@ -254,6 +254,7 @@ See AWS's guide to a [major version upgrade](https://docs.aws.amazon.com/AmazonR
 The update waits up to 30 minutes for `<N>-database-bootstrap`.
 On a large database the task can take longer, and the update then stops with `Max attempts exceeded` while the task still runs.
 No data is lost, and the service, the backup and the restore keep the tasks that they have.
+Until an apply succeeds, each nightly backup fails, because the old task's `pg_dump` 16 refuses a PostgreSQL 17 server.
 Wait until `aws ecs list-tasks --cluster <cluster> --family <namePrefix><N>-bootstrap` lists no task, then apply again.
 The bootstrap then analyzes only the tables that still have no statistics, and the update continues.
 
@@ -277,7 +278,7 @@ If AWS offers it later, load it by hand:
 
 3. Apply the next Dispatch `image`.
    A new `image` runs the bootstrap again, and the bootstrap creates the extension before the service starts that image.
-   To move sooner, run `CREATE EXTENSION pg_textsearch` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
+   To move to BM25 sooner, run `CREATE EXTENSION pg_textsearch` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
    A restart of Dispatch before that statement only logs it, and Dispatch ranks with the built-in search until the restart after it.
 
 If the server refuses to create the extension, the bootstrap writes the server's error to `/ecs/<namePrefix><N>-bootstrap` and the update continues without it.
