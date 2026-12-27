@@ -18,7 +18,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
@@ -185,7 +187,7 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 		}
 	}
 	text := first.markdown()
-	for _, want := range []string{"| Ran in this job | 5 |", "| Skipped in this job | 1 |", "| Results Bazel copied from its cache, not runs | 1 |", "| Tests with no key (not reusable) | 1 |", "go:linkname"} {
+	for _, want := range []string{"| Ran in this job | 5 |", "| Skipped in this job | 1 |", "| Results Bazel copied from its cache, not runs | 1 |", "has to run | 1 |", "go:linkname"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the report lacks %q:\n%s", want, text)
 		}
@@ -402,7 +404,7 @@ func TestTheTableCountsSubtestsApartAndSharedStateOverTopLevelTests(t *testing.T
 		t.Fatalf("the subtest TestA/sub got no candidate pass of its own: %v", err)
 	}
 	text := r.markdown()
-	for _, want := range []string{"| Tests and subtests | 6 |", "| Of those, subtests | 3 |", "| Ran in this job | 3 |", "| Skipped in this job | 1 |",
+	for _, want := range []string{"| Tests and subtests of this target | 6 |", "| Of the tests, subtests | 3 |", "| Ran in this job | 3 |", "| Skipped in this job | 1 |",
 		"| Results Bazel copied from its cache, not runs | 1 |", "| Not run in this job | 1 |",
 		"| Groups of top-level tests that share a written variable (report only) | 1 |", "| Top-level tests in those groups | 2 |",
 		"| Largest group | 2 |", "p.state: 2 tests reach it"} {
@@ -448,7 +450,7 @@ func TestKeysWithoutThePlatformAreLocalAndNeverCompared(t *testing.T) {
 	if _, ok, _ := st.Get(context.Background(), passKey(target, "TestRan", "k1")); ok || r.written != 0 {
 		t.Fatal("a job with local keys stored a pass")
 	}
-	if text := r.markdown(); !strings.Contains(text, "local, as the job has no LEGION_PLATFORM") {
+	if text := r.markdown(); !strings.Contains(text, "**Nothing was compared:** the job has no LEGION_PLATFORM") || strings.Contains(text, "has to run") {
 		t.Fatalf("the report does not say its keys are local:\n%s", text)
 	}
 	t.Setenv("LEGION_PLATFORM", "digest")
@@ -510,40 +512,40 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 			}
 		}
 	}
-	expect("on a first run", ci(), "| Tests with no key (not reusable) | 0 |", "| Candidate passes written | 1 |", "Bazel ran 1 shard attempts of the target",
+	expect("on a first run", ci(), "what the test uses: has to run | 0 |", "| Candidate passes written | 1 |", "Bazel ran 1 shard attempts of the target",
 		"Not counted: the results of sub_test_shard_5.")
 	from.bep = bep
 	keysAgree(t, dir, from)
 	// pure.go is in the library's sources, and a constraint leaves it out of the binary, so no declaration of
 	// it is in a key. The test gets the file, so its content is.
 	write("pkg/sub/pure.go", "//go:build !cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
-	expect("after an edit to the file Bazel leaves out", ci(), "| An unchanged key would have covered | 0 |")
-	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
+	expect("after an edit to the file Bazel leaves out", ci(), "need not run again | 0 |")
+	expect("with no edit", ci(), "need not run again | 1 |")
 	write("pkg/sub/nobody.go", "//go:build !cgo\n\npackage sub\n\nfunc Write() {}\n")
-	expect("after a new file that the test does not get", ci(), "| An unchanged key would have covered | 1 |")
+	expect("after a new file that the test does not get", ci(), "need not run again | 1 |")
 	if err := os.Remove(filepath.Join(dir, "bazel", "go", "wrapper.sh")); err != nil {
 		t.Fatal(err)
 	}
-	expect("without a file that the test gets", ci(), "| **No test has a key, so none could be reused:** the test gets bazel/go/wrapper.sh, which cannot be read")
+	expect("without a file that the test gets", ci(), "**No test has a key, so nothing could be compared:** the test gets bazel/go/wrapper.sh, which cannot be read")
 	write("bazel/go/wrapper.sh", "bazel/go/wrapper.sh")
 	write("pkg/sub/cgo.go", "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
-	expect("after an edit to the file Bazel compiles", ci(), "| An unchanged key would have covered | 0 |")
-	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
+	expect("after an edit to the file Bazel compiles", ci(), "need not run again | 0 |")
+	expect("with no edit", ci(), "need not run again | 1 |")
 	write("pkg/sub/more.txt", "two\n")
-	expect("after an edit to a file that Bazel can embed and the go command does not list", ci(), "| Tests with no key (not reusable) | 0 |", "| An unchanged key would have covered | 0 |")
+	expect("after an edit to a file that Bazel can embed and the go command does not list", ci(), "what the test uses: has to run | 0 |", "need not run again | 0 |")
 	// The test uses Read alone, so another function of the same file is in no key, until the test reads the file.
 	const source = "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n"
 	write("pkg/sub/cgo.go", source+"\nfunc Unused() {}\n")
-	expect("after a new function that the test does not use", ci(), "| An unchanged key would have covered | 1 |")
+	expect("after a new function that the test does not use", ci(), "need not run again | 1 |")
 	// It uses nothing of spare.go, so no declaration there is in its key, and the file's build constraint is.
 	write("pkg/sub/spare.go", "//go:build cgo || other\n\npackage sub\n\nfunc Spare() {}\n")
-	expect("after an edit to a build constraint that still holds", ci(), "| An unchanged key would have covered | 0 |")
-	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
+	expect("after an edit to a build constraint that still holds", ci(), "need not run again | 0 |")
+	expect("with no edit", ci(), "need not run again | 1 |")
 	write("pkg/sub/sub_test.go", "package sub\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestRead(t *testing.T) { _, _ = os.ReadFile(\"cgo.go\"); _ = Read() }\n")
-	expect("after an edit to the test", ci(), "| An unchanged key would have covered | 0 |")
-	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
+	expect("after an edit to the test", ci(), "need not run again | 0 |")
+	expect("with no edit", ci(), "need not run again | 1 |")
 	write("pkg/sub/cgo.go", source)
-	expect("after an edit to the text of a compiled file that the test reads", ci(), "| An unchanged key would have covered | 0 |")
+	expect("after an edit to the text of a compiled file that the test reads", ci(), "need not run again | 0 |")
 	raw, err := os.ReadFile(bep)
 	if err != nil {
 		t.Fatal(err)
@@ -552,7 +554,7 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	if err := os.WriteFile(bep, append(raw, flagged+"\n"...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	expect("with a Starlark flag", ci(), "| **No test has a key, so none could be reused:** the bazel command holds --@@rules_go+//go/config:tags=[memory]")
+	expect("with a Starlark flag", ci(), "**No test has a key, so nothing could be compared:** the bazel command holds --@@rules_go+//go/config:tags=[memory]")
 	c.set("//pkg/sub:sub", "embedsrcs", []string{"//pkg/sub:more.txt"})
 	from = c.write(dir)
 	expect("where Bazel does not embed what the source names", ci(), "Bazel does not embed pkg/sub/data.txt into the test's own package")
@@ -614,7 +616,7 @@ func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
 		"-bazel-runfiles", from.runfiles, "-bazel-repos", from.repos, "-store", t.TempDir(), "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	for _, want := range []string{"| **No test has a key, so none could be reused:** ", "is not a version testkeys has audited"} {
+	for _, want := range []string{"**No test has a key, so nothing could be compared:** ", "is not a version testkeys has audited"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the report lacks %q:\n%s", want, out.String())
 		}
@@ -750,34 +752,86 @@ func keysAgree(t *testing.T, dir string, from bazelOutput) {
 	}
 }
 
-// A report whose every test has no key says so and why before anything else, since a count alone
-// reads like any other number.
-func TestAReportWithNoKeyAtAllSaysSoFirst(t *testing.T) {
+// What a reader meets after the two sentences that say what the report is: the counts, or in their
+// place why there are none. Numbers that were not compared are never shown as if they had been.
+func TestTheReportStartsWithItsCountsOrWithWhyThereAreNone(t *testing.T) {
 	first := func(r *report) string {
 		t.Helper()
-		for _, line := range strings.Split(r.markdown(), "\n") {
-			if strings.HasPrefix(line, "|") || strings.HasPrefix(line, "**") {
-				return line
-			}
+		r.target = target
+		text := r.markdown()
+		if !strings.Contains(text, "**Nothing was skipped:**") {
+			t.Errorf("the report does not say that nothing was skipped:\n%s", text)
 		}
-		t.Fatal("the report holds no table and no statement")
-		return ""
+		_, after, _ := strings.Cut(text, "cannot fail the job.\n\n")
+		line, _, _ := strings.Cut(after, "\n")
+		return line
 	}
-	none := []keys.TestKey{{Name: "TestA", Unknown: "a | b"}, {Name: "TestB", Unknown: "a | b"}, {Name: "TestC", Unknown: "c"}}
-	const said = "| **No test has a key, so none could be reused:** "
-	if got, want := first(&report{target: target, keys: &keys.Result{Tests: none}}), said+`a \| b (and 1 more reason, below) | 3 |`; got != want {
-		t.Errorf("the table starts with\n%s\nand not\n%s", got, want)
-	}
-	if got := first(&report{target: target, keys: &keys.Result{}}); !strings.HasPrefix(got, said+"the binary holds no test") {
-		t.Errorf("the table of a binary with no test starts with\n%s", got)
-	}
+	none := []keys.TestKey{{Name: "TestA", Unknown: "a"}, {Name: "TestB", Unknown: "a"}, {Name: "TestC", Unknown: "c"}}
 	some := append(slices.Clone(none), keys.TestKey{Name: "TestD", Key: "d"})
-	if got, want := first(&report{target: target, keys: &keys.Result{Tests: some}}), "| Tests with no key (not reusable) | 3 |"; got != want {
-		t.Errorf("the table of a target with one keyed test starts with\n%s\nand not\n%s", got, want)
+	for name, c := range map[string]struct {
+		r    *report
+		want string
+	}{
+		"one test has a key":            {&report{keys: &keys.Result{Tests: some}}, "| Tests and subtests of this target | 4 |"},
+		"no test has a key":             {&report{keys: &keys.Result{Tests: none}}, "**No test has a key, so nothing could be compared:** a (and 1 more reason, below)"},
+		"the binary holds no test":      {&report{keys: &keys.Result{}}, "**No test has a key, so nothing could be compared:** the binary holds no test"},
+		"the keys are the job's own":    {&report{keys: &keys.Result{Tests: some}, local: true}, "**Nothing was compared:** the job has no LEGION_PLATFORM, so its keys are its own."},
+		"the build could not be read":   {&report{err: os.ErrNotExist}, "**There is no table for this run:** file does not exist"},
+		"the results could not be read": {&report{keys: &keys.Result{Tests: some}, err: os.ErrInvalid}, "**There is no table for this run:** invalid argument"},
+	} {
+		if got := first(c.r); got != c.want {
+			t.Errorf("%s: the report starts with\n%s\nand not\n%s", name, got, c.want)
+		}
 	}
-	if got := first(&report{target: target, err: os.ErrNotExist}); !strings.HasPrefix(got, "**No test has a key, so none could be reused:** file does not exist") {
-		t.Errorf("the report of a build that could not be read starts with\n%s", got)
+}
+
+func TestTheReportNamesTheTestsWhoseKeyIsNew(t *testing.T) {
+	tests, out := manyTests(60)
+	st := store.NewMemory()
+	compareOver(tests[:3], out, st, "earlier")
+	text := compareOver(tests, out, st, "later").markdown()
+	for _, want := range []string{"need not run again | 3 |", "Key not seen in a run that passed: has to run | 57 |", "- `TestNumber003`\n", "- `TestNumber052`\n- and 7 more\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the report lacks %q:\n%s", want, text)
+		}
 	}
+	if strings.Contains(text, "`TestNumber002`") {
+		t.Error("the report names a test as one that has to run although its key is unchanged")
+	}
+}
+
+// heldStore holds every call until the test lets them all go.
+type heldStore struct {
+	held    atomic.Int64
+	release chan struct{}
+}
+
+func (h *heldStore) wait() {
+	h.held.Add(1)
+	<-h.release
+}
+
+func (h *heldStore) Get(context.Context, string) ([]byte, bool, error) {
+	h.wait()
+	return nil, false, nil
+}
+
+func (h *heldStore) Put(context.Context, string, []byte) error {
+	h.wait()
+	return nil
+}
+
+func TestTheStoreNeverHasMoreCallsAtOnceThanItsWorkers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tests, out := manyTests(5 * storeWorkers)
+		st := &heldStore{release: make(chan struct{})}
+		go compareOver(tests, out, st, "abc123")
+		synctest.Wait()
+		if got := st.held.Load(); got != storeWorkers {
+			t.Errorf("with no call answered the store holds %d calls, want %d", got, storeWorkers)
+		}
+		close(st.release)
+	})
 }
 
 // overlap counts the calls a fake store has in flight and holds each of them on a channel until
@@ -947,7 +1001,7 @@ func TestEveryStoreCallThatFailedIsCountedUnderManyWorkers(t *testing.T) {
 	if r.written != len(tests)-7 {
 		t.Fatalf("the run wrote %d passes, want %d: a write that failed is no pass", r.written, len(tests)-7)
 	}
-	if text := r.markdown(); !strings.Contains(text, "| Store calls that failed | 17 |") {
+	if text := r.markdown(); !strings.Contains(text, "**17 calls to the store of earlier runs failed,**") {
 		t.Fatalf("the table does not count the failed calls:\n%s", text)
 	}
 	if f.peak() < 2 {
@@ -1017,7 +1071,7 @@ func TestAPassIsWrittenAgainOnlyByAnotherKindOfRun(t *testing.T) {
 	}
 	kept := ran("pull_request", "refs/pull/14503/merge", "and-again")
 	text := kept.markdown()
-	for _, want := range []string{"| Candidate passes written | 0 |", "| Already stored, not written again | 1 |", "| An unchanged key would have covered | 1 |"} {
+	for _, want := range []string{"| Candidate passes written | 0 |", "| Already stored, not written again | 1 |", "| Key unchanged since a run that passed: need not run again | 1 |", "| Key not seen in a run that passed: has to run | 0 |"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the table lacks %q:\n%s", want, text)
 		}

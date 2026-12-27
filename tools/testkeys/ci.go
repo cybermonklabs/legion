@@ -241,10 +241,12 @@ func (c *common) builtBy(ctx context.Context, st store.Store, root, target strin
 }
 
 func (r *report) run(ctx context.Context, c *common, st store.Store, root string, from bazelOutput, reports, commit string) error {
+	start := time.Now()
 	b, err := c.builtBy(ctx, st, root, r.target, from)
 	if err != nil {
 		return err
 	}
+	r.reading = time.Since(start)
 	r.differ, r.apart = b.differ, b.run.apart
 	if r.keys, err = runIn(ctx, b.engine, root, b.bin); err != nil {
 		return err
@@ -253,7 +255,9 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root string
 		return err
 	}
 	r.tree, r.treeErr = treeOf(ctx, root)
+	start = time.Now()
 	r.compare(ctx, st, r.target, commit)
+	r.comparing = time.Since(start)
 	return nil
 }
 
@@ -292,6 +296,9 @@ type report struct {
 	local    bool
 	failures int
 	err      error
+
+	reading   time.Duration
+	comparing time.Duration
 }
 
 func (r *report) outcomes(attempts []attempt, reports, target string) error {
@@ -652,14 +659,18 @@ func (r *report) groupRows(b *strings.Builder) []keys.Join {
 	return vars
 }
 
-// noKeyReason is why the most tests of a binary have no key, as one cell of a table.
+// byCount are the reasons, the one of the most tests first.
+func byCount(reasons map[string][]string) []string {
+	return slices.SortedFunc(maps.Keys(reasons), func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(reasons[b]), len(reasons[a])), cmp.Compare(a, b))
+	})
+}
+
 func noKeyReason(reasons map[string][]string) string {
 	if len(reasons) == 0 {
 		return "the binary holds no test"
 	}
-	names := slices.SortedFunc(maps.Keys(reasons), func(a, b string) int {
-		return cmp.Or(cmp.Compare(len(reasons[b]), len(reasons[a])), cmp.Compare(a, b))
-	})
+	names := byCount(reasons)
 	text := names[0]
 	switch more := len(names) - 1; more {
 	case 0:
@@ -668,19 +679,36 @@ func noKeyReason(reasons map[string][]string) string {
 	default:
 		text += fmt.Sprintf(" (and %d more reasons, below)", more)
 	}
-	return strings.NewReplacer("|", "\\|", "\n", " ").Replace(text)
+	return strings.ReplaceAll(text, "\n", " ")
+}
+
+// listed are the names of at most fifty tests, one line each.
+func listed(b *strings.Builder, names []string) {
+	const most = 50
+	for i, name := range names {
+		if i == most {
+			fmt.Fprintf(b, "- and %d more\n", len(names)-most)
+			return
+		}
+		fmt.Fprintf(b, "- `%s`\n", name)
+	}
 }
 
 func (r *report) markdown() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "### Test keys of `%s` (shadow)\n\n", r.target)
-	if r.keys == nil {
-		fmt.Fprintf(&b, "**No test has a key, so none could be reused:** %v\n\n", r.err)
-		b.WriteString("Every test ran as it would without this step; the step only reports.\n")
+	fmt.Fprintf(&b, "### Which tests of `%s` this change can affect\n\n", r.target)
+	b.WriteString("For each test this compares a key, a hash of all that the test can use, with the keys of earlier runs that passed: a test whose key is unchanged would not have to run again. ")
+	b.WriteString("**Nothing was skipped:** this is a report alone, every test ran as it would without it, and it cannot fail the job.\n\n")
+	if r.err != nil {
+		fmt.Fprintf(&b, "**There is no table for this run:** %v\n\n", r.err)
 		return b.String()
 	}
-	b.WriteString("Every test ran as it would without this step; the step only reports.\n\n")
 	total, subtests, ran, skipped, cachedOnly, notRun := 0, 0, 0, 0, 0, 0
+	covered := map[string]bool{}
+	for _, name := range r.covered {
+		covered[name] = true
+	}
+	var fresh []string
 	reasons := map[string][]string{}
 	for _, t := range r.keys.Tests {
 		total++
@@ -697,32 +725,65 @@ func (r *report) markdown() string {
 		default:
 			cachedOnly++
 		}
-		if t.Key == "" {
+		switch {
+		case t.Key == "":
 			reasons[t.Unknown] = append(reasons[t.Unknown], t.Name)
+		case !covered[t.Name]:
+			fresh = append(fresh, t.Name)
 		}
 	}
 	unknown := 0
 	for _, names := range reasons {
 		unknown += len(names)
 	}
-	s := r.keys.Stats
-	head := "Tests with no key (not reusable)"
-	if unknown == total {
-		head = "**No test has a key, so none could be reused:** " + noKeyReason(reasons)
+	failures := r.keys.Stats.StoreErrors + r.failures
+	switch {
+	case unknown == total:
+		fmt.Fprintf(&b, "**No test has a key, so nothing could be compared:** %s\n\n", noKeyReason(reasons))
+	case r.local:
+		b.WriteString("**Nothing was compared:** the job has no LEGION_PLATFORM, so its keys are its own.\n\n")
+	default:
+		fmt.Fprintf(&b, "| Tests and subtests of this target | %d |\n|---|---:|\n", total)
+		fmt.Fprintf(&b, "| Key unchanged since a run that passed: need not run again | %d |\n", len(r.covered))
+		fmt.Fprintf(&b, "| Key not seen in a run that passed: has to run | %d |\n", len(fresh))
+		fmt.Fprintf(&b, "| No key, since the tool cannot tell what the test uses: has to run | %d |\n\n", unknown)
+		if failures > 0 {
+			fmt.Fprintf(&b, "**%d calls to the store of earlier runs failed,** so tests can be missing from the second row.\n\n", failures)
+		}
+		if len(r.wrong) > 0 {
+			fmt.Fprintf(&b, "**Failed here although the key is unchanged since a run that passed:** %s. Such a test is flaky, or its key misses something.\n\n", strings.Join(r.wrong, ", "))
+		}
+		if len(fresh) > 0 {
+			fmt.Fprintf(&b, "<details><summary>The %d tests that have to run for their key</summary>\n\n", len(fresh))
+			listed(&b, fresh)
+			b.WriteString("\n</details>\n\n")
+		}
 	}
-	fmt.Fprintf(&b, "| %s | %d |\n|---|---:|\n", head, unknown)
-	fmt.Fprintf(&b, "| Tests and subtests | %d |\n", total)
-	fmt.Fprintf(&b, "| Of those, subtests | %d |\n", subtests)
+	if len(reasons) > 0 {
+		b.WriteString("<details><summary>Why tests have no key</summary>\n\n")
+		for _, reason := range byCount(reasons) {
+			fmt.Fprintf(&b, "- %d: %s (for example %s)\n", len(reasons[reason]), reason, reasons[reason][0])
+		}
+		b.WriteString("\n</details>\n\n")
+	}
+	if len(r.differ) > 0 {
+		b.WriteString("<details><summary>Packages that Bazel builds otherwise than the analysis reads them</summary>\n\n")
+		for _, name := range slices.Sorted(maps.Keys(r.differ)) {
+			fmt.Fprintf(&b, "- %s\n", r.differ[name])
+		}
+		b.WriteString("\n</details>\n\n")
+	}
+	s := r.keys.Stats
+	b.WriteString("<details><summary>Numbers for those who work on this report</summary>\n\n")
+	fmt.Fprintf(&b, "| Of the tests, subtests | %d |\n|---|---:|\n", subtests)
 	fmt.Fprintf(&b, "| Ran in this job | %d |\n", ran)
 	fmt.Fprintf(&b, "| Skipped in this job | %d |\n", skipped)
 	fmt.Fprintf(&b, "| Results Bazel copied from its cache, not runs | %d |\n", cachedOnly)
 	fmt.Fprintf(&b, "| Not run in this job | %d |\n", notRun)
-	fmt.Fprintf(&b, "| An unchanged key would have covered | %d |\n", len(r.covered))
-	fmt.Fprintf(&b, "| Of those, failed in this job | %d |\n", len(r.wrong))
 	joins := r.groupRows(&b)
 	fmt.Fprintf(&b, "| Candidate passes written | %d |\n", r.written)
-	fmt.Fprintf(&b, "| Already stored, not written again | %d |\n\n", r.kept)
-	fmt.Fprintf(&b, "| Packages in the test binary | %d |\n|---|---:|\n", s.Packages)
+	fmt.Fprintf(&b, "| Already stored, not written again | %d |\n", r.kept)
+	fmt.Fprintf(&b, "| Packages in the test binary | %d |\n", s.Packages)
 	fmt.Fprintf(&b, "| Of our own modules | %d |\n", s.Own)
 	fmt.Fprintf(&b, "| Analysed in this job | %d |\n", s.Analysed)
 	fmt.Fprintf(&b, "| Read from the store | %d |\n", s.FromStore)
@@ -731,14 +792,11 @@ func (r *report) markdown() string {
 	if s.KeysFromStore {
 		keysFrom = "read from the store"
 	}
-	if r.local {
-		keysFrom += "; local, as the job has no LEGION_PLATFORM, so no key was compared and no pass written"
-	}
 	fmt.Fprintf(&b, "| Test keys | %s |\n", keysFrom)
 	fmt.Fprintf(&b, "| Store | %s |\n", r.storeKind())
 	fmt.Fprintf(&b, "| Tree of the checkout the job tested | %s |\n", r.treeCell())
-	fmt.Fprintf(&b, "| Store calls that failed | %d |\n", s.StoreErrors+r.failures)
-	fmt.Fprintf(&b, "| Seconds of analysis | %.1f |\n\n", s.Seconds)
+	fmt.Fprintf(&b, "| Store calls that failed | %d |\n", failures)
+	fmt.Fprintf(&b, "| Seconds to read the build, to analyse it and to compare | %.1f + %.1f + %.1f |\n\n", r.reading.Seconds(), s.Seconds, r.comparing.Seconds())
 	fmt.Fprintf(&b, "Bazel ran %d shard attempts of the target, %d of them copied from its cache.\n\n", r.shards, r.cached)
 	if r.noReport > 0 {
 		fmt.Fprintf(&b, "%d of them left no test report, so their tests count as not run.\n\n", r.noReport)
@@ -746,34 +804,8 @@ func (r *report) markdown() string {
 	if len(r.apart) > 0 {
 		fmt.Fprintf(&b, "Not counted: the results of %s. Each is named like a shard of the target, but the target's arguments do not make it one, so it is a test of its own.\n\n", strings.Join(r.apart, ", "))
 	}
-	if len(reasons) > 0 {
-		b.WriteString("<details><summary>Why tests are not reusable</summary>\n\n")
-		var list []string
-		for reason := range reasons {
-			list = append(list, reason)
-		}
-		sort.Slice(list, func(i, j int) bool {
-			return len(reasons[list[i]]) > len(reasons[list[j]]) || len(reasons[list[i]]) == len(reasons[list[j]]) && list[i] < list[j]
-		})
-		for _, reason := range list {
-			fmt.Fprintf(&b, "- %d: %s (for example %s)\n", len(reasons[reason]), reason, reasons[reason][0])
-		}
-		b.WriteString("\n</details>\n\n")
-	}
-	if len(r.differ) > 0 {
-		b.WriteString("<details><summary>Packages Bazel builds otherwise than the analysis reads them, and so are not reusable</summary>\n\n")
-		var names []string
-		for name := range r.differ {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			fmt.Fprintf(&b, "- %s\n", r.differ[name])
-		}
-		b.WriteString("\n</details>\n\n")
-	}
 	if len(joins) > 0 {
-		b.WriteString("<details><summary>Variables that join the most tests</summary>\n\n")
+		b.WriteString("Variables that join the most tests:\n\n")
 		sort.SliceStable(joins, func(i, j int) bool { return joins[i].Tests > joins[j].Tests })
 		for i, j := range joins {
 			if i == 10 {
@@ -782,13 +814,8 @@ func (r *report) markdown() string {
 			}
 			fmt.Fprintf(&b, "- %s: %d tests reach it\n", j.ID, j.Tests)
 		}
-		b.WriteString("\n</details>\n\n")
+		b.WriteString("\n")
 	}
-	if len(r.wrong) > 0 {
-		fmt.Fprintf(&b, "A stored pass covers these failing tests: %s\n\n", strings.Join(r.wrong, ", "))
-	}
-	if r.err != nil {
-		fmt.Fprintf(&b, "The report is incomplete: %v\n\n", r.err)
-	}
+	b.WriteString("</details>\n\n")
 	return b.String()
 }

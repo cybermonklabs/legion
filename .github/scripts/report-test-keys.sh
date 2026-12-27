@@ -8,7 +8,7 @@ set -euo pipefail
 
 target=${1:?usage: report-test-keys.sh //<package>:<go test target>}
 # The step's timeout-minutes is the backstop: the runner then writes no reason to the summary.
-seconds=90
+seconds=${TEST_KEYS_SECONDS:-90}
 # The job's own timeout-minutes, and what the steps after this one need of it.
 job_minutes=100
 reserve_minutes=10
@@ -27,9 +27,9 @@ finish() {
   [[ -z $child ]] || kill -TERM "$child" 2>/dev/null || true
   case $status in
     0) exit 0 ;;
-    124 | 137) how="did not end in the $seconds seconds that this report may take" ;;
+    124) how="did not end in the $seconds seconds that this report may take" ;;
     130 | 143) how='was stopped: the run was cancelled, or the step reached its limit' ;;
-    *) how="failed with exit code $status; the log of this step says why" ;;
+    *) how="failed with exit code $status, and the log of this step says why" ;;
   esac
   say "**There is no table of the test keys of \`$target\`:** $doing $how. It is a report alone, so no test and no result of this job depends on it."
   exit "$status"
@@ -45,7 +45,12 @@ step() {
   local from=$SECONDS left=$((seconds - SECONDS))
   timeout --kill-after=5 "$((left > 0 ? left : 1))" "$@" &
   child=$!
-  wait "$child"
+  wait "$child" || {
+    local status=$?
+    # timeout answers 137 where it had to kill the command, and that is the time as well.
+    ((status != 137 || SECONDS - from < left)) || status=124
+    return "$status"
+  }
   child=
   printf '%s: %d s\n' "$doing" "$((SECONDS - from))" >&2
 }

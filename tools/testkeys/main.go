@@ -14,7 +14,7 @@
 // also compares the Go files of each package with those Bazel compiles, from the cquery output
 // -bazel-cquery names, and takes a package that differs as one no test that links it can be keyed
 // by, since the analysis would not see what the binary runs. Where no test of the target has a key,
-// the report starts by saying so and why. A <package> is a directory from the
+// or the table cannot be made, the report says so and why in its place. A <package> is a directory from the
 // repository's root, such as ./packages/envoy/internal/cistore. Summaries and keys are kept in the
 // store -store names: a directory, or the HTTP address of a bazel-remote cache.
 //
