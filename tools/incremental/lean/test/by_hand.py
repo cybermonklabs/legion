@@ -111,10 +111,26 @@ def main():
 
     # Test 5: one question, two modules, two answers
     pairs = [(a, b) for a in asked for b in asked if a < b]
-    two = [(a, b, q) for a, b in pairs for q in asked[a].keys() & asked[b].keys() if asked[a][q] != asked[b][q]]
-    differ = sum(lean.one(json.loads(q), a) == asked[a][q] and lean.one(json.loads(q), b) == asked[b][q] for a, b, q in two)
-    seen = f"{len(two)} questions differ in {len(pairs)} pairs of modules"
-    check("an answer for one module is not given to another (test 5)", two and differ == len(two), seen)
+    two, own_answer = 0, 0
+    for a, b in pairs:
+        questions = [q for q in asked[a].keys() & asked[b].keys() if asked[a][q] != asked[b][q]]
+        two += len(questions)
+        for unit in (a, b) if questions else ():
+            given = lean.answer(*map(json.loads, questions), asker=unit)
+            own_answer += sum(g["answer"] == asked[unit][q] for q, g in zip(questions, given, strict=True))
+    seen = f"{two} questions differ in {len(pairs)} pairs of modules"
+    check("an answer for one module is not given to another (test 5)", two and own_answer == 2 * two, seen)
+
+    # The order of the imports: `Garden.SeedsUsed` imports `Garden.Seeds`, then `Garden.Shed`
+    listed = own("modules", "")
+    used = project / "Garden/SeedsUsed.lean"
+    text = used.read_text()
+    before = lean.one(own("sees", "Garden.SeedsUsed")), lean.one(listed, "Garden.SeedsUsed")
+    used.write_text(text.replace("import Garden.Seeds\nimport Garden.Shed\n", "import Garden.Shed\nimport Garden.Seeds\n"))
+    after = lean.one(own("sees", "Garden.SeedsUsed")), lean.one(listed, "Garden.SeedsUsed")
+    used.write_text(text)
+    check("two imports that change places change the list", None not in before + after and before[1] != after[1])
+    check("so what the module sees must show their order", before[0] != after[0])
 
     # Test 11: `Garden.Near` looks for `rake` in `Garden.Shed` first and does not find it there
     nearer = own("resolve", "Garden.Shed.rake @privateConst")
@@ -129,7 +145,6 @@ def main():
     check("so an answer for all from before the import was compiled must not be used after it (test 11)", before[0] != after[0])
 
     # Test 1: an empty module before the others
-    listed = own("modules", "")
     check("the compile asked for the list of its imports", json.dumps(listed) in asked["Garden.Count"])
     before = lean.one(listed), lean.one(own("sees", "Garden.Count")), lean.one(listed, "Garden.Count")
     (project / "Garden/Empty.lean").write_text("/-! Nothing. -/\n")

@@ -6,6 +6,7 @@ The plug-in with one thing left out on purpose, to show that the tests can fail:
 - `order`: what a module sees forgets the order of the imports.
 - `empty`: what a module sees forgets the modules that declare nothing.
 - `deaf`: the answer for all to a name is always the same, whatever the project gives under it.
+- `shared`: every module gets the answers of the module that asked first.
 -/
 
 open Lean Lean.ModuleUsage Lake.Usage
@@ -20,4 +21,11 @@ def main (args : List String) : IO UInt32 := do
       LeanPlug.standpoint {c with modules := c.modules.filter fun m => !m.loaded.contrib.consts.isEmpty}
   | "deaf" => LeanPlug.serve backend (forAll := fun q =>
       if q.kind == .resolve || q.kind == .const then return .absent else backend.records.free backend.githash q)
+  | "shared" =>
+    let first ← IO.mkRef none
+    LeanPlug.serve {backend with seen := fun m => do
+      if let some a ← first.get then return .ok a
+      let seen ← backend.seen m
+      if let .ok a := seen then first.set (some a)
+      return seen}
   | _ => IO.eprintln s!"no fault is named {fault}"; return 2
