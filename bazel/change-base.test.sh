@@ -68,64 +68,27 @@ check "a run beside a replacement of the commit writes the commit's text, not th
 
 links_repo=$work/links
 git_fixture init -q "$links_repo"
-mkdir -p "$links_repo/skills/query" "$links_repo/packages/plugin/skills" "$links_repo/tools"
-printf 'select id from entries;\n' > "$links_repo/skills/query/read.sql"
-printf '#!/bin/sh\nprintf producer\n' > "$links_repo/tools/producer"
-chmod 755 "$links_repo/tools/producer"
-ln -s ../../../skills/query "$links_repo/packages/plugin/skills/query"
-ln -s skills/query/read.sql "$links_repo/a-forward.sql"
+mkdir -p "$links_repo/skills"
+printf 'select id from entries;\n' > "$links_repo/skills/read.sql"
+ln -s skills/read.sql "$links_repo/alias.sql"
 git_fixture -C "$links_repo" add -A
 git_fixture -C "$links_repo" commit -q -m links
 links_commit=$(git_fixture -C "$links_repo" rev-parse HEAD)
-printf 'current tree substitution\n' > "$links_repo/skills/query/read.sql"
 
-status=0
-output=$(bash "$change_base" --local-commit --preserve-symlinks "$links_repo" "$links_commit" "$work/links-out" . 2>&1) ||
-  status=$?
-check "opted-in root selection retains historical links (exit $status: $output)" "$(is "$status" 0)"
-check "directory alias keeps original link text" \
-  "$(is "$(readlink "$work/links-out/files/packages/plugin/skills/query" 2>/dev/null || true)" ../../../skills/query)"
-check "forward file alias keeps original link text" \
-  "$(is "$(readlink "$work/links-out/files/a-forward.sql" 2>/dev/null || true)" skills/query/read.sql)"
-check "canonical source uses committed bytes rather than current bytes" \
-  "$(is "$(cat "$work/links-out/files/skills/query/read.sql" 2>/dev/null || true)" 'select id from entries;')"
-check "producer executable mode is retained" \
-  "$(is "$(stat -c %a "$work/links-out/files/tools/producer" 2>/dev/null || true)" 755)"
-
-status=0
-output=$(bash "$change_base" --local-commit "$links_repo" "$links_commit" "$work/default-links" a-forward.sql 2>&1) ||
-  status=$?
-check "default selection still refuses symbolic links" "$(is "$status" 1)"
-status=0
-output=$(bash "$change_base" --local-commit --preserve-symlinks "$links_repo" "$links_commit" "$work/omitted-target" a-forward.sql 2>&1) ||
-  status=$?
-check "opted-in selection refuses an omitted canonical target" "$(is "$status" 1)"
-
-ln -s ../outside.sql "$links_repo/escape.sql"
-git_fixture -C "$links_repo" add escape.sql
-git_fixture -C "$links_repo" commit -q -m escape
-escape_commit=$(git_fixture -C "$links_repo" rev-parse HEAD)
-status=0
-output=$(bash "$change_base" --local-commit --preserve-symlinks "$links_repo" "$escape_commit" "$work/escape" . 2>&1) ||
-  status=$?
-check "opted-in root selection refuses escaping links" "$(is "$status" 1)"
-
-archive=$script_dir/change-base-archive.sh
-for kind in fifo hardlink; do
-  payload=$work/archive-preserved-$kind
-  mkdir -p "$payload/files"
-  printf 'canonical\n' > "$payload/files/canonical"
-  case $kind in
-    fifo) mkfifo "$payload/files/special" ;;
-    hardlink) ln "$payload/files/canonical" "$payload/files/alias" ;;
-  esac
-  status=0
-  output=$(bash "$archive" --preserve-symlinks "$payload" 2>&1) || status=$?
-  check "opted-in archive refuses $kind entries" "$(is "$status" 1)"
-done
-
-status=0
-output=$(bash "$archive" --preserve-symlinks "$work/links-out" 2>&1) || status=$?
-check "opted-in archive packs preserved links (exit $status: $output)" "$(is "$status" 0)"
+refused() { # name, wanted exit, wanted words, options and paths...
+  local name=$1 want=$2 words=$3 status=0 output; shift 3
+  output=$(bash "$change_base" --local-commit "${options[@]}" "$links_repo" "$links_commit" "$work/refused" "$@" 2>&1) || status=$?
+  check "$name (exit $status: $output)" "$([ "$status" = "$want" ] && [[ $output == *"$words"* ]] && echo true || echo false)"
+}
+options=(--list-blobs)
+refused "a selected link is refused without --preserve-symlinks" 1 "not as a file" alias.sql
+options=(--preserve-symlinks)
+refused "--preserve-symlinks is refused without --list-blobs" 2 "--list-blobs" .
+options=(--oids-only)
+refused "--oids-only is refused without --list-blobs" 2 "--list-blobs" skills/
+options=(--list-blobs --exclude-path skills)
+refused "an excluded directory without its slash is refused" 1 "skills" skills/
+options=(--list-blobs --exclude-path skills/read.sql/)
+refused "an excluded file with a slash is refused" 1 "skills/read.sql/" skills/
 
 summary "change-base snapshots preserve default and historical source contracts"

@@ -224,18 +224,6 @@ class StageChangeBaseTest(unittest.TestCase):
                         self.assertEqual(entry.mode, 0o777 if name in links else 0o755 if name == "tools/producer.py" else 0o644)
                         self.assertFalse(entry.islnk())
         self.assertEqual(snapshots[0], snapshots[1])
-        direct = Path(self.temp.name) / "direct"
-        subprocess.run(
-            ["bash", self.stage.HERE / "change-base.sh", "--local-commit", "--preserve-symlinks",
-             "--exclude-path", excluded, self.root, commit, direct, "."],
-            check=True,
-        )
-        subprocess.run(
-            ["bash", self.stage.HERE / "change-base-archive.sh", "--preserve-symlinks", direct],
-            check=True,
-        )
-        with tarfile.open(fileobj=io.BytesIO(snapshots[0])) as outer:
-            self.assertEqual((direct / "files.tar").read_bytes(), outer.extractfile("files.tar").read())
         git_archive = subprocess.check_output(
             ["git", "-C", str(self.root), "archive", "--format=tar", commit],
             env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
@@ -310,13 +298,6 @@ class StageChangeBaseTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name):
                     self.stage.stage(self.root, commit, destination, False, "contract")
                 self.assertFalse(destination.exists())
-                direct = subprocess.run(
-                    ["bash", self.stage.HERE / "change-base.sh", "--local-commit", "--preserve-symlinks",
-                     *[arg for path in excluded for arg in ("--exclude-path", path)],
-                     self.root, commit, Path(self.temp.name) / f"invalid-direct-{number}", *paths],
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(direct.returncode, 1, direct.stderr)
 
     def test_opted_in_archive_rejects_submodule_entries(self):
         self.write("MODULE.bazel", b'change_base(name = "contract", archive = True, preserve_symlinks = True, paths = ["."])\n')
@@ -326,12 +307,6 @@ class StageChangeBaseTest(unittest.TestCase):
         self.git("commit", "-q", "--no-verify", "-m", "gitlink")
         with self.assertRaises(subprocess.CalledProcessError):
             self.stage.stage(self.root, self.git("rev-parse", "HEAD"), Path(self.temp.name) / "gitlink", False, "contract")
-        result = subprocess.run(
-            ["bash", self.stage.HERE / "change-base.sh", "--local-commit", "--preserve-symlinks",
-             self.root, self.git("rev-parse", "HEAD"), Path(self.temp.name) / "gitlink-direct", "."],
-            capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_preserve_symlinks_requires_archive_and_boolean(self):
         for attributes in (
@@ -363,17 +338,30 @@ class StageChangeBaseTest(unittest.TestCase):
                 self.assertIn("hard link", result.stderr)
                 self.assertFalse((payload / "files.tar").exists())
 
+    def test_exclusion_of_the_other_kind_fails_and_an_absent_one_drops_nothing(self):
+        self.write("a/kept.txt", b"kept\n")
+        self.write("a/left/out.txt", b"out\n")
+        for number, (entry, held) in enumerate([
+            ("a/left/", ["./a/kept.txt"]), ("a/left", None), ("a/kept.txt/", None),
+            ("a/kept.txt", ["./a/left/out.txt"]), ("absent/", ["./a/kept.txt", "./a/left/out.txt"]),
+        ]):
+            with self.subTest(entry=entry):
+                self.write("MODULE.bazel", f'change_base(name = "part", archive = True, paths = ["a/"], exclude_paths = ["{entry}"])\n'.encode())
+                commit = self.commit_all(f"exclusion {number}")
+                destination = Path(self.temp.name) / f"exclusion-{number}"
+                if held is None:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        self.stage.stage(self.root, commit, destination, False, "part")
+                    continue
+                self.stage.stage(self.root, commit, destination, False, "part")
+                with tarfile.open(destination / "part.tar") as outer, tarfile.open(fileobj=outer.extractfile("files.tar")) as files:
+                    self.assertEqual(files.getnames(), held)
+
     def test_opted_in_selection_refuses_missing_paths(self):
         self.write("MODULE.bazel", b'change_base(name = "contract", archive = True, preserve_symlinks = True, paths = ["missing/"])\n')
         commit = self.commit_all("missing selection")
         with self.assertRaises(subprocess.CalledProcessError):
             self.stage.stage(self.root, commit, Path(self.temp.name) / "missing", False, "contract")
-        result = subprocess.run(
-            ["bash", self.stage.HERE / "change-base.sh", "--local-commit", "--preserve-symlinks",
-             self.root, commit, Path(self.temp.name) / "missing-direct", "missing/"],
-            capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_materializer_refuses_unsafe_entries_without_host_writes(self):
         outside = Path(self.temp.name) / "outside"

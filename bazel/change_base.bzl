@@ -35,8 +35,10 @@ A change_base repository holds:
 preserve_symlinks requires archive = True and retains tracked symbolic links and 0644/0755
 source modes instead of normalizing regular files to 0644. Its snapshot manifest records the
 opt-in; snapshots without it retain their existing format. Link targets must resolve within the
-selected tree. The historical source consumer also verifies protected target closure.
-exclude_paths drops a path, or a directory's whole subtree, from paths before any of this.
+selected tree, and a path of paths that the base lacks fails the staging; without the opt-in
+such a path is skipped.
+exclude_paths drops a file, or with a final / a directory's whole subtree, before any of this.
+An entry that the base lacks drops nothing, and one of the other kind fails the staging.
 Without preserve_symlinks, selected non-regular files still fail the run.
 The :base target holds state as its file and the other outputs as runfiles.
 

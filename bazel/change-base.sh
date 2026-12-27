@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: change-base.sh [--local-commit] [--list-blobs] [--oids-only] [--preserve-symlinks] [--exclude-path <path>]... [--suffix <suffix>]... [--name <pattern>]... <checkout> <commit> <out> <path>..."
+usage="usage: change-base.sh [--local-commit] [--list-blobs [--oids-only] [--preserve-symlinks]] [--exclude-path <path>]... [--suffix <suffix>]... [--name <pattern>]... <checkout> <commit> <out> <path>..."
 fail() {
   echo "change-base.sh: $*" >&2
   exit 1
@@ -51,6 +51,10 @@ if [ "$#" -lt 4 ]; then
   echo "$usage" >&2
   exit 2
 fi
+if ! "$list_blobs" && { "$oids_only" || "$preserve_symlinks"; }; then
+  echo "change-base.sh: --oids-only and --preserve-symlinks need --list-blobs; $usage" >&2
+  exit 2
+fi
 checkout=$1 commit=$2 out=$3
 shift 3
 
@@ -64,10 +68,10 @@ for variable in $local_variables; do
 done
 export GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
-for path in "${excluded_paths[@]}"; do
+for path in ${excluded_paths[@]+"${excluded_paths[@]}"}; do
   [ "$path" != "." ] || fail "exclude-path must be below the repository root"
 done
-for path in "$@" "${excluded_paths[@]}"; do
+for path in "$@" ${excluded_paths[@]+"${excluded_paths[@]}"}; do
   [ "$path" != "." ] || continue
   name=${path%/}
   if [[ -z $name || $name == /* || $name == */ || /$name/ == */../* || /$name/ == */./* || /$name/ == *//* ]]; then
@@ -81,14 +85,9 @@ git -C "$checkout" rev-parse --git-dir > /dev/null ||
   fail "$checkout is not a git checkout, and the change base is read from its objects"
 
 store=(git -C "$checkout")
-materialize_root=$checkout
 scratch=
 listing=
-selected=
-trap '[ -z "$listing" ] || rm -f -- "$listing"; [ -z "$selected" ] || rm -f -- "$selected"; [ -z "$scratch" ] || rm -rf -- "$scratch"' EXIT
-if "$preserve_symlinks" && ! "$list_blobs"; then
-  selected=$(mktemp)
-fi
+trap '[ -z "$listing" ] || rm -f -- "$listing"; [ -z "$scratch" ] || rm -rf -- "$scratch"' EXIT
 if "$local_commit"; then
   [[ $(GIT_NO_LAZY_FETCH=1 "${store[@]}" cat-file -t "$commit" 2> /dev/null) == commit ]] ||
     fail "the checkout does not hold change base $commit as a commit; fetch it before staging the snapshot"
@@ -101,16 +100,27 @@ elif ! "${store[@]}" cat-file -e "$commit^{commit}" 2> /dev/null; then
   git init -q --bare "$scratch"
   git -C "$scratch" remote add origin "$origin"
   store=(git -C "$checkout" --git-dir="$scratch")
-  materialize_root=$scratch
   "${store[@]}" fetch -q --no-tags --depth=1 --filter=blob:none origin "$commit" ||
     fail "the checkout lacks $commit, and the fetch of it from $origin failed"
   "${store[@]}" cat-file -e "$commit^{commit}" ||
     fail "the fetch of $commit from $origin did not bring it"
 fi
 
+for path in ${excluded_paths[@]+"${excluded_paths[@]}"}; do
+  entry=$("${store[@]}" --literal-pathspecs ls-tree --full-tree "$commit" -- "${path%/}") ||
+    fail "could not list $path at $commit"
+  [ -n "$entry" ] || continue
+  read -r _ type _ <<< "$entry"
+  case $type:$path in
+    tree:*/ | blob:*[!/]) ;;
+    tree:*) fail "--exclude-path $path names a directory at $commit; end it with /" ;;
+    *) fail "--exclude-path $path names a $type at $commit, not a directory; end it without /" ;;
+  esac
+done
+
 write_file() {
   local excluded
-  for excluded in "${excluded_paths[@]}"; do
+  for excluded in ${excluded_paths[@]+"${excluded_paths[@]}"}; do
     if [[ $excluded == */ ]]; then
       [[ $1 != "$excluded"* ]] || return 0
     else
@@ -131,11 +141,7 @@ write_file() {
     fail "$commit holds $1 as a $3 of mode $2, not as a file"
   fi
   if "$preserve_symlinks"; then
-    if "$list_blobs"; then
-      printf '%s %s\t%s\0' "$2" "$4" "$1"
-    else
-      printf '%s %s\t%s\0' "$2" "$4" "$1" >> "$selected"
-    fi
+    printf '%s %s\t%s\0' "$2" "$4" "$1"
     return
   elif "$list_blobs"; then
     printf '%s\t%s\0' "$4" "$1"
@@ -168,7 +174,7 @@ for path in "$@"; do
   fi
   if ! "$oids_only"; then
     empty=$("${store[@]}" hash-object -t tree /dev/null) || fail "could not name the empty tree"
-    "${store[@]}" diff-tree -r --stat "$empty" "$commit:$name" -- "${suffixes[@]/#/*}" > /dev/null ||
+    "${store[@]}" diff-tree -r --stat "$empty" "$commit:$name" -- ${suffixes[@]+"${suffixes[@]/#/*}"} > /dev/null ||
       fail "could not fetch the files below ${name:-.} at $commit"
   fi
   [ -n "$listing" ] || listing=$(mktemp)
@@ -206,9 +212,4 @@ if [ "${#patterns[@]}" -gt 0 ]; then
   mkdir -p "$out"
   : > "$out/named"
   [ "${#named[@]}" -eq 0 ] || printf '%s\0' "${named[@]}" > "$out/named"
-fi
-
-if "$preserve_symlinks" && ! "$list_blobs"; then
-  script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-  python3 "$script_dir/stage-change-base.py" --materialize "$materialize_root" "$out/files" "$selected"
 fi

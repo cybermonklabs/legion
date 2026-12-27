@@ -225,9 +225,8 @@ def stage(root, commit, destination, fetch_missing_blobs, repository):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("commit", nargs="?", help="full commit ID already in the checkout")
-    parser.add_argument("destination", nargs="?", type=Path, help="directory to create for the snapshot archives")
-    parser.add_argument("--materialize", nargs=3, metavar=("GIT_DIRECTORY", "FILES", "LISTING"), help=argparse.SUPPRESS)
+    parser.add_argument("commit", help="full commit ID already in the checkout")
+    parser.add_argument("destination", type=Path, help="directory to create for the snapshot archives")
     parser.add_argument("--repository", help="stage only the named change_base declaration")
     parser.add_argument(
         "--fetch-missing-blobs",
@@ -236,15 +235,7 @@ def main():
     )
     args = parser.parse_args()
     try:
-        if args.materialize:
-            if args.commit or args.destination:
-                parser.error("--materialize cannot be combined with snapshot arguments")
-            root, files, listing = map(Path, args.materialize)
-            materialize(root, files, listing.read_bytes(), os.environ, preserve_symlinks=True)
-        else:
-            if args.commit is None or args.destination is None:
-                parser.error("commit and destination are required")
-            stage(HERE.parent, args.commit, args.destination.absolute(), args.fetch_missing_blobs, args.repository)
+        stage(HERE.parent, args.commit, args.destination.absolute(), args.fetch_missing_blobs, args.repository)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"stage-change-base: {error}\n")
 
