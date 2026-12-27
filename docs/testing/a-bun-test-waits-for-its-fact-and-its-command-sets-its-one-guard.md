@@ -55,7 +55,7 @@
   A file whose rows need a much larger guard than the rest runs in a second `bun test` command of the same script, with its own `--timeout` and the same preload.
   Bazel ends a `small` target 60 s after it starts, and the rows of one file run one after another, so a guard of 60 s lets Bazel end the target before a late row's wait can name its fact.
   Where a target's rows start many processes, give each file few rows, so that the files share the target's CPUs under `--parallel`, and pass a guard that fits after a file's earlier rows as the target's own `--timeout` (`_CODEX_ROLE_TESTS` in `packages/claude-envoy/BUILD.bazel`).
-  Code under test that syncs small files can wait seconds for a busy disk, so such rows keep their state in `/dev/shm` where the machine has it (`stateRoot` in `packages/claude-envoy/tests/codex-role-fixture.ts`).
+  Code under test that syncs small files can wait seconds for a busy disk, so such rows keep their state under `memoryRoot()` of `@legion/test-fixtures/memory-root`.
   Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
   each moves to its command's guard as it is carried to the shared wait, unless the migration must preserve its existing guard.
   A preserved guard is declared with `useRowGuard` and kept unchanged in the native row or hook timeout.

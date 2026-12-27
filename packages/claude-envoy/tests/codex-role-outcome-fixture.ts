@@ -4,14 +4,7 @@ import { join } from "node:path"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import {
-  bootToken,
-  codexRoleFixture,
-  commandPath,
-  entry,
-  registration,
-  threadId,
-} from "./codex-role-fixture"
+import { bootToken, codexRoleFixture, entry, registration, threadId } from "./codex-role-fixture"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -38,7 +31,7 @@ async function checkQueuedOutcome(
   await writeFile(tokenFile, `${bootToken}\n`, { mode: 0o600 })
   const privateDir = join(home, "launch-private")
   await mkdir(privateDir, { mode: 0o700 })
-  const codex = commandPath()
+  const codex = join(home, "codex")
   const queued = join(home, "queued")
   await writeFile(
     codex,

@@ -1,7 +1,5 @@
-import { afterAll, beforeAll, expect } from "bun:test"
-import { accessSync, constants, statfsSync } from "node:fs"
-import { appendFile, mkdir, open, readFile, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { expect } from "bun:test"
+import { appendFile, mkdir, open, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 import { legacyAgentSubject, roleTopic } from "@legion/contracts"
 import { LegionWaitNewsRequest, LegionWaitRequest } from "@legion/contracts/legion-api"
@@ -10,6 +8,7 @@ import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
   type TemporaryDirectoryMaker,
@@ -48,8 +47,6 @@ import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 export const entry = resolve(import.meta.dir, "../src/legion/codex-role-server.ts")
-const commands = join(tmpdir(), `codex-role-commands-${process.pid}`)
-export const commandPath = () => join(commands, `codex-${Bun.randomUUIDv7()}`)
 export const threadId = "019bff36-a138-7711-84e7-8179c908062e"
 export const childId = "019bff36-a138-7711-84e7-8179c908062f"
 export const bootToken = fixtureSecret("boot")
@@ -63,25 +60,19 @@ export const registration = {
   promptAgents: [],
 }
 
-const TMPFS_MAGIC = 0x01021994
-
-function stateRoot(): string {
-  const memory = "/dev/shm"
-  try {
-    accessSync(memory, constants.W_OK)
-    if (statfsSync(memory).type === TMPFS_MAGIC) return memory
-  } catch {}
-  return socketRoot("the native queue socket", (parent) =>
-    socketPathRefusal(join(parent, "codex-phase-XXXXXX", "launch-3", "queue.sock")),
-  )
-}
+const STATE_NEED = 8 * 1024 * 1024
 
 export function codexRoleFixture() {
-  beforeAll(() => mkdir(commands, { mode: 0o700 }))
-  afterAll(() => rm(commands, { recursive: true, force: true }))
-  const root = stateRoot()
+  const root = memoryRoot({ need: STATE_NEED })
+  const queueSocketRefusal = (parent: string) =>
+    socketPathRefusal(join(parent, "codex-phase-XXXXXX", "launch-3", "queue.sock"))
   const scratch = temporaryDirectories("codex-role-server-", { root })
-  const socketScratch = temporaryDirectories("codex-phase-", { root })
+  const socketScratch = temporaryDirectories("codex-phase-", {
+    root:
+      queueSocketRefusal(root) === undefined
+        ? root
+        : socketRoot("the native queue socket", queueSocketRefusal),
+  })
   return { scratch, socketScratch, checkNativePhaseWait: checkNativePhaseWait.bind(null, socketScratch) }
 }
 
@@ -91,6 +82,7 @@ export async function startPhaseFixture(options: {
   readonly generation: number
   readonly thread?: string
   readonly env?: Readonly<Record<string, string>>
+  readonly holdQueue?: boolean
   readonly initialWait?: { readonly waitingOn: string; readonly id: string }
   readonly lifecyclePreload?: string
 }) {
@@ -99,7 +91,7 @@ export async function startPhaseFixture(options: {
   const marker = join(home, `thread-${generation}.json`)
   const launch = join(home, `launch-${generation}`)
   const token = join(launch, "boot")
-  const codex = commandPath()
+  const codex = join(launch, "codex")
   const queueSocket = join(launch, "queue.sock")
   const transcripts = join(home, "sessions")
   const transcriptPath = join(transcripts, `${thread}.jsonl`)
@@ -112,7 +104,13 @@ export async function startPhaseFixture(options: {
     JSON.stringify({ threadId: thread, transcriptPath }),
     { mode: 0o600 },
   )
-  await writeFile(codex, '#!/bin/sh\nprintf "%s" "$6" > "$0.queued"\n', { mode: 0o700 })
+  const queueHold = `${codex}.held`
+  if (options.holdQueue === true) await writeFile(queueHold, "")
+  await writeFile(
+    codex,
+    '#!/bin/sh\nprintf "%s" "$6" > "$0.queued"\nwhile [ -e "$0.held" ]; do sleep 0.02; done\n',
+    { mode: 0o700 },
+  )
   const child = {
     cwd: home,
     env: {
@@ -202,6 +200,7 @@ export async function startPhaseFixture(options: {
   return {
     queueSocket,
     queuedReminder: `${codex}.queued`,
+    releaseQueue: () => unlink(queueHold),
     transcriptPath,
     updateDirectory: `${marker}.update`,
     env: child.env,

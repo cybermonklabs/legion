@@ -573,6 +573,7 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
       home,
       daemon: daemon.url.origin,
       generation: registration.generation,
+      holdQueue: activity === "tool-call",
       env: {
         AGENT_SECRETS_KEY_DIR: home,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
@@ -603,12 +604,12 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
         await role.handled()
         const phase = Bun.file(join(home, `phase-${threadId}.json`))
         expect(await phase.json()).toMatchObject({ count: 1 })
-        secondTask.resolve()
+        await role.releaseQueue()
         await role.send({ event: "tool-call" })
-        await role.handled()
         const exit = await role.finish()
         expect(await phase.json()).toMatchObject({ count: 0 })
         expect(exit).toEqual({ code: 0, stderr: "" })
+        expect(taskReads).toBe(1)
         expect(published).toEqual([])
         expect(trades).toEqual([])
         return
