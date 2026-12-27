@@ -2,7 +2,6 @@ import {
   ROLE_HOLDER_STATES,
   ROLE_LEASE_READ_PROTOCOL,
   ROLE_LEASE_RESULTS,
-  ROLE_SERVING_SIDES,
 } from "../src/envoy-native-roles";
 import { goWordList } from "./gen-go-words";
 
@@ -16,7 +15,9 @@ package native
 // Generated from ROLE_LEASE_READ_PROTOCOL.
 const RoleLeaseReadProtocol = ${ROLE_LEASE_READ_PROTOCOL}
 
-// LeaseResult is the result a lease read answers, and leaseResults every result. Generated from
+// LeaseResult is the result a lease read answers: the role's lease, held or released; no lease,
+// where nobody has held the role, its leases were lost, or the caller may not see its holder; or
+// unavailable, where the lease cannot be read now, so the caller asks again. Generated from
 // ROLE_LEASE_RESULTS.
 type LeaseResult string
 
@@ -27,11 +28,5 @@ ${goWordList("LeaseResult", "leaseResults", "result", "ROLE_LEASE_RESULTS", ROLE
 type HolderState string
 
 ${goWordList("Holder", "holderStates", "state", "ROLE_HOLDER_STATES", ROLE_HOLDER_STATES, "HolderState")}
-
-// ServingSide is the side that serves a role, and servingSides every side. Generated from
-// ROLE_SERVING_SIDES.
-type ServingSide string
-
-${goWordList("Serving", "servingSides", "side", "ROLE_SERVING_SIDES", ROLE_SERVING_SIDES, "ServingSide")}
 `;
 }

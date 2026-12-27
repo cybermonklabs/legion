@@ -1,20 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { RecordReader } from "./envoy-native-record-reader";
 import {
   decodeRoleLeaseRead,
   decodeRoleLeaseReadRequest,
   encodeRoleLeaseRead,
   encodeRoleLeaseReadRequest,
   type RoleLeaseHolder,
+  readRoleLeaseHolder,
+  roleLeaseHolderText,
 } from "./envoy-native-roles";
 import { roleMailboxSubject } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
-// fixtures/envoy-native/role-lease-read.json, which the Go twin runs too
-// (packages/envoy/listenerwire/native/role_lease_read_vectors_test.go), so the two codecs
-// cannot drift apart.
 const fixtures = path.join(import.meta.dir, "../fixtures/envoy-native");
 
 interface Vector {
@@ -29,7 +29,6 @@ const { requests: readRequests, reads } = JSON.parse(
   readFileSync(path.join(fixtures, "role-lease-read.json"), "utf8")
 ) as { requests: (Vector & { request: string })[]; reads: (Vector & { read: string })[] };
 
-/** `value`'s fields as the vectors write them: each bigint a JSON number. */
 function plain(value: object): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(value).map(([key, field]) => [
@@ -41,7 +40,7 @@ function plain(value: object): Record<string, unknown> {
 
 test("the shared role vectors hold their rows", () => {
   expect(readRequests.length).toBeGreaterThanOrEqual(26);
-  expect(reads.length).toBeGreaterThanOrEqual(66);
+  expect(reads.length).toBeGreaterThanOrEqual(101);
 });
 
 describe("decodeRoleLeaseReadRequest", () => {
@@ -93,42 +92,77 @@ describe("decodeRoleLeaseRead", () => {
     session: "ses_a",
     client_instance_id: "",
     holder_state: "live",
+    last_seen: 1798387260000,
+    handed_back: false,
   };
-  const lease = {
-    result: "lease",
-    holder,
-    holder_generation: 2n,
-    holder_epoch: 7n,
-    serving_side: "role_service",
-  } as const;
+  const lease = { result: "lease", holder, holder_epoch: 7n } as const;
 
   test("the encoder refuses a read the decoder refuses", () => {
     expect(encodeRoleLeaseRead(lease)).toBe(
-      '{"protocol":1,"result":"lease","holder":{"session":"ses_a","client_instance_id":"","holder_state":"live"},"holder_generation":2,"holder_epoch":7,"serving_side":"role_service"}'
+      '{"protocol":1,"result":"lease","holder":{"session":"ses_a","client_instance_id":"","holder_state":"live","last_seen":1798387260000,"handed_back":false},"holder_epoch":7}'
     );
-    expect(() =>
-      encodeRoleLeaseRead({ ...lease, holder: { ...holder, session: "ses.a" } })
-    ).toThrow(TypeError);
-    expect(() =>
-      encodeRoleLeaseRead({ ...lease, holder: { ...holder, client_instance_id: "a".repeat(65) } })
-    ).toThrow(TypeError);
-    expect(() => encodeRoleLeaseRead({ ...lease, holder: null, holder_epoch: 2n ** 53n })).toThrow(
-      TypeError
-    );
-    expect(() => encodeRoleLeaseRead({ ...lease, holder_generation: 0n })).toThrow(TypeError);
+    const holders: RoleLeaseHolder[] = [
+      { ...holder, session: "ses.a" },
+      { ...holder, client_instance_id: "a".repeat(65) },
+      { ...holder, last_seen: -1 },
+      { ...holder, last_seen: 0.5 },
+      { ...holder, last_seen: 2 ** 53 },
+    ];
+    for (const refused of holders) {
+      expect(() => encodeRoleLeaseRead({ ...lease, holder: refused })).toThrow(TypeError);
+    }
+    for (const holder_epoch of [0n, -1n, 2n ** 53n]) {
+      expect(() => encodeRoleLeaseRead({ ...lease, holder_epoch })).toThrow(TypeError);
+      expect(() => encodeRoleLeaseRead({ ...lease, holder: null, holder_epoch })).toThrow(
+        TypeError
+      );
+    }
   });
 
-  // As Go's EncodeRoleLeaseRead refuses them: TypeScript compiles each, and the text would drop
-  // the lease's fields.
-  test("the encoder refuses a no_lease read that carries a holder, an epoch pair or a side", () => {
-    expect(encodeRoleLeaseRead({ result: "no_lease" })).toBe('{"protocol":1,"result":"no_lease"}');
+  test("the encoder refuses an unavailable read with no wait a caller can keep", () => {
+    for (const retry_after_ms of [0, -1, 0.5, 2 ** 53]) {
+      expect(() => encodeRoleLeaseRead({ result: "unavailable", retry_after_ms })).toThrow(
+        TypeError
+      );
+    }
+  });
+
+  test("the encoder refuses a read that carries a field of another result", () => {
+    const noLease = { result: "no_lease" } as const;
+    const unavailable = { result: "unavailable", retry_after_ms: 1000 } as const;
+    expect(encodeRoleLeaseRead(noLease)).toBe('{"protocol":1,"result":"no_lease"}');
+    expect(encodeRoleLeaseRead(unavailable)).toBe(
+      '{"protocol":1,"result":"unavailable","retry_after_ms":1000}'
+    );
     const carrying = [
-      { ...lease, result: "no_lease" },
-      { result: "no_lease", holder },
-      { result: "no_lease", holder: null },
-      { result: "no_lease", holder_generation: 2n, holder_epoch: 8n },
-      { result: "no_lease", serving_side: "role_service" },
-    ] as const;
+      { ...lease, ...noLease },
+      { ...noLease, holder },
+      { ...noLease, holder: null },
+      { ...noLease, holder_epoch: 8n },
+      { ...noLease, retry_after_ms: 1000 },
+      { ...unavailable, holder },
+      { ...unavailable, holder: null },
+      { ...unavailable, holder_epoch: 8n },
+      { ...lease, retry_after_ms: 1000 },
+    ];
     for (const read of carrying) expect(() => encodeRoleLeaseRead(read)).toThrow(TypeError);
   });
+});
+
+test("another codec reads the holder it writes", () => {
+  const holder: RoleLeaseHolder = {
+    session: "ses_a",
+    client_instance_id: "",
+    holder_state: "gone",
+    last_seen: null,
+    handed_back: true,
+  };
+  const text = roleLeaseHolderText(holder);
+  expect(text).toBe(
+    '{"session":"ses_a","client_instance_id":"","holder_state":"gone","last_seen":null,"handed_back":true}'
+  );
+  expect(readRoleLeaseHolder(RecordReader.parse("claim holder", text))).toEqual(holder);
+  expect(() =>
+    readRoleLeaseHolder(RecordReader.parse("claim holder", '{"session":"ses_a"}'))
+  ).toThrow("claim holder: missing field client_instance_id");
 });

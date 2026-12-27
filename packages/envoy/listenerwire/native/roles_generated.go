@@ -7,17 +7,20 @@ package native
 // Generated from ROLE_LEASE_READ_PROTOCOL.
 const RoleLeaseReadProtocol = 1
 
-// LeaseResult is the result a lease read answers, and leaseResults every result. Generated from
+// LeaseResult is the result a lease read answers: the role's lease, held or released; no lease,
+// where nobody has held the role, its leases were lost, or the caller may not see its holder; or
+// unavailable, where the lease cannot be read now, so the caller asks again. Generated from
 // ROLE_LEASE_RESULTS.
 type LeaseResult string
 
 const (
-	LeaseResultLease   LeaseResult = "lease"
-	LeaseResultNoLease LeaseResult = "no_lease"
+	LeaseResultLease       LeaseResult = "lease"
+	LeaseResultNoLease     LeaseResult = "no_lease"
+	LeaseResultUnavailable LeaseResult = "unavailable"
 )
 
 // leaseResults is every result, in ROLE_LEASE_RESULTS's order.
-var leaseResults = []LeaseResult{LeaseResultLease, LeaseResultNoLease}
+var leaseResults = []LeaseResult{LeaseResultLease, LeaseResultNoLease, LeaseResultUnavailable}
 
 // HolderState is the state of a held lease's holder session, and holderStates every state.
 // Generated from ROLE_HOLDER_STATES.
@@ -31,15 +34,3 @@ const (
 
 // holderStates is every state, in ROLE_HOLDER_STATES's order.
 var holderStates = []HolderState{HolderLive, HolderUnresponsive, HolderGone}
-
-// ServingSide is the side that serves a role, and servingSides every side. Generated from
-// ROLE_SERVING_SIDES.
-type ServingSide string
-
-const (
-	ServingListener    ServingSide = "listener"
-	ServingRoleService ServingSide = "role_service"
-)
-
-// servingSides is every side, in ROLE_SERVING_SIDES's order.
-var servingSides = []ServingSide{ServingListener, ServingRoleService}

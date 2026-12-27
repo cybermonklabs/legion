@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The lease read vectors, packages/contracts/fixtures/envoy-native/role-lease-read.json, which
-// src/envoy-native-roles.test.ts runs too.
-
 package native_test
 
 import (
@@ -12,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Each valid lease read request decodes to its role mailbox and encodes back to its exact text;
-// each refused request is refused, a body that is not UTF-8, a missing or unknown field, a role or
-// project RoleMailboxSubject refuses, a field twice and every text but the encoder's among them;
-// and the encoder refuses a request the decoder refuses.
 func TestRoleLeaseReadRequestVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -68,12 +61,6 @@ func TestRoleLeaseReadRequestVectors(t *testing.T) {
 	}
 }
 
-// Each valid read decodes to its fields and encodes back to its exact text; each refused read is
-// refused, a body that is not UTF-8, a missing or unknown result, holder state or serving side, a
-// holder that is no object or holds a missing, unknown or malformed field (client_instance_id
-// among them), a no_lease answer that carries a holder, an epoch pair or a serving side, a field
-// twice and every text but the encoder's among them; and the encoder refuses a read that sets a
-// field its result does not carry.
 func TestRoleLeaseReadVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -86,17 +73,18 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 					Session          string             `json:"session"`
 					ClientInstanceID string             `json:"client_instance_id"`
 					HolderState      native.HolderState `json:"holder_state"`
+					LastSeen         *int64             `json:"last_seen"`
+					HandedBack       bool               `json:"handed_back"`
 				} `json:"holder"`
-				HolderGeneration uint64             `json:"holder_generation"`
-				HolderEpoch      uint64             `json:"holder_epoch"`
-				ServingSide      native.ServingSide `json:"serving_side"`
+				HolderEpoch  uint64 `json:"holder_epoch"`
+				RetryAfterMs uint64 `json:"retry_after_ms"`
 			} `json:"decoded"`
 			Refused bool        `json:"refused"`
 			Splice  *byteSplice `json:"splice"`
 		} `json:"reads"`
 	}
 	readVectors(t, "role-lease-read", &vectors)
-	atLeast(t, "lease reads", len(vectors.Reads), 66)
+	atLeast(t, "lease reads", len(vectors.Reads), 101)
 	for _, vector := range vectors.Reads {
 		t.Run(vector.Name, func(t *testing.T) {
 			read, err := native.DecodeRoleLeaseRead(spliced(vector.Read, vector.Splice))
@@ -113,13 +101,18 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 				t.Fatal("the vector is neither decoded nor refused")
 			}
 			want := native.RoleLeaseRead{
-				Result:           vector.Decoded.Result,
-				HolderGeneration: vector.Decoded.HolderGeneration,
-				HolderEpoch:      vector.Decoded.HolderEpoch,
-				ServingSide:      vector.Decoded.ServingSide,
+				Result:       vector.Decoded.Result,
+				HolderEpoch:  vector.Decoded.HolderEpoch,
+				RetryAfterMs: vector.Decoded.RetryAfterMs,
 			}
 			if h := vector.Decoded.Holder; h != nil {
-				want.Holder = &native.RoleLeaseHolder{Session: h.Session, ClientInstanceID: h.ClientInstanceID, HolderState: h.HolderState}
+				want.Holder = &native.RoleLeaseHolder{
+					Session:          h.Session,
+					ClientInstanceID: h.ClientInstanceID,
+					HolderState:      h.HolderState,
+					LastSeen:         h.LastSeen,
+					HandedBack:       h.HandedBack,
+				}
 			}
 			if !read.Equal(want) {
 				t.Fatalf("read = %+v (holder %+v), want %+v (holder %+v)", read, read.Holder, want, want.Holder)
@@ -130,21 +123,72 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 			}
 		})
 	}
-	holder := &native.RoleLeaseHolder{Session: "ses_a", HolderState: native.HolderLive}
+	holder := native.RoleLeaseHolder{Session: "ses_a", HolderState: native.HolderLive}
+	held := func(change func(*native.RoleLeaseHolder)) native.RoleLeaseRead {
+		changed := holder
+		change(&changed)
+		return native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: &changed, HolderEpoch: 1}
+	}
 	for name, bad := range map[string]native.RoleLeaseRead{
-		"no lease with a holder":             {Result: native.LeaseResultNoLease, Holder: holder},
-		"no lease with an epoch pair":        {Result: native.LeaseResultNoLease, HolderGeneration: 2, HolderEpoch: 8},
-		"no lease with a serving side":       {Result: native.LeaseResultNoLease, ServingSide: native.ServingRoleService},
-		"a holder whose session is no id":    {Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses.a", HolderState: native.HolderLive}, HolderGeneration: 1, ServingSide: native.ServingListener},
-		"a client instance id past 64":       {Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses_a", ClientInstanceID: strings.Repeat("a", native.PresenceClientInstanceIDMaxBytes+1), HolderState: native.HolderLive}, HolderGeneration: 1, ServingSide: native.ServingListener},
-		"a holder with no holder state":      {Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses_a"}, HolderGeneration: 1, ServingSide: native.ServingListener},
-		"a lease at holder generation 0":     {Result: native.LeaseResultLease, Holder: holder, ServingSide: native.ServingListener},
-		"a vacant lease with no side":        {Result: native.LeaseResultLease, HolderGeneration: 2, HolderEpoch: 8},
-		"an unknown result":                  {Result: "expired"},
-		"an epoch past the largest JSON one": {Result: native.LeaseResultLease, HolderGeneration: 1, HolderEpoch: native.JSONSequenceMax + 1, ServingSide: native.ServingListener},
+		"no lease with a holder":          {Result: native.LeaseResultNoLease, Holder: &holder},
+		"no lease with an epoch":          {Result: native.LeaseResultNoLease, HolderEpoch: 8},
+		"no lease with a retry_after_ms":  {Result: native.LeaseResultNoLease, RetryAfterMs: 1000},
+		"unavailable with a holder":       {Result: native.LeaseResultUnavailable, RetryAfterMs: 1000, Holder: &holder},
+		"unavailable with an epoch":       {Result: native.LeaseResultUnavailable, RetryAfterMs: 1000, HolderEpoch: 8},
+		"a lease with a retry_after_ms":   {Result: native.LeaseResultLease, HolderEpoch: 8, RetryAfterMs: 1000},
+		"unavailable at retry_after_ms 0": {Result: native.LeaseResultUnavailable},
+		"a retry_after_ms past the largest JSON one": {
+			Result: native.LeaseResultUnavailable, RetryAfterMs: native.JSONSequenceMax + 1,
+		},
+		"a holder whose session is no id": held(func(h *native.RoleLeaseHolder) { h.Session = "ses.a" }),
+		"a client instance id past 64": held(func(h *native.RoleLeaseHolder) {
+			h.ClientInstanceID = strings.Repeat("a", native.PresenceClientInstanceIDMaxBytes+1)
+		}),
+		"a holder with no holder state": held(func(h *native.RoleLeaseHolder) { h.HolderState = "" }),
+		"a negative last_seen":          held(func(h *native.RoleLeaseHolder) { h.LastSeen = new(int64(-1)) }),
+		"a last_seen past the largest JSON one": held(func(h *native.RoleLeaseHolder) {
+			h.LastSeen = new(int64(native.JSONSequenceMax + 1))
+		}),
+		"a held lease at epoch 0":            {Result: native.LeaseResultLease, Holder: &holder},
+		"a released lease at epoch 0":        {Result: native.LeaseResultLease},
+		"an epoch past the largest JSON one": {Result: native.LeaseResultLease, HolderEpoch: native.JSONSequenceMax + 1},
+		"an unknown result":                  {Result: "listener"},
 	} {
 		if raw, err := native.EncodeRoleLeaseRead(bad); err == nil {
 			t.Errorf("EncodeRoleLeaseRead of %s = %s, want a refusal", name, raw)
+		}
+	}
+}
+
+func TestRoleLeaseReadsAreEqualByTheirFields(t *testing.T) {
+	t.Parallel()
+	read := func(change func(*native.RoleLeaseRead)) native.RoleLeaseRead {
+		r := native.RoleLeaseRead{
+			Result:      native.LeaseResultLease,
+			Holder:      &native.RoleLeaseHolder{Session: "ses_a", ClientInstanceID: "i", HolderState: native.HolderLive, LastSeen: new(int64(7))},
+			HolderEpoch: 1,
+		}
+		change(&r)
+		return r
+	}
+	same := func(*native.RoleLeaseRead) {}
+	if !read(same).Equal(read(same)) {
+		t.Error("two reads of the same fields are unequal")
+	}
+	for name, change := range map[string]func(*native.RoleLeaseRead){
+		"result":             func(r *native.RoleLeaseRead) { r.Result = native.LeaseResultNoLease },
+		"holder_epoch":       func(r *native.RoleLeaseRead) { r.HolderEpoch = 2 },
+		"retry_after_ms":     func(r *native.RoleLeaseRead) { r.RetryAfterMs = 1000 },
+		"no holder":          func(r *native.RoleLeaseRead) { r.Holder = nil },
+		"session":            func(r *native.RoleLeaseRead) { r.Holder.Session = "ses_b" },
+		"client_instance_id": func(r *native.RoleLeaseRead) { r.Holder.ClientInstanceID = "j" },
+		"holder_state":       func(r *native.RoleLeaseRead) { r.Holder.HolderState = native.HolderGone },
+		"last_seen":          func(r *native.RoleLeaseRead) { r.Holder.LastSeen = new(int64(8)) },
+		"no last_seen":       func(r *native.RoleLeaseRead) { r.Holder.LastSeen = nil },
+		"handed_back":        func(r *native.RoleLeaseRead) { r.Holder.HandedBack = true },
+	} {
+		if a, b := read(same), read(change); a.Equal(b) || b.Equal(a) {
+			t.Errorf("reads that differ in %s are equal", name)
 		}
 	}
 }
