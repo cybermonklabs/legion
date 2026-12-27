@@ -175,7 +175,7 @@ func TestASlotHolderKeepsItsSlotThroughEveryWait(t *testing.T) {
 		seedStarted(t, pool, holder, phase.Implementing, nil)
 		seedMirror(t, pool, holder, "in_progress")
 		pwPullRequest(t, pool, holder, record.PullRequestOpen)
-		implementer := putWorkerClaim(t, pool, holder, holder, claim.RoleImplementer, 1, supervise.StateIdle, "")
+		implementer := putWorkerClaim(t, pool, holder, holder, claim.RoleImplementer, 1, supervise.StateIdle)
 		session := pnSession(t, pool, implementer)
 		seedWaiting(t, pool, behind, behind)
 		seedMirror(t, pool, behind, "todo")

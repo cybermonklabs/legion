@@ -1,8 +1,8 @@
 {
   "sources": {
     "packages/contracts/scripts/gen-daemon-schema-key-paths.ts": "4142d6ff8a8c1627",
-    "packages/contracts/src/legion-api-key-paths.ts": "71b5b69f4446e1ba",
-    "packages/contracts/src/legion-api.ts": "ac2a471bc2a0bb13",
+    "packages/contracts/src/legion-api-key-paths.ts": "3b3ef7900f33a931",
+    "packages/contracts/src/legion-api.ts": "950da39b812d9de6",
     "packages/contracts/src/legion-claim-recovery.ts": "388035738d7a0cdf"
   },
   "answers": {
@@ -73,10 +73,6 @@
     "refusal": [
       "code",
       "error",
-      "heldPods.*.claims",
-      "heldPods.*.heldAt",
-      "heldPods.*.issue",
-      "heldPods.*.pause",
       "lastPause.by",
       "lastPause.by.kind",
       "lastPause.by.session",
@@ -111,20 +107,6 @@
       "repositorySkills.*.content",
       "repositorySkills.*.path",
       "secret"
-    ],
-    "release-records": [
-      "holds",
-      "holds.*.reason",
-      "releases",
-      "releases.*.at",
-      "releases.*.id",
-      "releases.*.issue",
-      "releases.*.roles",
-      "resumes",
-      "resumes.*.at",
-      "resumes.*.issue",
-      "resumes.*.kind",
-      "resumes.*.release"
     ],
     "review-submit": [],
     "state": [
