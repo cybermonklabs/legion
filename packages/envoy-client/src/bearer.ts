@@ -1,3 +1,4 @@
+import type { BrokerOperation } from "@legion/cipher-client/token-client";
 import { holdSecret } from "@legion/contracts/held-secrets";
 import {
   type CommandMode,
@@ -25,6 +26,11 @@ export type BearerSection = "DISPATCH" | "ENVOY";
 
 export type AuthScheme = "Bearer" | "DPoP";
 
+/**
+ * `signal` bounds a caller's wait. `operation` also owns settlement of shared broker work it
+ * releases last. Aborting requests cooperative shutdown; awaiting that settlement retains custody
+ * of local setup and cryptographic work that cannot be interrupted.
+ */
 export interface RequestCredential {
   readonly scheme: AuthScheme;
   readonly allowAnonymousFallback?: false;
@@ -32,11 +38,15 @@ export interface RequestCredential {
     method: string,
     url: string,
     session?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    operation?: BrokerOperation
   ): Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
   stale?(session?: string, presented?: Readonly<Record<string, string>>): void;
   identity?(presented: Readonly<Record<string, string>>): string | undefined;
-  approveRoute?(signal?: AbortSignal): Promise<ApproveRoute | undefined>;
+  approveRoute?(
+    signal?: AbortSignal,
+    operation?: BrokerOperation
+  ): Promise<ApproveRoute | undefined>;
   secret(): string;
 }
 
@@ -59,6 +69,18 @@ export function bearerCredential(token: string): RequestCredential {
     scheme: "Bearer",
     headers: () => ({ Authorization: `Bearer ${token}` }),
     secret: () => token,
+  };
+}
+
+/** `credential`, with each of its headers made under `operation`. */
+export function underOperation(
+  credential: RequestCredential,
+  operation: BrokerOperation
+): RequestCredential {
+  return {
+    ...credential,
+    headers: (method, url, session, signal) =>
+      credential.headers(method, url, session, signal, operation),
   };
 }
 

@@ -1,3 +1,4 @@
+import type { BrokerOperation } from "@legion/cipher-client/token-client";
 import { TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
   AcceptedMessageDelivery,
@@ -321,7 +322,8 @@ export class DispatchWriteUnsettledError extends Error {
     readonly attempts: number,
     readonly key: string | undefined,
     unanswered?: string,
-    readonly running?: WriteRunning
+    readonly running?: WriteRunning,
+    readonly callerKey = false
   ) {
     let answer: string;
     let why =
@@ -348,8 +350,12 @@ export class DispatchWriteUnsettledError extends Error {
     const next =
       key === undefined
         ? ": check whether it did before retrying it."
-        : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
-          "write back before you send it again: a new command sends it under a new key.";
+        : callerKey
+          ? ". Dispatch finishes an attempt it received whatever this command does, and " +
+            `${callerKeyResendText(key)} returns the first attempt's outcome while Dispatch keeps ` +
+            "the key."
+          : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
+            "write back before you send it again: a new command sends it under a new key.";
     const bound =
       last instanceof DispatchServiceError && last.fromDispatch
         ? boundEnding(last.code, attempts, key)
@@ -404,6 +410,14 @@ export function stillRunningText(told: boolean): string {
 
 export function finishedWriteText(told: boolean): string {
   return told ? "the write" : "an attempt of the write it received";
+}
+
+export function callerKeyResendText(key: string): string {
+  return (
+    `the same request sent again under --idempotency-key ${key}, with a new --deadline-at where ` +
+    "the first one passed, from the same login, directory, machine, session, session title and, " +
+    "where TMUX_PANE is set, tmux pane"
+  );
 }
 
 export class DispatchWriteLandedError extends Error {
@@ -823,6 +837,7 @@ interface WriteProgress {
 
 interface WriteCall {
   readonly key: string;
+  readonly callerKey: boolean;
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
@@ -1136,6 +1151,7 @@ type WriteRow = ZodType;
 interface WriteOptions {
   readonly query?: object | undefined;
   readonly key?: string | undefined;
+  readonly callerKey?: boolean | undefined;
   readonly via?: ProxyTransport | undefined;
   readonly beforeFirstSend?: (() => void) | undefined;
 }
@@ -1316,6 +1332,8 @@ export interface DispatchClientOptions {
   readonly retryNoRoute?: boolean | undefined;
   readonly userAgent?: string | undefined;
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
+  /** The operation the client's calls serve, handed to its credential with each call. */
+  readonly operation?: BrokerOperation | undefined;
 }
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
@@ -1325,6 +1343,7 @@ export class DispatchClient {
   readonly #resolvedIssues = new Map<string, Promise<string>>();
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
+  readonly #operation: BrokerOperation | undefined;
   #extendable: boolean;
   readonly #onRunWait: ((wait: DispatchRunWait) => void) | undefined;
   readonly #credential: RequestCredential;
@@ -1370,6 +1389,7 @@ export class DispatchClient {
     this.#signal = requestSignal(options.signal, deadlineMs);
     this.#extendable = options.deadlineMs === undefined;
     this.#stop = options.signal;
+    this.#operation = options.operation;
     this.#onRunWait = options.onRunWait;
     this.#deadlineAt = performance.now() + deadlineMs;
     this.writeRetry = options.writeRetry ?? DISPATCH_WRITE_RETRY;
@@ -1888,7 +1908,10 @@ export class DispatchClient {
     const path = ["api", "v1", "artifacts", artifactID, "versions", String(version), "reviews"];
     const body = { actor: input.actor, state: input.state, reason: input.reason };
     try {
-      const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
+      const route = await this.#credential.approveRoute?.(
+        this.#credentialSignal(this.#signal),
+        this.#operation
+      );
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
@@ -2016,12 +2039,17 @@ export class DispatchClient {
     return this.#write("PATCH", ["api", "v1", "asks", id], WRITE_ROWS.editAsk, input);
   }
 
-  async comment(issue: string, input: CreateCommentInput): Promise<Advised<CommentWriteResponse>> {
+  async comment(
+    issue: string,
+    input: CreateCommentInput,
+    key?: string
+  ): Promise<Advised<CommentWriteResponse>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
       WRITE_ROWS.comment,
-      input
+      input,
+      { key, callerKey: key !== undefined }
     );
   }
 
@@ -2838,7 +2866,10 @@ export class DispatchClient {
         also: `${names}, `,
       }),
       write.progress.sent,
-      write.key
+      write.key,
+      undefined,
+      undefined,
+      write.callerKey
     );
   }
 
@@ -2850,7 +2881,7 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<{ readonly status: number; readonly payload: T }> {
     const url = this.#url(path, options.query);
-    const write = this.#writeCall(method, url, row, options.key);
+    const write = this.#writeCall(method, url, row, options.key, options.callerKey === true);
     const answer = await this.#sendWrite(
       method,
       url,
@@ -3029,9 +3060,16 @@ export class DispatchClient {
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 
-  #writeCall(method: WriteMethod, url: string, row: WriteRow, key: string | undefined): WriteCall {
+  #writeCall(
+    method: WriteMethod,
+    url: string,
+    row: WriteRow,
+    key: string | undefined,
+    callerKey = false
+  ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
+      callerKey,
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
       progress: { sent: 0, running: false, toldRunning: false },
@@ -3283,7 +3321,8 @@ export class DispatchClient {
       method,
       url,
       undefined,
-      this.#credentialSignal(limit)
+      this.#credentialSignal(limit),
+      this.#operation
     );
     this.#sent.note(presented);
     const requested = {
@@ -3400,7 +3439,13 @@ export class DispatchClient {
       let presented: Readonly<Record<string, string>> | undefined;
       try {
         limit.throwIfAborted();
-        presented = await credential.headers(method, url, undefined, this.#credentialSignal(limit));
+        presented = await credential.headers(
+          method,
+          url,
+          undefined,
+          this.#credentialSignal(limit),
+          this.#operation
+        );
         this.#sent.note(presented);
         limit.throwIfAborted();
       } catch (error) {
@@ -3717,7 +3762,7 @@ export class DispatchClient {
     signal: AbortSignal
   ): Promise<number | undefined> {
     try {
-      const presented = await credential.headers("GET", url, undefined, signal);
+      const presented = await credential.headers("GET", url, undefined, signal, this.#operation);
       this.#sent.note(presented);
       const response = await this.#fetch(url, {
         headers: requestHeaders({ Accept: "application/json" }, presented, this.#userAgent),
@@ -3809,7 +3854,14 @@ export class DispatchClient {
       running !== undefined || answer === undefined || answer.proxy !== undefined
         ? unansweredClause(event, request, last, running)
         : undefined;
-    return new DispatchWriteUnsettledError(last, progress.sent, write.key, unanswered, running);
+    return new DispatchWriteUnsettledError(
+      last,
+      progress.sent,
+      write.key,
+      unanswered,
+      running,
+      write.callerKey
+    );
   }
 
   #proxyUnreachable(

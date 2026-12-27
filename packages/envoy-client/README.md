@@ -1157,7 +1157,8 @@ It prints no hint if an existing subscription covers the issue or if the client 
 Those routes declare `NoRequestKey` and neither store nor replay their answers.
 Raw `sendRoute` calls also carry no key.
 Each keyed JSON or multipart call mints a `crypto.randomUUID()` `Idempotency-Key` once (`#writeCall`), or uses
-the key its caller gives (`docEdit` and a project's upload take one, and an empty key names
+the key its caller gives (`docEdit`, a project's upload and `comment`, which
+`dispatch comment --idempotency-key` gives, take one, and an empty key names
 nothing: [`docs/write-answers.md`](docs/write-answers.md)), and sends it on every attempt: the
 write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each retry after an old
 build's answer of no route.
@@ -1201,6 +1202,16 @@ An increase in the count Dispatch reports restarts the bound, dated at the momen
 Dispatch keeps that count per process, in the memory of the process that reads the body, so an ask that reaches another replica, or a Dispatch older than the route, is answered 404, which tells the client nothing.
 The bound then counts the reads alone: an attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its bytes and Dispatch's answer after its last read take longer together, and either can happen while the upload is still going out.
 The `dispatch` command's client ends every call, an upload's included, at its 60 s deadline (`DISPATCH_TOOL_DEADLINE_MS`), so an upload through the command must finish within 60 s: 5 MiB at 128 KiB/s takes 40 s, and 12 MiB takes 96 s, which no attempt bound can save.
+With `--deadline-at <unix-ms>`, every client the command makes takes, in place of that 60 s, the time left until that deadline, or its own shorter bound, and never extends it.
+Each such client, and the command's read of the session's subscriptions from Envoy, also hands its credential the command's operation (`BrokerOperation`, below): the deadline's signal, and the way the command is handed the broker work it must wait for.
+A call's wait for a token ends at the deadline.
+The secrets broker work the command starts or joins for a token (the making of its broker client and the client's trade loop, below) is asked to stop once the command's operations have ended, at the deadline or when the command has its outcome, and no other call holds it; `runDispatchCli` then waits for that work to settle before it returns.
+That settlement can outlast the deadline: a step that cannot stop midway finishes first, with no bound of its own (below).
+A command with no `--deadline-at` names no operation, and its broker work runs as before.
+The deadline does not bound the reads of the configuration and of the Envoy settings, the writes of the session's state, an `envoy.json` `!` token command, whose process group ends at its own `ENVOY_COMMAND_TIMEOUT_MS`, or the lookup of the command's origin or of the repository its working directory names, whose tmux, jj or git child `defaultExec` (`dispatch-cwd.ts`) kills with SIGKILL when the lookup's own timer ends (1 s for tmux, 5 s for jj or git).
+A result for a project (`--project` or `--project-file`) refuses `--deadline-at` before it reads
+any file or stdin a flag names. Without the flag, `--project` uses the job's own bound, and
+`--project-file` uses the session's route.
 Once a small write's attempt was cut off for silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running it.
 The client asks every 3 s at most until 55 s after construction (`inFlightPauseMs`, `inFlightWithinMs`), then every 10 s (`runPauseMs`), honoring a longer `Retry-After`.
 It asks until Dispatch's run limit and one lease after the attempt that could have started the run: 10 minutes plus 60 s (`IDEMPOTENCY_RUN_LIMIT_MS`, `IDEMPOTENCY_LEASE_MS` in `@legion/contracts`).
@@ -1250,8 +1261,9 @@ A final refusal is one of these:
   (`src/dispatch-http.ts`) mints one per call, `dispatch-keyed-writes.test.ts` ("send one
   Idempotency-Key per write call") shows five writes going under five keys, and
   `dispatch-write-outcomes.test.ts` fails any run whose attempts carried two keys. A caller that
-  names its own key (`projectArtifact`, `docEdit`) names one intent with it, so `KEY_REUSED` there
-  means another writer of that intent;
+  names its own key (`projectArtifact`, `docEdit`, `comment` under
+  `dispatch comment --idempotency-key`) names one intent with it, so `KEY_REUSED` there means
+  another writer of that intent, or that intent sent again as a request that differs;
 - a fresh answer that has a 4xx status `storedStatus` keeps
   (not 401, 408 or 429), and has none of the keyed layer's own codes `KEY_IN_FLIGHT`,
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps
@@ -1312,9 +1324,13 @@ new identity.
 One change no identity sees is the broker binding another person to the same sign-in between two trades of one write; the broker does not do that today.
 When the write ends unsettled,
 the error says Dispatch finishes an attempt it received, and to read the write back before sending
-it again, since a new command sends it under a new key; a write whose deadline ended while
-Dispatch may still run it (`running`) says instead that the same request under its key collects
-the outcome.
+it again, since a new command sends it under a new key; under a key its caller gave
+(`dispatch comment --idempotency-key`) it says instead that the same request sent again under that
+key, with a new `--deadline-at` where the first one passed, from the same login, directory,
+machine, session, session title and, where `TMUX_PANE` is set, tmux pane, returns the first
+attempt's outcome while Dispatch keeps the key (`callerKeyResendText`); a write whose deadline
+ended while Dispatch may still run it (`running`) says instead that the same request under its
+key collects the outcome.
 A call that writes nothing (the markdown round trip, the related search, a result's dry run)
 never leaves "nothing sent", so it keeps its own answers.
 
@@ -1678,6 +1694,33 @@ never answers it goes without the credential at about 24 s, not 4 s. A trade tha
 machine with no broker route, send without it at once.
 Once a renewal has failed, a call made while the token in hand is live goes on with that token.
 
+A call may name an operation (`BrokerOperation`, as `RequestCredential.headers`'s `operation`,
+which the `dispatch` command passes under `--deadline-at`): a signal, and `owe`, through which the
+operation is handed the broker work it let go of last. The call's wait ends with that signal. An
+operation that has already ended starts no making and no trade. Otherwise the call holds the making
+of the broker client and the client's loop (`SharedWork`) until its operation ends. Once every
+operation holding the work has ended and no call without an operation has joined, the work is asked
+to stop: the loop's trade and pause stop at once, and the making stops at its next step that takes
+the signal (an agent box's wait for its enrollment, the reads of the sign-ins and of the role key,
+and the broker's check of a sign-in's enrollment). The operation that let go last is handed the
+work's settlement, which resolves once every step the work started has ended, and `runDispatchCli`
+waits for the settlements its operations were handed; it never waits for work another call still
+holds. A step that takes no signal, or cannot stop once it has begun, stays inside that settlement
+with no bound of its own: the import and making of keys and the signing of proofs (WebCrypto), a
+file read already under way, the setup reads that take no signal before they start (the sign-in
+directory read `readdir`, the unfinished-enrollment reads
+`unfinishedEnrollment`/`readEnrollmentFile`, and `signInFlow`'s settings and secret reads), and a
+device login's reads of its login file and key (a device login keeps its other limits, below). The
+setup of a token-file identity (`AGENT_SECRETS_MACHINE_IDENTITY=token-file`) is not shared work,
+and no settlement covers it. While its signal is live, a call that does not wait gets
+`TradeRetryingError` at once only when the stopping loop has already recorded a non-pending failure
+(`#last`); otherwise it waits for that loop to settle before starting another, as a waiting call
+does. A loop another call still holds goes on until that call's own operation ends, and a call
+with no operation holds the making and the loop as before, for as long as they run. The trade
+errors say which holds: a trade a call with no operation holds is retried in the background, one
+only operations hold is retried only while one of them lasts, and one whose last operation has let
+it go has stopped.
+
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
 no sign-in, the client trades the machine. The machine's identity is the subject, and the session
 name is the caller's own session, else `AGENT_SECRETS_SESSION`. Where `AGENT_SECRETS_KEY_DIR`
@@ -1951,6 +1994,16 @@ for such a list), and `--<field>-json` for any other object.
 `--clear-<field>` sends null for a nullable field, and `[]` for a list whose schema admits an empty one (no `minItems` above 0).
 A non-nullable list that requires an item has no clear flag: `--blocked-by` of the blocker commands is one.
 Only one flag of a call may read stdin.
+The command parses its whole command line before it reads any file or stdin a flag names
+(`parseCommand` reads nothing; its pending call's `read` reads them, once, and reports every file
+it could not read or parse). So a refusal of the parse, a `--deadline-at` already past on a
+command line that parses, and the refusal of `--deadline-at` on a result for a project read
+nothing. A field that a file flag and another flag both set, and two flags whose own words on the
+command line read stdin, are refused by the parse, before any file is read; stdin named only
+inside a `--path-file`'s text is found once that file is read. Every other check runs after the
+reads: one that only a file's text shows, such as an empty `--issue-file`, and one that needs the
+call's own argument check, such as `--quote` without `--artifact`, or `--idempotency-key` on a
+project's document or with `--image`.
 The command reads each file and stdin as bytes and decodes them as UTF-8, keeping a byte
 order mark as U+FEFF (`readFileText`, `dispatch-file-text.ts`, which `bin/dispatch.ts` hands
 `runDispatchCli`). Bytes that are not UTF-8, which it once stored as U+FFFD, refuse the command,
@@ -2296,7 +2349,8 @@ field the answer left out, so standard output stays the body alone. It is the co
 `dispatch_api`. With no `--method` it sends a GET (`DispatchClient.readRoute`); `--method` sends
 `POST`, `PUT`, `PATCH` or `DELETE` in its place (`DispatchClient.sendRoute`), and `GET` is no
 value of it. A write that a named command makes goes through that command (`dispatch --help` lists
-them), or, for an issue comment POST that carries an `Idempotency-Key`, through `dispatch proxy`:
+them), and an issue comment POST under an `Idempotency-Key` of the caller's goes through
+`dispatch comment --idempotency-key` or `dispatch proxy`:
 `dispatch api` is for a route no command sends, and it is how a script or a job writes, since a
 broker token is bound to a key and no script can send it as a bearer. `--body-file <file>` sends
 the file's text, `--body-file -` standard input, and `--body` its value, as the request's JSON body
@@ -2429,6 +2483,10 @@ not reach Dispatch, its trade for a token at the secrets broker failed, or Dispa
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
 cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request, and a corrupted `state.json`.
+It exits 4 (`DEADLINE_PASSED`) when its `--deadline-at` had passed, or was less than 1 ms away,
+before it sent anything: it checks once its flags are parsed, before it reads any file or stdin a
+flag names, and once more after those reads, before any request. A deadline that ends a request
+leaves the call refused or unsettled, and it exits 1.
 Under Claude Code the whole output stays under 25,000 characters: the result text is cut to fit,
 the full text written to a file the output names, and the picture lines and follow notice kept.
 The one exception is a call whose whole output is one JSON object (a call with `--json`,

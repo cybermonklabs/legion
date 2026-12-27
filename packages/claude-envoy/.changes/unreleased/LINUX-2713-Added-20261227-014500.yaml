@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The bundled `dispatch` command takes `--deadline-at <unix-ms>` on every command but `proxy`,
+  `login` and `envoy-credential`. At that time, in milliseconds since the Unix epoch, the command
+  stops waiting for Dispatch and for a secrets broker token, stops the broker work no other call
+  holds, and exits once that work has settled. A deadline already past is refused before anything
+  is read or sent, and the command exits 4. `dispatch comment` takes `--idempotency-key <key>`:
+  while Dispatch keeps the key (24 h), the same request sent again under it gets the first call's
+  outcome and posts nothing new.
+time: 2026-12-27T01:45:00Z
+custom:
+  Issue: LINUX-2713

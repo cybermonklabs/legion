@@ -275,12 +275,15 @@ describe("Codex dispatch tool subcommand classification", () => {
         .filter((flag) => {
           const input = "/test-only/dispatch-input"
           const paths: string[] = []
-          parseCommand([...name.split(" "), flag, input], {
-            readText(path) {
-              paths.push(path)
-              return "input"
-            },
-          })
+          const parsed = parseCommand([...name.split(" "), flag, input])
+          if (parsed.kind === "pending") {
+            parsed.read({
+              readText(path) {
+                paths.push(path)
+                return "input"
+              },
+            })
+          }
           return paths.length !== 1 || paths[0] !== input
         })
       expect({ command: name, suspicious }).toEqual({ command: name, suspicious: [] })

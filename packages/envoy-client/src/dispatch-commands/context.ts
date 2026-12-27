@@ -1,3 +1,4 @@
+import type { BrokerOperation } from "@legion/cipher-client/token-client";
 import type {
   Actor,
   Artifact,
@@ -24,6 +25,7 @@ import {
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
 import type { Reading } from "./as-of";
+import { DEADLINE_PASSED, USAGE } from "./exit-codes";
 import { linkBaseOf } from "./links";
 
 export type ToolArguments = {
@@ -67,6 +69,9 @@ export interface ExecuteDispatchToolInput {
   readonly exec?: ExecFn;
   readonly subscriptions?: () => Promise<readonly string[] | null>;
   readonly dryRun?: boolean;
+  readonly deadlineAt?: number;
+  readonly idempotencyKey?: string;
+  readonly operation?: BrokerOperation;
 }
 
 export interface DispatchToolResult {
@@ -92,6 +97,64 @@ export const DRY_RUN_DEADLINE_MS = 5_000;
 
 export function askOnceWithinDryRun(deadlineMs = DRY_RUN_DEADLINE_MS): DispatchClientOptions {
   return { deadlineMs, retryNoRoute: false, writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [] } };
+}
+
+/** The longest wait a timer holds: past it a timer fires at once, which would end every request. */
+export const LONGEST_DEADLINE_MS = 2 ** 31 - 1;
+
+export interface DeadlineRefusal {
+  readonly text: string;
+  readonly code: number;
+}
+
+export function deadlineAtRefusal(
+  command: string,
+  deadlineAt: number,
+  now: number
+): DeadlineRefusal | undefined {
+  const leftMs = deadlineAt - now;
+  const named = `--deadline-at ${deadlineAt} (${new Date(deadlineAt).toISOString()})`;
+  if (leftMs < 1) {
+    return {
+      text: `dispatch ${command} was not called: its deadline, ${named}, passed ${-leftMs} ms before it started, so nothing was sent.`,
+      code: DEADLINE_PASSED,
+    };
+  }
+  if (leftMs <= LONGEST_DEADLINE_MS) return undefined;
+  return {
+    text: `dispatch ${command} was not called: its deadline, ${named}, is ${leftMs} ms away, more than the ${LONGEST_DEADLINE_MS} ms a timer can wait. --deadline-at takes milliseconds since the Unix epoch.`,
+    code: USAGE,
+  };
+}
+
+export function withinDeadline(
+  deadlineAt: number | undefined,
+  options: DispatchClientOptions
+): DispatchClientOptions {
+  if (deadlineAt === undefined) return options;
+  const leftMs = deadlineAt - Date.now();
+  const ends =
+    leftMs < 1
+      ? AbortSignal.abort(
+          new DOMException(
+            `The deadline --deadline-at ${deadlineAt} passed before this request, so it was not sent.`,
+            "TimeoutError"
+          )
+        )
+      : AbortSignal.timeout(leftMs);
+  const signal = AbortSignal.any(
+    [ends, options.signal, options.operation?.signal].filter(
+      (given): given is AbortSignal => given !== undefined
+    )
+  );
+  return {
+    ...options,
+    signal,
+    ...(options.operation === undefined
+      ? {}
+      : { operation: { signal, owe: options.operation.owe } }),
+    deadlineMs: Math.max(1, Math.min(leftMs, options.deadlineMs ?? leftMs)),
+  };
 }
 
 export type DryRunVerdict =
@@ -121,7 +184,10 @@ export interface CheckedCall {
 export type WhoamiOriginsFn = () => Promise<Pick<WhoamiResponse, "origins">>;
 
 export interface DispatchCallCheckInput
-  extends Pick<ExecuteDispatchToolInput, "tool" | "args" | "cwd" | "env" | "exec"> {
+  extends Pick<
+    ExecuteDispatchToolInput,
+    "tool" | "args" | "cwd" | "env" | "exec" | "idempotencyKey"
+  > {
   readonly serverUrls: readonly string[];
   readonly whoami?: WhoamiOriginsFn;
 }
@@ -251,18 +317,32 @@ export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolR
 export function dispatchClientFor(
   input: Pick<
     ExecuteDispatchToolInput,
-    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
+    | "config"
+    | "fetchImpl"
+    | "signal"
+    | "writeRetry"
+    | "sleep"
+    | "userAgent"
+    | "onRunWait"
+    | "deadlineAt"
+    | "operation"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
-  return new DispatchClient(input.config.url, input.config.credential, input.fetchImpl ?? fetch, {
-    signal: input.signal,
-    writeRetry: input.writeRetry,
-    sleep: input.sleep,
-    userAgent: input.userAgent,
-    onRunWait: input.onRunWait,
-    ...options,
-  });
+  return new DispatchClient(
+    input.config.url,
+    input.config.credential,
+    input.fetchImpl ?? fetch,
+    withinDeadline(input.deadlineAt, {
+      signal: input.signal,
+      operation: input.operation,
+      writeRetry: input.writeRetry,
+      sleep: input.sleep,
+      userAgent: input.userAgent,
+      onRunWait: input.onRunWait,
+      ...options,
+    })
+  );
 }
 
 export function sessionContext(

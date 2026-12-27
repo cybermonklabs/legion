@@ -1,20 +1,29 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { BrokerOperation } from "@legion/cipher-client/token-client";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { underOperation } from "./bearer";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
   commandName,
   commandNamePattern,
   commandsHelp,
+  type ParsedArguments,
   type ParsedCommand,
   parseCommand,
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
-import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import {
+  askOnceWithinDryRun,
+  DRY_RUN_DEADLINE_MS,
+  deadlineAtRefusal,
+  defined,
+  withinDeadline,
+} from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -45,6 +54,7 @@ import {
 } from "./dispatch-execute";
 import { unstorableBytes } from "./dispatch-file-text";
 import {
+  callerKeyResendText,
   DispatchClient,
   DispatchWriteLandedError,
   finishedWriteText,
@@ -295,10 +305,40 @@ async function runProxyCommand(
   });
 }
 
+/**
+ * Stops admitting broker work when the command ends, then awaits only cooperative shutdowns
+ * released by this command. Another caller's live or unbounded participation is never awaited.
+ */
 export async function runDispatchCli(
   argv: readonly string[],
   rawEnv: Readonly<Record<string, string | undefined>>,
   io: DispatchCliIo
+): Promise<number> {
+  const finish = new AbortController();
+  const owed = new Set<Promise<void>>();
+  const operation: BrokerOperation = {
+    signal: finish.signal,
+    owe: (settlement) => {
+      owed.add(settlement);
+    },
+  };
+  try {
+    return await runCommandLine(argv, rawEnv, io, operation);
+  } finally {
+    finish.abort();
+    while (owed.size > 0) {
+      const settling = [...owed];
+      owed.clear();
+      await Promise.all(settling);
+    }
+  }
+}
+
+async function runCommandLine(
+  argv: readonly string[],
+  rawEnv: Readonly<Record<string, string | undefined>>,
+  io: DispatchCliIo,
+  operation: BrokerOperation
 ): Promise<number> {
   const held: string[] = [];
   const print = (text: string): void => {
@@ -360,28 +400,54 @@ export async function runDispatchCli(
     });
   }
 
+  const refuseParse = (
+    refused: Extract<ParsedCommand, { readonly kind: "refused" }>,
+    forJob: boolean
+  ): number => {
+    const problems = forJob ? refused.problems.map(printable) : refused.problems;
+    return refused.tool === undefined
+      ? refuse([`dispatch: ${problems.join("\n")}`, "Run dispatch --help."].join("\n"), USAGE)
+      : refuse(
+          new ToolInputError(refused.tool, problems, defined("aboutAFlag", refused.aboutAFlag))
+            .message,
+          USAGE,
+          refused.tool
+        );
+  };
   const job = isJobResult(argv);
-  let parsed: ParsedCommand;
+  let pending: ParsedArguments;
   try {
-    parsed = parseCommand(argv, io);
+    pending = parseCommand(argv);
   } catch (error) {
     return refuse(`dispatch: ${job ? printable(messageFor(error)) : messageFor(error)}`, USAGE);
   }
-  if (parsed.kind === "help") {
-    print(parsed.tool === undefined ? commandsHelp(hostlessTools) : commandHelp(parsed.tool));
+  if (pending.kind === "help") {
+    print(pending.tool === undefined ? commandsHelp(hostlessTools) : commandHelp(pending.tool));
     return OK;
   }
-  if (parsed.kind === "refused") {
-    const problems = job ? parsed.problems.map(printable) : parsed.problems;
-    return parsed.tool === undefined
-      ? refuse([`dispatch: ${problems.join("\n")}`, "Run dispatch --help."].join("\n"), USAGE)
-      : refuse(
-          new ToolInputError(parsed.tool, problems, defined("aboutAFlag", parsed.aboutAFlag))
-            .message,
-          USAGE,
-          parsed.tool
-        );
+  if (pending.kind === "refused") return refuseParse(pending, job);
+  const projectResult = pending.tool === "dispatch_result" && pending.fields.has("project");
+  const { deadlineAt } = pending;
+  const underDeadline = deadlineAt === undefined ? {} : { operation };
+  const refuseLate = (tool: string): number | undefined => {
+    if (deadlineAt === undefined) return undefined;
+    const late = projectResult
+      ? {
+          text: `dispatch ${commandName(tool)} was not called: --deadline-at does not reach a result for a project, set by --project or --project-file; a result of --project keeps its own bound.`,
+          code: USAGE,
+        }
+      : deadlineAtRefusal(commandName(tool), deadlineAt, Date.now());
+    return late === undefined ? undefined : refuse(late.text, late.code, tool);
+  };
+  const lateBeforeReads = refuseLate(pending.tool);
+  if (lateBeforeReads !== undefined) return lateBeforeReads;
+  let parsed: Exclude<ParsedCommand, { readonly kind: "help" }>;
+  try {
+    parsed = pending.read(io);
+  } catch (error) {
+    return refuse(`dispatch: ${job ? printable(messageFor(error)) : messageFor(error)}`, USAGE);
   }
+  if (parsed.kind === "refused") return refuseParse(parsed, job);
   const command = dispatchCommands[parsed.tool as DispatchToolName];
   const documentFields = command?.documentFields ?? [];
   if (parsed.kind === "unstorable") {
@@ -392,6 +458,7 @@ export async function runDispatchCli(
     );
     return refuse(messageFor(refusal), REFUSED, tool);
   }
+  const { idempotencyKey } = parsed;
   const askProblem =
     parsed.tool === "dispatch_ask"
       ? askInputProblem(parsed.args.question, "question")
@@ -422,6 +489,8 @@ export async function runDispatchCli(
     if (read.kind === "refused") return refuse(messageFor(read.refusal), REFUSED, parsed.tool);
     if (read.kind === "passed") pathBytes = read.bytes;
   }
+  const lateBeforeRequests = refuseLate(parsed.tool);
+  if (lateBeforeRequests !== undefined) return lateBeforeRequests;
 
   if (job) return await jobResultCommand(parsed, env, io, print, refuse);
 
@@ -451,9 +520,12 @@ export async function runDispatchCli(
     if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
     const { url, credential } = resolved.config;
     try {
-      const client = new DispatchClient(url, credential, dispatchFetch(credential), {
-        userAgent: io.userAgent,
-      });
+      const client = new DispatchClient(
+        url,
+        credential,
+        dispatchFetch(credential),
+        withinDeadline(deadlineAt, { userAgent: io.userAgent, ...underDeadline })
+      );
       const result = await sendApiCall(args, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       if (result.body === undefined) print(result.text);
@@ -498,6 +570,7 @@ export async function runDispatchCli(
       cwd: io.cwd,
       env,
       serverUrls: "config" in resolved ? dispatchServerUrls(resolved.config) : [],
+      ...defined("idempotencyKey", idempotencyKey),
     });
     if (checked.problems.length > 0) {
       return refuseDryRun(new ToolInputError(parsed.tool, checked.problems).message, USAGE);
@@ -517,11 +590,17 @@ export async function runDispatchCli(
           for (const warning of resolved.warnings) io.stderr(`${warning}\n`);
           if ("off" in resolved) throw new Error(resolved.off);
           const { url, credential } = resolved.config;
-          return new DispatchClient(url, credential, dispatchFetch(credential), {
-            signal: deadline,
-            ...askOnceWithinDryRun(deadlineMs),
-            userAgent: io.userAgent,
-          });
+          return new DispatchClient(
+            url,
+            credential,
+            dispatchFetch(credential),
+            withinDeadline(deadlineAt, {
+              signal: deadline,
+              ...underDeadline,
+              ...askOnceWithinDryRun(deadlineMs),
+              userAgent: io.userAgent,
+            })
+          );
         },
       });
       if (verdict.kind === "refused") {
@@ -551,7 +630,17 @@ export async function runDispatchCli(
   const fetchImpl = dispatchFetch(config.credential);
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
-    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+    | "cwd"
+    | "host"
+    | "sessionId"
+    | "sessionTitle"
+    | "config"
+    | "env"
+    | "fetchImpl"
+    | "userAgent"
+    | "deadlineAt"
+    | "idempotencyKey"
+    | "operation"
   > => ({
     cwd: io.cwd,
     host,
@@ -562,6 +651,8 @@ export async function runDispatchCli(
     env,
     fetchImpl,
     ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
+    ...(deadlineAt === undefined ? {} : { deadlineAt, ...underDeadline }),
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
   });
 
   if (parsed.dryRun) {
@@ -585,8 +676,13 @@ export async function runDispatchCli(
   }
 
   let topics: Promise<readonly string[] | null> | undefined;
+  const subscriptionsMs = (): number =>
+    Math.min(
+      SUBSCRIPTIONS_TIMEOUT_MS,
+      deadlineAt === undefined ? Number.POSITIVE_INFINITY : deadlineAt - Date.now()
+    );
   const readTopics = async (): Promise<readonly string[] | null> => {
-    if (session.file === undefined) return null;
+    if (session.file === undefined || subscriptionsMs() < 1) return null;
     try {
       const envoy = await sessionEnvoySettings(session.file, env, {
         cwd: io.cwd,
@@ -594,11 +690,20 @@ export async function runDispatchCli(
         session: session.sessionId,
       });
       if (!envoy.enabled) return null;
+      const timeoutMs = subscriptionsMs();
+      if (timeoutMs < 1) return null;
+      const credential =
+        deadlineAt === undefined || envoy.credential === undefined
+          ? envoy.credential
+          : underOperation(envoy.credential, {
+              signal: AbortSignal.any([operation.signal, AbortSignal.timeout(timeoutMs)]),
+              owe: operation.owe,
+            });
       const listener = createEnvoyClient({
         baseUrl: envoy.url,
         fetch: io.fetchImpl ?? fetch,
-        credential: envoy.credential,
-        timeoutMs: SUBSCRIPTIONS_TIMEOUT_MS,
+        credential,
+        timeoutMs,
         retry: false,
       });
       return (await listener.getInterest(session.sessionId)).topics;
@@ -644,8 +749,12 @@ export async function runDispatchCli(
             : seconds % 60 === 0
               ? `${minutes} min`
               : `${minutes} min ${seconds % 60} s`;
+        const waits = `dispatch: Dispatch ${stillRunningText(toldRunning)} this write under key ${key}, so this command waits up to ${most} for its outcome.`;
+        const finishes = `Dispatch finishes ${finishedWriteText(toldRunning)} either way`;
         io.stderr(
-          `dispatch: Dispatch ${stillRunningText(toldRunning)} this write under key ${key}, so this command waits up to ${most} for its outcome. Do not stop it: Dispatch finishes ${finishedWriteText(toldRunning)} either way, and a stopped command cannot tell whether it landed.\n`
+          key === idempotencyKey
+            ? `${waits} ${finishes}, and if this command is stopped, ${callerKeyResendText(key)} returns its outcome while Dispatch keeps the key.\n`
+            : `${waits} Do not stop it: ${finishes}, and a stopped command cannot tell whether it landed.\n`
         );
       },
     });

@@ -227,7 +227,7 @@ describe("issue blocker add and remove take no clear flag", () => {
         `dispatch issue blocker ${verb} was not called: 1 problem\n- unknown flag --clear-blocked-by\n`
       );
       expect(stdout).toContain(
-        "\n- Allowed flags: --issue, --issue-file, --blocked-by, --help, --dry-run\n"
+        "\n- Allowed flags: --issue, --issue-file, --blocked-by, --help, --dry-run, --deadline-at\n"
       );
     }
   );

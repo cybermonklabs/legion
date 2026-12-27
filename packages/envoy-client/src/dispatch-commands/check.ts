@@ -1,6 +1,7 @@
 import {
   dispatchToolSchema,
   dispatchToolSpecs,
+  IDEMPOTENCY_KEY_REUSED,
   isIdPrefix,
   PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
@@ -26,6 +27,7 @@ import {
   optionalBoolean,
   optionalNumber,
   optionalString,
+  optionalStringArray,
   stringArg,
   type ToolArguments,
   type WhoamiOriginsFn,
@@ -666,6 +668,18 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
     problems.push(...formatZodIssues(issues, schema, tool));
   }
   problems.push(...argumentProblems(tool, owner.args));
+  if (tool === "dispatch_comment" && input.idempotencyKey !== undefined) {
+    if (owner.owner?.kind === "project") {
+      problems.push(
+        "--idempotency-key keys a comment on an issue or on an issue's document; a comment on a project's document goes through another write, which takes no key of the caller's"
+      );
+    }
+    if ((optionalStringArray(owner.args, "images") ?? []).length > 0) {
+      problems.push(
+        `--idempotency-key does not go with --image: each run uploads its pictures again as new versions, so a run sent again under the key is another comment, which Dispatch refuses (${IDEMPOTENCY_KEY_REUSED})`
+      );
+    }
+  }
   const pictures =
     pictureSendingTools[tool] === true ? await localPictures(owner.args.images, cwd, problems) : [];
   return {

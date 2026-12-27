@@ -195,20 +195,27 @@ export async function tokenFileClient(
   return new TokenFileClient(path, await importDpopKey(pem, ROLE_KEY_NAMED), session, read);
 }
 
-async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
+async function machineKey(
+  env: BrokerEnvironment,
+  boxKey: DpopKey | undefined,
+  signal: AbortSignal | undefined
+): Promise<DpopKey> {
   if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);
   const identity = value(env, IDENTITY_VAR);
   if (dir !== "" && (identity === IDENTITY_KUBERNETES || identity === IDENTITY_PANE)) {
-    return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED);
+    return await importDpopKey(await readRequiredRoleKeyPem(dir, signal), ROLE_KEY_NAMED);
   }
   return await newDpopKey();
 }
 
-async function enrolledBoxKey(env: BrokerEnvironment): Promise<DpopKey | undefined> {
+async function enrolledBoxKey(
+  env: BrokerEnvironment,
+  signal: AbortSignal | undefined
+): Promise<DpopKey | undefined> {
   const dir = value(env, KEY_DIR_VAR);
   if (dir === "" || value(env, IDENTITY_VAR) !== IDENTITY_METADATA) return undefined;
-  const { pem, sawMarker } = await launcherKey(dir, enrollWaitMs(env));
+  const { pem, sawMarker } = await launcherKey(dir, enrollWaitMs(env), signal);
   const key = pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED);
   const unfinished = await unfinishedEnrollment(dir, pem !== undefined, sawMarker);
   if (unfinished !== "") {
@@ -264,21 +271,23 @@ const ENROLL_POLL_MS = 100;
 
 async function launcherKey(
   dir: string,
-  waitMs: number
+  waitMs: number,
+  signal: AbortSignal | undefined
 ): Promise<{ pem: string | undefined; sawMarker: boolean }> {
   const deadline = Date.now() + waitMs;
   let sawMarker = false;
   for (;;) {
+    signal?.throwIfAborted();
     const fresh = await freshMarker(dir);
     sawMarker ||= fresh;
     const missing = fresh ? await missingSessionFiles(dir) : "";
-    if (missing === "") return { pem: await readKeyFile(dir), sawMarker };
+    if (missing === "") return { pem: await readKeyFile(dir, signal), sawMarker };
     if (Date.now() >= deadline) {
       throw new Error(
         `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${missing} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
       );
     }
-    await sleep(ENROLL_POLL_MS, undefined, true);
+    await sleep(ENROLL_POLL_MS, signal, true);
   }
 }
 
@@ -345,18 +354,22 @@ async function freshMarker(dir: string): Promise<boolean> {
   }
 }
 
-async function readKeyFile(dir: string): Promise<string | undefined> {
+async function readKeyFile(dir: string, signal?: AbortSignal): Promise<string | undefined> {
   try {
-    return await readFile(join(dir, ROLE_KEY_FILE), "utf8");
+    return await readFile(join(dir, ROLE_KEY_FILE), {
+      encoding: "utf8",
+      ...(signal === undefined ? {} : { signal }),
+    });
   } catch (error) {
+    signal?.throwIfAborted();
     const code = readErrorCode(error);
     if (code === "ENOENT") return undefined;
     throw new Error(`read ${ROLE_KEY_NAMED}: ${code}`);
   }
 }
 
-function readRequiredRoleKeyPem(dir: string): Promise<string> {
-  return readKeyFile(dir).then((pem) => pem ?? missingKey());
+function readRequiredRoleKeyPem(dir: string, signal?: AbortSignal): Promise<string> {
+  return readKeyFile(dir, signal).then((pem) => pem ?? missingKey());
 }
 
 function missingKey(): never {
@@ -372,10 +385,17 @@ export interface ReadTrade {
   readonly asOf?: string | undefined;
 }
 
+/**
+ * Makes the token client this environment names. `signal` ends the making: the wait for a box's
+ * enrollment, the reads of the sign-ins and of the role key, and the broker's check of a sign-in's
+ * enrollment stop once it aborts, and the making ends at its next step. A device login's read of
+ * its own file takes no signal.
+ */
 export async function brokerTokenClient(
   env: BrokerEnvironment,
   own = "",
-  read?: ReadTrade | undefined
+  read?: ReadTrade | undefined,
+  signal?: AbortSignal | undefined
 ): Promise<MadeBrokerClient | undefined> {
   const brokerUrl = value(env, BROKER_URL_VAR);
   const machine = machineIdentity(env);
@@ -400,12 +420,12 @@ export async function brokerTokenClient(
     });
     return { client, signIn: undefined };
   }
-  const boxKey = await enrolledBoxKey(env);
-  const record = await chooseSignIn(env);
+  const boxKey = await enrolledBoxKey(env, signal);
+  const record = await chooseSignIn(env, signal);
   const machineOwn = async (): Promise<MadeBrokerClient> => {
     const client = new BrokerTokenClient({
       brokerUrl,
-      key: await machineKey(env, boxKey),
+      key: await machineKey(env, boxKey, signal),
       subject: machine,
       session: tradeSession(env, own),
       launcherCredential: false,
@@ -415,7 +435,7 @@ export async function brokerTokenClient(
   };
   if (record === undefined) return await machineOwn();
   const flow = await signInFlow(env);
-  if (unrenewable(record, flow) && (await enrollmentEnded(brokerUrl, record))) {
+  if (unrenewable(record, flow) && (await enrollmentEnded(brokerUrl, record, undefined, signal))) {
     return await machineOwn();
   }
   if (flow === undefined) throw new NoSignInClientError(settingsFilePath(env) !== "");

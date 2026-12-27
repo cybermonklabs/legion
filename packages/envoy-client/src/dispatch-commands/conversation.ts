@@ -419,6 +419,7 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
         ? await resolveDocument(owner, artifactReference)
         : undefined
       : await resolveDocument(owner, artifactReference);
+  const key = input.idempotencyKey;
   const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
   const replyTo = itemReplyTo(args, "reply_to");
   const replyToAskTarget = itemReplyTo(args, "reply_to_ask");
@@ -443,7 +444,7 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   const comment =
     resolved?.owner.kind === "project"
       ? await client.artifactComment(resolved.artifact.id, commentInput)
-      : await client.comment(issue(), commentInput);
+      : await client.comment(issue(), commentInput, key);
   const commentOwner = resolved === undefined ? issueTopic(issue()) : resolvedTopic(resolved);
   const commentDetails =
     resolved === undefined

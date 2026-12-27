@@ -1,5 +1,6 @@
 import { dispatchToolSpecs } from "@legion/contracts";
 import type { CommandSurface, FieldInfo } from "./dispatch-command-types";
+import { DEADLINE_PASSED } from "./dispatch-commands/exit-codes";
 
 export interface CommandFlagRow {
   readonly flag: string;
@@ -82,6 +83,20 @@ export function renderCommandsHelp(
     "A bare - for a text flag such as --body exits 2. With dispatch artifact --path -, it names a local file.",
     "Use only the flags the command lists.",
     "",
+    "Setting a deadline:",
+    "Use --deadline-at <unix-ms> to set when a command stops waiting, in milliseconds since the Unix epoch.",
+    "Proxy, login and envoy-credential do not take --deadline-at.",
+    "At the deadline, each request to Dispatch, each pause between its attempts and each wait for a secrets broker token ends.",
+    "At the deadline, or once the command has its outcome, the command stops the secrets broker work that no other call holds: the broker client's setup, each trade and each pause between trades.",
+    "The command waits for that work to settle before it exits.",
+    "A setup or trade step that cannot stop midway, such as a file read, a key import, signing or a device login's read, finishes first, with no bound of its own.",
+    "The command does not stop or wait for broker work that a call without the deadline still holds, or for the setup of a token-file identity.",
+    "The deadline does not bound reading the configuration or the Envoy settings, or writing the session's state.",
+    "It does not bound a ! token command. ENVOY_COMMAND_TIMEOUT_MS ends that command's process group.",
+    "It does not bound the lookup of the command's origin or of the repository its working directory names. The lookup's own timer kills its tmux, jj or git child with SIGKILL.",
+    "Once the command line parses, a time already past is refused before any argument file or stdin is read and before anything is sent.",
+    "dispatch result for a project, set by --project or --project-file, refuses --deadline-at before anything is read. A result of --project keeps its own bound.",
+    "",
     "Exit codes for Dispatch calls:",
     "  0  The call succeeded. For a confirmed session write without its answer, read back the change.",
     "  1  Dispatch refused or failed, the command could not reach Dispatch, or the secrets broker did not issue a token.",
@@ -90,6 +105,7 @@ export function renderCommandsHelp(
     "     Blocker add and remove exit 1 if they lose the answer. Read the links with dispatch read --issue <KEY>.",
     "     They also exit 1 if the answer omits needs_change. Upgrade Dispatch in that case.",
     "  2  Usage error or unusable configuration. Fix the problem the command reports.",
+    `  ${DEADLINE_PASSED}  The --deadline-at time had already passed, so the call was not made.`,
     "See proxy, login and envoy-credential help for their exit codes.",
     "",
     "Running outside an agent host:",

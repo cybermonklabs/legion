@@ -1,4 +1,12 @@
-import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
+import {
+  type DispatchToolSpec,
+  dispatchToolSchema,
+  dispatchToolSpecs,
+  IDEMPOTENCY_KEY_MAX,
+  IDEMPOTENCY_KEY_PATTERN,
+  IDEMPOTENCY_KEY_REUSED,
+  IDEMPOTENCY_KEY_TTL_MS,
+} from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
@@ -14,6 +22,7 @@ import type {
   Kind,
   PositionalSurface,
 } from "./dispatch-command-types";
+import { DEADLINE_PASSED } from "./dispatch-commands/exit-codes";
 import {
   ENVOY_CREDENTIAL_COMMAND,
   ENVOY_CREDENTIAL_SENTENCE,
@@ -91,6 +100,8 @@ export type ParsedCommand =
       readonly tool: string;
       readonly args: Record<string, unknown>;
       readonly dryRun: boolean;
+      readonly deadlineAt?: number;
+      readonly idempotencyKey?: string;
     }
   | { readonly kind: "help"; readonly tool?: string }
   | {
@@ -346,6 +357,50 @@ function placeholder(info: FieldInfo): string {
 export const DRY_RUN_HELP =
   "Check the arguments and print them as JSON without sending the request.";
 
+const DEADLINE_AT_HELP =
+  "Stop waiting at this time, in milliseconds since the Unix epoch by this machine's clock. " +
+  "Each request to Dispatch, each pause between its attempts and each wait for a secrets broker token ends then. " +
+  "A write stopped at the deadline may or may not have taken effect. " +
+  "At the deadline, or once the command has its outcome, the command stops the secrets broker work that no other call holds: " +
+  "the broker client's setup, each trade and each pause between trades. " +
+  "The command waits for that work to settle before it exits. " +
+  "A setup or trade step that cannot stop midway, such as a file read, a key import, signing or a device login's read, " +
+  "finishes first, with no bound of its own. " +
+  "The command does not stop or wait for broker work that a call without the deadline still holds, " +
+  "or for the setup of a token-file identity. " +
+  "The deadline does not bound reading the configuration or the Envoy settings, or writing the session's state. " +
+  "It does not bound a ! token command. ENVOY_COMMAND_TIMEOUT_MS ends that command's process group. " +
+  "It does not bound the lookup of the command's origin or of the repository its working directory names. " +
+  "The lookup's own timer kills its tmux, jj or git child with SIGKILL. " +
+  "Once the command line parses, a time already past or less than 1 ms away is refused " +
+  "before any argument file or stdin is read and before anything is sent, also in a dry run. " +
+  `The command then exits ${DEADLINE_PASSED}.`;
+
+const PROJECT_RESULT_DEADLINE =
+  "A result for a project, set by --project or --project-file, refuses --deadline-at " +
+  "before any argument file or stdin is read. A result of --project keeps its own bound.";
+
+const IDEMPOTENCY_KEY_TOOL = "dispatch_comment";
+
+const IDEMPOTENCY_KEY_HELP =
+  "Send the comment under this Idempotency-Key on every attempt, in place of a key the command makes. " +
+  `Use 1 to ${IDEMPOTENCY_KEY_MAX} of the characters A-Z a-z 0-9 . _ : -. ` +
+  `While Dispatch keeps the key (${IDEMPOTENCY_KEY_TTL_MS / 3_600_000} h), send the same request again under it, ` +
+  "with a new --deadline-at if the first one passed, to get the first call's outcome without posting anything new. " +
+  "The whole request must match: the comment and where it is written from, which is the directory, the machine, " +
+  "the session and its title and, where TMUX_PANE is set, the tmux pane. " +
+  `Dispatch refuses a request under the key that differs in any of these (${IDEMPOTENCY_KEY_REUSED}). ` +
+  "Dispatch keeps a key for the login that sent it, so a resend from another login is a new request. " +
+  "Do not use the key with --image or on a comment on a project's document. The dry run refuses those too.";
+
+const UNIX_MS = /^[1-9][0-9]*$/;
+
+function deadlineAtOf(value: string): number | undefined {
+  if (!UNIX_MS.test(value)) return undefined;
+  const at = Number(value);
+  return Number.isSafeInteger(at) && !Number.isNaN(new Date(at).getTime()) ? at : undefined;
+}
+
 function flagTable(
   spec: DispatchToolSpec,
   fields: ReadonlyMap<string, FieldInfo>,
@@ -437,10 +492,25 @@ function flagTable(
       });
     }
   }
+  if (spec.name === IDEMPOTENCY_KEY_TOOL) {
+    add("--idempotency-key", {
+      action: "idempotency-key",
+      value: "<key>",
+      text: IDEMPOTENCY_KEY_HELP,
+    });
+  }
   add("--help", { action: "help", text: "" });
   add("--dry-run", {
     action: "dry-run",
     text: spec.dryRunHelp ?? DRY_RUN_HELP,
+  });
+  add("--deadline-at", {
+    action: "deadline-at",
+    value: "<unix-ms>",
+    text:
+      spec.name === "dispatch_result"
+        ? `${DEADLINE_AT_HELP} ${PROJECT_RESULT_DEADLINE}`
+        : DEADLINE_AT_HELP,
   });
   return flags;
 }
@@ -482,10 +552,38 @@ const RETIRED_FLAGS: readonly {
   },
 ];
 
-export function parseCommand(
-  argv: readonly string[],
-  io: { readText(path: string): string }
-): ParsedCommand {
+export interface TextFiles {
+  readText(path: string): string;
+}
+
+export type ParsedArguments =
+  | {
+      readonly kind: "pending";
+      readonly tool: string;
+      readonly deadlineAt?: number;
+      readonly fields: ReadonlySet<string>;
+      read(io: TextFiles): Exclude<ParsedCommand, { readonly kind: "help" }>;
+    }
+  | Extract<ParsedCommand, { readonly kind: "help" | "refused" }>;
+
+interface PendingRead {
+  readonly flag: string;
+  readonly field: string;
+  readonly path: string;
+  readonly at: number;
+  readonly json: boolean;
+  readonly localFile: boolean;
+}
+
+/**
+ * Parses and checks an argv without reading any file or stdin its flags name. A pending call
+ * names the fields it sets, file flags' fields among them, so its caller can refuse the call
+ * before anything is read. Its `read` reads those files on its first call, reporting each file it
+ * could not read and each one that holds no JSON its flag needs, and returns that first result to
+ * every later call without reading again. A field a file flag sets keeps that flag's place in the
+ * order of the arguments.
+ */
+export function parseCommand(argv: readonly string[]): ParsedArguments {
   const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
   const named = commandAt(argv);
@@ -516,35 +614,25 @@ export function parseCommand(
   const bareDashes = new Set<string>();
   let help = false;
   let dryRun = false;
-  let stdinReader: string | undefined;
-  let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
+  let deadlineAt: number | undefined;
+  let idempotencyKey: string | undefined;
+  let stdinReader: { readonly name: string; readonly at: number } | undefined;
+  const reads: PendingRead[] = [];
 
-  const takesStdin = (reader: string): boolean => {
+  const takesStdin = (reader: string, at: number): boolean => {
     if (stdinReader !== undefined) {
-      problems.push(`${stdinReader} and ${reader} both read stdin; only one flag can`);
+      const [first, second] =
+        stdinReader.at <= at ? [stdinReader.name, reader] : [reader, stdinReader.name];
+      problems.push(`${first} and ${second} both read stdin; only one flag can`);
       return false;
     }
-    stdinReader = reader;
+    stdinReader = { name: reader, at };
     return true;
   };
-  const uploadReadsStdin = (reader: string, path: string): void => {
-    if (path !== STDIN && STDIN_PATHS.has(path)) takesStdin(reader);
-  };
-  const read = (flag: string, field: string, path: string): string | undefined => {
-    if (STDIN_PATHS.has(path) && !takesStdin(`${flag} ${path}`)) return undefined;
-    try {
-      return io.readText(path);
-    } catch (error) {
-      if (error instanceof NotUtf8Error) {
-        claim(field, flag, false);
-        unstorable ??= { field, bytes: error.bytes };
-        return undefined;
-      }
-      problems.push(
-        `${flag} could not read ${path === STDIN ? "stdin" : path}: ${messageFor(error)}`
-      );
-      return undefined;
-    }
+  const uploadReadsStdin = (reader: string, path: string, at: number): boolean => {
+    if (path === STDIN || !STDIN_PATHS.has(path)) return false;
+    takesStdin(reader, at);
+    return true;
   };
   const claim = (field: string, flag: string, repeatable: boolean): boolean => {
     const earlier = setBy.get(field);
@@ -557,6 +645,12 @@ export function parseCommand(
       earlier === flag ? `${flag} is given twice` : `${earlier} and ${flag} both set ${field}`
     );
     return false;
+  };
+  const readLater = (read: PendingRead): void => {
+    if (STDIN_PATHS.has(read.path) && !takesStdin(`${read.flag} ${read.path}`, read.at)) return;
+    if (!claim(read.field, read.flag, false)) return;
+    args[read.field] = undefined;
+    reads.push(read);
   };
   const number = (flag: string, value: string): number | undefined => {
     const parsed = Number(value);
@@ -576,6 +670,27 @@ export function parseCommand(
   };
   const literalDashRefusal = (name: string): string =>
     `${name} - is not accepted. Give the literal ${name}; dispatch ${surface.command} does not read values from stdin.`;
+  const identifierProblems = (): void => {
+    for (const { field, noun, tools, path } of IDENTIFIER_FIELDS) {
+      const value = args[field];
+      if (tools !== undefined && !tools.includes(tool)) continue;
+      const flag = setBy.get(field);
+      for (const item of Array.isArray(value) ? value : [value]) {
+        if (typeof item !== "string") continue;
+        let problem: string | undefined;
+        if (item === "") {
+          problem = `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
+        } else if (goBlankPattern.test(item)) {
+          problem = `${flag} is only white space, so the call names no ${noun}`;
+        } else if (path === true && pathNamesNothingPattern.test(item)) {
+          problem = `${flag} is "${item.replace(goSpaceAtEnds, "")}", only dots and slashes, so the call names no ${noun}`;
+        }
+        if (problem === undefined) continue;
+        problems.push(problem);
+        break;
+      }
+    }
+  };
 
   for (let index = 0; index < given.length; index++) {
     const token = given[index] as string;
@@ -601,11 +716,15 @@ export function parseCommand(
         } else {
           const earlier = setBy.get("issue");
           // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          const current = shellQuote(String(args["issue"]));
+          const issue = args["issue"];
+          const current = shellQuote(String(issue));
           let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${shellQuote(token)}`;
           if (earlier === "--issue") reason = `--issue is already ${current}`;
           else if (earlier?.startsWith("--"))
-            reason = `${earlier} already set --issue to ${current}`;
+            reason =
+              issue === undefined
+                ? `${earlier} already set --issue`
+                : `${earlier} already set --issue to ${current}`;
           problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
         continue;
@@ -639,6 +758,35 @@ export function parseCommand(
       else if (field !== undefined && claim(field, flag, false)) args[field] = action === "true";
       continue;
     }
+    if (action === "deadline-at" || action === "idempotency-key") {
+      const value = inline ?? given[index + 1];
+      if (value === undefined || (inline === undefined && value.startsWith("--"))) {
+        problems.push(`${flag} needs a value`);
+        continue;
+      }
+      if (inline === undefined) index++;
+      if (action === "deadline-at") {
+        const at = deadlineAtOf(value);
+        if (deadlineAt !== undefined) {
+          problems.push(`${flag} is given twice`);
+        } else if (at === undefined) {
+          problems.push(
+            `${flag} takes a time in milliseconds since the Unix epoch, a whole number above 0, not ${JSON.stringify(value)}`
+          );
+        } else {
+          deadlineAt = at;
+        }
+      } else if (idempotencyKey !== undefined) {
+        problems.push(`${flag} is given twice`);
+      } else if (!IDEMPOTENCY_KEY_PATTERN.test(value)) {
+        problems.push(
+          `${flag} takes 1 to ${IDEMPOTENCY_KEY_MAX} of the characters A-Z a-z 0-9 . _ : -, not ${JSON.stringify(value)}`
+        );
+      } else {
+        idempotencyKey = value;
+      }
+      continue;
+    }
     if (field === undefined) continue;
     const info = surface.fields.get(field) as FieldInfo;
     if (action === "clear") {
@@ -662,7 +810,7 @@ export function parseCommand(
         const claimed = claim(field, flag, false);
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
-        if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
+        if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value, index);
         if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
           bareDashes.add(flag);
           problems.push(
@@ -673,24 +821,25 @@ export function parseCommand(
         }
         break;
       }
-      case "file": {
-        const text = read(flag, field, value);
-        if (text !== undefined && claim(field, flag, false)) {
-          args[field] = text;
-          if (isLocalFile) uploadReadsStdin(`${flag} ${value} (which holds ${text})`, text);
-        }
+      case "file":
+      case "json-file":
+        readLater({
+          flag,
+          field,
+          path: value,
+          at: index,
+          json: action === "json-file",
+          localFile: isLocalFile,
+        });
         break;
-      }
-      case "json":
-      case "json-file": {
-        const text = action === "json" ? value : read(flag, field, value);
-        const parsed = text === undefined ? undefined : json(flag, text);
+      case "json": {
+        const parsed = json(flag, value);
         if (parsed !== undefined && claim(field, flag, false)) args[field] = parsed.value;
         break;
       }
       case "append": {
         if (!claim(field, flag, true)) break;
-        if (field === LOCAL_PICTURES_FIELD) uploadReadsStdin(`${flag} ${value}`, value);
+        if (field === LOCAL_PICTURES_FIELD) uploadReadsStdin(`${flag} ${value}`, value, index);
         const { prefix } = entry;
         if (prefix !== undefined && value.trim() === "") {
           problems.push(`${flag} needs ${prefix.names}, not an empty value`);
@@ -715,33 +864,64 @@ export function parseCommand(
     }
   }
 
-  for (const { field, noun, tools, path } of IDENTIFIER_FIELDS) {
-    const given = args[field];
-    if (tools !== undefined && !tools.includes(tool)) continue;
-    const flag = setBy.get(field);
-    for (const value of Array.isArray(given) ? given : [given]) {
-      if (typeof value !== "string") continue;
-      let problem: string | undefined;
-      if (value === "") {
-        problem = `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
-      } else if (goBlankPattern.test(value)) {
-        problem = `${flag} is only white space, so the call names no ${noun}`;
-      } else if (path === true && pathNamesNothingPattern.test(value)) {
-        problem = `${flag} is "${value.replace(goSpaceAtEnds, "")}", only dots and slashes, so the call names no ${noun}`;
-      }
-      if (problem === undefined) continue;
-      problems.push(problem);
-      break;
-    }
-  }
+  identifierProblems();
   if (help) return { kind: "help", tool };
   if (problems.length > 0) {
     return problems.length === bareDashes.size
       ? { kind: "refused", tool, problems, aboutAFlag: false }
       : { kind: "refused", tool, problems };
   }
-  if (unstorable !== undefined) return { kind: "unstorable", tool, ...unstorable };
-  return { kind: "call", tool, args, dryRun };
+  const readFiles = (io: TextFiles): Exclude<ParsedCommand, { readonly kind: "help" }> => {
+    let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
+    let stdinNamed = false;
+    for (const read of reads) {
+      if (stdinNamed && STDIN_PATHS.has(read.path)) continue;
+      let text: string;
+      try {
+        text = io.readText(read.path);
+      } catch (error) {
+        if (error instanceof NotUtf8Error) {
+          unstorable ??= { field: read.field, bytes: error.bytes };
+        } else {
+          problems.push(
+            `${read.flag} could not read ${read.path === STDIN ? "stdin" : read.path}: ${messageFor(error)}`
+          );
+        }
+        continue;
+      }
+      const parsed = read.json ? json(read.flag, text) : { value: text };
+      if (parsed === undefined) continue;
+      args[read.field] = parsed.value;
+      if (
+        read.localFile &&
+        uploadReadsStdin(`${read.flag} ${read.path} (which holds ${text})`, text, read.at)
+      ) {
+        stdinNamed = true;
+      }
+    }
+    identifierProblems();
+    if (problems.length > 0) return { kind: "refused", tool, problems };
+    if (unstorable !== undefined) return { kind: "unstorable", tool, ...unstorable };
+    return {
+      kind: "call",
+      tool,
+      args,
+      dryRun,
+      ...(deadlineAt === undefined ? {} : { deadlineAt }),
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    };
+  };
+  let readOnce: Exclude<ParsedCommand, { readonly kind: "help" }> | undefined;
+  return {
+    kind: "pending",
+    tool,
+    ...(deadlineAt === undefined ? {} : { deadlineAt }),
+    fields: new Set(setBy.keys()),
+    read: (io) => {
+      readOnce ??= readFiles(io);
+      return readOnce;
+    },
+  };
 }
 
 function appendedItem(
