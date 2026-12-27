@@ -152,10 +152,8 @@ sh_binary(
 
 _MIGRATEDB = "//packages/daemon/internal/testpg/cmd/migratedb"
 
-# The daemon's schema, with the rows its migrations write.
 genrule(
     name = "legion_schema",
-    # A source and not a tool: as a tool, Bazel would build the daemon's packages a second time.
     srcs = [_MIGRATEDB],
     outs = ["legion_schema.sql"],
     cmd = " ".join([

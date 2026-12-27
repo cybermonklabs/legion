@@ -143,7 +143,6 @@ EOF
 done
 
 sql() { psql_env LEGION_E2E_PG_DSN -X -qAt -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c "$1"; }
-# A wait under Bazel ends with the target's budget, whose TERM comes 5 seconds later.
 wait_end() { echo "${LEGION_DEADLINE_END:-$((EPOCHSECONDS + $1))}"; }
 wait_health() {
   local pid=$1 port=$2 label=$3 end

@@ -48,12 +48,6 @@ func run(ctx context.Context, socket, database string) error {
 	if _, err := migrated.Migrate(ctx); err != nil {
 		return err
 	}
-	return holdsEveryMigration(ctx, socket, database)
-}
-
-// holdsEveryMigration names the database by a field of its own: an address that a driver reads as
-// another database's migrates that one, and nothing fails.
-func holdsEveryMigration(ctx context.Context, socket, database string) error {
 	config, err := pgx.ParseConfig("")
 	if err != nil {
 		return err
@@ -64,6 +58,15 @@ func holdsEveryMigration(ctx context.Context, socket, database string) error {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
+	if err := holdsEveryMigration(ctx, conn, database); err != nil {
+		return err
+	}
+	_, err = conn.Exec(ctx, `update schema_version as applied set applied_at = timestamptz 'epoch' + ordered.place * interval '1 second'
+from (select version, row_number() over (order by version) as place from schema_version) as ordered where ordered.version = applied.version`)
+	return err
+}
+
+func holdsEveryMigration(ctx context.Context, conn *pgx.Conn, database string) error {
 	rows, err := conn.Query(ctx, "select version::bigint from schema_version")
 	if err != nil {
 		return fmt.Errorf("read the migrations of database %s: %w", database, err)
