@@ -56,6 +56,7 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobFileTextExtractor, func() { api.RunFileTextExtractor(ctx, database, startup.fileStore) })
 	runner.startJob(jobSearchItemsFill, func() {
 		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
+		api.RunSearchWordCountsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
 	})
 	runner.startJob(jobBM25CountsFill, func() {
 		api.RunBM25CountsFillAfterSearchItems(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)

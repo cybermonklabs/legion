@@ -555,7 +555,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The fifteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The fifteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -598,6 +598,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill), and, once it is done, the
 //     BM25 counts fill (api.RunBM25CountsFillAfterSearchItems), each on a caller of its own.
+//   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), which
+//     the search items fill's caller runs once that fill has returned, so that caller is inside one
+//     of the two names at a time.
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.

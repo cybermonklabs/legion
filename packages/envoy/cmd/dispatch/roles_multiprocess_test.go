@@ -920,11 +920,16 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 			insert into messages (issue_key, author, body, target)
 			values ($1, '{"kind":"user","id":"alice"}', 'Owed at the pool floors', 'session:' || $2)
 			returning id, author
+		), attempt as (
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+			select id, 1, 'steer', $2, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author from message
+			returning message_id
 		)
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		select id, 1, 'steer', $2, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author from message
-		returning message_id::text
-	`, issue, resumeSession.SessionID).Scan(&messageID); err != nil {
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
+		select $3, message_id, 'session:' || $2, 1, $2, $4, 'steer', message_id::text || ':steer',
+		       now() - interval '5 minutes', now() - interval '5 minutes'
+		from attempt returning post_id::text
+	`, issue, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect).Scan(&messageID); err != nil {
 		t.Fatalf("seed an owed delivery: %v", err)
 	}
 	owed := messageDelivery("the delivery at the pool floors", messageID+":steer")
@@ -1169,6 +1174,7 @@ var workerTakeovers = []workerTakeover{
 		doneSQL: `select done and not exists (select from embeddings where kind = 'issue' and id like 'TFILL-%' and project_key is null) from embeddings_project_key_backfill`},
 	{name: "search-items-fill", fill: "search_items_fill",
 		doneSQL: fmt.Sprintf(`select done and (select count(*) from search_items where kind = 'issue' and project_key = 'TFILL') = %d from search_items_fill`, takeoverFillIssues)},
+	{name: "search-word-counts-fill", otherTest: "TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree"},
 	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
@@ -2052,7 +2058,9 @@ var workerAloneWork = []workerAloneRow{
 		(select done from search_items_fill)
 		and exists (select from search_items where kind = 'issue' and id = 'ACME-1')
 		and exists (select from search_items s join comments c on s.kind = 'comment' and s.id = c.id::text
-			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')`)},
+			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')
+		and exists (select from search_word_projects where project_key = 'ACME' and not listed)
+		and exists (select from search_word_counts where project_key = 'ACME' and word = 'zqxpl')`)},
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
@@ -2531,6 +2539,9 @@ func (r *workerAloneRig) seedSearchFill() {
 	r.exec(`delete from search_items`)
 	r.exec(`delete from search_items_queue`)
 	r.exec(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
+	if err := r.db.RecountSearchWordCounts(testwait.Context(r.t), "ACME"); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *workerAloneRig) seedRetiredIndexes() {

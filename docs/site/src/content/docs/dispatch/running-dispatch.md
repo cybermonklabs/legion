@@ -1258,6 +1258,7 @@ The keyword fill and the BM25 counts fill run in `api` because they pause on the
 The BM25 counts fill takes the search items fill's lease name, and only once that fill's record reads done, so it never holds the lease while search waits for the search items fill.
 Until then, each read of that record logs `dispatch: BM25 count fill waits for the search items fill to finish`, so the log says why the BM25 counts fill has not started.
 Where that record is missing, the process logs `dispatch: the search items fill has no record to read, so this process will not run the BM25 count fill` and runs no BM25 pass, as the search items fill itself stops.
+Once the search items fill is done, its job, `search items fill`, runs the search word counts' walk under a lease of its own, `search-word-counts-fill`.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.

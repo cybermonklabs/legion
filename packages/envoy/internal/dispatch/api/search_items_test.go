@@ -328,7 +328,7 @@ func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	leases := sweepLeases(t, database)
 	runSearchItemsFillOn(ctx, fake, database, leases, 0)
 
-	holder, releaseHolder := holdBM25CountsFillLease(t, database, "BM25 counts lease test")
+	holder, releaseHolder := holdSearchFillLease(t, database, searchItemsFillLease, "BM25 counts lease test")
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	returned := make(chan struct{})
@@ -379,7 +379,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 		searchItemsSQL(`update search_items_bm25_terms_fill set kind = '', id = '', done = true, completed_at = now()`),
 	})
 	leases := sweepLeases(t, database)
-	holder, releaseHolder := holdBM25CountsFillLease(t, database, "BM25 counts done test")
+	holder, releaseHolder := holdSearchFillLease(t, database, searchItemsFillLease, "BM25 counts done test")
 	fake := clocktest.New(fillClockStart)
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -490,7 +490,7 @@ func TestBM25CountFillTriesTheLeaseOnlyOnceTheSearchItemsFillReadsDone(t *testin
 	}
 }
 
-func holdBM25CountsFillLease(t *testing.T, database *store.Store, caller string) (<-chan bool, func()) {
+func holdSearchFillLease(t *testing.T, database *store.Store, lease, caller string) (<-chan bool, func()) {
 	t.Helper()
 	ctx := context.Background()
 	other := storetest.SecondProcess(t, database)
@@ -507,12 +507,12 @@ func holdBM25CountsFillLease(t *testing.T, database *store.Store, caller string)
 	testcleanup.Add(t, releaseHolder)
 	held := make(chan bool, 1)
 	go func() {
-		held <- duty.Exclusive(ctx, nil, holder, searchItemsFillLease, time.Time{}, 0, func(context.Context) {
+		held <- duty.Exclusive(ctx, nil, holder, lease, time.Time{}, 0, func(context.Context) {
 			close(taken)
 			<-release
 		})
 	}()
-	testwait.Receive(t, "other holder takes search items lease", taken)
+	testwait.Receive(t, "other holder takes "+lease, taken)
 	return held, releaseHolder
 }
 
@@ -594,4 +594,157 @@ func searchItemsFillStopsWhenItsRecordIsGone(t *testing.T, gone string) {
 	if failures := errorLines(); len(failures) != 1 {
 		t.Errorf("the fill logged %d errors after %q, want the one line that says so: %v", len(failures), gone, failures)
 	}
+}
+
+func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	for _, step := range []struct{ what, statement string }{
+		{"record the search items fill done", `update search_items_fill set done = true, completed_at = now()`},
+		{"a project listed with no counts, as the migration lists one", `insert into search_word_projects (project_key, listed) values ('EMPTYA', true)`},
+		{"two rows of the project", `
+			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			values ('issue', 'EMPTYA-1', 'EMPTYA', now(), 'issue', 'EMPTYA-1', 'alpha beta', 'alpha beta'::tsvector),
+			       ('issue', 'EMPTYA-2', 'EMPTYA', now(), 'issue', 'EMPTYA-2', 'beta', 'beta'::tsvector)`},
+	} {
+		if _, err := database.Pool.Exec(ctx, step.statement); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	type projectState struct {
+		listed       bool
+		items        int64
+		relists      int64
+		cursorKind   string
+		cursorID     string
+		relistedWord string
+	}
+	readState := func() (projectState, map[string]int64) {
+		t.Helper()
+		var state projectState
+		var words map[string]int64
+		if err := database.Pool.QueryRow(ctx, `
+			select p.listed, p.items, p.relists, p.cursor_kind, p.cursor_id,
+			       coalesce(p.relisted_word, ''),
+			       coalesce((select jsonb_object_agg(c.word, c.items) from search_word_counts c
+			                  where c.project_key = p.project_key), '{}'::jsonb)
+			  from search_word_projects p where p.project_key = 'EMPTYA'`).
+			Scan(&state.listed, &state.items, &state.relists, &state.cursorKind, &state.cursorID, &state.relistedWord, &words); err != nil {
+			t.Fatalf("read EMPTYA's counts and walk state: %v", err)
+		}
+		return state, words
+	}
+	if owed, words := readState(); owed != (projectState{listed: true}) || len(words) != 0 {
+		t.Fatalf("before the loop EMPTYA has state %+v and counts %v, want on the list at the start of the table with no counts", owed, words)
+	}
+	leases := sweepLeases(t, database)
+	fake := clocktest.New(fillClockStart)
+	walkCtx, stopWalk := context.WithCancel(ctx)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		runSearchWordCountsFillOn(walkCtx, fake, database, leases, 0)
+	}()
+	defer func() {
+		stopWalk()
+		testwait.Receive(t, "the walk's loop to return once its context ends", returned)
+	}()
+	wait := fake.AwaitArmed(t, "the walk loop's wait after its first look", 1)
+	lookAgain := func(what string) {
+		t.Helper()
+		fake.Set(wait[0])
+		wait = fake.AwaitArmed(t, "the walk loop's wait after "+what, 1)
+	}
+
+	filled, filledWords := readState()
+	if filled.listed || filled.items != 2 || filled.relists != 0 || !maps.Equal(filledWords, map[string]int64{"alpha": 1, "beta": 2}) {
+		t.Fatalf("after its first look EMPTYA has state %+v and counts %v, want off the list with two items, alpha counted once and beta twice", filled, filledWords)
+	}
+	lookAgain("its second look")
+	after, afterWords := readState()
+	if after != filled || !maps.Equal(afterWords, filledWords) {
+		t.Fatalf("a later look at an empty list changed EMPTYA from %+v, %v to %+v, %v", filled, filledWords, after, afterWords)
+	}
+
+	for _, step := range []struct{ what, statement string }{
+		{"the project's count of alpha deleted by hand", `delete from search_word_counts where project_key = 'EMPTYA' and word = 'alpha'`},
+		{"a delete that takes that count below zero, which relists the project", `delete from search_items where kind = 'issue' and id = 'EMPTYA-1'`},
+	} {
+		if _, err := database.Pool.Exec(ctx, step.statement); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	lookAgain("the look that walks the relisted project")
+	after, afterWords = readState()
+	if after.listed || after.items != 1 || !maps.Equal(afterWords, map[string]int64{"beta": 1}) {
+		t.Fatalf("after the later relist EMPTYA has state %+v and counts %v, want off the list with one item and beta counted once", after, afterWords)
+	}
+	if listed, relists, err := database.SearchWordCountsOwed(ctx); err != nil || listed || relists != 1 {
+		t.Fatalf("SearchWordCountsOwed = %v, %d, %v after the walk, want no walk owed and 1 relist", listed, relists, err)
+	}
+	lookAgain("the look after the walk")
+	lookAgain("a later look at the same empty list")
+	stable, stableWords := readState()
+	if stable != after || !maps.Equal(stableWords, afterWords) {
+		t.Errorf("later looks at the empty list changed EMPTYA from %+v, %v to %+v, %v", after, afterWords, stable, stableWords)
+	}
+}
+
+// The row before the cursor stands for the batch that the holder committed.
+func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	searchItemsCommit(t, database, "a walk stopped after its first batch", []searchItemsStatement{
+		searchItemsSQL(`update search_items_fill set done = true, completed_at = now()`),
+		searchItemsSQL(`insert into search_word_projects (project_key, listed, cursor_kind, cursor_id) values ('HELDW', true, 'issue', 'HELDW-1')`),
+		searchItemsSQL(`
+			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			values ('issue', 'HELDW-1', 'HELDW', now(), 'issue', 'HELDW-1', 'alpha beta', 'alpha beta'::tsvector),
+			       ('issue', 'HELDW-2', 'HELDW', now(), 'issue', 'HELDW-2', 'beta', 'beta'::tsvector)`),
+	})
+	requireCounts := func(when string, wantListed bool, want map[string]int64) {
+		t.Helper()
+		var listed bool
+		var words map[string]int64
+		if err := database.Pool.QueryRow(ctx, `
+			select p.listed, (select jsonb_object_agg(c.word, c.items) from search_word_counts c where c.project_key = p.project_key)
+			from search_word_projects p where p.project_key = 'HELDW'`).Scan(&listed, &words); err != nil {
+			t.Fatalf("read HELDW's counts %s: %v", when, err)
+		}
+		if listed != wantListed || !maps.Equal(words, want) {
+			t.Fatalf("%s HELDW has listed=%v and counts %v, want listed=%v and %v", when, listed, words, wantListed, want)
+		}
+	}
+	committed := map[string]int64{"alpha": 1, "beta": 1}
+	requireCounts("before the walk", true, committed)
+
+	leases := sweepLeases(t, database)
+	holder, releaseHolder := holdSearchFillLease(t, database, searchWordCountsFillLease, "search word counts lease test")
+	fake := clocktest.New(fillClockStart)
+	walkCtx, stopWalk := context.WithCancel(ctx)
+	returned := make(chan struct{})
+	const interval = 2 * time.Second
+	go func() {
+		defer close(returned)
+		runSearchWordCountsFillOn(walkCtx, fake, database, leases, interval)
+	}()
+	defer func() {
+		stopWalk()
+		testwait.Receive(t, "the walk's loop to return once its context ends", returned)
+	}()
+	armed := fake.AwaitArmed(t, "the walk's wait after the held lease", 1)
+	if wait := armed[0].Sub(fake.Now()); wait < interval || wait > interval+interval/10 {
+		t.Fatalf("the walk looks again after %v, want the given %v and at most a tenth more", wait, interval)
+	}
+	requireCounts("while a sibling holds the lease", true, committed)
+
+	releaseHolder()
+	if !testwait.Receive(t, "the sibling to release the lease", holder) {
+		t.Fatal("the sibling never held the lease")
+	}
+	fake.Set(armed[0])
+	fake.AwaitArmed(t, "the walk's wait after its walk", 1)
+	requireCounts("after the lease is free", false, map[string]int64{"alpha": 1, "beta": 2})
 }
