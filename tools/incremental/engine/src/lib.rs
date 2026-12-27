@@ -6,6 +6,8 @@
 pub mod decide;
 pub mod drive;
 pub mod engine;
+pub mod facts;
+pub mod file;
 pub mod host;
 pub mod message;
 pub mod plugin;

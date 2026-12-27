@@ -86,9 +86,10 @@ fn open(options: &Options) -> Result<(World, Store)> {
 
 fn run(options: &Options) -> Result<bool> {
     let (world, store) = open(options)?;
-    let mut plugin = Program::start(&options.plugin, &world.place(""))?;
-    let ends =
-        drive(&mut Engine::new(world, store, Some(&mut plugin), options.maker.clone()), &options.units, options.jobs)?;
+    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    let ends = drive(&mut engine, &options.units, options.jobs)?;
+    drop(engine);
     plugin.end()?;
     report(&ends);
     Ok(ends.values().all(End::is_good))
@@ -99,7 +100,8 @@ fn report(ends: &BTreeMap<String, End>) {
         match end {
             End::Kept => println!("kept      {unit}"),
             End::Restored => println!("restored  {unit}"),
-            End::Ran(why) => println!("ran       {unit}: {}", because(why)),
+            End::Ran(why, None) => println!("ran       {unit}: {}", because(why)),
+            End::Ran(why, Some(word)) => println!("ran       {unit} ({word}): {}", because(why)),
             End::Failed(why, word) => println!("failed    {unit}: {word}; it ran, because {}", because(why)),
             End::CannotRun(why) => println!("no run    {unit}: {why}"),
         }
@@ -107,18 +109,19 @@ fn report(ends: &BTreeMap<String, End>) {
 }
 
 fn because(why: &Why) -> String {
-    let short = |answer: &Answer| match answer {
-        Answer::Found(text) if text.chars().count() > 20 => text.chars().take(12).chain("…".chars()).collect(),
-        Answer::Found(text) => text.clone(),
-        Answer::Absent => "nothing".to_owned(),
-        Answer::Unknown => "not known".to_owned(),
+    let short = |answer: &Answer, text: &Option<String>| match (text, answer) {
+        (Some(text), _) => text.clone(),
+        (_, Answer::Found(text)) if text.chars().count() > 20 => text.chars().take(12).chain("…".chars()).collect(),
+        (_, Answer::Found(text)) => text.clone(),
+        (_, Answer::Absent) => "nothing".to_owned(),
+        (_, Answer::Unknown) => "not known".to_owned(),
     };
     match why {
         Why::NoRecord => "it has no record".to_owned(),
         Why::Excluded(why) => format!("its record is not used: {why}"),
-        Why::Changed { question, then, now } => {
+        Why::Changed { question, then, now, then_text, now_text } => {
             let question = serde_json::to_string(question).unwrap_or_default();
-            format!("{question} was {}, and is {}", short(then), short(now))
+            format!("{question} was {}, and is {}", short(then, then_text), short(now, now_text))
         }
         Why::OutputLost(name) => format!("its output {name} is gone, and the store does not have it"),
     }
@@ -128,11 +131,11 @@ fn serve(options: &Options) -> Result<()> {
     let (world, store) = open(options)?;
     let (from, to) = (std::io::stdin().lock(), std::io::stdout().lock());
     if options.plugin.is_empty() {
-        return host::serve(&mut Engine::new(world, store, None, options.maker.clone()), from, to);
+        return host::serve(&mut Engine::new(world, store, None, options.maker.clone())?, from, to);
     }
-    let mut plugin = Program::start(&options.plugin, &world.place(""))?;
+    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
     let plugged: &mut dyn Plugin = &mut plugin;
-    host::serve(&mut Engine::new(world, store, Some(plugged), options.maker.clone()), from, to)?;
+    host::serve(&mut Engine::new(world, store, Some(plugged), options.maker.clone())?, from, to)?;
     plugin.end()
 }
 

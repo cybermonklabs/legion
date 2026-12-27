@@ -1,38 +1,60 @@
 //! What is found today, and the layers: answers that are kept with what they rest on.
 
 use crate::decide::holds;
-use crate::message::{Answer, Complete, Fact, Full, Given, Kept, Question};
+use crate::facts::{NoteNo, Numbers, QuestionNo};
+use crate::message::{Answer, Complete, Full, Given, Handed, Kept, Question};
 use crate::plugin::Plugin;
-use crate::store::{Store, output};
+use crate::store::{Maker, Store, output};
 use crate::world::{World, digest};
 use crate::{Error, Result};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::time::SystemTime;
 
-/// Who asks, or `None` where the answer is the same for all.
-type Asker = Option<String>;
+/// The number of an asker.
+pub type AskerNo = u32;
 
-/// A question of one asker.
-type Key = (Asker, Question);
+/// A question of one asker, or for all.
+pub type Key = (Option<AskerNo>, QuestionNo);
 
-/// An answer that is kept, with what it rests on.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Layer {
-    answer: Answer,
-    value: Option<Rc<Value>>,
-    notes: Vec<Fact>,
+/// An answer that was found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    /// The answer.
+    pub answer: Answer,
+    /// It depends on who asks. The answer is then the one for all.
+    pub by_asker: bool,
+    /// What the plug-in wants back.
+    pub back: Option<Back>,
 }
 
-#[derive(Clone)]
-struct Found {
-    answer: Answer,
-    value: Option<Rc<Value>>,
+impl Found {
+    fn plain(answer: Answer) -> Self {
+        Self { answer, by_asker: false, back: None }
+    }
+}
+
+/// What a plug-in wants back with an answer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Back {
+    /// A value.
+    Value(Rc<Value>),
+    /// The content of a file in the store.
+    File(String),
+}
+
+/// An answer that is kept, with what it rests on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    /// The answer.
+    pub found: Found,
+    /// The questions on which it rests, with their answers at that time.
+    pub notes: Vec<NoteNo>,
 }
 
 /// What the layers did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Answers taken from a layer.
     pub kept: usize,
@@ -46,8 +68,8 @@ pub struct Counts {
 #[derive(Default)]
 pub struct Today {
     found: HashMap<Key, Found>,
-    by_asker: HashSet<Question>,
     layers: HashMap<Key, Layer>,
+    askers: Numbers<String>,
     /// What the layers did.
     pub counts: Counts,
 }
@@ -56,8 +78,8 @@ pub struct Today {
 pub struct Sources<'a> {
     /// Files, variables and programs.
     pub world: &'a World,
-    /// Gives the time of the file system.
-    pub store: &'a Store,
+    /// The files that a plug-in wants back, and the numbers of questions.
+    pub store: &'a mut Store,
     /// The rest. There is none where a host gives all answers.
     pub plugin: Option<&'a mut dyn Plugin>,
     /// The outputs of each unit that is settled.
@@ -65,57 +87,68 @@ pub struct Sources<'a> {
 }
 
 /// A question that the plug-in has to be asked, with those whose values it gets.
-type Ask = (Question, Vec<Question>);
+type Ask = (QuestionNo, Vec<QuestionNo>);
 
 impl Today {
+    /// Takes the layers that the store kept.
+    pub fn open(store: &mut Store, maker: &Maker) -> Result<Self> {
+        let mut askers = Numbers::default();
+        let layers = store.layers(maker, |asker| askers.number(asker))?;
+        Ok(Self { layers, askers, ..Self::default() })
+    }
+
+    /// Keeps the layers in the store.
+    pub fn close(&self, store: &Store, maker: &Maker) -> Result<()> {
+        store.keep_layers(maker, self.askers.all(), &self.layers)
+    }
+
+    /// The number of an asker.
+    pub fn asker(&mut self, asker: &str) -> AskerNo {
+        self.askers.number(asker.to_owned())
+    }
+
     /// Forgets each answer, but no layer. An answer counts for a unit only if it was given, or what it rests on was looked
     /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled.
     pub fn forget(&mut self) {
         self.found.clear();
-        self.by_asker.clear();
     }
 
     /// Takes an answer that somebody else found.
-    pub fn insert(&mut self, asker: Option<&str>, question: Question, answer: Answer, value: Option<Value>) {
+    pub fn insert(&mut self, asker: Option<AskerNo>, question: QuestionNo, found: Found) {
         if asker.is_some() {
-            self.by_asker.insert(question.clone());
+            self.found.insert((None, question), Found { by_asker: true, ..Found::plain(Answer::Unknown) });
         }
-        self.found.insert((asker.map(str::to_owned), question), Found { answer, value: value.map(Rc::new) });
+        self.found.insert((asker, question), found);
+    }
+
+    /// The answer for all, if there is one already.
+    pub fn for_all(&self, question: QuestionNo) -> Option<&Found> {
+        self.found.get(&(None, question))
     }
 
     /// The answer for this asker. What nobody found is not known.
-    pub fn answer(&self, asker: Option<&str>, question: &Question) -> Answer {
-        self.found.get(&self.key(asker, question)).map_or(Answer::Unknown, |found| found.answer.clone())
+    pub fn answer(&self, asker: Option<AskerNo>, question: QuestionNo) -> &Answer {
+        self.found.get(&self.key(asker, question)).map_or(&Answer::Unknown, |found| &found.answer)
     }
 
-    /// The value that came with the answer.
-    pub fn value(&self, question: &Question) -> Option<Rc<Value>> {
-        self.found.get(&(None, question.clone()))?.value.clone()
-    }
-
-    /// Whether there is an answer already.
-    pub fn has(&self, question: &Question) -> bool {
-        self.is_settled(&(None, question.clone()))
-    }
-
-    fn key(&self, asker: Option<&str>, question: &Question) -> Key {
-        (asker.filter(|_| self.by_asker.contains(question)).map(str::to_owned), question.clone())
+    fn key(&self, asker: Option<AskerNo>, question: QuestionNo) -> Key {
+        (asker.filter(|_| self.for_all(question).is_some_and(|found| found.by_asker)), question)
     }
 
     /// Finds the answers for one asker, or for all.
-    pub fn find(&mut self, from: &mut Sources, asker: Option<&str>, questions: &[Question]) -> Result<()> {
+    pub fn find(&mut self, from: &mut Sources, asker: Option<AskerNo>, questions: &[QuestionNo]) -> Result<()> {
         self.settle(from, asker, questions, &mut HashSet::new())
     }
 
     fn settle(
         &mut self,
         from: &mut Sources,
-        asker: Option<&str>,
-        questions: &[Question],
+        asker: Option<AskerNo>,
+        questions: &[QuestionNo],
         open: &mut HashSet<Key>,
     ) -> Result<()> {
         let keys = loop {
-            let (keys, for_all) = self.below(asker, questions, open);
+            let (keys, for_all) = self.below(from, asker, questions, open);
             if for_all.is_empty() {
                 break keys;
             }
@@ -126,37 +159,42 @@ impl Today {
         for key in keys {
             if self.layers.contains_key(&key) {
                 layered.insert(key);
-            } else if let Question::Output(unit, name) = &key.1 {
+                continue;
+            }
+            let question = from.store.facts.questions.get(key.1);
+            let answer = if let Question::Output(unit, name) = question {
                 let kept = from.settled.get(unit).and_then(|outputs| outputs.get(name));
-                let answer = kept.map_or(Answer::Unknown, output);
-                self.found.insert(key, Found { answer, value: None });
-            } else if let Some(answer) = from.world.answer(&key.1) {
-                self.found.insert(key, Found { answer, value: None });
-            } else if from.plugin.is_some() {
-                ask.push((key.1, Vec::new()));
+                Some(kept.map_or(Answer::Unknown, output))
             } else {
-                self.found.insert(key, Found { answer: Answer::Unknown, value: None });
+                from.world.answer(question)
+            };
+            match answer {
+                Some(answer) => drop(self.found.insert(key, Found::plain(answer))),
+                None if from.plugin.is_some() => ask.push((key.1, Vec::new())),
+                None => drop(self.found.insert(key, Found::plain(Answer::Unknown))),
             }
         }
         self.ask(from, asker, ask, open)?;
         while !layered.is_empty() {
-            let (mut ready, later): (Vec<Key>, Vec<Key>) = layered.iter().cloned().partition(|key| {
-                self.layers[key].notes.iter().all(|(rest, _)| !layered.contains(&self.key(asker, rest)))
+            let (mut ready, later): (Vec<Key>, Vec<Key>) = layered.iter().partition(|key| {
+                let mut rests = self.layers[*key].notes.iter().map(|note| from.store.facts.notes.get(*note).question);
+                rests.all(|rest| !layered.contains(&self.key(asker, rest)))
             });
             layered = later.into_iter().collect();
             if ready.is_empty() {
                 ready.extend(layered.drain());
             }
             let mut ask = Vec::new();
-            for key in ready.into_iter().filter(|key| !self.is_settled(key)).collect::<Vec<_>>() {
+            for key in ready.into_iter().filter(|key| !self.found.contains_key(key)).collect::<Vec<_>>() {
                 let layer = &self.layers[&key];
-                if layer.notes.iter().all(|(rest, then)| holds(then, &self.answer(asker, rest))) {
+                if self.rests(from, asker, layer) {
                     self.counts.kept += 1;
-                    self.found.insert(key, Found { answer: layer.answer.clone(), value: layer.value.clone() });
+                    self.found.insert(key, layer.found.clone());
                 } else {
                     self.counts.dropped += 1;
-                    let rests = self.layers.remove(&key).into_iter().flat_map(|layer| layer.notes);
-                    ask.push((key.1, rests.map(|(rest, _)| rest).collect()));
+                    let notes = layer.notes.iter().map(|note| from.store.facts.notes.get(*note).question).collect();
+                    self.layers.remove(&key);
+                    ask.push((key.1, notes));
                 }
             }
             self.ask(from, asker, ask, open)?;
@@ -164,26 +202,39 @@ impl Today {
         Ok(())
     }
 
-    fn is_settled(&self, key: &Key) -> bool {
-        self.found.contains_key(key) || key.0.is_none() && self.by_asker.contains(&key.1)
+    /// Whether a layer holds: each question on which it rests has the answer that it had.
+    fn rests(&self, from: &Sources, asker: Option<AskerNo>, layer: &Layer) -> bool {
+        layer.notes.iter().all(|note| {
+            let note = from.store.facts.notes.get(*note);
+            let for_all = asker.is_none() && !layer.found.by_asker;
+            holds(&note.answer, self.answer(asker, note.question))
+                && !(for_all && self.for_all(note.question).is_some_and(|found| found.by_asker))
+        })
     }
 
     /// What has to be found for these questions through the layers, and which of it must first be asked for all.
-    fn below(&self, asker: Option<&str>, questions: &[Question], open: &HashSet<Key>) -> (Vec<Key>, Vec<Question>) {
+    fn below(
+        &self,
+        from: &Sources,
+        asker: Option<AskerNo>,
+        questions: &[QuestionNo],
+        open: &HashSet<Key>,
+    ) -> (Vec<Key>, Vec<QuestionNo>) {
         let mut seen = HashSet::new();
         let mut keys = Vec::new();
         let mut for_all = Vec::new();
-        let mut next: Vec<&Question> = questions.iter().rev().collect();
+        let mut next: Vec<QuestionNo> = questions.iter().rev().copied().collect();
         while let Some(question) = next.pop() {
             let key = self.key(asker, question);
-            if self.is_settled(&key) || open.contains(&key) || !seen.insert(key.clone()) {
+            if self.found.contains_key(&key) || open.contains(&key) || !seen.insert(key) {
                 continue;
             }
             if key.0.is_none() && asker.is_some() {
-                for_all.push(key.1);
+                for_all.push(question);
                 continue;
             }
-            next.extend(self.layers.get(&key).into_iter().flat_map(|layer| layer.notes.iter().map(|(rest, _)| rest)));
+            let notes = self.layers.get(&key).into_iter().flat_map(|layer| &layer.notes);
+            next.extend(notes.map(|note| from.store.facts.notes.get(*note).question));
             keys.push(key);
         }
         (keys, for_all)
@@ -192,71 +243,51 @@ impl Today {
     fn ask(
         &mut self,
         from: &mut Sources,
-        asker: Option<&str>,
+        asker: Option<AskerNo>,
         mut asks: Vec<Ask>,
         open: &mut HashSet<Key>,
     ) -> Result<()> {
         while !asks.is_empty() {
-            let Some(plugin) = from.plugin.as_deref_mut() else { return Ok(()) };
             let moment = from.store.moment()?;
             self.counts.asked += asks.len();
-            let questions: Vec<Question> = asks.iter().map(|(question, _)| question.clone()).collect();
-            let mut once = HashSet::new();
-            let values = asks.iter().flat_map(|(_, with)| with).filter(|rest| once.insert(*rest)).filter_map(|rest| {
-                let value = self.found.get(&self.key(asker, rest))?.value.as_deref()?;
-                Some((rest.clone(), value.clone()))
-            });
-            let values = values.collect();
-            let given = plugin.answer(asker, &questions, values)?;
-            let wrong = |question: &Question, what: &str| {
-                let question = serde_json::to_string(question).unwrap_or_default();
-                Error::new(format!("plug-in {}: of {question} it says {what}", plugin.name()))
-            };
+            let given = self.say(from, asker, &asks)?;
             let mut again: Vec<Ask> = Vec::new();
-            let mut layers: Vec<(Key, Full)> = Vec::new();
+            let mut layers: Vec<(Key, Found, Vec<QuestionNo>)> = Vec::new();
             let mut below = Vec::new();
             for ((question, mut with), given) in asks.into_iter().zip(given) {
-                let key = (asker.map(str::to_owned), question);
+                let key = (asker, question);
                 match given {
-                    Given::Answer(answer) => {
-                        self.found.insert(key, Found { answer, value: None });
-                    }
-                    Given::ByAsker { .. } if asker.is_some() || !matches!(key.1, Question::Own(..)) => {
-                        return Err(wrong(&key.1, "that it depends on who asks, and it cannot"));
-                    }
-                    Given::ByAsker { .. } => {
-                        self.by_asker.insert(key.1);
-                    }
+                    Given::Answer(answer) => drop(self.found.insert(key, Found::plain(answer))),
                     Given::First { first } => {
+                        let first: Vec<QuestionNo> =
+                            first.into_iter().map(|one| from.store.facts.questions.number(one)).collect();
                         if first.iter().all(|one| with.contains(one)) {
-                            return Err(wrong(
-                                &key.1,
-                                "that it first needs what it was given already, or what needs it",
-                            ));
+                            return Err(wrong(from, question, "that it first needs what it has, or what needs it"));
                         }
-                        below.extend(first.iter().cloned());
+                        below.extend(&first);
                         with.extend(first);
-                        again.push((key.1, with));
+                        again.push((question, with));
                     }
                     Given::Full(mut full) => {
-                        if full.answer.is_none() {
-                            let value = full.value.as_ref().ok_or_else(|| wrong(&key.1, "no answer and no value"))?;
-                            full.answer = Some(Answer::Found(digest(value.to_string().as_bytes())));
+                        let rests_on = std::mem::take(&mut full.rests_on);
+                        let is_layer = full.complete == Complete::Yes;
+                        let found = found(from, question, full)?;
+                        if asker.is_some() && found.by_asker {
+                            return Err(wrong(from, question, "that it depends on who asks, and it was asked for one"));
                         }
-                        if full.complete == Complete::Yes && !matches!(key.1, Question::MayKeep(_)) {
-                            below.extend(full.rests_on.iter().cloned());
-                            layers.push((key, full));
+                        let number = |one| from.store.facts.questions.number(one);
+                        let rests_on: Vec<QuestionNo> = rests_on.into_iter().map(number).collect();
+                        if is_layer && !matches!(from.store.facts.questions.get(question), Question::MayKeep(_)) {
+                            below.extend(&rests_on);
+                            layers.push((key, found, rests_on));
                         } else {
-                            let answer = full.answer.unwrap_or(Answer::Unknown);
-                            self.found.insert(key, Found { answer, value: full.value.map(Rc::new) });
+                            self.found.insert(key, found);
                         }
                     }
                 }
             }
-            let busy = layers.iter().map(|(key, _)| key.clone());
-            let busy: Vec<Key> =
-                busy.chain(again.iter().map(|(question, _)| (asker.map(str::to_owned), question.clone()))).collect();
-            let added: Vec<Key> = busy.into_iter().filter(|key| open.insert(key.clone())).collect();
+            let busy = layers.iter().map(|(key, ..)| *key).chain(again.iter().map(|(question, _)| (asker, *question)));
+            let added: Vec<Key> = busy.filter(|key| open.insert(*key)).collect();
             self.settle(from, asker, &below, open)?;
             for key in &added {
                 open.remove(key);
@@ -267,43 +298,94 @@ impl Today {
         Ok(())
     }
 
+    /// Asks the plug-in, with the values that it needs.
+    fn say(&self, from: &mut Sources, asker: Option<AskerNo>, asks: &[Ask]) -> Result<Vec<Given>> {
+        let mut once = HashSet::new();
+        let with = asks.iter().flat_map(|(_, with)| with).filter(|rest| once.insert(**rest));
+        let values = with.filter_map(|rest| {
+            let question = from.store.facts.questions.get(*rest).clone();
+            let (value, file) = match self.found.get(&self.key(asker, *rest))?.back.as_ref()? {
+                Back::Value(value) => (Some(value.clone()), None),
+                Back::File(content) => (None, Some(from.store.file(content)?)),
+            };
+            Some(Handed { question, value, file })
+        });
+        let values = values.collect();
+        let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone()).collect();
+        let asker = asker.map(|asker| self.askers.get(asker).as_str());
+        match from.plugin.as_deref_mut() {
+            Some(plugin) => plugin.answer(asker, questions, values),
+            None => Err(Error::new("there is no plug-in to ask")),
+        }
+    }
+
     /// Takes these answers, and keeps those as layers that rest on what is known and did not change since they were asked.
     fn keep(
         &mut self,
-        from: &Sources,
-        asker: Option<&str>,
-        mut layers: Vec<(Key, Full)>,
-        moment: std::time::SystemTime,
+        from: &mut Sources,
+        asker: Option<AskerNo>,
+        mut layers: Vec<(Key, Found, Vec<QuestionNo>)>,
+        moment: SystemTime,
     ) {
         while asker.is_none() {
             let count = layers.len();
-            layers.retain(|(key, full)| {
-                let by_asker = full.rests_on.iter().any(|rest| self.by_asker.contains(rest));
-                if by_asker {
-                    self.by_asker.insert(key.1.clone());
+            layers.retain(|(key, found, rests_on)| {
+                let mut rests = rests_on.iter().filter_map(|rest| self.for_all(*rest));
+                let lost = !found.by_asker && rests.any(|rest| rest.by_asker);
+                if lost {
+                    self.found.insert(*key, Found { by_asker: true, ..Found::plain(Answer::Unknown) });
                 }
-                !by_asker
+                !lost
             });
             if layers.len() == count {
                 break;
             }
         }
-        let mut kept = Vec::with_capacity(layers.len());
-        for (key, full) in layers {
-            let found = Found { answer: full.answer.unwrap_or(Answer::Unknown), value: full.value.map(Rc::new) };
-            self.found.insert(key.clone(), found.clone());
-            kept.push((key, found, full.rests_on));
+        for (key, found, _) in &layers {
+            self.found.insert(*key, found.clone());
         }
-        for (key, Found { answer, value }, rests_on) in kept {
-            let notes = rests_on.into_iter().map(|rest| {
-                let answer = self.answer(asker, &rest);
-                (rest, answer)
-            });
-            let notes: Vec<Fact> = notes.collect();
-            let steady = |(rest, then): &Fact| *then != Answer::Unknown && !from.world.changed_since(rest, moment);
-            if answer != Answer::Unknown && notes.iter().all(steady) {
-                self.layers.insert(key, Layer { answer, value, notes });
+        for (key, found, rests_on) in layers {
+            let mut steady = found.answer != Answer::Unknown || found.by_asker;
+            let mut notes = Vec::with_capacity(rests_on.len());
+            for rest in rests_on {
+                let answer = self.answer(asker, rest).clone();
+                let question = from.store.facts.questions.share(rest);
+                steady = steady && answer != Answer::Unknown && !from.world.changed_since(&question, moment);
+                notes.push(from.store.facts.notes.number(crate::facts::Note { question: rest, answer, for_all: None }));
+            }
+            if steady {
+                self.layers.insert(key, Layer { found, notes });
             }
         }
     }
+}
+
+fn wrong(from: &Sources, question: QuestionNo, what: &str) -> Error {
+    let question = serde_json::to_string(from.store.facts.questions.get(question)).unwrap_or_default();
+    let name = from.plugin.as_ref().map_or("the host", |plugin| plugin.name());
+    Error::new(format!("{name}: of {question} it says {what}"))
+}
+
+/// An answer with all that came beside it, but what it rests on.
+pub fn found(from: &mut Sources, question: QuestionNo, full: Full) -> Result<Found> {
+    let back = match (full.value, full.file) {
+        (Some(_), Some(_)) => return Err(wrong(from, question, "both a value and a file")),
+        (Some(value), None) => Some(Back::Value(Rc::new(value))),
+        (None, Some(path)) => {
+            let content = from.store.put(&from.world.place(&path.to_string_lossy()))?;
+            Some(Back::File(content.ok_or_else(|| wrong(from, question, "a file that is not there"))?))
+        }
+        (None, None) => None,
+    };
+    let answer = match (full.answer, &back) {
+        (Some(answer), _) => answer,
+        (None, Some(Back::Value(value))) => Answer::Found(digest(value.to_string().as_bytes())),
+        (None, Some(Back::File(content))) => Answer::Found(content.clone()),
+        (None, None) if full.by_asker => Answer::Unknown,
+        (None, None) => return Err(wrong(from, question, "no answer and no value")),
+    };
+    if let Some(text) = full.text {
+        from.store.facts.say(question, answer.clone(), text);
+    }
+    Ok(Found { answer, by_asker: full.by_asker, back })
 }

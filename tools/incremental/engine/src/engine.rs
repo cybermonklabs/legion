@@ -1,51 +1,108 @@
 //! What both ways to run the engine share: which units hold, and the records of what ran.
 
-use crate::decide::{Entry, Failure, Verdict as Decided, decide};
+use crate::decide::{Decision, Entry, Failure, decide, holds};
+use crate::facts::{Note, NoteNo, Notes, QuestionNo};
 use crate::message::{
-    Answer, Asked, Asks, Complete, Ended, Fact, Given, Kept, Output, Question, Ran, Unit, Verdict, Why,
+    Answer, Asked, Asks, Before, Complete, Do, Ended, Full, Given, Kept, Output, Question, Ran, Unit, Verdict, Why,
 };
-use crate::plugin::{Plugin, Rans};
+use crate::plugin::{Event, Plugin};
 use crate::store::{Maker, Record, Store, output};
-use crate::today::{Sources, Today};
-use crate::world::{World, digest};
+use crate::today::{AskerNo, Back, Counts, Found, Sources, Today, found};
+use crate::world::World;
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
+
+/// Records of units with a standpoint are written together, because each needs an answer for all to all that it asked.
+const PENDING: usize = 256;
 
 /// The engine, for one directory in which work is done.
 pub struct Engine<'a> {
     world: World,
     store: Store,
     plugin: Option<&'a mut dyn Plugin>,
-    maker: Maker,
+    maker: Rc<Maker>,
     today: Today,
-    given: Vec<(Option<String>, Question, Answer, Option<Value>)>,
+    given: Vec<(Option<String>, Question, Given)>,
     held: HashMap<String, Held>,
     settled: HashMap<String, BTreeMap<String, Kept>>,
+    open: HashMap<u64, Vec<String>>,
+    next: u64,
+    facts: Vec<Told>,
+    shared: HashMap<String, Vec<Told>>,
+    ran: HashMap<String, (Ran, BTreeMap<String, Kept>)>,
+    pending: Vec<Record>,
 }
 
 /// A unit about which a decision was made.
 struct Held {
-    asker: Option<String>,
+    standpoint: Option<NoteNo>,
     asks: Asks,
-    before: Vec<Fact>,
+    before: Vec<NoteNo>,
     at: SystemTime,
     number: u64,
     outputs: Option<BTreeMap<String, Kept>>,
 }
 
+/// Something that a unit asked, as far as it is known before the end of its run.
+#[derive(Clone, Copy)]
+enum Told {
+    Note(NoteNo),
+    Alone(QuestionNo),
+}
+
+/// What the engine heard of the units that run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// Something that counts later.
+    More,
+    /// A unit ended. Its record is written with those of its request.
+    Ended {
+        /// Its name.
+        unit: String,
+        /// How it ended.
+        ended: Ended,
+        /// How the language says that.
+        word: Option<String>,
+    },
+    /// Every unit of this request ended.
+    Done(u64),
+}
+
+/// What one list of notes comes to today, for every asker.
+struct Look {
+    /// The place of the first note that does not hold, of those that do not depend on the asker.
+    fails: Option<usize>,
+    /// The places of the notes before that which do, and whether the answer for all is the same as then.
+    depends: Vec<(usize, bool)>,
+}
+
 impl<'a> Engine<'a> {
     /// `maker` says who runs this engine; its plug-in and version are those of `plugin`, where there is one.
-    pub fn new(world: World, store: Store, plugin: Option<&'a mut dyn Plugin>, mut maker: Maker) -> Self {
+    pub fn new(world: World, mut store: Store, plugin: Option<&'a mut dyn Plugin>, mut maker: Maker) -> Result<Self> {
         if let Some(plugin) = &plugin {
             maker.plugin = plugin.name().to_owned();
             maker.version = plugin.version().to_owned();
         }
-        let (given, held, settled) = (Vec::new(), HashMap::new(), HashMap::new());
-        Self { world, store, plugin, maker, today: Today::default(), given, held, settled }
+        let today = Today::open(&mut store, &maker)?;
+        Ok(Self {
+            world,
+            store,
+            plugin,
+            maker: Rc::new(maker),
+            today,
+            given: Vec::new(),
+            held: HashMap::new(),
+            settled: HashMap::new(),
+            open: HashMap::new(),
+            next: 0,
+            facts: Vec::new(),
+            shared: HashMap::new(),
+            ran: HashMap::new(),
+            pending: Vec::new(),
+        })
     }
 
     /// The store.
@@ -54,40 +111,63 @@ impl<'a> Engine<'a> {
     }
 
     /// What the layers did.
-    pub fn counts(&self) -> crate::today::Counts {
+    pub fn counts(&self) -> Counts {
         self.today.counts
     }
 
-    /// Takes answers that a host found. They count for the next [`Engine::hold`] only.
-    pub fn found(&mut self, asker: Option<&str>, facts: Vec<(Question, Given)>) -> Result<()> {
-        for (question, given) in facts {
-            let (answer, value) = match given {
-                Given::Answer(answer) => (answer, None),
-                Given::Full(full) => {
-                    let of_value = full.value.as_ref().map(|value| Answer::Found(digest(value.to_string().as_bytes())));
-                    (full.answer.or(of_value).unwrap_or(Answer::Unknown), full.value)
-                }
-                Given::ByAsker { .. } | Given::First { .. } => {
-                    return Err(Error::new(format!("the host found no answer to {}", text(&question))));
-                }
-            };
-            self.given.push((asker.map(str::to_owned), question, answer, value));
-        }
-        Ok(())
+    /// Writes what is not written yet: records, and the layers.
+    pub fn close(&mut self) -> Result<()> {
+        self.flush()?;
+        self.today.close(&self.store, &self.maker)
     }
 
-    fn find(&mut self, asker: Option<&str>, questions: &[Question]) -> Result<()> {
+    /// Whether the plug-in can be asked something now.
+    pub fn can_ask(&self) -> bool {
+        self.plugin.as_ref().is_none_or(|plugin| self.open.len() < plugin.takes())
+    }
+
+    /// How many requests are open.
+    pub fn open(&self) -> usize {
+        self.open.len()
+    }
+
+    /// Takes answers that a host found. They count for the next [`Engine::hold`] only.
+    pub fn found(&mut self, asker: Option<String>, facts: Vec<(Question, Given)>) {
+        self.given.extend(facts.into_iter().map(|(question, given)| (asker.clone(), question, given)));
+    }
+
+    fn sources(&mut self) -> (&mut Today, Sources<'_>) {
         let plugin = self.plugin.as_mut().map(|plugin| &mut **plugin as _);
-        let mut from = Sources { world: &self.world, store: &self.store, plugin, settled: &self.settled };
-        self.today.find(&mut from, asker, questions)
+        let from = Sources { world: &self.world, store: &mut self.store, plugin, settled: &self.settled };
+        (&mut self.today, from)
+    }
+
+    fn find(&mut self, asker: Option<AskerNo>, questions: &[QuestionNo]) -> Result<()> {
+        let (today, mut from) = self.sources();
+        today.find(&mut from, asker, questions)
+    }
+
+    fn number(&mut self, question: Question) -> QuestionNo {
+        self.store.facts.questions.number(question)
+    }
+
+    /// The value of the answer for all to this question, which the engine itself has to read.
+    fn read<T: DeserializeOwned>(&self, question: QuestionNo) -> Result<Option<T>> {
+        let name = || text(self.store.facts.questions.get(question));
+        match self.today.for_all(question).and_then(|found| found.back.as_ref()) {
+            None => Ok(None),
+            Some(Back::Value(value)) => T::deserialize(&**value).on(format_args!("the value of {}", name())).map(Some),
+            Some(Back::File(_)) => Err(Error::new(format!("the value of {} is a file", name()))),
+        }
     }
 
     /// The units of the project, or those that a unit makes.
     pub fn units(&mut self, of: Option<&str>) -> Result<Vec<Unit>> {
-        let question = Question::Units(of.map(str::to_owned));
+        let question = self.number(Question::Units(of.map(str::to_owned)));
         self.today.forget();
-        self.find(None, std::slice::from_ref(&question))?;
-        read(&question, self.today.value(&question))
+        self.find(None, &[question])?;
+        let units = self.read(question)?;
+        units.ok_or_else(|| Error::new(format!("{} has no value", text(self.store.facts.questions.get(question)))))
     }
 
     /// Which of these units hold. All that they need is settled. Each answer is found within this call, so after all that
@@ -98,53 +178,27 @@ impl<'a> Engine<'a> {
             let at = self.store.tick()?;
             let withdrawn = self.store.withdrawn()?;
             self.today.forget();
-            for (asker, question, answer, value) in given.iter().cloned() {
-                self.today.insert(asker.as_deref(), question, answer, value);
+            for (asker, question, given) in &given {
+                self.take(asker.as_deref(), question, given)?;
             }
-            let first =
-                units.iter().flat_map(|unit| [Question::MayKeep(unit.unit.clone()), Question::Asks(unit.unit.clone())]);
-            let first: Vec<Question> = first.collect();
-            if self.plugin.is_none() {
-                for question in first.iter().filter(|question| matches!(question, Question::Asks(_))) {
-                    if !self.today.has(question) {
-                        let nothing = serde_json::to_value(Asks::default()).on("the known questions")?;
-                        self.today.insert(None, question.clone(), Answer::Found(String::new()), Some(nothing));
-                    }
-                }
-            }
-            self.find(None, &first)?;
-            let mut known = Vec::with_capacity(units.len());
-            for unit in units {
-                let question = Question::Asks(unit.unit.clone());
-                known.push(match self.today.value(&question) {
-                    None => Asks::default(),
-                    value => read(&question, value)?,
-                });
-            }
-            let mut by_asker: BTreeMap<Option<&str>, Vec<Question>> = BTreeMap::new();
-            for (unit, asks) in units.iter().zip(&known) {
-                let records = self.store.records(&unit.unit).iter().flat_map(|record| &record.notes);
-                let questions = by_asker.entry(unit.asker.as_deref()).or_default();
-                questions.extend(asks.asks.iter().chain(records.map(|(question, _)| question)).cloned());
-            }
-            for (asker, questions) in by_asker {
-                self.find(asker, &questions)?;
-            }
-            let forbids = |id: &str| withdrawn.forbids(id);
-            let verdicts: Vec<Verdict> = units.iter().map(|unit| self.decide(unit, forbids)).collect();
-            for ((unit, asks), verdict) in units.iter().zip(known).zip(&verdicts) {
-                let first = [Question::MayKeep(unit.unit.clone()), Question::Asks(unit.unit.clone())];
-                let before = first.into_iter().chain(asks.asks.iter().cloned()).map(|question| {
-                    let answer = self.today.answer(unit.asker.as_deref(), &question);
-                    (question, answer)
-                });
-                let before = before.collect();
-                let outputs = match verdict {
+            let known = self.known(units)?;
+            let askers: Vec<Option<AskerNo>> =
+                units.iter().map(|unit| unit.asker.as_deref().map(|asker| self.today.asker(asker))).collect();
+            let looks = self.look(units, &askers, &known)?;
+            let mut verdicts = Vec::with_capacity(units.len());
+            for ((unit, asker), asks) in units.iter().zip(askers).zip(known) {
+                let verdict = self.decide(unit, asker, &looks, |id| withdrawn.forbids(id));
+                let outputs = match &verdict {
                     Verdict::Keep { outputs } | Verdict::Restore { outputs } => Some(outputs.clone()),
                     Verdict::Run(_) | Verdict::CannotRun(_) => None,
                 };
-                let held = Held { asker: unit.asker.clone(), asks, before, at, number: withdrawn.number, outputs };
+                let first = [Question::MayKeep(unit.unit.clone()), Question::Asks(unit.unit.clone())];
+                let before = first.into_iter().chain(asks.asks.iter().cloned());
+                let before = before.map(|question| self.note(asker, question)).collect();
+                let standpoint = unit.standpoint.clone().map(|question| self.note(None, question));
+                let held = Held { standpoint, asks, before, at, number: withdrawn.number, outputs };
                 self.held.insert(unit.unit.clone(), held);
+                verdicts.push(verdict);
             }
             if self.store.withdrawn()?.number == withdrawn.number {
                 return Ok(verdicts);
@@ -152,17 +206,161 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn decide(&self, unit: &Unit, forbids: impl Fn(&str) -> Option<String>) -> Verdict {
+    fn take(&mut self, asker: Option<&str>, question: &Question, given: &Given) -> Result<()> {
+        let number = self.number(question.clone());
+        let asker = asker.map(|asker| self.today.asker(asker));
+        let full = match given.clone() {
+            Given::Full(full) => full,
+            Given::Answer(answer) => Full {
+                answer: Some(answer),
+                text: None,
+                value: None,
+                file: None,
+                by_asker: false,
+                rests_on: Vec::new(),
+                complete: Complete::default(),
+            },
+            Given::First { .. } => return Err(Error::new(format!("the host found no answer to {}", text(question)))),
+        };
+        let (today, mut from) = self.sources();
+        let found = found(&mut from, number, full)?;
+        today.insert(asker, number, found);
+        Ok(())
+    }
+
+    /// A note with what is found today.
+    fn note(&mut self, asker: Option<AskerNo>, question: Question) -> NoteNo {
+        let question = self.number(question);
+        let answer = self.today.answer(asker, question).clone();
+        self.store.facts.notes.number(Note { question, answer, for_all: None })
+    }
+
+    /// What is known of each unit before it runs.
+    fn known(&mut self, units: &[Unit]) -> Result<Vec<Asks>> {
+        let asks: Vec<QuestionNo> = units.iter().map(|unit| self.number(Question::Asks(unit.unit.clone()))).collect();
+        if self.plugin.is_none() {
+            for question in &asks {
+                if self.today.for_all(*question).is_none() {
+                    let nothing = Found { answer: Answer::Found(String::new()), by_asker: false, back: None };
+                    self.today.insert(None, *question, nothing);
+                }
+            }
+        }
+        let may = units.iter().map(|unit| self.number(Question::MayKeep(unit.unit.clone()))).collect::<Vec<_>>();
+        self.find(None, &[may, asks.clone()].concat())?;
+        asks.into_iter().map(|question| Ok(self.read(question)?.unwrap_or_default())).collect()
+    }
+
+    /// Finds all that has to be known to decide about these units, and looks at each list of notes once.
+    fn look(
+        &mut self,
+        units: &[Unit],
+        askers: &[Option<AskerNo>],
+        known: &[Asks],
+    ) -> Result<HashMap<*const NoteNo, Look>> {
+        let mut lists: HashMap<*const NoteNo, Notes> = HashMap::new();
+        let mut questions = HashSet::new();
+        let mut of_asker: BTreeMap<AskerNo, HashSet<QuestionNo>> = BTreeMap::new();
+        for ((unit, asker), asks) in units.iter().zip(askers).zip(known) {
+            let asks: Vec<QuestionNo> =
+                asks.asks.iter().chain(&unit.standpoint).map(|question| self.number(question.clone())).collect();
+            questions.extend(asks.iter().copied());
+            if let Some(asker) = asker {
+                of_asker.entry(*asker).or_default().extend(asks);
+            }
+            for record in self.store.records(&unit.unit) {
+                lists.extend(record.notes.iter().map(|list| (list.as_ptr(), list.clone())));
+            }
+        }
+        for list in lists.values() {
+            questions.extend(list.iter().map(|note| self.store.facts.notes.get(*note).question));
+        }
+        let mut questions: Vec<QuestionNo> = questions.into_iter().collect();
+        questions.sort_unstable();
+        self.find(None, &questions)?;
+        let looks: HashMap<*const NoteNo, Look> =
+            lists.iter().map(|(place, list)| (*place, self.look_at(list))).collect();
+        for (unit, asker) in units.iter().zip(askers) {
+            let Some(asker) = asker else { continue };
+            for record in self.store.records(&unit.unit) {
+                let same = self.same_view(unit, record);
+                for list in &record.notes {
+                    let depends = looks[&list.as_ptr()].depends.iter().filter(|(_, for_all)| !(same && *for_all));
+                    let question = |place: usize| self.store.facts.notes.get(list[place]).question;
+                    of_asker.entry(*asker).or_default().extend(depends.map(|(place, _)| question(*place)));
+                }
+            }
+        }
+        for (asker, questions) in of_asker {
+            let mut questions: Vec<QuestionNo> = questions.into_iter().collect();
+            questions.sort_unstable();
+            self.find(Some(asker), &questions)?;
+        }
+        Ok(looks)
+    }
+
+    fn look_at(&self, list: &Notes) -> Look {
+        let mut depends = Vec::new();
+        for (place, note) in list.iter().enumerate() {
+            let note = self.store.facts.notes.get(*note);
+            let unknown = Found { answer: Answer::Unknown, by_asker: false, back: None };
+            let now = self.today.for_all(note.question).unwrap_or(&unknown);
+            if now.by_asker {
+                depends.push((place, note.for_all.as_ref().is_some_and(|then| holds(then, &now.answer))));
+            } else if !holds(&note.answer, &now.answer) {
+                return Look { fails: Some(place), depends };
+            }
+        }
+        Look { fails: None, depends }
+    }
+
+    /// Whether the asker sees what it saw when this record was made.
+    fn same_view(&self, unit: &Unit, record: &Record) -> bool {
+        record.standpoint.is_some_and(|then| {
+            let then = self.store.facts.notes.get(then);
+            let same = Some(self.store.facts.questions.get(then.question)) == unit.standpoint.as_ref();
+            same && holds(&then.answer, self.today.answer(None, then.question))
+        })
+    }
+
+    fn decide(
+        &self,
+        unit: &Unit,
+        asker: Option<AskerNo>,
+        looks: &HashMap<*const NoteNo, Look>,
+        forbids: impl Fn(&str) -> Option<String>,
+    ) -> Verdict {
         let records = self.store.records(&unit.unit);
-        let entries =
-            records.iter().map(|record| Entry { excluded: self.excluded(record, &forbids), notes: &record.notes });
-        let today = |question: &Question| self.today.answer(unit.asker.as_deref(), question);
-        match decide(entries, today) {
-            Decided::Reuse(place) => self.in_place(&records[place].outputs),
-            Decided::Run(None) => Verdict::Run(Why::NoRecord),
-            Decided::Run(Some(Failure::Excluded(why))) => Verdict::Run(Why::Excluded(why)),
-            Decided::Run(Some(Failure::Changed((question, then)))) => {
-                Verdict::Run(Why::Changed { question: question.clone(), then: then.clone(), now: today(question) })
+        let entries = records.iter().map(|record| Entry {
+            excluded: self.excluded(record, &forbids),
+            changed: || {
+                let same = self.same_view(unit, record);
+                record.notes.iter().find_map(|list| {
+                    let look = &looks[&list.as_ptr()];
+                    let mut depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
+                    let changed = depends.find(|(place, _)| {
+                        let note = self.store.facts.notes.get(list[*place]);
+                        !holds(&note.answer, self.today.answer(asker, note.question))
+                    });
+                    changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
+                })
+            },
+        });
+        match decide(entries) {
+            Decision::Reuse(place) => self.in_place(&records[place].outputs),
+            Decision::Run(None) => Verdict::Run(Why::NoRecord),
+            Decision::Run(Some(Failure::Excluded(why))) => Verdict::Run(Why::Excluded(why)),
+            Decision::Run(Some(Failure::Changed(note))) => {
+                let facts = &self.store.facts;
+                let note = facts.notes.get(note);
+                let now = self.today.answer(asker, note.question);
+                Verdict::Run(Why::Changed {
+                    question: facts.questions.get(note.question).clone(),
+                    then: note.answer.clone(),
+                    now: now.clone(),
+                    then_text: facts.text(note.question, &note.answer).cloned(),
+                    now_text: facts.text(note.question, now).cloned(),
+                })
             }
         }
     }
@@ -177,13 +375,10 @@ impl<'a> Engine<'a> {
     }
 
     fn excluded(&self, record: &Record, forbids: impl Fn(&str) -> Option<String>) -> Option<String> {
-        let maker = &record.maker;
-        if (&maker.plugin, &maker.version) != (&self.maker.plugin, &self.maker.version) {
-            let now = &self.maker;
-            return Some(format!(
-                "{} {} made it, and this is {} {}",
-                maker.plugin, maker.version, now.plugin, now.version
-            ));
+        let (then, now) = (&record.maker, &self.maker);
+        if (&then.plugin, &then.version) != (&now.plugin, &now.version) {
+            let what = format!("{} {} made it, and this is {} {}", then.plugin, then.version, now.plugin, now.version);
+            return Some(what);
         }
         if record.ended != Ended::Done {
             return Some(format!("it failed: {}", record.word.as_deref().unwrap_or("nobody said why")));
@@ -218,47 +413,105 @@ impl<'a> Engine<'a> {
         Ok(Verdict::Keep { outputs })
     }
 
-    /// Runs these units with the plug-in, and keeps their records.
-    pub fn run(&mut self, units: &[String], jobs: usize) -> Result<Rans> {
-        let plugin = self.plugin.as_deref_mut().ok_or_else(|| Error::new("the engine has no plug-in to run units"))?;
-        let rans = plugin.run(units, jobs, &mut |_| {})?;
-        self.record(&rans)?;
-        Ok(rans)
+    /// Asks the plug-in to run these units, which have one asker. Gives the number of the request.
+    pub fn start(&mut self, units: Vec<(String, Why)>) -> Result<u64> {
+        let id = self.next;
+        self.next += 1;
+        let names = units.iter().map(|(unit, _)| unit.clone()).collect();
+        let units = units.into_iter().map(|(unit, why)| Do { outputs: self.before(&unit), unit, why }).collect();
+        let plugin = self.plugin.as_deref_mut().ok_or_else(|| Error::new("there is no plug-in to run units"))?;
+        plugin.start(id, units)?;
+        self.open.insert(id, names);
+        Ok(id)
     }
 
-    /// Keeps the records and the outputs of units that ran. Each was in a call of [`Engine::hold`] before it ran. What
-    /// changed since that call makes its record incomplete, because nobody knows which of the two the run saw.
-    pub fn record(&mut self, rans: &Rans) -> Result<()> {
-        let mut run = Run { rans, shared: HashMap::new(), done: HashMap::new(), open: HashSet::new() };
-        run.shared.extend(rans.shared.iter().map(|(name, asked)| (name.as_str(), &asked[..])));
-        let mut records = Vec::with_capacity(rans.ran.len());
-        for ran in &rans.ran {
-            if ran.ended == Ended::NotRun {
-                continue;
-            }
-            let (notes, complete) = self.notes(ran, &mut run)?;
-            let mut outputs = BTreeMap::new();
-            for (name, output) in ran.outputs.iter().filter(|_| ran.ended == Ended::Done) {
-                outputs.insert(name.clone(), self.keep(&ran.unit, output)?);
-            }
-            if ran.ended == Ended::Done {
-                self.settled.insert(ran.unit.clone(), outputs.clone());
-            }
-            records.push(Record {
-                id: String::new(),
-                unit: ran.unit.clone(),
-                maker: Rc::default(),
-                at_ms: 0,
-                under: self.held.get(&ran.unit).map_or(0, |held| held.number),
-                took_ms: ran.took_ms,
-                ended: ran.ended,
-                word: ran.word.clone(),
-                complete,
-                outputs,
-                notes,
-            });
+    /// The outputs of the newest result of a unit, where they still are somewhere.
+    fn before(&self, unit: &str) -> BTreeMap<String, Before> {
+        let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
+        let outputs = done.into_iter().flat_map(|record| &record.outputs).filter_map(|(name, kept)| {
+            let before = match kept {
+                Kept::Text(text) => Before::Text(text.clone()),
+                Kept::Path(path, content) if self.world.has(path, content) => Before::Path(self.world.place(path)),
+                Kept::Path(_, content) => Before::Path(self.store.file(content)?),
+            };
+            Some((name.clone(), before))
+        });
+        outputs.collect()
+    }
+
+    /// Waits for the next thing that the plug-in says of the units that run. `None` where it says nothing until then.
+    pub fn event(&mut self, until: Option<Instant>) -> Result<Option<Heard>> {
+        let plugin = self.plugin.as_deref_mut().ok_or_else(|| Error::new("there is no plug-in to wait for"))?;
+        match plugin.event(until)? {
+            Some(event) => self.hear(event).map(Some),
+            None => Ok(None),
         }
-        self.store.write(self.maker.clone(), records)
+    }
+
+    /// Ends all that runs. Gives the units that had not ended.
+    pub fn abandon(&mut self) -> Result<Vec<String>> {
+        let plugin = self.plugin.as_deref_mut().ok_or_else(|| Error::new("there is no plug-in to end"))?;
+        plugin.restart()?;
+        self.facts.clear();
+        self.shared.clear();
+        let open = std::mem::take(&mut self.open).into_values().flatten();
+        let units = open.filter(|unit| self.ran.remove(unit).is_none()).collect();
+        Ok(units)
+    }
+
+    /// Takes what was said of the units that run.
+    pub fn hear(&mut self, event: Event) -> Result<Heard> {
+        match event {
+            Event::Facts(facts) => {
+                for one in facts {
+                    let told = self.told(one)?;
+                    self.facts.push(told);
+                }
+            }
+            Event::Shared(name, asked) => {
+                let asked = asked.into_iter().map(|one| self.told(one)).collect::<Result<_>>()?;
+                if self.shared.insert(name.clone(), asked).is_some() {
+                    return Err(Error::new(format!("two shared lists have the name {name}")));
+                }
+            }
+            Event::Ran(ran) => {
+                let (unit, ended, word) = (ran.unit.clone(), ran.ended, ran.word.clone());
+                if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
+                    return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
+                }
+                let mut outputs = BTreeMap::new();
+                if ended == Ended::Done {
+                    for (name, output) in &ran.outputs {
+                        outputs.insert(name.clone(), self.keep(&unit, output)?);
+                    }
+                    self.settled.insert(unit.clone(), outputs.clone());
+                }
+                self.ran.insert(unit.clone(), (ran, outputs));
+                return Ok(Heard::Ended { unit, ended, word });
+            }
+            Event::Done(id) => {
+                let units = self.open.remove(&id);
+                self.finish(units.ok_or_else(|| Error::new(format!("no request has the number {id}")))?)?;
+                return Ok(Heard::Done(id));
+            }
+        }
+        Ok(Heard::More)
+    }
+
+    fn told(&mut self, asked: Asked) -> Result<Told> {
+        let facts = &mut self.store.facts;
+        Ok(match asked {
+            Asked::Fact(place) => {
+                *self.facts.get(place).ok_or_else(|| Error::new(format!("no fact has the number {place}")))?
+            }
+            Asked::Got(question, answer) => Told::Note(facts.note(question, answer)),
+            Asked::Said(question, answer, text) => {
+                let question = facts.questions.number(question);
+                facts.say(question, answer.clone(), text);
+                Told::Note(facts.notes.number(Note { question, answer, for_all: None }))
+            }
+            Asked::Alone(question) => Told::Alone(facts.questions.number(question)),
+        })
     }
 
     fn keep(&self, unit: &str, output: &Output) -> Result<Kept> {
@@ -272,81 +525,115 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// All that counts for a unit that ran, and whether it is complete.
-    fn notes(&self, ran: &Ran, run: &mut Run) -> Result<(Vec<Fact>, Complete)> {
-        if let Some(done) = run.done.get(&ran.unit) {
-            return Ok(done.clone());
+    /// Makes the records of all units that ran and have none yet, for a host.
+    pub fn finish_all(&mut self) -> Result<()> {
+        let units = self.ran.keys().cloned().collect();
+        self.finish(units)?;
+        self.shared.clear();
+        self.flush()
+    }
+
+    /// Makes the records of these units, which all ended. What changed since they were decided makes a record
+    /// incomplete, because nobody knows which of the two the run saw.
+    fn finish(&mut self, units: Vec<String>) -> Result<()> {
+        let mut lists: HashMap<(String, Vec<String>), (Notes, Vec<QuestionNo>)> = HashMap::new();
+        for unit in units {
+            let (ran, outputs) =
+                self.ran.remove(&unit).ok_or_else(|| Error::new(format!("nobody said how {unit} ended")))?;
+            if ran.ended == Ended::NotRun {
+                continue;
+            }
+            let record = self.record(ran, outputs, &mut lists)?;
+            self.pending.push(record);
         }
-        let unit = &ran.unit;
-        if !run.open.insert(unit.clone()) {
-            return Err(Error::new(format!("{unit} ran after itself")));
+        let standpoint = self.pending.iter().any(|record| record.standpoint.is_some());
+        if !standpoint || self.pending.len() >= PENDING { self.flush() } else { Ok(()) }
+    }
+
+    fn record(
+        &mut self,
+        ran: Ran,
+        outputs: BTreeMap<String, Kept>,
+        lists: &mut HashMap<(String, Vec<String>), (Notes, Vec<QuestionNo>)>,
+    ) -> Result<Record> {
+        let unit = ran.unit;
+        let held = self.held.get(&unit).ok_or_else(|| Error::new(format!("nobody asked whether {unit} holds")))?;
+        let (at, under, standpoint) = (held.at, held.number, held.standpoint);
+        let (before, asks_all) = (held.before.clone(), held.asks.complete == Complete::Yes);
+        let mut parts: Vec<String> = ran.parts.iter().map(|part| part.file.clone()).collect();
+        parts.sort_unstable();
+        let asked = ran.asked.into_iter().chain(ran.parts.into_iter().flat_map(|part| part.asked));
+        let asked = asked.map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
+        let (own, mut alone) = self.notes(&asked, &parts)?;
+        alone.extend(before.iter().map(|note| self.store.facts.notes.get(*note).question));
+        let mut notes: Vec<Notes> = vec![before.iter().copied().chain(own).collect()];
+        for name in ran.shared {
+            let key = (name, parts.clone());
+            if !lists.contains_key(&key) {
+                let list = self.shared.get(&key.0).cloned();
+                let list = list.ok_or_else(|| Error::new(format!("{unit} shares {}, which nobody gave", key.0)))?;
+                let (list, alone) = self.notes(&list, &parts)?;
+                lists.insert(key.clone(), (list.into(), alone));
+            }
+            let (list, of_list) = &lists[&key];
+            alone.extend(of_list);
+            notes.push(list.clone());
         }
-        let held = self.held.get(unit);
-        let held = held.ok_or_else(|| Error::new(format!("{unit} ran, and nobody asked before whether it holds")))?;
-        let mut complete = match (&held.asks.complete, &ran.complete) {
-            (Complete::Yes, _) => Complete::Yes,
-            (_, said) => said.clone(),
-        };
+        let facts = &self.store.facts;
+        let mut complete = if asks_all { Complete::Yes } else { ran.complete };
         let mut miss = |why: String| {
             if complete == Complete::Yes {
                 complete = Complete::No(why);
             }
         };
-        let mut notes = held.before.clone();
-        for (question, _) in notes.iter().filter(|(question, _)| self.world.changed_since(question, held.at)) {
-            miss(format!("{} changed while it ran", text(question)));
+        for question in alone.iter().map(|question| facts.questions.get(*question)) {
+            if self.world.changed_since(question, at) {
+                miss(format!("{} changed while it ran", text(question)));
+            }
         }
-        let mut asked: Vec<&Asked> = ran.asked.iter().collect();
-        for name in &ran.shared {
-            let of_all = run.shared.get(name.as_str()).copied();
-            asked.extend(of_all.ok_or_else(|| Error::new(format!("{unit} shares {name}, which nobody gave")))?);
-        }
-        let mut more = Vec::with_capacity(asked.len());
-        for one in asked {
-            let one = match one {
-                Asked::Fact(place) => run.rans.facts.get(*place),
-                other => Some(other),
-            };
-            match one {
-                Some(Asked::Got(question, answer)) => more.push((question.clone(), answer.clone())),
-                Some(Asked::Alone(question)) => {
-                    if self.world.changed_since(question, held.at) {
-                        miss(format!("{} changed while it ran", text(question)));
-                    }
-                    more.push((question.clone(), self.now(question)?));
+        if asks_all {
+            let known: HashSet<QuestionNo> = before.iter().map(|note| facts.notes.get(*note).question).collect();
+            for note in notes.iter().flat_map(|list| list.iter()) {
+                if !known.contains(&facts.notes.get(*note).question) {
+                    miss(format!("it asked {}, which was not known before", text(facts.question(*note))));
                 }
-                Some(Asked::Fact(_)) | None => return Err(Error::new(format!("{unit} asked a fact that nobody gave"))),
             }
         }
-        for earlier in &ran.after {
-            let other = run.rans.ran.iter().find(|other| other.unit == *earlier);
-            let other =
-                other.ok_or_else(|| Error::new(format!("{unit} ran after {earlier}, which is not in this run")))?;
-            let (notes, all) = self.notes(other, run)?;
-            if let Complete::No(why) = all {
-                miss(format!("the record of {earlier} may miss something: {why}"));
-            }
-            if self.held.get(earlier).is_some_and(|other| other.asker != held.asker) {
-                miss(format!("{earlier}, whose traces it used, has another asker"));
-            }
-            more.extend(notes.into_iter().filter(|(question, _)| !matches!(question, Question::MayKeep(_))));
-        }
-        let known: HashSet<&Question> = held.before.iter().map(|(question, _)| question).collect();
-        let mut seen: HashSet<Fact> = notes.iter().cloned().collect();
-        for fact in more {
-            if held.asks.complete == Complete::Yes && !known.contains(&fact.0) {
-                miss(format!("it asked {}, which was not known before", text(&fact.0)));
-            }
-            if seen.insert(fact.clone()) {
-                notes.push(fact);
-            }
-        }
-        run.open.remove(unit);
-        run.done.insert(unit.clone(), (notes.clone(), complete.clone()));
-        Ok((notes, complete))
+        let (maker, id) = (self.maker.clone(), String::new());
+        let (took_ms, ended, word) = (ran.took_ms, ran.ended, ran.word);
+        Ok(Record { id, unit, maker, at_ms: 0, standpoint, under, took_ms, ended, word, complete, outputs, notes })
     }
 
-    fn now(&self, question: &Question) -> Result<Answer> {
+    /// These as notes, each once and without the files that were used only in part, and the questions among them that the
+    /// engine answers now.
+    fn notes(&mut self, told: &[Told], parts: &[String]) -> Result<(Vec<NoteNo>, Vec<QuestionNo>)> {
+        let mut seen = HashSet::with_capacity(told.len());
+        let mut notes = Vec::with_capacity(told.len());
+        let mut alone = Vec::new();
+        for one in told {
+            let note = match one {
+                Told::Note(note) => *note,
+                Told::Alone(question) => {
+                    let answer = self.now(*question)?;
+                    alone.push(*question);
+                    self.store.facts.notes.number(Note { question: *question, answer, for_all: None })
+                }
+            };
+            let in_part = |path: &String| parts.binary_search(path).is_ok();
+            let whole_file = matches!(self.store.facts.question(note), Question::File(path) if in_part(path));
+            if !whole_file && seen.insert(note) {
+                notes.push(note);
+            }
+        }
+        if !parts.is_empty() {
+            let facts = &self.store.facts;
+            alone.retain(|question| !matches!(facts.questions.get(*question), Question::File(path) if parts.binary_search(path).is_ok()));
+        }
+        Ok((notes, alone))
+    }
+
+    fn now(&self, question: QuestionNo) -> Result<Answer> {
+        let question = self.store.facts.questions.get(question);
         if let Question::Output(unit, name) = question {
             let kept = self.settled.get(unit).and_then(|outputs| outputs.get(name));
             return Ok(kept.map_or(Answer::Unknown, output));
@@ -354,21 +641,54 @@ impl<'a> Engine<'a> {
         let answer = self.world.answer(question);
         answer.ok_or_else(|| Error::new(format!("{} came without its answer, and the engine has none", text(question))))
     }
-}
 
-/// What is worked out while the records of one run are made.
-struct Run<'a> {
-    rans: &'a Rans,
-    shared: HashMap<&'a str, &'a [Asked]>,
-    done: HashMap<String, (Vec<Fact>, Complete)>,
-    open: HashSet<String>,
+    /// Writes the records that wait.
+    pub fn flush(&mut self) -> Result<()> {
+        let mut records = std::mem::take(&mut self.pending);
+        if self.plugin.is_some() && records.iter().any(|record| record.standpoint.is_some()) {
+            self.add_for_all(&mut records)?;
+        }
+        self.store.write(&self.maker, records)
+    }
+
+    /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked
+    /// later than the run, which makes no difference: all that the unit needed was settled before it ran, so what it can
+    /// see is the same since then.
+    fn add_for_all(&mut self, records: &mut [Record]) -> Result<()> {
+        let of = records.iter().filter(|record| record.standpoint.is_some());
+        let lists: HashMap<*const NoteNo, Notes> =
+            of.flat_map(|record| record.notes.iter().map(|list| (list.as_ptr(), list.clone()))).collect();
+        let facts = &self.store.facts;
+        let mut questions: Vec<QuestionNo> =
+            lists.values().flat_map(|list| list.iter().map(|note| facts.notes.get(*note).question)).collect();
+        questions.sort_unstable();
+        questions.dedup();
+        questions.retain(|question| matches!(facts.questions.get(*question), Question::Own(..)));
+        self.today.forget();
+        self.find(None, &questions)?;
+        let mut with: HashMap<*const NoteNo, Notes> = HashMap::with_capacity(lists.len());
+        for (place, list) in &lists {
+            let list = list.iter().map(|note| {
+                let old = self.store.facts.notes.get(*note);
+                match self.today.for_all(old.question) {
+                    Some(found) if found.by_asker && found.answer != Answer::Unknown => {
+                        let note = Note { for_all: Some(found.answer.clone()), ..old.clone() };
+                        self.store.facts.notes.number(note)
+                    }
+                    _ => *note,
+                }
+            });
+            with.insert(*place, list.collect());
+        }
+        for record in records.iter_mut().filter(|record| record.standpoint.is_some()) {
+            for list in &mut record.notes {
+                *list = with[&list.as_ptr()].clone();
+            }
+        }
+        Ok(())
+    }
 }
 
 fn text(question: &Question) -> String {
     serde_json::to_string(question).unwrap_or_default()
-}
-
-fn read<T: DeserializeOwned>(question: &Question, value: Option<Rc<Value>>) -> Result<T> {
-    let value = value.ok_or_else(|| Error::new(format!("the answer to {} has no value", text(question))))?;
-    T::deserialize(&*value).on(format_args!("the value of {}", text(question)))
 }

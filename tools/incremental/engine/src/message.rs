@@ -2,15 +2,20 @@
 //!
 //! The engine writes a [`Request`] to the plug-in's standard input and reads the [`Reply`] from its standard output.
 //! A host that drives the engine writes [`Host`] lines and reads [`Told`] lines.
+//!
+//! Wherever a message has a [`Named`] question, it is the question itself or its number. Only `names` lines give numbers:
+//! from 0 on, over all `names` lines of one side since the plug-in started. Each side has its own numbers.
 
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 /// The version of these messages. A plug-in says which one it speaks, and the engine refuses another.
-pub const SPEAKS: u32 = 1;
+pub const SPEAKS: u32 = 2;
 
 /// What was found: `"text"`, `false` where nothing is there, `null` where it is not known.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -135,25 +140,41 @@ pub enum Question {
 /// A question with its answer: `[question, answer]`.
 pub type Fact = (Question, Answer);
 
+/// A question in a message: in full, or by its number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Named {
+    /// Its place in the `names` lines of the side that says it.
+    Number(usize),
+    /// The question.
+    Full(Question),
+}
+
 /// A unit of work.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unit {
     /// Its name. It stays the same when its content changes.
     pub unit: String,
-    /// Who asks where an answer depends on who asks. Many units can have one asker. Null where that does not happen.
+    /// Who asks where an answer depends on who asks, such as a program that holds many tests. Units with one asker run in
+    /// one request. A unit without one runs alone, and none of its answers may depend on who asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<String>,
+    /// One question that covers all that makes the view of the asker another one, such as the ordered list of what it can
+    /// see. While its answer is the same, the engine does not ask what depends on the asker again if the answer for all
+    /// ([`Full::by_asker`]) is the same too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standpoint: Option<Question>,
     /// The units that must be settled before this one, as far as that is known now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
     /// It makes other units. Once it is settled, the engine asks which, and a unit that needs this one needs them too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub makes: bool,
-    /// How many units at most may run at the same time as this one, itself included.
+    /// How many requests to run units may be open while this one runs, its own included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beside: Option<usize>,
-    /// How long it may take.
+    /// How long it may take. The engine then ends the plug-in, and the unit failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_ms: Option<u64>,
 }
@@ -170,28 +191,70 @@ pub struct Asks {
     pub complete: Complete,
 }
 
-/// What the engine asks of a plug-in.
+/// What the engine says to a plug-in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    /// Today's answers to these questions. The reply is [`Reply::Answers`], in the same order.
+    /// The next questions of the engine that have numbers. There is no reply. Only a plug-in that asked for `numbers` gets
+    /// such lines, and each other message to it then has the numbers.
+    Names(Vec<Question>),
+    /// Today's answers to these questions. The reply is [`Reply::Answers`], in the same order. One such request at most is
+    /// open.
     Answer {
         /// Who asks: [`Unit::asker`], or null where the question is asked for all.
         asker: Option<String>,
         /// What is asked.
-        questions: Vec<Question>,
+        questions: Vec<Named>,
         /// Values that the plug-in gave before and that are still good, or that it gave just now: of what these questions
         /// rested on before, and of what the plug-in asked for with [`Given::First`].
-        values: Vec<(Question, Value)>,
+        values: Vec<Handed<Named>>,
     },
     /// Do the work of these units. The reply is any number of [`Reply::Facts`], [`Reply::Shared`] and [`Reply::Ran`]
-    /// lines, with one `ran` for each unit as soon as it ends, and then [`Reply::Done`].
+    /// lines, with one `ran` for each unit as soon as it ends, and then [`Reply::Done`]. Several such requests can be open.
     Run {
-        /// None of them needs another one of them.
-        units: Vec<String>,
-        /// How many the plug-in may work on at the same time.
-        jobs: usize,
+        /// The number of this request.
+        id: u64,
+        /// They have one asker, and none of them needs another one of them.
+        units: Vec<Do>,
     },
+}
+
+/// A value that the engine hands back: `{"question": …, "value": …}` or `{"question": …, "file": "…"}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handed<Q = Question> {
+    /// The question whose answer had it.
+    pub question: Q,
+    /// The value as [`Full::value`] gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Rc<Value>>,
+    /// The absolute path of a file with the content that [`Full::file`] gave. The plug-in may read it, and not change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+}
+
+/// A unit that has to run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Do {
+    /// Its name.
+    pub unit: String,
+    /// Why it has to run.
+    pub why: Why,
+    /// The outputs of its newest result, for work that can go on from there. That result need not be good any more.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, Before>,
+}
+
+/// An output of an earlier run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Before {
+    /// `{"path": "…"}`: the absolute path of a file or a directory with this content, which is where the output was or in
+    /// the store. The plug-in may read it, and not change it.
+    Path(PathBuf),
+    /// `{"text": "…"}`: a short value.
+    Text(String),
 }
 
 /// What a plug-in says.
@@ -207,22 +270,30 @@ pub enum Reply {
         /// Changes whenever an old record or an old answer can no longer be compared with a new one: another way to
         /// record, or another meaning of a question. Nothing that another version made is used.
         version: String,
+        /// How many [`Request::Run`] can be open. While that many are, the engine asks nothing else.
+        #[serde(default = "one")]
+        takes: usize,
+        /// Whether the engine says questions by their numbers.
+        #[serde(default)]
+        numbers: bool,
     },
+    /// The next questions of the plug-in that have numbers.
+    Names(Vec<Question>),
     /// The answers, in the order asked.
-    Answers(Vec<Given>),
-    /// Facts to which [`Asked::Fact`] refers. They are numbered from 0 on, over all such lines of one `run`.
-    Facts(Vec<Asked>),
+    Answers(Vec<Given<Named>>),
+    /// Facts to which [`Asked::Fact`] refers. They are numbered from 0 on, over all such lines since the plug-in started.
+    Facts(Vec<Asked<Named>>),
     /// Questions that belong to no unit alone, such as those of the start-up of one process.
     Shared {
-        /// The name that [`Ran::shared`] uses.
+        /// The name that [`Ran::shared`] uses. No two processes have the same.
         name: String,
         /// The questions.
-        asked: Vec<Asked>,
+        asked: Vec<Asked<Named>>,
     },
     /// A unit ended.
-    Ran(Ran),
-    /// Nothing more comes for this `run`.
-    Done,
+    Ran(Ran<Named>),
+    /// Nothing more comes for the `run` with this number.
+    Done(u64),
     /// The plug-in cannot do what it was asked.
     Failed(String),
 }
@@ -230,38 +301,43 @@ pub enum Reply {
 /// An answer from a plug-in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum Given {
+pub enum Given<Q = Question> {
     /// The answer alone. The engine asks again on each attempt.
     Answer(Answer),
     /// The answer with more.
-    Full(Full),
-    /// `{"by_asker": true}`: it depends on who asks. The engine then asks for each asker.
-    ByAsker {
-        /// Always true.
-        by_asker: bool,
-    },
+    Full(Full<Q>),
     /// `{"first": […]}`: the plug-in needs the values of these questions to answer. The engine finds them and asks again
     /// with them.
     First {
         /// Questions of the plug-in.
-        first: Vec<Question>,
+        first: Vec<Q>,
     },
 }
 
 /// `{"answer": …, "value": …, "rests_on": […], "complete": true}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Full {
-    /// The answer. Where it is left out, it is the digest of the value.
+pub struct Full<Q = Question> {
+    /// The answer. Where it is left out, it is the digest of the value or of the file.
     #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     pub answer: Option<Answer>,
+    /// What a reader sees beside the answer when it is the reason of a run. It is never compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// What the plug-in wants back. The engine keeps it with the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
+    /// The path of a file that holds what the plug-in wants back, in place of a large value. The engine takes a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    /// The answer depends on who asks, and the engine then asks for each asker. An answer beside this is the answer for
+    /// all: what everything that anyone can see says, in order, so that nothing changes for one asker and not for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_asker: bool,
     /// The cheaper questions on which the answer rests. They name the list or the set that was looked through, and what
     /// was looked for and is not there, not only what was found.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rests_on: Vec<Question>,
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub rests_on: Vec<Q>,
     /// Whether `rests_on` names all. The engine then keeps the answer, and next time asks those questions in its place, for
     /// as long as their answers stay the same.
     #[serde(default)]
@@ -272,16 +348,32 @@ fn given<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Answer>, D::Error>
     Answer::deserialize(from).map(Some)
 }
 
+fn one() -> usize {
+    1
+}
+
 /// Something a unit asked while it ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum Asked {
-    /// The number of a fact that a [`Reply::Facts`] line of this `run` gives, before or after this line.
+pub enum Asked<Q = Question> {
+    /// The number of a fact that a [`Reply::Facts`] line gives, before the end of this `run`.
     Fact(usize),
     /// `[question, answer]`: with the answer that the run got.
-    Got(Question, Answer),
-    /// The question alone, where the engine is the one that answers it. The engine finds the answer after the run.
+    Got(Q, Answer),
+    /// `[question, answer, text]`: with [`Full::text`].
+    Said(Q, Answer, String),
+    /// The question alone, in full, where the engine is the one that answers it. The engine finds the answer after the run.
     Alone(Question),
+}
+
+/// A file that a process opened and used only in part.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part<Q = Question> {
+    /// Its path.
+    pub file: String,
+    /// The questions that stand for it. They count for the unit, and the content of the file as a whole does not.
+    pub asked: Vec<Asked<Q>>,
 }
 
 /// How a unit ended.
@@ -299,27 +391,26 @@ pub enum Ended {
 /// How a unit ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Ran {
+pub struct Ran<Q = Question> {
     /// Its name.
     pub unit: String,
     /// How it ended.
     pub ended: Ended,
-    /// How the language says that, such as `"skipped"`, or why it failed. It is for a reader.
+    /// How the language says that, or why it failed. It is for a reader.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word: Option<String>,
     /// Its outputs by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, Output>,
     /// What it asked.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub asked: Vec<Asked>,
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked<Q>>,
+    /// The files that it or its process opened and that it used only in part.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part<Q>>,
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
-    /// Units of the same process whose traces it used, such as a server that an earlier one started. All that they asked
-    /// counts for it too.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub after: Vec<String>,
     /// Whether everything that this run used is noted, here or in the shared lines or in [`Asks::asks`]. A record is used
     /// only where this or [`Asks::complete`] is so.
     #[serde(default)]
@@ -343,12 +434,14 @@ pub enum Output {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Host {
-    /// Today's answers that the host already has. The engine then does not ask for them.
+    /// As [`Reply::Names`].
+    Names(Vec<Question>),
+    /// Today's answers that the host already has, for the next `hold` only. The engine does not ask for them.
     Found {
         /// For whom they are the answers, or null for all.
         asker: Option<String>,
         /// The answers.
-        facts: Vec<(Question, Given)>,
+        facts: Vec<(Named, Given<Named>)>,
     },
     /// Which of these units hold? The host has settled all that they need. The reply is one [`Told::Verdict`] for each, in
     /// the same order, and then [`Told::Done`].
@@ -363,16 +456,16 @@ pub enum Host {
         units: Vec<String>,
     },
     /// As [`Reply::Facts`], for units that the host ran.
-    Facts(Vec<Asked>),
+    Facts(Vec<Asked<Named>>),
     /// As [`Reply::Shared`].
     Shared {
         /// As in [`Reply::Shared`].
         name: String,
         /// As in [`Reply::Shared`].
-        asked: Vec<Asked>,
+        asked: Vec<Asked<Named>>,
     },
     /// As [`Reply::Ran`], for a unit about which the host asked with `hold` before it ran.
-    Ran(Ran),
+    Ran(Ran<Named>),
     /// The host has said all that it ran. The engine keeps the records and answers [`Told::Done`].
     Done,
 }
@@ -440,6 +533,12 @@ pub enum Why {
         then: Answer,
         /// What is found today.
         now: Answer,
+        /// The text of what its run found, where the plug-in gave one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then_text: Option<String>,
+        /// The text of what is found today.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        now_text: Option<String>,
     },
     /// Everything is the same, but this output is not in its place, and the store does not have it.
     OutputLost(String),

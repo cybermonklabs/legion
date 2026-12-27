@@ -1,0 +1,269 @@
+//! A project in a scratch directory, with a plug-in made of closures.
+#![allow(missing_docs, dead_code)]
+
+use incremental::Result;
+use incremental::drive::{End, drive};
+use incremental::engine::Engine;
+use incremental::message::{Answer, Asked, Complete, Do, Ended, Full, Given, Handed, Output, Question, Ran, Unit, Why};
+use incremental::plugin::{Event, Plugin};
+use incremental::store::{Maker, Store};
+use incremental::world::World;
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    pub fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("incremental-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir_all(dir.join("project")).unwrap();
+        Self(dir)
+    }
+
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.0.join("project").join(path)
+    }
+
+    pub fn write(&self, path: &str, text: &str) {
+        let path = self.path(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    pub fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.path(path)).unwrap()
+    }
+
+    pub fn store_dir(&self) -> PathBuf {
+        self.0.join("store")
+    }
+
+    pub fn store(&self) -> Store {
+        Store::open(&self.store_dir()).unwrap()
+    }
+
+    pub fn engine<'a>(&self, plugin: &'a mut Closures) -> Engine<'a> {
+        Engine::new(World::new(self.path("")), self.store(), Some(plugin), Maker::default()).unwrap()
+    }
+
+    /// Settles all units with a new engine.
+    pub fn drive(&self, plugin: &mut Closures) -> BTreeMap<String, End> {
+        drive(&mut self.engine(plugin), &[], 4).unwrap()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
+type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
+
+/// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
+pub struct Closures<'a> {
+    pub units: Vec<Unit>,
+    pub answer: AnswerWith<'a>,
+    pub run: RunWith<'a>,
+    /// What each process shares.
+    pub shared: Vec<Asked>,
+    /// Each question that was asked, with the asker.
+    pub asked: RefCell<Vec<(Option<String>, Question)>>,
+    /// Each value that the engine handed back.
+    pub handed: RefCell<Vec<Handed>>,
+    /// Each request to run units.
+    pub started: RefCell<Vec<Vec<Do>>>,
+    events: VecDeque<Event>,
+}
+
+impl<'a> Closures<'a> {
+    pub fn new(
+        units: Vec<Unit>,
+        answer: impl FnMut(Option<&str>, &Question) -> Given + 'a,
+        run: impl FnMut(&str) -> Ran + 'a,
+    ) -> Self {
+        Self {
+            units,
+            answer: Box::new(answer),
+            run: Box::new(run),
+            shared: Vec::new(),
+            asked: RefCell::default(),
+            handed: RefCell::default(),
+            started: RefCell::default(),
+            events: VecDeque::new(),
+        }
+    }
+
+    pub fn times(&self, question: &Question) -> usize {
+        self.asked.borrow().iter().filter(|(_, asked)| asked == question).count()
+    }
+}
+
+impl Plugin for Closures<'_> {
+    fn name(&self) -> &str {
+        "closures"
+    }
+
+    fn version(&self) -> &str {
+        "1"
+    }
+
+    fn takes(&self) -> usize {
+        1
+    }
+
+    fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
+        self.handed.borrow_mut().extend(values);
+        let mut given = Vec::new();
+        for question in questions {
+            self.asked.borrow_mut().push((asker.map(str::to_owned), question.clone()));
+            given.push(match ((self.answer)(asker, &question), question) {
+                (Given::Answer(Answer::Unknown), Question::Units(None)) => value(json!(self.units)),
+                (Given::Answer(Answer::Unknown), Question::Asks(_)) => value(json!({})),
+                (given, _) => given,
+            });
+        }
+        Ok(given)
+    }
+
+    fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
+        self.started.borrow_mut().push(units.clone());
+        let shared = format!("process {}", self.started.borrow().len());
+        for unit in units {
+            let mut ran = (self.run)(&unit.unit);
+            if !self.shared.is_empty() {
+                ran.shared.push(shared.clone());
+            }
+            self.events.push_back(Event::Ran(ran));
+        }
+        if !self.shared.is_empty() {
+            self.events.push_back(Event::Shared(shared, self.shared.clone()));
+        }
+        self.events.push_back(Event::Done(id));
+        Ok(())
+    }
+
+    fn event(&mut self, _: Option<Instant>) -> Result<Option<Event>> {
+        Ok(self.events.pop_front())
+    }
+
+    fn restart(&mut self) -> Result<()> {
+        self.events.clear();
+        Ok(())
+    }
+}
+
+pub fn own(kind: &str, of: &str) -> Question {
+    Question::Own(kind.to_owned(), of.to_owned())
+}
+
+pub fn file(path: &str) -> Question {
+    Question::File(path.to_owned())
+}
+
+pub fn unit(name: &str) -> Unit {
+    needs(name, &[])
+}
+
+pub fn needs(name: &str, needs: &[&str]) -> Unit {
+    let needs = needs.iter().map(|need| (*need).to_owned()).collect();
+    Unit { unit: name.to_owned(), asker: None, standpoint: None, needs, makes: false, beside: None, time_ms: None }
+}
+
+pub fn asker(name: &str, asker: &str) -> Unit {
+    Unit { asker: Some(asker.to_owned()), ..unit(name) }
+}
+
+/// Yes to "may it be kept", and `null` to all else.
+pub fn yes(question: &Question) -> Given {
+    match question {
+        Question::MayKeep(_) => found("yes"),
+        _ => Given::Answer(Answer::Unknown),
+    }
+}
+
+pub fn found(text: &str) -> Given {
+    Given::Answer(Answer::Found(text.to_owned()))
+}
+
+pub fn full() -> Full {
+    Full {
+        answer: None,
+        text: None,
+        value: None,
+        file: None,
+        by_asker: false,
+        rests_on: Vec::new(),
+        complete: Complete::default(),
+    }
+}
+
+pub fn value(value: Value) -> Given {
+    Given::Full(Full { value: Some(value), ..full() })
+}
+
+pub fn by_asker() -> Given {
+    Given::Full(Full { by_asker: true, ..full() })
+}
+
+pub fn layer(text: &str, rests_on: &[Question]) -> Given {
+    let answer = Some(Answer::Found(text.to_owned()));
+    Given::Full(Full { answer, rests_on: rests_on.to_vec(), complete: Complete::Yes, ..full() })
+}
+
+/// A unit that is done, and asked these questions.
+pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
+    Ran {
+        unit: unit.to_owned(),
+        ended: Ended::Done,
+        word: None,
+        outputs: BTreeMap::new(),
+        asked,
+        parts: Vec::new(),
+        shared: Vec::new(),
+        complete: Complete::Yes,
+        took_ms: 1,
+    }
+}
+
+pub fn got(question: Question, text: &str) -> Asked {
+    Asked::Got(question, Answer::Found(text.to_owned()))
+}
+
+pub fn with_path(mut ran: Ran, name: &str, path: &str) -> Ran {
+    ran.outputs.insert(name.to_owned(), Output::Path(path.to_owned()));
+    ran
+}
+
+/// Whether a unit ran because the answer to this question is another one.
+pub fn ran_for(end: &End, question: &Question) -> bool {
+    matches!(end, End::Ran(Why::Changed { question: changed, .. }, _) if changed == question)
+}
+
+/// Whether a unit ran because its record may not be used, for a reason that has these words.
+pub fn ran_without(end: &End, words: &str) -> bool {
+    matches!(end, End::Ran(Why::Excluded(why), _) if why.contains(words))
+}
+
+pub fn names(dir: &Path) -> Vec<String> {
+    let names = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<String> = names.collect();
+    names.sort();
+    names
+}
+
+/// Runs all units, and then keeps them all.
+pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {
+    let first = scratch.drive(plugin);
+    assert!(first.values().all(|end| *end == End::Ran(Why::NoRecord, None)), "{first:?}");
+    let second = scratch.drive(plugin);
+    assert!(second.values().all(|end| *end == End::Kept), "{second:?}");
+}

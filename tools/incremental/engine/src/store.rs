@@ -1,7 +1,10 @@
 //! Records, outputs and withdrawals in a plain directory. A file in it is written once, under the digest of its content,
 //! and checked when it is read.
 
-use crate::message::{Answer, Complete, Ended, Fact, Kept, Question};
+use crate::facts::{Facts, NoteNo, Notes};
+use crate::file;
+use crate::message::{Answer, Complete, Ended, Kept};
+use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object};
 use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
@@ -15,8 +18,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
-
-const FORMAT: &str = "incremental records 1";
 
 /// How many records of one unit are looked at, the newest first.
 const LOOKED_AT: usize = 16;
@@ -45,6 +46,8 @@ pub struct Record {
     pub maker: Rc<Maker>,
     /// When it was written, in milliseconds since 1970.
     pub at_ms: u64,
+    /// The standpoint of its asker, with the answer when it ran.
+    pub standpoint: Option<NoteNo>,
     /// The withdrawal number under which it was decided to run.
     pub under: u64,
     /// How long the run took.
@@ -57,31 +60,10 @@ pub struct Record {
     pub complete: Complete,
     /// Its outputs.
     pub outputs: BTreeMap<String, Kept>,
-    /// The questions with the answers that the run got. The first is [`Question::MayKeep`], the second
-    /// [`Question::Asks`].
-    pub notes: Vec<Fact>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Written {
-    maker: Maker,
-    at_ms: u64,
-    facts: Vec<Fact>,
-    records: Vec<WrittenRecord>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WrittenRecord {
-    unit: String,
-    under: u64,
-    took_ms: u64,
-    ended: Ended,
-    word: Option<String>,
-    complete: Complete,
-    outputs: BTreeMap<String, Kept>,
-    notes: Vec<usize>,
+    /// The questions with the answers that the run got, in lists that records share. The first note is of
+    /// [`Question::MayKeep`](crate::message::Question::MayKeep), the second of
+    /// [`Question::Asks`](crate::message::Question::Asks).
+    pub notes: Vec<Notes>,
 }
 
 /// What raises the withdrawal number.
@@ -125,6 +107,8 @@ impl Withdrawn {
 pub struct Store {
     dir: PathBuf,
     records: HashMap<String, Vec<Rc<Record>>>,
+    /// The questions and notes of all that was read.
+    pub facts: Facts,
     /// The files of records that were refused when the store was opened, with the reason.
     pub refused: Vec<Error>,
 }
@@ -135,11 +119,13 @@ impl Store {
         for part in ["records", "objects", "withdrawals", "scratch"] {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
-        let mut store = Self { dir: dir.to_owned(), records: HashMap::new(), refused: Vec::new() };
-        for entry in fs::read_dir(dir.join("records")).on(dir.display())? {
-            let path = entry.on(dir.display())?.path();
+        let dir = dir.canonicalize().on(dir.display())?;
+        let mut store = Self { dir, records: HashMap::new(), facts: Facts::default(), refused: Vec::new() };
+        for entry in fs::read_dir(store.dir.join("records")).on(store.dir.display())? {
+            let path = entry.on(store.dir.display())?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            match read(&name, &fs::read(&path).on(path.display())?) {
+            let bytes = fs::read(&path).on(path.display())?;
+            match file::read_records(&mut store.facts, &name, &bytes).on(path.display()) {
                 Ok(records) => records.into_iter().for_each(|record| store.add(record)),
                 Err(error) => store.refused.push(error),
             }
@@ -160,17 +146,46 @@ impl Store {
     }
 
     /// Writes these records as one file. Their outputs must be in the store.
-    pub fn write(&mut self, maker: Maker, records: Vec<Record>) -> Result<()> {
+    pub fn write(&mut self, maker: &Rc<Maker>, records: Vec<Record>) -> Result<()> {
         if records.is_empty() {
             return Ok(());
         }
-        let (name, bytes) = write(maker, records)?;
-        let scratch = self.scratch()?;
-        fs::write(&scratch, &bytes).on(scratch.display())?;
-        let path = self.dir.join("records").join(&name);
-        fs::rename(&scratch, &path).on(path.display())?;
-        read(&name, &bytes)?.into_iter().for_each(|record| self.add(record));
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
+        let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
+        self.replace(&self.dir.join("records").join(&name), &bytes)?;
+        for (place, record) in records.into_iter().enumerate() {
+            self.add(Record { id: format!("{name}:{place}"), maker: maker.clone(), at_ms, ..record });
+        }
         Ok(())
+    }
+
+    fn replace(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        let scratch = self.scratch()?;
+        fs::write(&scratch, bytes).on(scratch.display())?;
+        fs::rename(&scratch, path).on(path.display())
+    }
+
+    /// The layers that were kept last. A file of layers that is refused is as none: it only saves time.
+    pub fn layers(&mut self, maker: &Maker, asker_no: impl FnMut(String) -> u32) -> Result<HashMap<Key, Layer>> {
+        let path = self.dir.join("layers");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HashMap::new()),
+            Err(error) => return Err(error).on(path.display()),
+        };
+        match file::read_layers(&mut self.facts, maker, asker_no, &bytes).on(path.display()) {
+            Ok(layers) => Ok(layers),
+            Err(error) => {
+                self.refused.push(error);
+                Ok(HashMap::new())
+            }
+        }
+    }
+
+    /// Keeps these layers in place of those before.
+    pub fn keep_layers(&self, maker: &Maker, askers: &[Rc<String>], layers: &HashMap<Key, Layer>) -> Result<()> {
+        self.replace(&self.dir.join("layers"), &file::write_layers(&self.facts, maker, askers, layers))
     }
 
     fn scratch(&self) -> Result<PathBuf> {
@@ -246,6 +261,12 @@ impl Store {
 
     fn object(&self, digest: &str) -> PathBuf {
         self.dir.join("objects").join(digest)
+    }
+
+    /// Where the store has a file with this content, if it has one.
+    pub fn file(&self, content: &str) -> Option<PathBuf> {
+        let (kind, digest) = world::kind_of(content);
+        Some(self.object(digest)).filter(|object| kind != Kind::Tree && object.exists())
     }
 
     /// Copies what is at this path into the store. Gives its content as the engine answers it, or `None` where nothing is
@@ -333,72 +354,6 @@ fn remove(path: &Path) -> Result<()> {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error).on(path.display()),
         _ => Ok(()),
     }
-}
-
-/// These records as a file, with its name.
-pub fn write(maker: Maker, records: Vec<Record>) -> Result<(String, Vec<u8>)> {
-    let mut places = HashMap::new();
-    let mut facts: Vec<Fact> = Vec::new();
-    let mut place = |fact: Fact| {
-        *places.entry(fact).or_insert_with_key(|fact| {
-            facts.push(fact.clone());
-            facts.len() - 1
-        })
-    };
-    let records = records.into_iter().map(|record| WrittenRecord {
-        unit: record.unit,
-        under: record.under,
-        took_ms: record.took_ms,
-        ended: record.ended,
-        word: record.word,
-        complete: record.complete,
-        outputs: record.outputs,
-        notes: record.notes.into_iter().map(&mut place).collect(),
-    });
-    let records = records.collect();
-    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
-    let body = serde_json::to_vec(&Written { maker, at_ms, facts, records }).on("the records")?;
-    let name = world::digest(&body);
-    Ok((name.clone(), [format!("{FORMAT} {name}\n").as_bytes(), &body].concat()))
-}
-
-/// Reads a file of records. A file with anything wrong in it is refused whole.
-pub fn read(name: &str, bytes: &[u8]) -> Result<Vec<Record>> {
-    let wrong = |what: &str| Error::new(format!("{name} is no file of records: {what}"));
-    let end = bytes.iter().position(|byte| *byte == b'\n').ok_or_else(|| wrong("it has no first line"))?;
-    let (first, body) = (&bytes[..end], &bytes[end + 1..]);
-    if first != format!("{FORMAT} {name}").as_bytes() {
-        return Err(wrong("its first line is not of this version, or not of this name"));
-    }
-    if world::digest(body) != name {
-        return Err(wrong("its content changed"));
-    }
-    let written: Written = serde_json::from_slice(body).map_err(|error| wrong(&error.to_string()))?;
-    let maker = Rc::new(written.maker);
-    let mut records = Vec::with_capacity(written.records.len());
-    for (place, record) in written.records.into_iter().enumerate() {
-        let notes = record.notes.iter().map(|fact| written.facts.get(*fact).cloned()).collect::<Option<Vec<_>>>();
-        let notes = notes.ok_or_else(|| wrong("a note has no fact"))?;
-        let first = [Question::MayKeep(record.unit.clone()), Question::Asks(record.unit.clone())];
-        if !notes.iter().take(2).map(|(question, _)| question).eq(&first) {
-            return Err(wrong("a record does not start with whether it may be kept, and what was known"));
-        }
-        records.push(Record {
-            id: format!("{name}:{place}"),
-            unit: record.unit,
-            maker: maker.clone(),
-            at_ms: written.at_ms,
-            under: record.under,
-            took_ms: record.took_ms,
-            ended: record.ended,
-            word: record.word,
-            complete: record.complete,
-            outputs: record.outputs,
-            notes,
-        });
-    }
-    Ok(records)
 }
 
 /// The answer to the question for an output.
