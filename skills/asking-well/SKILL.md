@@ -36,6 +36,10 @@ Ask when the remaining question needs the person's authority, taste, risk judgme
   Link each record you name with words that describe it, as `skill://plain-words` explains.
 
 - **Choices.** Give each real choice its own option, with its consequence and cost there rather than in the question.
+  In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
+  In each option, say which person-approved requirement it leaves unmet, and mark each guarantee, kept or dropped, that only an agent proposed.
+  Offering an option changes no requirement and permits no act.
+  Approval of a design does not replace the person's approval of the exact public write.
   Use no fixed count unless your role prompt requires one.
   Leave options empty for an open-ended question.
 

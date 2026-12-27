@@ -1,0 +1,157 @@
+# lists-job.yaml: one run of dispatch://INFRA-7293's read limits (c-limits) as a Kubernetes Job:
+# lists-run.sh, fetched from the repository at the harness commit, clones that commit, builds
+# Dispatch and its seed command at the Dispatch commit, seeds the ten-times corpus with the list
+# seed, fronts the listener to 22,890 sessions, runs the INFRA-7293 route mix for a 5-minute warm-up
+# and 30 minutes behind the probe, and judges each route from Dispatch's access log
+# (packages/envoy/loadtest/README.md, "The lists run in a Job"). It is agent-infra's catalog
+# template build-warm with every EDIT line edited.
+#
+# Placeholders the submitter fills before the dry run and the create, envsubst-style, each by its
+# name alone (envsubst '${OMP_SESSION_ID} ${OMP_SESSION_TITLE} ${LISTS_HARNESS_COMMIT}
+# ${LISTS_DISPATCH_COMMIT} ${LISTS_RUN} ${LISTS_IMAGE} ${LISTS_BUCKET}', or the bash lines the
+# README gives, since the script below holds $-words of its own). The repository is public, so the
+# deployment's image and bucket are named at render, never here:
+#   ${OMP_SESSION_ID}        the submitting session's 36-character id, so a failed or OOM-killed pod
+#                            reports to it (SKILL.md, "Name your session")
+#   ${OMP_SESSION_TITLE}     that session's title, with every ' doubled (it sits in single quotes)
+#   ${LISTS_HARNESS_COMMIT}  the 40-hex commit whose harness runs (the pushed head of the branch)
+#   ${LISTS_DISPATCH_COMMIT} the 40-hex commit Dispatch and cmd/dispatch-seed are built at: the base
+#                            5273c550e7a7d3c1280d9857ee3099dc906ab573, or the head
+#   ${LISTS_RUN}             the run's name, the last part of the bucket prefix the results go to
+#   ${LISTS_IMAGE}           the worker image the issue pod runs, by digest: Go, git, curl, jq,
+#                            gcloud, psql, and PostgreSQL 18 with pgvector and btree_gin in
+#                            /usr/lib/postgresql/18/bin (LOADTEST_PG_BINDIR)
+#   ${LISTS_BUCKET}          the build bucket's output prefix for this issue,
+#                            gs://<build bucket>/out/infra-7293, which LISTS_RUN is appended to
+# Create on the manager only after a server dry run prints kueue.x-k8s.io/multikueue in
+# spec.managedBy (SKILL.md §2). Never use apply. No token, Secret or credential is in this file:
+# the clone is of the public repository, and the bucket is reached with the namespace's own
+# Google account through the metadata server.
+#
+# Sizing (references/sizing.md): no run of this kind (theorem.dev/kind dispatch-lists-load) has
+# been measured, so every number is [placeholder], each with the figures it was estimated from. A
+# timed comparison of two builds: CPU request = limit and theorem.dev/cpu-qos "guaranteed", so the
+# CPU-burst policy keeps the request (references/timing.md). No runtimeClassName: Postgres and
+# Dispatch are timed without gVisor's syscall cost, on the on-demand class, which admits none.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: infra-7293-lists-
+  namespace: builds
+  labels:
+    owner: "${OMP_SESSION_ID}"
+    # The pod template below repeats both through the YAML aliases.
+    theorem.dev/omp-session: &omp-session "${OMP_SESSION_ID}"
+  annotations:
+    theorem.dev/omp-session-title: &omp-session-title '${OMP_SESSION_TITLE}'
+spec:
+  backoffLimit: 2                # a lost node starts the run again from nothing; two more tries bound the cost
+  podReplacementPolicy: Failed   # the next pod starts only once this one has ended
+  ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
+  # [placeholder] 6 h. Estimated: cmd/dispatch-seed --scale 1 about 80 min
+  # (cmd/dispatch/README.md, "A large test database"); loadgen seed 14 to 27 min and seed-refs
+  # about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the list seed, seed-finish's vacuum,
+  # the builds and the reset's copy of the template; the step's 5 min warm-up, 30 min window, grace
+  # and tables: about 3.3 h, which the Spot class's 4 h for a pod that cannot resume leaves too
+  # little room for, so the run is on the on-demand class (references/sizing.md, "Which class").
+  activeDeadlineSeconds: 21600
+  # A verdict (3: a route failed the read limits, which the base run's agents lists must) and a
+  # harness failure lists-run.sh read from its tools' text (4) end the Job: neither changes on a
+  # rerun. A reclaim, and any other exit, counts against backoffLimit (references/sizing.md,
+  # "Eviction").
+  podFailurePolicy:
+    rules:
+    - action: FailJob
+      onExitCodes:
+        containerName: lists
+        operator: In
+        values: [3, 4]
+    - action: Count
+      onPodConditions:
+      - type: DisruptionTarget
+  template:
+    # No cluster-autoscaler.kubernetes.io/safe-to-evict annotation (references/sizing.md, "Eviction").
+    metadata:
+      labels:
+        theorem.dev/kind: dispatch-lists-load
+        theorem.dev/omp-session: *omp-session
+        theorem.dev/cpu-qos: "guaranteed"   # timed run: the CPU-burst policy would lower the CPU request below the limit
+      annotations:
+        theorem.dev/omp-session-title: *omp-session-title
+        size.theorem.dev/source: placeholder
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # The image's own user: Postgres refuses to run as root. fsGroup lets it write the fresh
+      # build-scratch volume, whose root is root:root 0755.
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        fsGroup: 1000
+      activeDeadlineSeconds: 21600   # equal to the Job's
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        cloud.google.com/compute-class: default   # on demand: a run that cannot resume and may pass 4 h (references/sizing.md, "Which class")
+      volumes:
+      - name: scratch
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: [ReadWriteOnce]
+              storageClassName: build-scratch
+              resources:
+                requests:
+                  # [placeholder] cmd/dispatch-seed's database at scale 1 is about 14 GB
+                  # (cmd/dispatch/README.md), held twice (the template dispatch_seed and the step's
+                  # clone of it, which the reset writes through the WAL), beside the stack's own seed
+                  # (about 520 MB, loadtest/README.md "Requirements"), two source snapshots, Go's build
+                  # and module caches and the logs: about 45 GB, with a margin of three.
+                  storage: 150Gi
+      containers:
+      - name: lists
+        # The worker image the issue pod runs, by digest (${LISTS_IMAGE}, above).
+        image: "${LISTS_IMAGE}"
+        env:
+        - name: LISTS_HARNESS_COMMIT
+          value: "${LISTS_HARNESS_COMMIT}"
+        - name: LOADTEST_DISPATCH_COMMIT
+          value: "${LISTS_DISPATCH_COMMIT}"
+        - name: LISTS_RUN
+          value: "${LISTS_RUN}"
+        - name: LISTS_BUCKET
+          value: "${LISTS_BUCKET}"
+        - name: LISTS_CPUS             # the CPU limit: Dispatch's GOMAXPROCS
+          valueFrom:
+            resourceFieldRef: {resource: limits.cpu}
+        - name: LISTS_WORK
+          value: /scratch
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          curl -fsSL --retry 5 -o /scratch/lists-run.sh \
+            "https://raw.githubusercontent.com/cybermonklabs/legion/$LISTS_HARNESS_COMMIT/packages/envoy/loadtest/job/lists-run.sh"
+          exec bash /scratch/lists-run.sh
+        volumeMounts:
+        - name: scratch
+          mountPath: /scratch
+        # Nothing of the run needs privilege: the restricted Pod Security profile's container fields.
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+          seccompProfile: {type: RuntimeDefault}
+        resources:
+          # cpu: [placeholder] request = limit (timed run). The README's 8-CPU-quota Job (INFRA-592,
+          # "The pod's CPU quota") peaked at 3.3 to 3.4 cores of the server side and 1.4 to 1.5 of
+          # loadgen; this run sends 297.4 requests and 20.6 writes a second against its 1x's 60 and
+          # 4, and the plan's pod figures put the ten-times /api/v1 agents list alone at about 150 ms
+          # of one Dispatch core a request (12.6 a second: about 1.9 cores) and, at the base, about
+          # 1.6 s of database time a second for its last-activity read: about 5 cores of Dispatch,
+          # 4 of Postgres and 2 of loadgen.
+          # memory: [placeholder] Postgres's 1 GB of shared buffers and up to 800 connections
+          # (stack.sh initdb), Dispatch's resident memory, cmd/dispatch-seed's plan of the scale-1
+          # corpus and the Go builds; under runc the corpus's page cache is evictable. Request = limit.
+          # ephemeral-storage: [placeholder] the container's own layer; the work is on the claim.
+          requests: {cpu: "12", memory: 32Gi, ephemeral-storage: 10Gi}
+          limits: {cpu: "12", memory: 32Gi, ephemeral-storage: 10Gi}

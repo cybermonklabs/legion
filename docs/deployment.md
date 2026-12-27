@@ -1099,7 +1099,10 @@ gh workflow run test-target.yaml --ref <workflow-ref> \
 Leave `request_id` unset when using Legion's workflow relay so that the relay supplies the key and finds the run by its title.
 The input accepts whitespace-separated explicit `//package:target` labels, including `//:target`, but no patterns, queries, flags, test suites or aliases.
 An invalid request fails without a whole-suite fallback.
-The only test invocation is `bazel test --config=ci --nocache_test_results` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
+The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml)$' --jobs=64` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
+With the shared build cache, Bazel fetches only the outputs that an action or a test on the runner reads, and each test's log and report.
+The pattern names those two because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran.
+At most 64 actions are in flight at a time, as in `ci.yaml`: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
 Tests execute on the hosted runner, not a remote executor.
 The setup restores the Bazel repository cache.
 

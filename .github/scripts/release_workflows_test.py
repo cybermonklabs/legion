@@ -1507,9 +1507,14 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("attest", "assets/*.tar.gz"), *expected_effects(run.sha)["legion_release"],
         )]
         self.assertEqual(order, sorted(order))
-        for prefix, version, *_ in FAMILIES.values():
-            self.assertTrue((run.root / f"events.{prefix}{version}.md").read_text().startswith(f"Frozen {prefix} notes: {version}\n"))
-        self.assertIn(PROVIDER_TAG, (run.root / "events.envoy-infra-v66.7.8.md").read_text())
+        for family, (prefix, version, *_) in FAMILIES.items():
+            if family != "envoy_infra":
+                self.assertTrue((run.root / f"events.{prefix}{version}.md").read_text().startswith(f"Frozen {prefix} notes: {version}\n"))
+        self.assertRegex((run.root / "events.envoy-infra-v66.7.8.md").read_text(), re.compile("".join((
+            r"\A## Before you apply\n\n", r".*pulumi preview.*A replacement stops every read of the store.*",
+            rf"/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store\.md#.*", r"/releases\?q=legion-envoy\).*",
+            r"\n\nFrozen envoy-infra-v notes: 66\.7\.8\n\n", rf"## AWS provider\n\n.*{re.escape(PROVIDER_TAG)}\)\.\n\Z",
+        )), re.DOTALL))
         self.assertIn(IMAGE_DIGEST, (run.root / "events.legion-v11.2.3.md").read_text())
 
     def test_stopped_batches_publish_nothing(self):

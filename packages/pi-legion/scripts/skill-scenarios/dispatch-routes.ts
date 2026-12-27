@@ -86,6 +86,7 @@ const BOTH_API_TEXT_FIELDS = [
     "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
     ["attester_block_id", "task_block_id"],
   ],
+  ["POST", "/issues/{key}/result-carries", ["reason"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
   ["PUT", "/issues/{key}/steps/{id}", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],

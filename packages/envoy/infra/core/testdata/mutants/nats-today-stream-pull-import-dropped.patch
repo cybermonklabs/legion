@@ -1,0 +1,21 @@
+# nats-today-stream-pull-import-dropped: at the containment cut CLIENTS imports no pull of a store's consumers, so no client's pull of its durable reaches the store: the daemon's, Dispatch's merge-bot-runner-events, the listeners', OSSV find's and the proof frontier's.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-daemon
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-daemon
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-ossv-find
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-proof-frontier
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -481,7 +481,6 @@
+ 	calls = append(calls,
+ 		call{jsAPI + "CONSUMER.INFO." + stream + ".*", Response{}},
+ 		call{jsAPI + "CONSUMER.DELETE." + stream + ".*", Response{}},
+-		call{jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*", streamedResponse},
+ 		call{jsAPI + "CONSUMER.LIST." + stream, Response{}},
+ 		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
+ 		call{jsAck + stream + ".>", Response{}},
