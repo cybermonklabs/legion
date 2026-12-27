@@ -480,7 +480,7 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	c := capture(t, cistoreTest).moved([]string{"//pkg/sub:cgo.go", "//pkg/sub:embed.go", "//pkg/sub:pure.go"}, []string{"//pkg/sub:sub_test.go"})
 	write("pkg/sub/more.txt", "one\n")
 	c.take("//pkg/sub:sub", "embedsrcs", "//pkg/sub:data.txt", "//pkg/sub:more.txt")
-	cquery := c.write(dir)
+	from := c.write(dir)
 	c.place(dir)
 	// The public test's arguments say that four share the tests out, so a fifth is a target of its own.
 	bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestRead": "passed"}}, shard{number: 5, cases: map[string]string{"TestRead": "failed"}})
@@ -488,8 +488,8 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	ci := func() string {
 		t.Helper()
 		var out, errs strings.Builder
-		if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-cquery",
-			cquery, "-store", store, "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
+		if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-cquery", from.cquery,
+			"-bazel-runfiles", from.runfiles, "-bazel-repos", from.repos, "-store", store, "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
 			t.Fatalf("%v\n%s", err, out.String())
 		}
 		return out.String()
@@ -504,9 +504,20 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	}
 	expect("on a first run", ci(), "| Tests with no key (not reusable) | 0 |", "| Candidate passes written | 1 |", "Bazel ran 1 shard attempts of the target",
 		"Not counted: the results of sub_test_shard_5.")
-	keysAgree(t, dir, cquery, bep)
+	from.bep = bep
+	keysAgree(t, dir, from)
+	// pure.go is in the library's sources, and a constraint leaves it out of the binary, so no declaration of
+	// it is in a key. The test gets the file, so its content is.
 	write("pkg/sub/pure.go", "//go:build !cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
-	expect("after an edit to the file Bazel leaves out", ci(), "| An unchanged key would have covered | 1 |")
+	expect("after an edit to the file Bazel leaves out", ci(), "| An unchanged key would have covered | 0 |")
+	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
+	write("pkg/sub/nobody.go", "//go:build !cgo\n\npackage sub\n\nfunc Write() {}\n")
+	expect("after a new file that the test does not get", ci(), "| An unchanged key would have covered | 1 |")
+	if err := os.Remove(filepath.Join(dir, "bazel", "go", "wrapper.sh")); err != nil {
+		t.Fatal(err)
+	}
+	expect("without a file that the test gets", ci(), "| **No test has a key, so none could be reused:** the test gets bazel/go/wrapper.sh, which cannot be read")
+	write("bazel/go/wrapper.sh", "bazel/go/wrapper.sh")
 	write("pkg/sub/cgo.go", "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
 	expect("after an edit to the file Bazel compiles", ci(), "| An unchanged key would have covered | 0 |")
 	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
@@ -522,7 +533,7 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	}
 	expect("with a Starlark flag", ci(), "| **No test has a key, so none could be reused:** the bazel command holds --@@rules_go+//go/config:tags=[memory]")
 	c.set("//pkg/sub:sub", "embedsrcs", []string{"//pkg/sub:more.txt"})
-	cquery = c.write(dir)
+	from = c.write(dir)
 	expect("where Bazel does not embed what the source names", ci(), "Bazel does not embed pkg/sub/data.txt into the test's own package")
 }
 
@@ -577,8 +588,9 @@ func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
 	c.place(dir)
 	bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
 	var out, errs strings.Builder
-	if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-cquery",
-		c.write(dir), "-store", t.TempDir(), "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
+	from := c.write(dir)
+	if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-cquery", from.cquery,
+		"-bazel-runfiles", from.runfiles, "-bazel-repos", from.repos, "-store", t.TempDir(), "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	for _, want := range []string{"| **No test has a key, so none could be reused:** ", "is not a version testkeys has audited"} {
@@ -627,6 +639,8 @@ func TestCiKeysTheRaceBuildOfATargetApartFromItsPlainBuild(t *testing.T) {
 		}
 		c := capture(t, from).moved([]string{"//pkg/sub:plain.go", "//pkg/sub:racing.go"}, []string{"//pkg/sub:sub_test.go"})
 		c.set("//pkg/sub:sub_test_inner", "race", mode)
+		c.loses("//pkg/sub:plain.go") // what the test does not get is in its keys by the declarations alone
+		c.loses("//pkg/sub:racing.go")
 		bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestAlone": "passed", "TestMode": "passed"}})
 		if len(flags) > 0 {
 			raw, err := os.ReadFile(bep)
@@ -636,7 +650,9 @@ func TestCiKeysTheRaceBuildOfATargetApartFromItsPlainBuild(t *testing.T) {
 			bep = write("flagged.json", string(raw)+commandEvents(t, nil, flags)[1]+"\n")
 		}
 		r := &report{target: target}
-		if err := r.run(context.Background(), &common{}, store.NewMemory(), dir, c.write(dir), bep, reports, "abc"); err != nil {
+		said := c.write(dir)
+		said.bep = bep
+		if err := r.run(context.Background(), &common{}, store.NewMemory(), dir, said, reports, "abc"); err != nil {
 			t.Fatalf("race = %q: %v", mode, err)
 		}
 		out := map[string]keys.TestKey{}
@@ -675,10 +691,10 @@ func TestCiKeysTheRaceBuildOfATargetApartFromItsPlainBuild(t *testing.T) {
 // keysAgree holds ci to the keys command, which reads a package without Bazel: given what ci took from
 // Bazel as its settings, it gives each test the key that ci does, but for the line that names the
 // builder.
-func keysAgree(t *testing.T, dir, cquery, bep string) {
+func keysAgree(t *testing.T, dir string, from bazelOutput) {
 	t.Helper()
 	ctx := context.Background()
-	b, err := (&common{}).builtBy(ctx, store.NewMemory(), dir, target, cquery, bep)
+	b, err := (&common{}).builtBy(ctx, store.NewMemory(), dir, target, from)
 	if err != nil {
 		t.Fatal(err)
 	}
