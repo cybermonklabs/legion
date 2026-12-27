@@ -11,6 +11,8 @@ log.txt	text/plain	c-text
 change.patch	application/octet-stream	c-text
 latin1.txt	text/plain	c-text
 utf8.txt	text/plain	c-text
+report.pdf	application/pdf	c-pdf
+truncated.pdf	application/pdf	c-pdf
 metrics.csv	text/csv	c-table
 metrics-v2.csv	text/csv	c-everywhere
 metrics.tsv	text/tab-separated-values	c-table

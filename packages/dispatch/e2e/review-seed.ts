@@ -613,6 +613,9 @@ export async function seedReviewRoutes({
   const csv = await uploadFixture(issue, "metrics.csv");
   if (csv.slug !== "metrics-csv") throw new Error(`seedReviewRoutes: unexpected CSV slug ${csv.slug}`);
 
+  const pdf = await uploadFixture(issue, "report.pdf");
+  if (pdf.slug !== "report-pdf") throw new Error(`seedReviewRoutes: unexpected PDF slug ${pdf.slug}`);
+
   await sql(
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
   );
