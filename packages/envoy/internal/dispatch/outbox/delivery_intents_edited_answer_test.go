@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func agentWrite(t *testing.T, rig *relayRig, method, path, session string, body map[string]any) *httptest.ResponseRecorder {
@@ -186,42 +187,43 @@ func execOne(t *testing.T, rig *relayRig, what, statement string, args ...any) {
 func TestAnIntentPastItsDayWhoseRowsCannotBeReadEndsWithNoReceipt(t *testing.T) {
 	t.Parallel()
 	const named = "s-named"
+	const target = "session:" + named
 	for name, row := range map[string]struct {
-		post         func(t *testing.T, rig *relayRig, body string) string
-		spoil, right string
-		attempt      func(t *testing.T, rig *relayRig, post string) deliveryAttempt
-		retry        string
-		retried      map[string]any
+		kind, spoil, right, failure string
 	}{
 		"a comment": {
-			post: func(t *testing.T, rig *relayRig, body string) string {
-				return mentionOn(t, rig, "/api/v1/issues/"+relayIssue+"/comments", body, named)
-			},
-			spoil: unreadableResolver,
-			right: `update comments set resolved_by = '{"kind": "user", "id": "alice"}' where id = $1`,
-			attempt: func(t *testing.T, rig *relayRig, post string) deliveryAttempt {
-				return commentAttempt(t, rig.database, post, "session:"+named, 1)
-			},
-			retry:   "/api/v1/comments/",
-			retried: map[string]any{"delivery": "steer", "target": "session:" + named},
+			kind:    listenerwire.DispatchPostComment,
+			spoil:   unreadableResolver,
+			right:   `update comments set resolved_by = '{"kind": "user", "id": "alice"}' where id = $1`,
+			failure: "cannot unmarshal number",
+		},
+		"a comment's attempt": {
+			kind:    listenerwire.DispatchPostComment,
+			spoil:   `update comment_deliveries set created_at = 'infinity' where comment_id = $1`,
+			right:   `update comment_deliveries set created_at = now() where comment_id = $1`,
+			failure: "cannot scan Infinity",
 		},
 		"a message's attempt": {
-			post: func(t *testing.T, rig *relayRig, body string) string {
-				return rig.directMessage(t, named, body)
-			},
-			spoil: `update message_deliveries set requested_by = '5' where message_id = $1`,
-			right: `update message_deliveries set requested_by = null where message_id = $1`,
-			attempt: func(t *testing.T, rig *relayRig, post string) deliveryAttempt {
-				return messageAttempt(t, rig.database, post, 1)
-			},
-			retry:   "/api/v1/messages/",
-			retried: map[string]any{"delivery": "steer"},
+			kind:    listenerwire.DispatchPostMessage,
+			spoil:   `update message_deliveries set requested_by = '5' where message_id = $1`,
+			right:   `update message_deliveries set requested_by = null where message_id = $1`,
+			failure: "cannot unmarshal number",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newRelayRig(t, newStandInListener(t, map[string]string{named: answersStored}, nil))
-			first, later := row.post(t, rig, "The first."), row.post(t, rig, "The later one.")
+			post := func(body string) string {
+				return mentionOn(t, rig, "/api/v1/issues/"+relayIssue+"/comments", body, named)
+			}
+			firstAttempt := func(id string) deliveryAttempt { return commentAttempt(t, rig.database, id, target, 1) }
+			retries, again := "/api/v1/comments/", map[string]any{"delivery": "steer", "target": target}
+			if row.kind == listenerwire.DispatchPostMessage {
+				post = func(body string) string { return rig.directMessage(t, named, body) }
+				firstAttempt = func(id string) deliveryAttempt { return messageAttempt(t, rig.database, id, 1) }
+				retries, again = "/api/v1/messages/", map[string]any{"delivery": "steer"}
+			}
+			first, later := post("The first."), post("The later one.")
 			unreadable := requireCommittedIntents(t, rig.database, first, 1)[0]
 			next := requireCommittedIntents(t, rig.database, later, 1)[0]
 			execOne(t, rig, "leave a value that no build decodes", row.spoil, first)
@@ -232,20 +234,23 @@ func TestAnIntentPastItsDayWhoseRowsCannotBeReadEndsWithNoReceipt(t *testing.T) 
 			rig.runRelay(t, nil)
 
 			settled := awaitIntentSettled(t, rig.database, unreadable.ID)
-			if failure := settled.LastError; settled.State != model.IntentFailed || failure == nil ||
-				!strings.HasPrefix(*failure, "listener unavailable; ") || !strings.Contains(*failure, "cannot unmarshal number") {
-				t.Errorf("the intent whose rows cannot be read settled as %+v (last error %v), want failed with the earlier error and the decode error",
-					settled, settled.LastError)
+			failure := columnText(settled.LastError)
+			if settled.State != model.IntentFailed || !strings.HasPrefix(failure, "listener unavailable; ") || !strings.Contains(failure, row.failure) {
+				t.Errorf("the intent whose rows cannot be read settled %s with %q, want failed with the earlier error and then %q",
+					settled.State, failure, row.failure)
 			}
-			if attempt := row.attempt(t, rig, first); attempt.state != model.DeliveryStateFailed || attempt.claimedAt != nil ||
-				attempt.failure == nil || *attempt.failure != *settled.LastError {
-				t.Errorf("its attempt reads %+v, want failed with the intent's error and no claim", attempt)
+			if attempt := firstAttempt(first); attempt.state != model.DeliveryStateFailed || attempt.claimedAt != nil || columnText(attempt.failure) != failure {
+				t.Errorf("its attempt reads %s with %q and the claim %v, want failed with the intent's error and no claim",
+					attempt.state, columnText(attempt.failure), attempt.claimedAt)
+			}
+			if receipts := deliveryReceipts(t, rig.database, listenerwire.DispatchPost{Kind: row.kind, ID: first}); len(receipts) != 0 {
+				t.Errorf("the log holds the receipts %+v of its attempt, want none", receipts)
 			}
 			awaitIntentSettled(t, rig.database, next.ID)
 			requireOnlySent(t, rig, named, next)
 
 			execOne(t, rig, "put the row right", row.right, first)
-			retried := dispatchAs(t, rig.handler, http.MethodPost, row.retry+first+"/deliveries", row.retried)
+			retried := dispatchAs(t, rig.handler, http.MethodPost, retries+first+"/deliveries", again)
 			if attempt := createdAttempt(t, "the Retry", retried); attempt != 2 {
 				t.Fatalf("the Retry took attempt %d, want a new attempt 2", attempt)
 			}
@@ -253,9 +258,8 @@ func TestAnIntentPastItsDayWhoseRowsCannotBeReadEndsWithNoReceipt(t *testing.T) 
 			if len(intents) != 2 {
 				t.Fatalf("after the Retry the post holds the intents %+v, want attempt 2's beside attempt 1's", intents)
 			}
-			again := intents[1]
-			awaitIntentSettled(t, rig.database, again.ID)
-			rig.requireSentInOrder(t, named, []model.DeliveryIntent{next, again})
+			awaitIntentSettled(t, rig.database, intents[1].ID)
+			rig.requireSentInOrder(t, named, []model.DeliveryIntent{next, intents[1]})
 		})
 	}
 }
@@ -305,12 +309,12 @@ func TestAnUnreadableAttemptAnotherSenderHoldsEndsOnceItsClaimLapses(t *testing.
 
 	outbox, _ := rig.runRelay(t, nil)
 
-	waitFor(t, "a try of the held attempt", func() bool {
-		var tries int
-		if err := rig.database.Pool.QueryRow(context.Background(), `select attempt_count from events where id = $1`, *intent.EventID).Scan(&tries); err != nil {
-			t.Fatalf("read the tries of the comment's event: %v", err)
+	waitFor(t, "a try that could not decode the held attempt's comment", func() bool {
+		var failure *string
+		if err := rig.database.Pool.QueryRow(context.Background(), `select publish_error from events where id = $1`, *intent.EventID).Scan(&failure); err != nil {
+			t.Fatalf("read the failure of the comment's event: %v", err)
 		}
-		return tries > 0
+		return strings.Contains(columnText(failure), "cannot unmarshal number")
 	})
 	if held := intentByID(t, rig.database, intent.ID); held.State != model.IntentPending {
 		t.Fatalf("the intent of an attempt that another sender holds reads %+v, want pending", held)
