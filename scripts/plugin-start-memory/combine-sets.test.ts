@@ -605,66 +605,92 @@ test("combine uses the difference-of-arm-medians formula and defaults to 45 MiB"
   });
 });
 
-/** An omp whose no-plugin start writes a reading at once and whose plugin start never does. */
-const FAKE_OMP = `#!/usr/bin/env bash
+/**
+ * An omp whose no-plugin start writes a reading at once. Its plugin start announces itself in
+ * `started` and never ends by itself: with `reads` it first writes a reading, as an omp that is
+ * slow to exit after its reading does.
+ */
+const fakeOmp = (started: string, reads: boolean) => `#!/usr/bin/env bash
+write_reading() {
+  taken=$((PLUGIN_START_MEMORY_SPAWNED_AT + 25000))
+  printf '{"takenAtMs":%s,"msAfterSpawn":25000,"anonKiB":%s,"rssKiB":1,"heapSize":1,"heapCapacity":1,"extraMemorySize":1,"functions":1,"moduleRecords":1}' "$taken" "$1" >"$PLUGIN_START_MEMORY_OUT.part"
+  mv "$PLUGIN_START_MEMORY_OUT.part" "$PLUGIN_START_MEMORY_OUT"
+}
 case "$*" in
-*pi-envoy*) exec sleep 60 ;;
+*pi-envoy*)
+  trap '' TERM
+  ${reads ? "write_reading 409600" : ":"}
+  touch '${started}'
+  exec sleep 60
+  ;;
 esac
-printf '%s' '{"msAfterSpawn":25000,"anonKiB":204800,"rssKiB":409600,"heapSize":1,"heapCapacity":2,"extraMemorySize":3,"functions":4,"moduleRecords":5}' >"$PLUGIN_START_MEMORY_OUT.part"
-mv "$PLUGIN_START_MEMORY_OUT.part" "$PLUGIN_START_MEMORY_OUT"
+write_reading 204800
 `;
 
-test("a pair that SIGTERM ends in its second start keeps the first reading, and combine refuses it", async () => {
-  const directory = await makeDirectory();
-  const omp = join(directory, "omp");
-  await writeFile(omp, FAKE_OMP);
-  await chmod(omp, 0o755);
-  const plugins = join(directory, "plugins");
-  for (const name of ["pi-envoy", "pi-legion"]) {
-    await mkdir(join(plugins, name), { recursive: true });
-    await writeFile(join(plugins, name, "entry.js"), "export default () => {};\n");
-    await writeFile(
-      join(plugins, name, "package.json"),
-      JSON.stringify({ name, version: "1.0.0", omp: { extensions: ["./entry.js"] } })
-    );
-  }
-  const out = join(directory, "pair1.json");
-  const child = Bun.spawn(
-    [
-      bun,
-      script,
-      ...["pair", "--omp", omp, "--plugins", plugins, "--order", "none-first", "--out", out],
-    ],
-    {
+test.each([
+  { name: "before its reading", reads: false },
+  { name: "after its reading", reads: true },
+])(
+  "a pair that SIGTERM ends in its second start, $name, keeps every reading taken, and combine refuses it",
+  async ({ reads }) => {
+    const directory = await makeDirectory();
+    const omp = join(directory, "omp");
+    const started = join(directory, "started");
+    await writeFile(omp, fakeOmp(started, reads));
+    await chmod(omp, 0o755);
+    const plugins = join(directory, "plugins");
+    for (const name of ["pi-envoy", "pi-legion"]) {
+      await mkdir(join(plugins, name), { recursive: true });
+      await writeFile(join(plugins, name, "entry.js"), "export default () => {};\n");
+      await writeFile(
+        join(plugins, name, "package.json"),
+        JSON.stringify({ name, version: "1.0.0", omp: { extensions: ["./entry.js"] } })
+      );
+    }
+    const out = join(directory, "pair1.json");
+    const args = [
+      "pair",
+      "--omp",
+      omp,
+      "--plugins",
+      plugins,
+      "--order",
+      "none-first",
+      "--out",
+      out,
+    ];
+    const child = Bun.spawn([bun, script, ...args], {
       cwd: directory,
       env: { PATH: process.env.PATH, HOME: directory, TMPDIR: directory, ...bunCacheOff },
       stdin: "ignore",
       stdout: "ignore",
       stderr: "pipe",
-    }
-  );
-  let stderr = "";
-  const decoder = new TextDecoder();
-  for await (const chunk of child.stderr) {
-    stderr += decoder.decode(chunk, { stream: true });
-    if (stderr.includes("arm both: measuring")) child.kill("SIGTERM");
-  }
-  expect({ code: await child.exited, stderr }).toMatchObject({ code: 143 });
-  const kept = JSON.parse(await readFile(out, "utf8"));
-  expect(kept).toMatchObject({
-    readings: [{ arm: "none", reading: { msAfterSpawn: 25000, anonKiB: 204800 } }],
-    differenceMiB: null,
-    failure: { arm: "both", reason: "arm both: interrupted by SIGTERM", reading: null },
-  });
-  expect(kept.readings).toHaveLength(1);
+    });
+    const stderr = new Response(child.stderr).text();
+    while (child.exitCode === null && !(await Bun.file(started).exists())) await Bun.sleep(10);
+    child.kill("SIGTERM");
+    expect({ code: await child.exited, stderr: await stderr }).toMatchObject({ code: 143 });
+    const kept = JSON.parse(await readFile(out, "utf8"));
+    expect(kept).toMatchObject({
+      readings: [{ arm: "none", reading: { msAfterSpawn: 25000, anonKiB: 204800 } }],
+      differenceMiB: null,
+      failure: {
+        arm: "both",
+        reason: "arm both: interrupted by SIGTERM",
+        reading: reads ? { msAfterSpawn: 25000, anonKiB: 409600 } : null,
+      },
+    });
+    expect(kept.readings).toHaveLength(1);
+    expect(kept.failure.spawnedAtMs).toBe(reads ? kept.failure.reading.takenAtMs - 25000 : null);
 
-  const combined = await run(directory, [
-    "combine",
-    ...Array.from({ length: 13 }, () => out),
-    "--out",
-    join(directory, "summary.json"),
-  ]);
-  expect(combined.exitCode).toBe(2);
-  expect(combined.stderr).toContain("arm both: interrupted by SIGTERM");
-  expect(await Bun.file(join(directory, "summary.json")).exists()).toBe(false);
-});
+    const combined = await run(directory, [
+      "combine",
+      ...Array.from({ length: 13 }, () => out),
+      "--out",
+      join(directory, "summary.json"),
+    ]);
+    expect(combined.exitCode).toBe(2);
+    expect(combined.stderr).toContain("arm both: interrupted by SIGTERM");
+    expect(await Bun.file(join(directory, "summary.json")).exists()).toBe(false);
+  }
+);

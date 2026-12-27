@@ -203,7 +203,7 @@ Each start fails, and `pair` stops there with exit 1, naming the arm and the rea
 - The reading is late: taken more than 1 000 ms after the 25 000 ms mark, because `omp`'s load ran past it.
 
 `pair` still writes `<file.json>` with every accepted reading before the failure and the failure itself.
-SIGINT or SIGTERM during a start is such a failure: `pair` ends `omp`, writes the file with the reason `interrupted by <signal>`, and exits 130 or 143.
+SIGINT or SIGTERM during a start is such a failure: `pair` ends `omp`, writes the file with the reason `interrupted by <signal>` and the reading that start had already taken, if any, and exits 130 or 143.
 No later arm starts, and `combine` refuses that file.
 
 `pair` does not retry.
@@ -237,7 +237,7 @@ difference (both - none): <n> MiB
 - `differenceMiB`: the plugin arm's `anonKiB` less the no-plugin arm's, in MiB, or `null` when a start failed.
 
 - `failure`: `null` when both starts gave an accepted reading.
-  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed or a signal came before the start ended, such as a cache copy that failed), `reason` (the message `pair` printed, or the signal) and `reading` (what the probe wrote, such as a late reading or one beside a load failure, or `null`).
+  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed before the start ended, such as a cache copy that failed, or a signal came before its reading), `reason` (the message `pair` printed, or the signal) and `reading` (what the probe wrote, such as a late reading or one beside a load failure, or `null`).
 
 ### combine
 
@@ -400,7 +400,7 @@ It prints no summary, and `attribute` refuses that file.
 - `readings`: each accepted start's `arm`, `spawnedAtMs` (the epoch ms of its spawn) and the probe's whole `reading`, in the order the starts ran.
 
 - `failure`: `null` when all four starts gave a reading.
-  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed or a signal came before the start ended, such as a cache copy that failed), `reason` (the message `round` printed, or the signal) and `reading` (what the probe wrote, such as a late reading, or `null`).
+  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed before the start ended, such as a cache copy that failed, or a signal came before its reading), `reason` (the message `round` printed, or the signal) and `reading` (what the probe wrote, such as a late reading, or `null`).
 
 ### attribute
 

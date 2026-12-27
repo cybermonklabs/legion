@@ -730,6 +730,16 @@ async function measure(label: string, argv: string[], cache: string | null): Pro
   });
 }
 
+function unreturnedReading(): Pick<Launch, "spawnedAtMs" | "reading"> | null {
+  for (const dir of scratch) {
+    const path = join(dir, "reading.json");
+    if (!existsSync(path)) continue;
+    const reading = JSON.parse(readFileSync(path, "utf8")) as Reading;
+    return { spawnedAtMs: reading.takenAtMs - reading.msAfterSpawn, reading };
+  }
+  return null;
+}
+
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
@@ -938,7 +948,11 @@ async function pair(argv: string[]): Promise<void> {
         : `wrote ${out}: the ${readings.length} readings before arm ${failure.arm} failed, and its failure`
     );
   };
-  const writeFailure = (arm: Arm, launched: Launch | null, reason: string) => {
+  const writeFailure = (
+    arm: Arm,
+    launched: Pick<Launch, "spawnedAtMs" | "reading"> | null,
+    reason: string
+  ) => {
     try {
       write(
         {
@@ -957,7 +971,7 @@ async function pair(argv: string[]): Promise<void> {
     const label = `arm ${arm}`;
     let launched: Launch | null = null;
     recordInterrupted = (signal) =>
-      writeFailure(arm, launched, `${label}: interrupted by ${signal}`);
+      writeFailure(arm, launched ?? unreturnedReading(), `${label}: interrupted by ${signal}`);
     try {
       launched = await measure(label, argvs[arm], parseCache?.dir ?? null);
       const reading = accept(label, launched, true);
@@ -1366,7 +1380,11 @@ async function round(argv: string[]): Promise<void> {
         : `wrote ${out}: the ${readings.length} readings before arm ${failure.arm} failed, and its failure`
     );
   };
-  const writeFailure = (arm: Arm, launched: Launch | null, reason: string) => {
+  const writeFailure = (
+    arm: Arm,
+    launched: Pick<Launch, "spawnedAtMs" | "reading"> | null,
+    reason: string
+  ) => {
     try {
       write({
         arm,
@@ -1382,7 +1400,7 @@ async function round(argv: string[]): Promise<void> {
     const label = `round ${index} arm ${arm}`;
     let launched: Launch | null = null;
     recordInterrupted = (signal) =>
-      writeFailure(arm, launched, `${label}: interrupted by ${signal}`);
+      writeFailure(arm, launched ?? unreturnedReading(), `${label}: interrupted by ${signal}`);
     try {
       launched = await measure(label, argvs[arm], parseCache.dir);
       const reading = accept(label, launched, true);
