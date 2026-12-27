@@ -367,6 +367,10 @@ func authorizationRefusal(err error, listenerPath string, hostnameNamesListener 
 	if errors.Is(err, core.ErrTopologyRows) {
 		return err
 	}
+	var generated *core.RenderedHubConfigError
+	if errors.As(err, &generated) {
+		return err
+	}
 	switch message := err.Error(); {
 	case strings.HasPrefix(message, "sessionUser"), strings.HasPrefix(message, "noAuthUser"):
 		return &core.InputError{Input: "sessionUser", Err: err}
