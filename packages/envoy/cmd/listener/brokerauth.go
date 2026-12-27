@@ -154,7 +154,7 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 	}
 }
 
-func withBrokerHTTP(client *http.Client) spentProofOption {
+func withBrokerTokenHTTP(client *http.Client) spentProofOption {
 	return func(o *spentProofOpts) { o.http = client }
 }
 

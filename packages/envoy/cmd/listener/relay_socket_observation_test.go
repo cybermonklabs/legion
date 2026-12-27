@@ -421,7 +421,7 @@ func TestObservationBrokerOpenExpiresCachedAnswersOnTheLifecycleClock(t *testing
 		AccountTokenFile: accountTokenFile(t, "listener-account-token"),
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(testwait.Context(t), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerFixtureHTTP(t))); err != nil {
+	if err := tokens.open(testwait.Context(t), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerTokenHTTP(listenerFixtureHTTP(t))); err != nil {
 		t.Fatal(err)
 	}
 	caller := ciphertokentest.NewCaller(t)
