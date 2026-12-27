@@ -92,8 +92,11 @@ func TestTheRepairAllowanceFollowsTheInstallationsWindow(t *testing.T) {
 	}
 }
 
-// The drain of a 12 h + 1 h outage at the 18 December peak, under the deployed limits, as a model
-// whose inputs Dispatch's own records measured. Objects: about 110,000 missed (INFRA-3663), split as
+// The drain of the worst outage Dispatch repairs, at the 18 December peak, under the deployed
+// limits, as a model whose inputs Dispatch's own records measured. Dispatch repairs after an outage
+// of up to 24 hours; with the reader 1 hour behind when it starts, 13 hours of copies expire, and a
+// receipt's 72 hours count from its storage, so the oldest missed object has 72 - 25 = 47 hours
+// left when Dispatch resumes and the newest 60. Objects: about 110,000 missed (INFRA-3663), split as
 // the busiest 13 hours of that day split the CI objects Dispatch recorded, 58,580 of 66,930 workflow
 // jobs and run attempts installation A's, so 96,275 owed to A, with the lighter load, and 13,725 to
 // B. Requests: each object is one read, plus GitHub's redirects at the rate Dispatch counted them,
@@ -108,16 +111,18 @@ func TestTheRepairAllowanceFollowsTheInstallationsWindow(t *testing.T) {
 // 1,000, a pace of 100 ms a request after the first 6, and the delivery reconcile's 5 minutes, the
 // pass's deadline, waited after each pass that takes 60 s for the reconcile's other steps plus its
 // paced requests; the allowance spreads the budget at a pass every 5 minutes. Dispatch resumes at
-// each quarter of the hour of each window. A receipt's 72 hours count from its storage, so the
-// earliest missed object has 72 - 13 = 59 hours left when Dispatch resumes, and the drain must end
-// inside them. Every window's total at its reset, every caller's requests of the window and the
-// repair's of each pass that began in it, must leave the 30% kept: the total only grows inside a
-// window, so no request of the repair was sent past the line. The requests per object are the
-// model's output. The control runs the old fixed 100 requests a pass, shared by both
-// installations, through the same model, which must fail the 59 hours.
+// each quarter of the hour of each window. Each installation's objects were stored evenly over the
+// 13 hours and are read in receipt order, so each has its own deadline, 47 hours after the resume
+// plus its storage's offset, and a pass's reads count as applied when the pass ends; every object
+// must be applied before its deadline. Every window's total at its reset, every caller's requests
+// of the window and the repair's of each pass that began in it, must leave the 30% kept: the total
+// only grows inside a window, so no request of the repair was sent past the line. The requests per
+// object are the model's output. The control runs the old fixed 100 requests a pass, shared by both
+// installations, through the same model, which must leave an object owed past its deadline, and
+// the test names that object.
 func TestAPeakOutageDrainsInsideTheReceiptsLifeAndTheOldCapDoesNot(t *testing.T) {
 	t.Parallel()
-	const life = 72*time.Hour - 13*time.Hour
+	const oldest, lost = 72*time.Hour - 24*time.Hour - time.Hour, 13 * time.Hour
 	installations := []drainInstallation{
 		{name: "A", objects: 96275, othersPerHour: 5391, repositories: 22},
 		{name: "B", objects: 13725, othersPerHour: 8342, repositories: 4},
@@ -132,27 +137,31 @@ func TestAPeakOutageDrainsInsideTheReceiptsLifeAndTheOldCapDoesNot(t *testing.T)
 	fixed := func(_ []githubrate.Window, _ []int, owed []int, _ time.Time) []int {
 		return shareByOwed(CIRepairReadsPerPass, owed)
 	}
-	inside := func(name string, allowance drainAllowance) (drained, underLine bool) {
+	inside := func(name string, allowance drainAllowance) (drained, underLine bool, late []string) {
 		drained, underLine = true, true
 		for _, into := range []time.Duration{0, 15 * time.Minute, 30 * time.Minute, 45 * time.Minute} {
-			got := drainOutage(installations, allowance, into)
-			t.Logf("%s, resumed %s into each window: drained %t in %s over %d passes (%s left to a receipt), %.4f requests an object; "+
-				"busiest window at its reset: the repair %.1f%% and every caller %.1f%% of %s's limit, the repair %.1f%% and every caller %.1f%% of %s's; "+
-				"a window past the 30%% kept at its reset: %t",
-				name, into, got.done, got.took, got.passes, life, got.requestsPerObject(),
+			got := drainOutage(installations, allowance, into, oldest, lost)
+			t.Logf("%s, resumed %s into each window: drained %t in %s over %d passes, the least time a receipt had left when its"+
+				" object was applied %s, %.4f requests an object; busiest window at its reset: the repair %.1f%% and every caller"+
+				" %.1f%% of %s's limit, the repair %.1f%% and every caller %.1f%% of %s's; a window past the 30%% kept at its reset: %t",
+				name, into, got.done, got.took, got.passes, got.leastLeft, got.requestsPerObject(),
 				100*got.peakOwn[0], 100*got.peakTotal[0], installations[0].name, 100*got.peakOwn[1], 100*got.peakTotal[1],
 				installations[1].name, got.pastLine)
-			drained = drained && got.done && got.took <= life
+			if got.late != "" {
+				t.Logf("%s, resumed %s into each window: %s", name, into, got.late)
+				late = append(late, got.late)
+			}
+			drained = drained && got.done && got.late == ""
 			underLine = underLine && !got.pastLine
 		}
-		return drained, underLine
+		return drained, underLine, late
 	}
-	if drained, underLine := inside("the budgeted allowance", budgeted); !drained || !underLine {
-		t.Errorf("the budgeted allowance drained the outage inside the %s a receipt has left: %t; left the 30%% kept at every reset: %t",
-			life, drained, underLine)
+	if drained, underLine, late := inside("the budgeted allowance", budgeted); !drained || !underLine {
+		t.Errorf("the budgeted allowance applied every object before its receipt expired: %t (%v); left the 30%% kept at every reset: %t",
+			drained, late, underLine)
 	}
-	if drained, _ := inside("control: the fixed 100 a pass", fixed); drained {
-		t.Errorf("control: the fixed 100 requests a pass drained the outage inside %s, so the check cannot tell the limits apart", life)
+	if drained, _, late := inside("control: the fixed 100 a pass", fixed); drained || len(late) == 0 {
+		t.Errorf("control: the fixed 100 requests a pass applied every object before its receipt expired, so the check cannot tell the limits apart")
 	}
 }
 
@@ -173,6 +182,8 @@ type drainResult struct {
 	peakOwn           []float64
 	peakTotal         []float64
 	pastLine          bool
+	leastLeft         time.Duration
+	late              string
 }
 
 func (r drainResult) requestsPerObject() float64 {
@@ -212,7 +223,7 @@ func shareByOwed(budget int, owed []int) []int {
 	return shares
 }
 
-func drainOutage(installations []drainInstallation, allowance drainAllowance, into time.Duration) drainResult {
+func drainOutage(installations []drainInstallation, allowance drainAllowance, into, oldest, lost time.Duration) drainResult {
 	const horizon = 200 * time.Hour
 	const otherSteps = time.Minute
 	start := time.Date(2026, 12, 18, 13, 0, 0, 0, time.UTC)
@@ -220,7 +231,11 @@ func drainOutage(installations []drainInstallation, allowance drainAllowance, in
 	owed, own, carried := make([]int, n), make([]int, n), make([]int, n)
 	others, reset := make([]float64, n), make([]time.Time, n)
 	minted, looked := make([]time.Time, n), make([]time.Time, n)
-	result := drainResult{peakOwn: make([]float64, n), peakTotal: make([]float64, n)}
+	result := drainResult{peakOwn: make([]float64, n), peakTotal: make([]float64, n), leastLeft: horizon}
+	stored := func(i, k int) time.Duration {
+		return time.Duration(int64(lost) * int64(k) / int64(installations[i].objects))
+	}
+	firstRead, reads := make([]int, n), make([]int, n)
 	line := gitHubLimit - int(keptShare(gitHubLimit))
 	charge := func(i, total int) {
 		result.peakTotal[i] = max(result.peakTotal[i], float64(total)/gitHubLimit)
@@ -244,6 +259,7 @@ func drainOutage(installations []drainInstallation, allowance drainAllowance, in
 		allowed := allowance(windows, own, owed, at)
 		most, left := 0, 0
 		for i, inst := range installations {
+			firstRead[i] = inst.objects - owed[i]
 			overhead := 0
 			if owed[i] > 0 && allowed[i] > 0 {
 				if minted[i].IsZero() || at.Sub(minted[i]) >= tokenLife {
@@ -259,6 +275,7 @@ func drainOutage(installations []drainInstallation, allowance drainAllowance, in
 			read = max(read, 0)
 			sent := min(allowed[i], overhead) + read + int(math.Ceil(float64(read)*redirectsPerRequest))
 			owed[i] -= read
+			reads[i] = read
 			before := min(sent, max(CIRepairReadWorkers, int(math.Ceil(float64(CIRepairReadWorkers-1)+
 				float64(reset[i].Sub(at))/float64(CIRepairReadPace)))))
 			own[i] += before
@@ -269,6 +286,21 @@ func drainOutage(installations []drainInstallation, allowance drainAllowance, in
 		}
 		result.passes++
 		took := otherSteps + time.Duration(max(most-CIRepairReadWorkers, 0))*CIRepairReadPace
+		end := at.Add(took)
+		for i, inst := range installations {
+			if reads[i] == 0 && owed[i] == 0 {
+				continue
+			}
+			k := firstRead[i]
+			deadline := start.Add(oldest + stored(i, k))
+			if reads[i] > 0 {
+				result.leastLeft = min(result.leastLeft, deadline.Sub(end))
+			}
+			if result.late == "" && end.After(deadline) {
+				result.late = fmt.Sprintf("%s's object %d of %d, stored %s into the %s of lost copies, was still owed when its receipt"+
+					" expired %s after the resume", inst.name, k+1, inst.objects, stored(i, k), lost, deadline.Sub(start))
+			}
+		}
 		if left == 0 {
 			for i, inst := range installations {
 				atReset(i, at)
