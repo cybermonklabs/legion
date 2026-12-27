@@ -8,7 +8,6 @@ ISOLATED = {
 }
 
 # keep
-MESSAGE_ID_READER_TEST = "TestTheMessageIDReaderGrantsSurviveBothMigrationOrders"
 RANKERS = {
     "postgres": (
         "store_bm25_ranker_test",
@@ -69,7 +68,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + [MESSAGE_ID_READER_TEST] + [
+        anchored(ISOLATED.values() + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -101,7 +100,6 @@ go_test(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -153,7 +151,6 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -194,31 +191,6 @@ go_test(
 ]
 
 # keep
-go_test_part(
-    name = "store_message_id_reader_test",
-    size = "small",
-    timeout = "short",
-    of = "store_test",
-    args = [
-        "-test.run",
-        anchored([MESSAGE_ID_READER_TEST]),
-    ],
-    data = [
-        "//bazel/postgres",
-        "//bazel/postgres:bin_postgres",
-        "//bazel/postgres:locale",
-    ],
-    deadline = 45,
-    env = {
-        "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
-        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-    },
-    services = [],
-    shared = True,
-    tags = ["cpu:3"],
-    tools = ["postgresql"],
-)
-
 [
     go_test_part(
         name = name,

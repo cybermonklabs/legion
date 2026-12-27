@@ -5,23 +5,17 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testtmp"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -59,10 +53,11 @@ func TestTheMessageIDReaderGrantsSurviveBothMigrationOrders(t *testing.T) {
 		}
 		withoutTail = strings.Replace(withoutTail, grant, "null;", 1)
 	}
-	st := openMessageIDReaderStore(t)
+	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+	role := "reader_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 
 	t.Run("control omits only canonical companion tail", func(t *testing.T) {
-		tx := readerTx(t, st)
+		tx := absentReaderTx(t, st, role)
 		readerSQL(t, tx, companionSQL)
 		eventID := seedMessageIDReaderRows(t, tx)
 		var present bool
@@ -100,10 +95,10 @@ func TestTheMessageIDReaderGrantsSurviveBothMigrationOrders(t *testing.T) {
 		{name: "deployed canonical then companion former wide grants", initial: "wide", canonicalFirst: true, deployed: true},
 	} {
 		t.Run(history.name, func(t *testing.T) {
-			tx := readerTx(t, st)
+			tx := absentReaderTx(t, st, role)
 			var present bool
 			if err := tx.QueryRow(t.Context(), `select to_regrole('dispatch_reader') is not null`).Scan(&present); err != nil || present {
-				t.Fatalf("private-cluster reader role initially present = %t, error %v; want absent", present, err)
+				t.Fatalf("reader role initially present = %t, error %v; want absent", present, err)
 			}
 			if history.initial == "present" || history.initial == "wide" {
 				readerSQL(t, tx, "create role dispatch_reader nologin")
@@ -233,6 +228,39 @@ func TestTheMessageIDReaderGrantsSurviveBothMigrationOrders(t *testing.T) {
 			}
 		})
 	}
+}
+
+// readerRoleTx sends each statement with the reader role's name replaced by role. A role belongs to
+// the whole server, where other databases need dispatch_reader, and these histories start without it.
+type readerRoleTx struct {
+	pgx.Tx
+	role string
+}
+
+func (tx readerRoleTx) named(sql string) string {
+	return strings.ReplaceAll(sql, "dispatch_reader", tx.role)
+}
+
+func (tx readerRoleTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	child, err := tx.Tx.Begin(ctx)
+	return readerRoleTx{Tx: child, role: tx.role}, err
+}
+
+func (tx readerRoleTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return tx.Tx.Exec(ctx, tx.named(sql), args...)
+}
+
+func (tx readerRoleTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return tx.Tx.Query(ctx, tx.named(sql), args...)
+}
+
+func (tx readerRoleTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return tx.Tx.QueryRow(ctx, tx.named(sql), args...)
+}
+
+func absentReaderTx(t *testing.T, st *Store, role string) pgx.Tx {
+	t.Helper()
+	return readerRoleTx{Tx: readerTx(t, st), role: role}
 }
 
 func messageIDReaderCompanionSQL(t *testing.T) string {
@@ -372,131 +400,3 @@ select coalesce(string_agg(g, E'\n' order by g), '') from (
                 d.defaclobjtype, x.grantee::regrole, x.privilege_type, x.is_grantable)
     from pg_default_acl d cross join lateral aclexplode(d.defaclacl) x
 ) acl`
-
-func openMessageIDReaderStore(t *testing.T) *Store {
-	t.Helper()
-	setupStarted := time.Now()
-	phaseStarted := setupStarted
-	phase := "locate Postgres and create directories"
-	finishPhase := func(next string) {
-		t.Helper()
-		now := time.Now()
-		t.Logf("private reader-grant setup: phase=%q elapsed=%s total=%s at=%s next=%q",
-			phase, now.Sub(phaseStarted), now.Sub(setupStarted), now.UTC().Format(time.RFC3339Nano), next)
-		phase, phaseStarted = next, now
-	}
-	defer finishPhase("return")
-	postgres := ""
-	env := []string{"TZ=UTC"}
-	if rel := os.Getenv("DISPATCH_TEST_POSTGRES"); rel != "" {
-		root := os.Getenv("TEST_SRCDIR")
-		if root == "" || !filepath.IsLocal(rel) {
-			t.Fatal("DISPATCH_TEST_POSTGRES must name the pinned Postgres binary in TEST_SRCDIR")
-		}
-		postgres = filepath.Join(root, rel)
-		env = append(env, "LOCPATH="+filepath.Join(filepath.Dir(postgres), "..", "share", "locale"))
-	} else {
-		config, err := exec.LookPath("pg_config")
-		if err != nil {
-			t.Fatalf("find pg_config for the private reader-grant cluster: %v", err)
-		}
-		output, err := exec.CommandContext(testwait.Context(t), config, "--bindir").Output()
-		if err != nil {
-			t.Fatalf("read the native Postgres binary directory: %v", err)
-		}
-		postgres = filepath.Join(strings.TrimSpace(string(output)), "postgres")
-		if locales := os.Getenv("LOCPATH"); locales != "" {
-			env = append(env, "LOCPATH="+locales)
-		}
-	}
-	if path := os.Getenv("PATH"); path != "" {
-		env = append(env, "PATH="+path)
-	}
-	data := filepath.Join(t.TempDir(), "data")
-	sockets := testtmp.Dir(t, ".s.PGSQL.5432")
-	ctx := testwait.Context(t)
-	if deadline, bounded := ctx.Deadline(); bounded {
-		t.Logf("private reader-grant setup context deadline: %s", deadline.UTC().Format(time.RFC3339Nano))
-	}
-	finishPhase("initdb")
-	initdb := exec.CommandContext(ctx, filepath.Join(filepath.Dir(postgres), "initdb"),
-		"-D", data, "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--locale=en_US.utf8", "--no-sync",
-		"-c", "dynamic_shared_memory_type=mmap")
-	initdb.Env = env
-	if out, err := initdb.CombinedOutput(); err != nil {
-		t.Fatalf("init the private reader-grant Postgres: %v\n%s", err, out)
-	}
-	finishPhase("start Postgres")
-	cmd := exec.Command(postgres, "-D", data, "-p", "5432", "-c", "listen_addresses=",
-		"-c", "unix_socket_directories="+sockets, "-c", "shared_preload_libraries=pg_textsearch",
-		"-c", "pg_textsearch.compress_segments=off", "-c", "dynamic_shared_memory_type=mmap",
-		"-c", "fsync=off", "-c", "max_connections=100",
-		"-c", "log_min_duration_statement=25ms", "-c", "log_lock_waits=on",
-		"-c", "log_line_prefix=%m [%p] db=%d app=%a xid=%x ")
-	cmd.Env = env
-	server := cmdtest.Start(t, "private reader-grant Postgres", cmd)
-	t.Cleanup(func() {
-		defer func() {
-			t.Logf("private reader-grant Postgres log:\n%s", server.Output)
-		}()
-		select {
-		case <-server.Exited:
-		default:
-			server.Terminate(t)
-			if _, exited := testwait.Within(server.Exited, testwait.CleanupShare()); !exited {
-				t.Fatalf("private reader-grant Postgres did not exit within %s after SIGTERM", testwait.CleanupShare())
-			}
-		}
-		if !server.Cmd.ProcessState.Success() {
-			t.Errorf("private reader-grant Postgres exited with %v:\n%s", server.Cmd.ProcessState, server.Output)
-		}
-	})
-	finishPhase("wait for Postgres to accept a connection")
-	dsn := url.URL{
-		Scheme:   "postgres",
-		User:     url.User("postgres"),
-		Path:     "/postgres",
-		RawQuery: "host=" + strings.ReplaceAll(url.QueryEscape(sockets), "+", "%20"),
-	}
-	serverURL := testdb.WithConnectDeadline(t, dsn.String())
-	testwait.Until(t, "private reader-grant Postgres to accept a connection", func() (error, bool) {
-		select {
-		case <-server.Exited:
-			t.Fatalf("private reader-grant Postgres exited before it accepted a connection:\n%s", server.Output)
-		default:
-		}
-		conn, err := pgx.Connect(ctx, serverURL)
-		if err != nil {
-			return err, false
-		}
-		return conn.Close(ctx), true
-	})
-	finishPhase("create database")
-	databaseURL := testdb.DatabaseOn(t, serverURL, "", "dispatch_reader_companion")
-	finishPhase("open store")
-	st, err := Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		closed := make(chan struct{})
-		go func() {
-			defer close(closed)
-			st.Pool.Close()
-		}()
-		if _, returned := testwait.Within(closed, testwait.CleanupShare()); !returned {
-			t.Errorf("every private reader-grant pool connection did not close within %s", testwait.CleanupShare())
-		}
-	})
-	withTestDeadline(t, st)
-	finishPhase("select prerequisite migrations")
-	prerequisites := migrationSubset(t, migrationFiles, func(version int) bool {
-		return version < readerGrantVersion && version != messageIDReaderCompanionVersion
-	})
-	finishPhase("migrate prerequisites")
-	err = st.migrate(ctx, prerequisites)
-	if err != nil {
-		t.Fatalf("migrate the private reader-grant prerequisites: %v", err)
-	}
-	return st
-}
