@@ -1,0 +1,11 @@
+# nats-kept-constructor-in-listener: a package that imports bus, cmd/listener, gains a kept-lane constructor no family row covers, in a file of its own.
+# package: ./natslayout/verify/
+# must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/head-positive
+--- /dev/null
++++ b/packages/envoy/cmd/listener/kept_zz_mutant.go
+@@ -0,0 +1,5 @@
++package main
++
++import "github.com/sjawhar/envoy/internal/bus"
++
++func keptZZSubject(s string) string { return bus.KeptTopicPrefix + "zz." + s }
