@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,12 +17,16 @@ import (
 // TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt: a session that a credential
 // proving none names, and that the server accepts by the request's own rule, is charged its
 // request's database time on each path that answers it: both calls of a keyed write that names
-// it in ?session=, the unchanged repeat of a v2 answer and of a v2 decline whose body actor names
+// it in ?session=, both calls of a keyed upload by the shared token whose v1 form or v2 body names
+// it as the actor, the unchanged repeat of a v2 answer and of a v2 decline whose body actor names
 // it, and a direct-conversation read by the shared token or by a personal token without the
-// person scope that names it in ?session=. Controls: a person's ?session= on a read only picks
-// the view, so the person stays charged; and a body actor naming another session than the one a
-// broker token proved is not accepted, so the proven session stays charged, on a write it refuses
-// and on an unchanged repeat it answers.
+// person scope that names it in ?session=. Controls: a keyed replay is charged as its first call
+// was, so a keyed v2 write whose body carries an actor its route does not declare, and a keyed v1
+// request whose route ignores ?session=, stay on the token at both calls, and a key stored with no
+// session, as the release before stored every key, replays charged to its credential; a person's
+// ?session= on a read only picks the view, so the person stays charged; and a body actor naming
+// another session than the one a broker token proved is not accepted, so the proven session stays
+// charged, on a write it refuses and on an unchanged repeat it answers.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog).
 func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T) {
@@ -56,6 +62,36 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		return req
 	}
 	const named = "session-the-request-names"
+	namedActor := map[string]any{"kind": "session", "id": named}
+	multipartUpload := func(t *testing.T, target string) *http.Request {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if err := writer.SetBoundary("a-keyed-upload-boundary"); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WriteField("name", "notes.bin"); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WriteField("actor", `{"kind":"session","id":"`+named+`"}`); err != nil {
+			t.Fatal(err)
+		}
+		part, err := writer.CreateFormFile("file", "notes.bin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte("the notes of a keyed upload")); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, target, &body)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer agent-token")
+		req.Header.Set("Idempotency-Key", "a-keyed-multipart-upload")
+		return req
+	}
 
 	t.Run("both calls of a keyed write with its session parameter", func(t *testing.T) {
 		rig := newRig(t)
@@ -71,6 +107,86 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		measured := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
 		measured.send(t, write(), named)
 		measured.send(t, write(), named)
+	})
+
+	t.Run("both calls of a keyed v1 multipart upload whose form names the session", func(t *testing.T) {
+		rig := newRig(t)
+		handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A keyed upload names its session in its form", "A spec")
+		measured := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
+		measured.send(t, multipartUpload(t, "/api/v1/issues/"+issue.Key+"/artifacts"), named)
+		measured.send(t, multipartUpload(t, "/api/v1/issues/"+issue.Key+"/artifacts"), named)
+	})
+
+	t.Run("both calls of a keyed v2 upload whose body names the session", func(t *testing.T) {
+		rig := newRig(t)
+		handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A keyed upload names its session in its body", "A spec")
+		upload := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", "agent-token",
+				map[string]any{"name": "notes.md", "content": "# Notes\n", "actor": namedActor})
+			req.Header.Set("Idempotency-Key", "a-keyed-v2-upload")
+			return req
+		}
+		measured := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
+		measured.send(t, upload(), named)
+		measured.send(t, upload(), named)
+	})
+
+	t.Run("control: a keyed v2 write whose body carries an actor its route does not declare", func(t *testing.T) {
+		rig := newRig(t)
+		handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A keyed mark carries an undeclared actor", "A spec")
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		mark := func() *http.Request {
+			req := jsonRequest(t, http.MethodPatch, "/api/v2/me/marks", token.Token, map[string]any{
+				"items": []map[string]any{{"kind": "issue", "id": issue.Key, "pinned": true}},
+				"actor": namedActor,
+			})
+			req.Header.Set("Idempotency-Key", "a-keyed-write-with-an-undeclared-actor")
+			return req
+		}
+		measured := measureCharges(handler, rig.logged, rig.charged, "token", http.StatusOK)
+		measured.send(t, mark(), token.ID)
+		measured.send(t, mark(), token.ID)
+	})
+
+	t.Run("control: a keyed v1 request whose route ignores its session parameter", func(t *testing.T) {
+		rig := newRig(t)
+		handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		roundTrip := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/markdown/round-trip?session="+named, token.Token,
+				map[string]any{"markdown": "# Notes\n"})
+			req.Header.Set("Idempotency-Key", "a-keyed-request-that-ignores-its-session")
+			return req
+		}
+		measured := measureCharges(handler, rig.logged, rig.charged, "token", http.StatusOK)
+		measured.send(t, roundTrip(), token.ID)
+		measured.send(t, roundTrip(), token.ID)
+	})
+
+	t.Run("control: a key stored with no session replays charged to its credential", func(t *testing.T) {
+		rig := newRig(t)
+		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A key the release before stored", "A spec")
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		const key = "a-key-stored-with-no-session"
+		write := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews?session="+named, token.Token,
+				map[string]any{"state": "changes_requested", "reason": "Keep the reason"})
+			req.Header.Set("Idempotency-Key", key)
+			return req
+		}
+		first := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
+		first.send(t, write(), named)
+		cleared, err := stored.Pool.Exec(context.Background(),
+			`update request_keys set charged_session = null where idempotency_key = $1 and charged_session = $2`, key, named)
+		if err != nil || cleared.RowsAffected() != 1 {
+			t.Fatalf("clear the session stored with the key: %d rows, %v; want the one row the first call stored with %q", cleared.RowsAffected(), err, named)
+		}
+		replayed := measureCharges(handler, rig.logged, rig.charged, "token", http.StatusCreated)
+		replayed.send(t, write(), token.ID)
 	})
 
 	for _, unchanged := range []struct {
