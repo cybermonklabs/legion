@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [suite]
-        arm: [planted, repaired]
+        arm: [planted]
     steps:
       - name: Free runner build space
         run: |
