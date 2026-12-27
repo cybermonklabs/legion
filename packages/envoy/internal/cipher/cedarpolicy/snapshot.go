@@ -214,7 +214,7 @@ func (s *Snapshot) credentialName(name string) string {
 
 func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester, l policy.Lifetime, target policy.Target, judgeAsked bool, groups record.Groups) (policy.Decision, error) {
 	request := Request{Action: action, Name: name, Requester: r, Lifetime: l, Target: Target{Operation: target.Operation, Repository: target.Repository}, JudgeAsked: judgeAsked, Groups: groups}
-	_, row, err := s.compiled.resource(request)
+	resource, row, err := s.compiled.resource(request)
 	if err != nil {
 		return policy.Decision{}, err
 	}
@@ -243,7 +243,8 @@ func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester,
 		facts := LabelFacts{Requester: r, Attributes: row.Attributes}
 		if projectReason(facts) != "" {
 			// An error here loses only the explanation, so the project's own reason stands.
-			if open := s.compiled.Authorize(openProjects(request, row.Attributes.Project)); open.Err == nil && len(open.Errors) == 0 {
+			listed := s.compiled.unscoped(resourceKey{uid("Action", string(action)), resource})
+			if open := listed.Authorize(openProjects(request, row.Attributes.Project)); open.Err == nil && len(open.Errors) == 0 {
 				facts.Open = &open
 			}
 		}

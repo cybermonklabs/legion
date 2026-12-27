@@ -21,7 +21,7 @@ func groupReadFixture(t *testing.T, reader record.Directory, tags map[string]str
 	stored.Tags[policy.TagRequesters] = record.GroupPrefix + decisionGroup
 	stored.Tags[policy.TagMaxGrant] = "1h"
 	maps.Copy(stored.Tags, tags)
-	loader := policytest.Loader(memory.New(stored))
+	loader := policytest.Loader(memory.New(stored), decisionService)
 	loader.Groups = reader
 	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(`{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",`+scopedGitHub+`}`))
 	loader.Configuration.ProjectChecks = true
@@ -122,6 +122,12 @@ func TestGateNamesTheRequesterBeforeTheProject(t *testing.T) {
 	outside := policy.Requester{Person: true, Operator: bob, ProjectStates: states}
 	inside, listing := outside, outside
 	inside.Projects, inside.Named = []string{"PRIVATE"}, []string{"PRIVATE"}
+	service := policy.Requester{Holder: "service-runner", Service: decisionService, ProjectStates: states}
+	inService := service
+	inService.Projects, inService.Named = []string{"PRIVATE"}, []string{"PRIVATE"}
+	serviceOwned := map[string]string{
+		policy.TagOwner: decisionService, policy.TagProject: "PRIVATE", policy.TagRequesters: record.GroupPrefix + decisionGroup + " " + decisionService,
+	}
 	listing.Projects, listing.Named = []string{"OTHER"}, []string{"OTHER"}
 	member := fixtureDirectory{groups: map[string][]string{decisionGroup: {bob}}}
 	empty := fixtureDirectory{groups: map[string][]string{decisionGroup: {}}}
@@ -139,6 +145,13 @@ func TestGateNamesTheRequesterBeforeTheProject(t *testing.T) {
 		{"unlisted, channels need the proxy", empty, slack, listing, "deny: " + policy.ReasonNoPolicyPermits},
 		{"unread, channels need the proxy", nil, slack, listing, "deny: " + policy.ReasonRequesterGroupUnread},
 		{"listed, channels need the proxy", member, slack, listing, "deny: " + policy.ReasonProjectChannelsNeedAirlock},
+		// A service's own App, whose list also names Bob's group: only the service is served.
+		{"a service's App, unlisted, project closed", empty, serviceOwned, outside, "deny: " + policy.ReasonNoPolicyPermits},
+		{"a service's App, unread, project closed", nil, serviceOwned, outside, "deny: " + policy.ReasonRequesterGroupUnread},
+		{"a service's App, listed, project closed", member, serviceOwned, outside, "deny: " + policy.ReasonProjectNotNamed},
+		{"a service's App, listed, project open", member, serviceOwned, inside, "deny: " + policy.ReasonNoPolicyPermits},
+		{"a service's App, the service, project closed", empty, serviceOwned, service, "deny: " + policy.ReasonProjectNotNamed},
+		{"a service's App, the service, project open", empty, serviceOwned, inService, "automatic for 1s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := groupReadFixture(t, tc.reader, tc.tags)

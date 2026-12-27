@@ -81,13 +81,12 @@ const automaticDecisionIndex = "1"
 func decisions(s policy.Secret) []decisionCondition {
 	var ownerTest string
 	auto := decisionCondition{index: automaticDecisionIndex, condition: automaticDecision}
-	if s.Owner != policy.OwnerShared {
-		typ, id := principalEntity(s.Owner)
-		ownerTest = "principal in " + entity(typ, id)
-		auto.condition += " && " + ownerTest
-	}
 	if isService(s.Owner) {
 		return []decisionCondition{auto}
+	}
+	if s.Owner != policy.OwnerShared {
+		ownerTest = ownerScope(s.Owner)
+		auto.condition += " && " + ownerTest
 	}
 	person := decisionCondition{index: "3", condition: personDecision}
 	judge := decisionCondition{index: "2", condition: `context.decision == "judge"`, judge: true}
@@ -142,8 +141,15 @@ func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret) {
 	if ownFloor {
 		c.addPolicy(prefix+"/floor/"+profile.Name, "forbid", row.Name, statement("forbid", "principal", "use", form, "", "", profileFloor))
 	}
+	// A person or a group approves for others, so the rule of an App one owns is everybody's. A
+	// service approves for nobody, so its rule is its own: the scope says so, apart from the
+	// condition's list of who may ask, and a denial can name the one or the other.
+	whose := "principal"
+	if isService(s.Owner) {
+		whose = "principal in " + entity("Service", s.Owner)
+	}
 	for _, d := range decisions(s) {
 		condition, annotations := useCondition(d, s, row)
-		c.addPolicy(prefix+"/use/"+profile.Name+"/"+d.index, "permit", row.Name, annotations+statement("permit", "principal", "use", form, condition, "", ""))
+		c.addPolicy(prefix+"/use/"+profile.Name+"/"+d.index, "permit", row.Name, annotations+statement("permit", whose, "use", form, condition, "", ""))
 	}
 }

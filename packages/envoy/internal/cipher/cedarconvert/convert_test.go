@@ -321,6 +321,23 @@ func TestConvertedByNameRules(t *testing.T) {
 	}
 }
 
+// TestAServicesRuleIsItsOwn: no person approves for a service, so its App has the one permit, in the
+// service's scope, and the condition holds only what anybody would have to meet.
+func TestAServicesRuleIsItsOwn(t *testing.T) {
+	in := fixture("example-service")
+	in.Owners[testApp] = "ada@example.com"
+	rows := converted(t, in)
+	const want = `permit (principal in Service::"example-service", action == Action::"use", resource == Profile::"EXAMPLE_READ") when { context.decision == "automatic" && (resource.projectState == "none" || resource.projectState == "public" || (resource.projectState == "private" && principal.projects.contains(resource.project))) && !(resource.projectChannels != "" && !resource.proxied && principal.listsPrivate) };`
+	if got := textFor(t, rows, "converted/EXAMPLE_APP/use/EXAMPLE_READ/1"); got != want {
+		t.Fatalf("automatic\n got %s\nwant %s", got, want)
+	}
+	if slices.ContainsFunc(rows.Policies, func(p policyrev.PolicyRow) bool {
+		return p.ID != "converted/EXAMPLE_APP/use/EXAMPLE_READ/1" && strings.HasPrefix(p.ID, "converted/EXAMPLE_APP/use/")
+	}) {
+		t.Fatalf("a service's App has another use permit: %+v", rows.Policies)
+	}
+}
+
 func TestMixedRequestersOnePermitPerKind(t *testing.T) {
 	in := fixture("ada@example.com")
 	s := in.Set.Secrets["EXAMPLE_READ"]
@@ -362,15 +379,15 @@ func TestLifetimeConjunctsPerDecisionKind(t *testing.T) {
 	}
 }
 
-func TestProductionNamesConvert(t *testing.T) {
-	in := renameSource(fixture("ada@example.com"), "LEGION_IMPLEMENT_APP", policy.TypeGitHubAppKMS, testAppID)
-	in.Sources["GITHUB_APP_SJAWHAR"] = policy.Secret{Name: "GITHUB_APP_SJAWHAR", Source: policy.TypeSource(policy.TypeGitHubApp, "other-test-id"), Owner: "ada@example.com", Tier: policy.TierAgent}
-	in.AppIDs["GITHUB_APP_SJAWHAR"] = "123"
-	in.Owners["GITHUB_APP_SJAWHAR"] = "ada@example.com"
-	in.Legacy.FieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_SJAWHAR"}
+func TestUppercaseNamesConvert(t *testing.T) {
+	in := renameSource(fixture("ada@example.com"), "WIDGETS_WORKER_APP", policy.TypeGitHubAppKMS, testAppID)
+	in.Sources["GITHUB_APP_ADA"] = policy.Secret{Name: "GITHUB_APP_ADA", Source: policy.TypeSource(policy.TypeGitHubApp, "other-test-id"), Owner: "ada@example.com", Tier: policy.TierAgent}
+	in.AppIDs["GITHUB_APP_ADA"] = "123"
+	in.Owners["GITHUB_APP_ADA"] = "ada@example.com"
+	in.Legacy.FieldSecrets = []string{"WIDGETS_WORKER_APP", "GITHUB_APP_ADA"}
 	in.Legacy.FieldRequesters = []string{"example-service"}
 	rows := converted(t, in)
-	if len(rows.Credentials) != 2 || rows.Credentials[0].Name != "GITHUB_APP_SJAWHAR" || rows.Credentials[0].Attributes.AppID != "123" || rows.Credentials[1].Attributes.AppID != "321" {
+	if len(rows.Credentials) != 2 || rows.Credentials[0].Name != "GITHUB_APP_ADA" || rows.Credentials[0].Attributes.AppID != "123" || rows.Credentials[1].Attributes.AppID != "321" {
 		t.Fatalf("credentials: %+v", rows.Credentials)
 	}
 }

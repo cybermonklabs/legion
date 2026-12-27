@@ -49,9 +49,9 @@ func TestEmptySetRefused(t *testing.T) {
 	}
 }
 
-func TestIDsOfProductionNames(t *testing.T) {
+func TestIDsOfConvertedNames(t *testing.T) {
 	const text = `permit(principal, action == Action::"use", resource);`
-	for _, id := range []string{"converted/LEGION_IMPLEMENT_APP/use/LEGION_IMPLEMENT_APP", "converted/GITHUB_APP_SJAWHAR/app-field", "converted/github.legion/use/github.legion.read/1"} {
+	for _, id := range []string{"converted/WIDGETS_WORKER_APP/use/WIDGETS_WORKER_APP", "converted/GITHUB_APP_ADA/app-field", "converted/github.widgets/use/github.widgets.read/1"} {
 		if _, err := ParsePolicy(id, text); err != nil {
 			t.Errorf("rejected %q: %v", id, err)
 		}

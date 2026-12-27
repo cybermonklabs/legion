@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/record",
         "@com_github_cedar_policy_cedar_go//:cedar-go",
+        "@com_github_cedar_policy_cedar_go//ast",
         "@com_github_cedar_policy_cedar_go//types",
         "@com_github_cedar_policy_cedar_go//x/exp/ast",
         "@com_github_cedar_policy_cedar_go//x/exp/schema",
